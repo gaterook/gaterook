@@ -3,6 +3,7 @@ package com.gaterook.core.development.internal.run;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineRepository;
+import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
@@ -21,10 +22,27 @@ public final class PipelineRows {
 
   static final String TABLE = "development_run_pipeline";
 
-  /** A run's stages as signed. */
-  public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, String waiting) {
+  /**
+   * A run's stages as signed. {@code workMode} is the mode the person chose for the work, kept while the run plans in
+   * Plan only ({@link PipelineRules#planning}); {@code null} once the work started in it.
+   */
+  public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, String waiting,
+      String workMode) {
+
     public Pipeline withOff(Set<Stage> next) {
-      return new Pipeline(runId, next, stage, risk, round, waiting);
+      return new Pipeline(runId, next, stage, risk, round, waiting, workMode);
+    }
+
+    public Pipeline at(Stage next, String nextWaiting) {
+      return new Pipeline(runId, off, next, risk, round, nextWaiting, workMode);
+    }
+
+    public Pipeline withRisk(String nextRisk) {
+      return new Pipeline(runId, off, stage, nextRisk, round, waiting, workMode);
+    }
+
+    public Pipeline withWorkMode(String next) {
+      return new Pipeline(runId, off, stage, risk, round, waiting, next);
     }
   }
 
@@ -47,10 +65,15 @@ public final class PipelineRows {
     this.readTx.setReadOnly(true);
   }
 
-  /** A new run's stages, on the first stage of its main line that is on; joins the caller's transaction. */
-  public Pipeline create(String runId, Set<Stage> off) {
-    return tx.execute(s -> pipeline(saveSigned(new DevelopmentRunPipelineEntity(runId, PipelineRules.encode(off),
-        PipelineRules.first(off).id()))));
+  /**
+   * A new run's stages, on the first stage of its main line that is on; joins the caller's transaction. A run that
+   * starts by planning keeps {@code workMode}, the mode the person chose, for the work.
+   */
+  public Pipeline create(String runId, Set<Stage> off, String workMode) {
+    DevelopmentRunPipelineEntity row = new DevelopmentRunPipelineEntity(runId, PipelineRules.encode(off),
+        PipelineRules.first(off).id());
+    row.setWorkMode(PipelineRules.planning(PipelineRules.first(off)) ? workMode : null);
+    return tx.execute(s -> pipeline(saveSigned(row)));
   }
 
   /** The run's stages; a row that doesn't verify is reported. */
@@ -79,6 +102,7 @@ public final class PipelineRows {
       row.setRisk(next.risk());
       row.setRound(next.round());
       row.setWaiting(next.waiting());
+      row.setWorkMode(next.workMode());
       return pipeline(saveSigned(row));
     });
   }
@@ -96,7 +120,8 @@ public final class PipelineRows {
   private static boolean readable(DevelopmentRunPipelineEntity row) {
     try {
       PipelineRules.decode(row.getStagesOff());
-      return Stage.of(row.getStage()).isPresent();
+      return Stage.of(row.getStage()).isPresent()
+          && (row.getWorkMode() == null || AgentSession.Mode.of(row.getWorkMode()) != null);
     } catch (IllegalArgumentException e) {
       return false;
     }
@@ -104,7 +129,7 @@ public final class PipelineRows {
 
   private static Pipeline pipeline(DevelopmentRunPipelineEntity row) {
     return new Pipeline(row.getRunId(), PipelineRules.decode(row.getStagesOff()), Stage.of(row.getStage())
-        .orElseThrow(), row.getRisk(), row.getRound(), row.getWaiting());
+        .orElseThrow(), row.getRisk(), row.getRound(), row.getWaiting(), row.getWorkMode());
   }
 
   private DevelopmentRunPipelineEntity saveSigned(DevelopmentRunPipelineEntity row) {
@@ -115,6 +140,6 @@ public final class PipelineRows {
 
   private JsonNode fields(DevelopmentRunPipelineEntity row) {
     return mac.fields().put("stagesOff", row.getStagesOff()).put("stage", row.getStage()).put("risk", row.getRisk())
-        .put("round", row.getRound()).put("waiting", row.getWaiting());
+        .put("round", row.getRound()).put("waiting", row.getWaiting()).put("workMode", row.getWorkMode());
   }
 }

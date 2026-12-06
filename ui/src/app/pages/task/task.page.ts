@@ -62,6 +62,8 @@ import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunStages, stagesSaved } from './run-stages';
+import { GwRunStageCard, stageAsk } from './run-stage-card';
+import { GwRunTaskFile } from './stage-report';
 import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
 import { GwRunStart } from './run-start';
@@ -82,6 +84,7 @@ import {
   othersStay,
   phaseOf,
   planOf,
+  planning,
   pullRequestLeftOut,
   resumable,
   runsOfIssue,
@@ -91,6 +94,7 @@ import {
   trackerName,
   subagentsOf,
   usageLimit,
+  withResults,
   workingOf,
 } from './task.data';
 import { appAnchor } from '../clients/clients-view';
@@ -151,6 +155,8 @@ interface ReplyTarget {
     GwRunDiff,
     GwRunSubagents,
     GwRunStages,
+    GwRunStageCard,
+    GwRunTaskFile,
     GwTicketDescription,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -197,6 +203,7 @@ export class TaskPage {
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
+  private readonly taskFile = viewChild(GwRunTaskFile);
   /** The agent's target for a hand-off opened before its plan was read: the form takes it once it shows. */
   private pendingTarget: { readonly target?: string } | null = null;
   /** The start box: its Run card and options show in the second column. */
@@ -248,7 +255,7 @@ export class TaskPage {
   protected readonly messagesOnly = signal(true);
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
-  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
+  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | 'approve' | 'ask' | null>(null);
   /** A change in Stages of this run is being saved; on its own, so it never waits for the actions above. */
   protected readonly savingStages = signal(false);
   private readonly publishing = signal<readonly string[]>([]);
@@ -291,11 +298,18 @@ export class TaskPage {
   });
   /** Start another run's New run tab is in view: the start again, while the other runs go on. */
   protected readonly newRun = computed(() => this.chosen() === 'new');
-  /** The run in view: the one chosen, else the one the task opens with. An id of no run of this issue falls back. */
+  /** The last read of the run in view: what its stages left, which the list leaves out. */
+  private readonly results = signal<Run | null>(null);
+  private resultsRead: { id: string; again: boolean } | null = null;
+  /**
+   * The run in view: the one chosen, else the one the task opens with, with what its stages left. An id of no run of
+   * this issue falls back.
+   */
   protected readonly run = computed(() => {
     if (this.newRun()) return null;
     const runs = this.runs();
-    return runs.find((r) => r.id === this.chosen()) ?? openingRun(runs);
+    const r = runs.find((x) => x.id === this.chosen()) ?? openingRun(runs);
+    return r && withResults(r, this.results());
   });
   /** Discard removes the worktree but keeps the conversation alongside the next run's setup. */
   protected readonly conversationRun = computed(() => {
@@ -492,6 +506,13 @@ export class TaskPage {
    * a run started before stages keeps the stepper.
    */
   protected readonly stagesCard = computed(() => !this.run() || !!this.run()?.pipeline);
+  /** The run is on Brief, Plan or Plan review: the first column has the stage's card, the agent has no steps yet. */
+  protected readonly planningNow = computed(() => {
+    const r = this.run();
+    return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
+  });
+  /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
+  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName()));
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -548,6 +569,7 @@ export class TaskPage {
     const r = this.run();
     if (this.awaitingMessage()) return 'The agent is ready for your next message.';
     if (r?.waiting || r?.approvals) return 'Nothing to interrupt: the agent is waiting for you.';
+    if (r?.state === 'idle' || r?.state === 'ready') return 'Nothing to interrupt: the agent’s turn has ended.';
     return r?.state === 'starting' ? 'Nothing to interrupt yet: the agent is starting.' : null;
   });
   /** The apps the worktree opens in, as the desktop lists them: the first one is the button's. */
@@ -665,9 +687,14 @@ export class TaskPage {
         r?.agentGeneration !== previous?.agentGeneration;
       const planChanged = phaseChanged || r?.version !== previous?.version ||
         r?.seq !== previous?.seq || r?.handoff?.partial !== previous?.handoff?.partial;
+      // A stage's result comes with a stage that moves or an entry in the conversation.
+      const [p, q] = [r?.pipeline, previous?.pipeline];
+      const stagesChanged = planChanged || p?.stage !== q?.stage || p?.done !== q?.done || p?.round !== q?.round ||
+        p?.waiting !== q?.waiting;
       previous = r;
       untracked(() => {
         if (!r || r.state === 'changed') return;
+        if (r.pipeline && stagesChanged) void this.readResults(r.id);
         if (phaseChanged) void this.readDiff(r.id);
         if (planChanged && (phaseOf(r) === 'review' || r.handoff?.partial ||
           r.state === 'handed-off' && pullRequestLeftOut(r.handoff))) void this.readPlan(r.id);
@@ -1079,6 +1106,31 @@ export class TaskPage {
     }
   }
 
+  /** The run's own read, for what its stages left; a read asked for while one runs goes again after it. */
+  private async readResults(id: string): Promise<void> {
+    if (this.resultsRead?.id === id) {
+      this.resultsRead.again = true;
+      return;
+    }
+    const read = { id, again: false };
+    this.resultsRead = read;
+    try {
+      do {
+        read.again = false;
+        try {
+          const full = await this.api.run(id);
+          if (this.resultsRead !== read) return;
+          this.results.set(full);
+        } catch {
+          // shortcut: a failed read leaves the stages without what they left until the run changes; say so on the
+          // Stages card if reads fail in practice.
+        }
+      } while (read.again && this.resultsRead === read);
+    } finally {
+      if (this.resultsRead === read) this.resultsRead = null;
+    }
+  }
+
   protected async readPlan(id: string): Promise<void> {
     try {
       const plan = await this.api.handOffPlan(id);
@@ -1182,6 +1234,32 @@ export class TaskPage {
 
   protected askStop(opener: HTMLElement): void {
     this.stopDialog().open(opener);
+  }
+
+  /** Approve plan, the alert's one action: the work starts in the mode chosen for it. */
+  protected async approvePlan(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    if (await this.act('approve', () => this.api.approvePlan(r.id), 'The plan wasn’t approved')) {
+      this.toasts.show({ tone: 'success', title: 'Plan approved', body: `${this.agentName()} starts the work.` });
+      this.arrive('tk-reply');
+    }
+  }
+
+  /** Ask for the brief or the plan the agent ended its turn without. */
+  protected async askForStage(): Promise<void> {
+    const r = this.run();
+    const what = this.asked()?.wait;
+    if (!r || this.busy() || (what !== 'brief' && what !== 'plan')) return;
+    if (await this.act('ask', () => this.api.askForStage(r.id), `${this.agentName()} wasn’t asked`)) {
+      this.toasts.show({ title: `Asked for the ${what}`, body: `${this.agentName()} gets GateRook’s message now.` });
+      this.arrive('tk-reply');
+    }
+  }
+
+  /** A finished stage's name in the Stages card: the task file at that stage. */
+  protected openTaskFile(e: { readonly stage: RunStageId; readonly opener: HTMLElement }): void {
+    this.taskFile()?.open(e.stage, e.opener);
   }
 
   /** Save in Stages of this run: the core keeps what is off; a stage that has started stays as it was. */
@@ -1315,13 +1393,14 @@ export class TaskPage {
 
   /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
   private async act(
-    what: 'interrupt' | 'stop' | 'discard' | 'resume',
-    call: () => Promise<unknown>,
+    what: 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask',
+    call: () => Promise<Run>,
     failed: string,
   ): Promise<boolean> {
     this.busy.set(what);
     try {
-      await call();
+      // The answer is the run as it is now: the page shows it at once, so its action can't be clicked twice.
+      this.store.setRun(await call());
       void this.store.refreshRuns();
       return true;
     } catch (e) {

@@ -147,6 +147,24 @@
         }
       } @else {
         <ng-container [ngTemplateOutlet]="usageLimit" />
+        @if (asked(); as a) {
+          <!-- What is asked of the person: one alert with the one action that answers it; a message answers too. -->
+          @let acting = busy() === 'approve' || busy() === 'ask';
+          <div class="gw-alert gw-alert--warning" id="tk-asked" tabindex="-1" role="status">
+            <svg [lucideIcon]="a.icon" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ a.title }}</p>
+              <p class="gw-alert__body">{{ a.body }}</p>
+              <div class="gw-alert__actions">
+                <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="a.wait === 'approval' ? approvePlan() : askForStage()">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
+                <span class="gw-text-caption gw-fg-muted">{{ a.caption }}</span>
+              </div>
+            </div>
+          </div>
+        }
+        @if (planningNow()) {
+          <section gwRunStageCard [run]="r" [agent]="agentName()"></section>
+        }
         @if (ph === 'ended' && r.state !== 'handed-off') {
           @if (endNote(); as n) {
             <div [class]="'gw-alert gw-alert--' + n.tone" role="status">
@@ -167,7 +185,7 @@
           @let target = replyTarget();
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
             [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
-            [review]="ph === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
+            [review]="ph === 'review'" [asked]="asked()?.wait ?? null" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
             <gw-agent-account-picker controlId="tk-reply-agent" [agent]="r.agent" [agentName]="agentName()"
               [accountId]="r.accountId" [accountName]="runAccount()?.name ?? ''" [choices]="choices()"
               [disabled]="!canSwitch() || !!busy()" [note]="agentPickerNote()"
@@ -257,8 +275,9 @@
           <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
         }
 
-        @if (r.state !== 'handed-off') {
-          <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps. -->
+        @if (r.state !== 'handed-off' && !planningNow()) {
+          <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps.
+               While it plans through its stages, the stage's card in the first column has the brief and the plan. -->
           @let pl = planned();
           <section class="gw-card" aria-labelledby="tk-plan-t">
             <header class="gw-card__header">
@@ -336,7 +355,7 @@
 
         <!-- Where the run is: its stages, then what is read once about it. -->
         @if (r.pipeline; as stages) {
-          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" (changed)="setStages($event)"></section>
+          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" (changed)="setStages($event)" (openFile)="openTaskFile($event)"></section>
         }
 
         <section class="gw-card" aria-labelledby="tk-run-t">
@@ -488,6 +507,11 @@
     }
   </section>
 </ng-template>
+
+<!-- The task file: what every finished stage left, opened at a stage from the Stages card. -->
+@if (r?.pipeline) {
+  <gw-run-task-file [run]="r!" [agent]="agentName()" />
+}
 
 <!-- Hand off: GateRook's own steps, or a request to the run's agent. Nothing leaves this computer until the person confirms. -->
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #handoffDlg="gwDialog" id="tk-handoff" aria-labelledby="tk-handoff-t" aria-describedby="tk-handoff-d">

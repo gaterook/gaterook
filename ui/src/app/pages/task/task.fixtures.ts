@@ -1,7 +1,10 @@
 import {
+  BriefReport,
   DevelopmentAgent,
   HandOffPlan,
   Issue,
+  PlanReport,
+  PlanReviewReport,
   Run,
   RunItem,
   RunPipeline,
@@ -43,6 +46,44 @@ export function pipeline(stage: RunStageId, off: readonly RunStageId[] = [], mor
     stages,
     ...more,
   };
+}
+
+/** `p` with stage `id` changed: its result as the core gives it (summary, rounds, outcome, end, report). */
+export function withStage(p: RunPipeline, id: RunStageId, more: Partial<RunStage>): RunPipeline {
+  return { ...p, stages: p.stages.map((s) => (s.id === id ? { ...s, ...more } : s)) };
+}
+
+/** PAY-311's brief, plan and review, in the agent's words (`report_brief`, `report_plan`, `report_plan_review`). */
+export const BRIEF_REPORT: BriefReport = {
+  goal: 'A refund webhook that fails is sent again, so customers learn about their refund.',
+  criteria: ['A failed refund webhook is retried with backoff', 'After the last try, the failure is logged with the refund id'],
+  outOfScope: ['The payment provider’s own retries'],
+  risk: 'medium',
+  riskReason: 'it changes how refunds reach customers',
+  questions: ['How many tries before it gives up?'],
+};
+export const PLAN_REPORT: PlanReport = {
+  steps: ['Add a failing test for a retry that succeeds', 'Retry failed webhooks with backoff', 'Log the last failure'],
+  now: 'RefundWebhookJob posts once; a failure is logged and dropped.',
+  alternatives: 'A retry queue with a dead-letter table: more than this needs.',
+  threats: 'A retry after a slow success sends the webhook twice.',
+  rollback: 'Revert the commit.',
+};
+export const REVIEW_REPORT: PlanReviewReport = { verdict: 'no-blockers', notes: ['Cap the total wait.'] };
+
+/** PAY-311 on Plan review, reviewed at 12:11 with no blockers and 1 note: medium risk, so it waits for approval. */
+export function waitingApproval(review: Partial<RunStage> = {}): RunPipeline {
+  let p = pipeline('plan-review', [], { risk: 'medium', waiting: 'approval', done: 2, workMode: 'edit' });
+  p = withStage(p, 'brief', {
+    summary: '2 criteria · medium risk', rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:07:00Z', report: BRIEF_REPORT,
+  });
+  p = withStage(p, 'plan', {
+    summary: '3 steps', rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:10:00Z', report: PLAN_REPORT,
+  });
+  return withStage(p, 'plan-review', {
+    summary: 'No blockers, 1 note', rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:11:00Z', report: REVIEW_REPORT,
+    ...review,
+  });
 }
 
 export const JIRA: TrackerConnection = {

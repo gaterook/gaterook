@@ -221,6 +221,25 @@ class PermissionBrokerTest {
   }
 
   @Test
+  void whileARunPlansThroughItsStagesItsPlanGoesToGateRookAndNeverLeavesPlanOnly() {
+    PermissionBroker broker = new PermissionBroker(Mode.PLAN, paths);
+    PermissionAsk plan = new PermissionAsk("toolu_p", ToolKind.SWITCH_MODE, "Plan", null, List.of(), List.of(
+        new PermissionOption("approve-edit", "Approve, edit in its worktree", Kind.ALLOW_ONCE, Mode.EDIT),
+        new PermissionOption("keep-planning", "Keep planning", Kind.REJECT_ONCE)));
+    broker.stagedPlanning(true);
+
+    PermissionDecision refused = broker.auto(plan).orElseThrow();
+    assertThat(refused.allowed()).isFalse();
+    assertThat(refused.optionId()).isEqualTo("keep-planning");
+    assertThat(refused.message()).isEqualTo(PermissionBroker.STAGED_PLAN).contains("report_plan");
+    assertThat(broker.auto(ask(ToolKind.EDIT, "src/app.js")).orElseThrow().allowed())
+        .as("Plan only still refuses edits of its own").isFalse();
+
+    broker.stagedPlanning(false);
+    assertThat(broker.auto(plan)).as("once the plan is through, a plan asks the person again").isEmpty();
+  }
+
+  @Test
   void aReadOrSearchThatNamesNoPathIsAskedUnlessItIsASearchOfTheWholeWorktree() {
     for (Mode mode : List.of(Mode.PLAN, Mode.EDIT)) {
       assertThat(auto(mode, ask(ToolKind.READ))).as(mode + ": a read without paths").isEmpty();

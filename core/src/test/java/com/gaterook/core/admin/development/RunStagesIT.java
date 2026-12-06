@@ -7,6 +7,7 @@ import com.gaterook.core.development.TrackerServer;
 import com.gaterook.core.development.internal.git.TestRepos;
 import com.gaterook.core.development.internal.session.FakeClaude;
 import com.gaterook.core.platform.FileGrants;
+import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.TestGateway;
@@ -14,11 +15,14 @@ import com.gaterook.testfixtures.TestCore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -224,6 +228,294 @@ class RunStagesIT {
     // Put back as it was signed, the row holds again.
     core.jdbc().update("update development_run_pipeline set stages_off = '' where run_id = ?", id);
     assertThat(run(id).at("/pipeline/skipped").asInt()).isZero();
+  }
+
+  // ── Reports, the review of the plan and the person's approval ────────────────────────────────────────────────
+
+  private static final String BRIEF = "report report_brief {\"goal\":\"Refunds of half a cent round up\","
+      + "\"criteria\":[\"0.005 refunds 0.01\"],\"risk\":\"%s\",\"riskReason\":\"Only the refund rounding changes\"}";
+  private static final String PLAN = "report report_plan {\"steps\":[\"Write the failing test\",\"Round half up\"],"
+      + "\"now\":\"Refunds truncate\",\"threats\":\"Other amounts change\",\"rollback\":\"Revert the commit\"}";
+
+  /** What the next plan review reports, as the test program for Claude Code reads it; {@code null}: no verdict. */
+  private static void nextReview(String verdict) throws IOException {
+    Path file = base.resolve("bin/plan-review.json");
+    if (verdict == null) {
+      Files.deleteIfExists(file);
+    } else {
+      Files.writeString(file, verdict);
+    }
+  }
+
+  private static JsonNode awaitRun(String id, Predicate<JsonNode> condition, String what) {
+    JsonNode last = null;
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      last = run(id);
+      if (condition.test(last)) {
+        return last;
+      }
+      sleep();
+    }
+    throw new AssertionError("Timed out waiting for " + what + "; last: " + last);
+  }
+
+  private static List<JsonNode> items(String id, String kind) {
+    List<JsonNode> all = new ArrayList<>();
+    api.ok("/api/development/runs/" + id + "/items?after=0").get("items").forEach(i -> {
+      if (kind.equals(i.get("kind").asString())) all.add(i);
+    });
+    return all;
+  }
+
+  private static JsonNode awaitItem(String id, String kind, Predicate<JsonNode> condition) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      Optional<JsonNode> found = items(id, kind).stream().filter(condition).findFirst();
+      if (found.isPresent()) {
+        return found.get();
+      }
+      sleep();
+    }
+    throw new AssertionError("Timed out waiting for a " + kind + " item of " + id + ": " + items(id, kind));
+  }
+
+  private static JsonNode gateRooks(String id, String start) {
+    return awaitItem(id, "user", i -> "gaterook".equals(i.at("/payload/by").asString())
+        && i.at("/payload/text").asString().startsWith(start));
+  }
+
+  private static List<String> stageItems(String id) {
+    return items(id, "stage").stream().map(i -> i.at("/payload/text").asString()).toList();
+  }
+
+  /** What the agent said, one text a line. */
+  private static String said(String id) {
+    StringBuilder all = new StringBuilder();
+    items(id, "text").forEach(i -> all.append(i.at("/payload/text").asString()).append('\n'));
+    return all.toString();
+  }
+
+  private static Path runDir(String folder) {
+    return core.bean(GatewayPaths.class).home().resolve("agents").resolve("runs").resolve(folder);
+  }
+
+  private static List<JsonNode> lines(Path jsonl) throws IOException {
+    return Files.readAllLines(jsonl).stream().filter(l -> !l.isBlank()).map(JSON::readTree).toList();
+  }
+
+  private static String content(JsonNode userFrame) {
+    JsonNode c = userFrame.at("/message/content");
+    return c.isString() ? c.asString() : c.get(0).get("text").asString();
+  }
+
+  private static void sleep() {
+    try {
+      Thread.sleep(50);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  private static boolean idle(JsonNode run) {
+    return "idle".equals(run.get("state").asString());
+  }
+
+  @Test
+  void theAgentReportsItsBriefAndPlanAndACleanReviewStartsTheWorkInTheModeThePersonChose() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\",\"notes\":[\"Name the rounding mode in the test\"]}");
+    JsonNode started = start(BRIEF.formatted("low") + "\n" + PLAN, "").get("run");
+    String id = started.get("id").asString();
+    assertThat(started.get("mode").asString()).as("the run plans in Plan only").isEqualTo("plan");
+    assertThat(started.at("/pipeline/workMode").asString()).isEqualTo("edit");
+
+    JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
+    assertThat(working.get("mode").asString()).isEqualTo("edit");
+    assertThat(working.at("/pipeline/workMode").isNull()).isTrue();
+    assertThat(working.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(working.at("/pipeline/risk").asString()).isEqualTo("low");
+    assertThat(states(working.get("pipeline"))).startsWith("brief:done", "plan:done", "plan-review:done",
+        "test-plan:current", "implementation:current");
+    JsonNode brief = stage(working.get("pipeline"), "brief");
+    assertThat(brief.get("summary").asString()).isEqualTo("1 criterion · low risk");
+    assertThat(brief.at("/report/goal").asString()).isEqualTo("Refunds of half a cent round up");
+    assertThat(brief.at("/report/criteria/0").asString()).isEqualTo("0.005 refunds 0.01");
+    assertThat(stage(working.get("pipeline"), "plan").get("summary").asString()).isEqualTo("2 steps");
+    JsonNode reviewed = stage(working.get("pipeline"), "plan-review");
+    assertThat(reviewed.get("summary").asString()).isEqualTo("No blockers, 1 note");
+    assertThat(reviewed.get("rounds").asInt()).isOne();
+    assertThat(reviewed.get("outcome").asString()).isEqualTo("done");
+    assertThat(api.ok("/api/development/runs").findValues("report")).as("a list leaves the reports out")
+        .allMatch(JsonNode::isNull);
+
+    assertThat(stageItems(id)).containsSubsequence("Brief written", "Plan written",
+        "A separate session of Claude Code reviews the plan", "Plan reviewed");
+    gateRooks(id, "Your plan is through its review, and this run is now in Edit in its worktree. Start the work: "
+        + "list the plan's steps");
+    awaitRun(id, RunStagesIT::idle, "the end of the work's first turn");
+    assertThat(said(id)).contains("report report_brief: GateRook has the brief. Next, the plan:",
+        "report report_plan: GateRook has the plan, and a separate session reviews it now.")
+        .as("what the review session did stays out of the run's conversation").doesNotContain("review GateRook");
+
+    // The review ran apart, in Plan only, in a private folder of its own.
+    List<JsonNode> launches = lines(runDir(id + "-plan-review").resolve("launches.jsonl"));
+    assertThat(launches).hasSize(1);
+    assertThat(launches.getFirst().get("argv")).extracting(JsonNode::asString)
+        .containsSequence("--permission-mode", "plan");
+    // The agent leaves Plan only before the message that starts the work: Claude Code starts again on the same
+    // conversation in the person's mode, since Plan only runs without the sandbox of Edit.
+    List<JsonNode> starts = lines(runDir(id).resolve("launches.jsonl"));
+    assertThat(starts.getFirst().get("argv")).extracting(JsonNode::asString)
+        .containsSequence("--permission-mode", "plan");
+    assertThat(starts.getLast().get("argv")).extracting(JsonNode::asString)
+        .containsSequence("--permission-mode", "acceptEdits").contains("--resume");
+    List<JsonNode> frames = lines(runDir(id).resolve("stdin.jsonl"));
+    int relaunched = -1;
+    int go = -1;
+    for (int i = 0; i < frames.size() && go < 0; i++) {
+      JsonNode f = frames.get(i);
+      if ("initialize".equals(f.at("/request/subtype").asString())) relaunched = i;
+      if ("user".equals(f.path("type").asString()) && content(f).startsWith("Your plan is through")) go = i;
+    }
+    assertThat(relaunched).as("the go message reaches the program started in Edit").isPositive().isLessThan(go);
+
+    api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard", Map.of("confirm",
+        working.get("branch").asString()));
+    assertThat(runDir(id + "-plan-review")).as("discard deletes the review's folder too").doesNotExist();
+  }
+
+  @Test
+  void aPlanOfMediumRiskWaitsForThePersonAndTheWorkStartsInTheModeTheyChoseMeanwhile() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    String id = start(BRIEF.formatted("medium") + "\n" + PLAN, "").at("/run/id").asString();
+    JsonNode waiting = awaitRun(id, r -> "approval".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the person's approval");
+    assertThat(waiting.at("/pipeline/stage").asString()).isEqualTo("plan-review");
+    assertThat(waiting.get("mode").asString()).isEqualTo("plan");
+    assertThat(stage(waiting.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
+
+    // The person picks the mode for the work; the agent goes on in Plan only until the plan is through.
+    JsonNode chosen = api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"ask\"}");
+    assertThat(chosen.get("mode").asString()).isEqualTo("plan");
+    assertThat(chosen.at("/pipeline/workMode").asString()).isEqualTo("ask");
+    assertThat(awaitItem(id, "notice", i -> i.at("/payload/text").asString().startsWith("Mode for the work"))
+        .at("/payload/text").asString()).isEqualTo("Mode for the work: Ask me. The agent plans in Plan only until the "
+            + "plan is through, then works this way.");
+
+    JsonNode approved = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null);
+    assertThat(approved.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(approved.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(approved.get("mode").asString()).isEqualTo("ask");
+    gateRooks(id, "The person approved your plan, and this run is now in Ask me. Start the work");
+    assertThat(stageItems(id)).contains("You approved the plan");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null).get("detail")
+        .asString()).contains("doesn't wait for your approval");
+  }
+
+  @Test
+  void blockersSendThePlanBackAndAPlanTheAgentDidntReportWaitsForOneClick() throws Exception {
+    nextReview("{\"verdict\":\"blockers\",\"blockers\":[\"No rollback for refunds already stored\"]}");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();
+    JsonNode back = awaitRun(id, r -> "plan".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the plan the agent owes");
+    assertThat(back.at("/pipeline/stage").asString()).isEqualTo("plan");
+    assertThat(stage(back.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("1 blocker");
+    assertThat(gateRooks(id, "A separate session of Claude Code reviewed your plan").at("/payload/text").asString())
+        .contains("No rollback for refunds already stored", "report it again with report_plan");
+
+    // One click asks for it, which the conversation records as the person's; a turn that again ends without it leaves
+    // it owed.
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null);
+    gateRooks(id, "Report your plan now");
+    assertThat(items(id, "stage").stream().filter(i -> "You asked for the plan".equals(i.at("/payload/text").asString()))
+        .map(i -> i.at("/payload/tone").asString() + " " + i.at("/payload/stage").asString()).toList())
+        .containsExactly("info plan");
+    awaitRun(id, r -> "plan".equals(r.at("/pipeline/waiting").asString()) && idle(r), "the plan owed again");
+
+    // The person's own message answers the wait, and the revised plan goes through a second review.
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", Map.of("text", PLAN));
+    JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
+    assertThat(stage(working.get("pipeline"), "plan").get("rounds").asInt()).isEqualTo(2);
+    assertThat(stage(working.get("pipeline"), "plan-review").get("rounds").asInt()).isEqualTo(2);
+    assertThat(stage(working.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
+    assertThat(items(id, "stage").stream().filter(i -> "Plan reviewed".equals(i.at("/payload/text").asString()))
+        .map(i -> i.at("/payload/tone").asString()).toList()).as("a review with blockers stands out")
+        .containsExactly("warning", "success");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null).get("detail")
+        .asString()).contains("has reported");
+  }
+
+  @Test
+  void aReviewWithoutAVerdictLeavesThePlanToThePersonWhoseMessageSendsItBack() throws Exception {
+    nextReview(null);
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();
+    JsonNode waiting = awaitRun(id, r -> "approval".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the person's approval");
+    JsonNode reviewed = stage(waiting.get("pipeline"), "plan-review");
+    assertThat(reviewed.get("outcome").asString()).isEqualTo("ended");
+    assertThat(reviewed.get("summary").isNull()).isTrue();
+    assertThat(stageItems(id)).contains("The review ended without a verdict");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+        Map.of("text", "say Keep the old rounding for refunds made before 2026"));
+    JsonNode back = awaitRun(id, r -> "plan".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the plan owed after the person's message");
+    assertThat(back.at("/pipeline/stage").asString()).isEqualTo("plan");
+    assertThat(back.get("mode").asString()).isEqualTo("plan");
+    assertThat(stageItems(id)).contains("Back to Plan with your message");
+    // The conversation keeps the person's words; the agent also got what to do with them.
+    assertThat(awaitItem(id, "user", i -> i.at("/payload/text").asString().contains("Keep the old rounding"))
+        .at("/payload/text").asString()).isEqualTo("say Keep the old rounding for refunds made before 2026");
+    JsonNode sent = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString()) && content(f).contains("Keep the old rounding")).findFirst().orElseThrow();
+    assertThat(content(sent)).startsWith("The person wrote this while your plan waited for their approval.")
+        .contains("report_plan").endsWith("say Keep the old rounding for refunds made before 2026");
+  }
+
+  @Test
+  void aReportOutOfTurnIsRefusedWithWhatToDoInstead() {
+    String id = start(PLAN + "\nreport report_plan_review {\"verdict\":\"no-blockers\"}", "").at("/run/id")
+        .asString();
+    JsonNode owed = awaitRun(id, r -> "brief".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the brief the agent owes");
+    assertThat(said(id)).contains("report report_plan: error: Report the brief with report_brief before the plan.",
+        "report report_plan_review: error: Choose one of the listed tools.");
+    assertThat(stage(owed.get("pipeline"), "plan").get("rounds").asInt()).isZero();
+    assertThat(owed.get("mode").asString()).isEqualTo("plan");
+  }
+
+  @Test
+  void withTheReviewOffEvenAPlanOfHighRiskStartsTheWorkAsStagesOfThisRunSays() {
+    String id = start(BRIEF.formatted("high") + "\n" + PLAN, ",\"stagesOff\":[\"plan-review\"]").at("/run/id")
+        .asString();
+    JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
+    assertThat(working.at("/pipeline/risk").asString()).isEqualTo("high");
+    assertThat(working.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(working.get("mode").asString()).isEqualTo("edit");
+    assertThat(states(working.get("pipeline"))).startsWith("brief:done", "plan:done", "plan-review:skipped");
+    gateRooks(id, "Your plan is through, and this run is now in Edit in its worktree. Start the work");
+    awaitRun(id, RunStagesIT::idle, "the end of the work's first turn");
+    assertThat(said(id)).contains("report report_plan: GateRook has the plan. End your turn now");
+    assertThat(stageItems(id)).doesNotContain("A separate session of Claude Code reviews the plan");
+  }
+
+  @Test
+  void withThePlanOffTheBriefStartsTheWorkAndWithBothOffTheRunStartsWorking() {
+    String id = start(BRIEF.formatted("high"), ",\"stagesOff\":[\"plan\"]").at("/run/id").asString();
+    JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
+    assertThat(working.get("mode").asString()).isEqualTo("edit");
+    gateRooks(id, "GateRook has the brief, and this run is now in Edit in its worktree. Start the work: list the "
+        + "steps you will take");
+    awaitRun(id, RunStagesIT::idle, "the end of the work's first turn");
+    assertThat(said(id)).contains("report report_brief: GateRook has the brief, and the plan is off for this run.");
+
+    JsonNode straight = start("say Hello.", ",\"stagesOff\":[\"brief\",\"plan\"]").get("run");
+    assertThat(straight.get("mode").asString()).isEqualTo("edit");
+    assertThat(straight.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(straight.at("/pipeline/workMode").isNull()).isTrue();
   }
 
   @Test

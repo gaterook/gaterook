@@ -326,6 +326,27 @@
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
     }
+    @case ('stage') {
+      <li class="gw-timeline__item">
+        <span [class]="'gw-timeline__marker gw-timeline__marker--' + e.tone"><svg [lucideIcon]="e.tone === 'success' ? 'check' : e.tone === 'warning' ? 'triangle-alert' : 'info'" class="gw-icon gw-icon--sm"></svg></span>
+        <div class="gw-timeline__content">
+          <p class="gw-timeline__title">{{ e.text }}</p>
+          @if (e.summary) {<p class="gw-timeline__meta">{{ e.summary }}</p>}
+        </div>
+        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+      </li>
+    }
+    @case ('gaterook') {
+      <li class="gw-timeline__item">
+        <span class="gw-timeline__marker gw-timeline__marker--brand"><svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg></span>
+        <div class="gw-timeline__content">
+          <p class="gw-timeline__title">GateRook to {{ name }}</p>
+          <gw-chat-markdown class="gw-fg-secondary" [text]="e.text" [run]="run()" />
+          @if (e.delivery) {<p class="gw-timeline__meta">{{ e.delivery === 'sending' ? 'Sending…' : 'Goes to ' + name + ' when its turn ends' }}</p>}
+        </div>
+        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+      </li>
+    }
     @case ('notice') {
       <li class="gw-timeline__item">
         @if (e.level === 'error') {

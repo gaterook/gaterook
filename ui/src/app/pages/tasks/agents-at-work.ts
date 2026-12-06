@@ -7,7 +7,9 @@ import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
 import { skippedLine } from '../task/run-stages';
-import { RunStatus, accountOf, inProgress, byUrgency, needsYou, runPosition, runStatus } from '../task/task.data';
+import {
+  RunStatus, accountOf, inProgress, byUrgency, needsYou, runPosition, runStatus, stageWait,
+} from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
 export interface RunCard {
@@ -23,9 +25,12 @@ export interface RunCard {
   readonly action: { readonly label: string; readonly sr: string } | null;
 }
 
-const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: string; sr: string }>> = {
+const ACTIONS: Readonly<Record<string, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
   'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
   'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
+  // The task page's alert has the one click: Approve plan, or Ask for the brief or the plan.
+  'tk-asked': (key, _agent, run) =>
+    stageWait(run) === 'approval' ? { label: 'Review plan', sr: ` of ${key}` } : { label: 'Open task', sr: ` ${key}` },
   'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
 };
 
@@ -44,7 +49,7 @@ export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, ru
     link: of ? { connection: run.connectionId, key: run.key, run: run.id } : { connection: run.connectionId, key: run.key },
     action: status.fragment === 'tk-reply' && run.needsContext
       ? { label: 'Send a message', sr: ` to ${agent} on ${run.key}` }
-      : status.fragment ? ACTIONS[status.fragment](run.key, agent) : null,
+      : status.fragment ? ACTIONS[status.fragment](run.key, agent, run) : null,
   };
 }
 
@@ -64,12 +69,17 @@ export function planLine(run: Pick<Run, 'plan' | 'state' | 'pipeline'>): string 
   const p = run.pipeline;
   if (!p) return steps ? `${steps[0].toUpperCase()}${steps.slice(1)}` : going ? 'Making a plan' : 'No plan reported';
   const skipped = skippedLine(p);
-  const line = stageLine(p, going, steps);
+  // Between the agent's turns a separate session may still be checking its plan.
+  const reviewing = p.stage === 'plan-review' && !p.waiting && (run.state === 'idle' || run.state === 'ready');
+  const line = stageLine(p, going || reviewing, steps);
   return skipped ? `${line} · ${skipped}` : line;
 }
 
 function stageLine(p: RunPipeline, going: boolean, steps: string | null): string {
   const round = p.round > 1 ? `, round ${p.round}` : '';
+  // What the stages wait for between turns comes first: it is what the person does next.
+  if (!going && p.waiting === 'approval') return 'The plan waits for your approval';
+  if (!going && p.waiting) return p.waiting === 'brief' ? 'The brief wasn’t reported' : 'The plan wasn’t reported';
   switch (p.stage) {
     case 'brief':
       return going ? 'Writing the brief' : 'Brief';

@@ -8,6 +8,7 @@ import {
   RunDiff,
   RunItem,
   RunMode,
+  RunStageId,
 } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
 import { clientName } from '../../kit/elements/shared/client-mark';
@@ -142,11 +143,31 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & { readonly approvals?: number };
 
-/** A run that waits for the person: a question, a request, a call in Approvals, or a finished turn to review. */
+/**
+ * What a run's stages wait for from the person between turns: the plan to approve, or a brief or plan the agent
+ * ended its turn without reporting. Null while it works, and for a run the person stopped.
+ */
+export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): 'brief' | 'plan' | 'approval' | null {
+  return run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
+}
+
+/** The stages before the work: the brief, the plan and its review. */
+export const planning = (stage: RunStageId): boolean =>
+  stage === 'brief' || stage === 'plan' || stage === 'plan-review';
+
+/** Between turns while a separate session reviews the run's plan: the run waits for that session, not the person. */
+const reviewing = (run: Pick<Run, 'pipeline'>): boolean =>
+  run.pipeline?.stage === 'plan-review' && !run.pipeline.waiting;
+
+/**
+ * A run that waits for the person: a question, a request, a call in Approvals, or a turn that ended: its result to
+ * review, a stage's wait (the plan to approve, a brief or plan to ask for) or the message it needs.
+ */
 export function needsYou(run: RunState): boolean {
-  return phaseOf(run) === 'review' || (active(run) && (run.waiting !== null || !!run.approvals));
+  const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run);
+  return between || (active(run) && (run.waiting !== null || !!run.approvals));
 }
 
 /** The runs on an account now: the ones whose agent still runs. */
@@ -165,8 +186,8 @@ export interface RunStatus {
   readonly icon: string | null;
   /** A badge for what waits for the person; a status dot for the rest. */
   readonly badge: boolean;
-  /** Where its task page takes the person first: the request, the answer, the review. */
-  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-review' | null;
+  /** Where its task page takes the person first: the request, the answer, what a stage asks, the review. */
+  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-asked' | 'tk-review' | null;
   readonly rank: number;
 }
 
@@ -189,6 +210,30 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  const waits = stageWait(run);
+  if (waits === 'approval')
+    return {
+      label: 'Plan waits for your approval',
+      tone: 'warning',
+      icon: 'user-check',
+      badge: true,
+      fragment: 'tk-asked',
+      rank: 1,
+    };
+  if (waits)
+    return {
+      label: waits === 'brief' ? 'Brief not reported' : 'Plan not reported',
+      tone: 'warning',
+      icon: 'triangle-alert',
+      badge: true,
+      fragment: 'tk-asked',
+      rank: 1,
+    };
+  // Between turns before the work, a separate session reviews the plan, or the turn ended another way (interrupted).
+  if ((run.state === 'idle' || run.state === 'ready') && run.pipeline && planning(run.pipeline.stage) && !run.needsContext)
+    return reviewing(run)
+      ? { label: 'Working', tone: 'success', icon: null, badge: false, fragment: null, rank: 3 }
+      : { label: 'Ready for your message', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
   if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
     return {
       label: 'Ready for your message',
@@ -294,6 +339,20 @@ export function openingRun(runs: readonly Run[]): Run | null {
   // Ranks 0 to 2 wait for the person and 3 works; past that only how recent a run is counts.
   const group = (r: Run): number => Math.min(runStatus(r).rank, 4);
   return [...runs].sort((a, b) => group(a) - group(b) || b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+}
+
+/**
+ * The run as the list has it, with what its stages left from the run's own read (`full`): the list carries the stages'
+ * states, not their results. A read of another run adds nothing.
+ */
+export function withResults(run: Run, full: Run | null): Run {
+  if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
+  const left = new Map(full.pipeline.stages.map((s) => [s.id, s]));
+  const stages = run.pipeline.stages.map((s) => {
+    const f = left.get(s.id);
+    return f ? { ...s, summary: f.summary, rounds: f.rounds, outcome: f.outcome, endedAt: f.endedAt, report: f.report } : s;
+  });
+  return { ...run, pipeline: { ...run.pipeline, stages } };
 }
 
 /** The run an issue's task page opens with. */
@@ -424,10 +483,12 @@ export function pullRequestLeftOut(done: HandOffDone | null | undefined): boolea
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
 /** Where a task is: not started, the agent at work, its turn ended (review), or the run ended. */
-export function phaseOf(run: Pick<Run, 'state'> | null): Phase {
+export function phaseOf(run: Pick<Run, 'state' | 'pipeline'> | null): Phase {
   if (!run) return 'start';
   if (run.state === 'starting' || run.state === 'working') return 'work';
-  return run.state === 'idle' || run.state === 'ready' ? 'review' : 'ended';
+  if (run.state !== 'idle' && run.state !== 'ready') return 'ended';
+  // Before the work there is nothing to review: the brief, the plan or its review is still to come.
+  return run.pipeline && planning(run.pipeline.stage) ? 'work' : 'review';
 }
 
 export interface Step {
@@ -721,6 +782,20 @@ export type Entry =
       readonly apply?: boolean;
     })
   | (Base & { readonly kind: 'agent-switch'; readonly text: string })
+  | (Base & {
+      /** A stage's event as GateRook recorded it ("Brief written"), one line of what it left, and its marker's tone. */
+      readonly kind: 'stage';
+      readonly text: string;
+      readonly summary: string;
+      readonly tone: 'success' | 'warning' | 'info';
+    })
+  | (Base & {
+      /** GateRook's own message to the agent: what a stage's result means for it and what comes next. */
+      readonly kind: 'gaterook';
+      readonly text: string;
+      /** While it waits for the end of the turn in progress. */
+      readonly delivery?: 'later' | 'sending';
+    })
   | (Base & { readonly kind: 'finished'; readonly summary?: string });
 
 export function isStep(e: Entry): boolean {
@@ -730,6 +805,8 @@ export function isStep(e: Entry): boolean {
     e.kind === 'command' ||
     e.kind === 'tool' ||
     e.kind === 'subagent' ||
+    // GateRook's word to the agent: the stage's own entry says what happened.
+    e.kind === 'gaterook' ||
     (e.kind === 'permission' && e.by === 'mode')
   );
 }
@@ -915,7 +992,12 @@ export function conversation(
       }
       case 'user':
       case 'followup':
-        if (item.kind === 'user' && !started) {
+        if (p['by'] === 'gaterook' || p['gateRook'] === true) {
+          out.push({
+            ...base, kind: 'gaterook', text: str(p, 'text'),
+            delivery: item.kind === 'followup' ? (p['sending'] ? 'sending' : 'later') : undefined,
+          });
+        } else if (item.kind === 'user' && !started) {
           out.push({ ...base, kind: 'start', text: str(p, 'text'), attachments: attachmentsOf(p['attachments']) });
           started = true;
         } else {
@@ -1061,6 +1143,14 @@ export function conversation(
           text: summary,
           detail: detail.replace(TERMINAL_CONTROL, '').trim(),
           apply: typeof p['apply'] === 'boolean' ? p['apply'] : undefined,
+        });
+        break;
+      }
+      case 'stage': {
+        const tone = str(p, 'tone');
+        out.push({
+          ...base, kind: 'stage', text: str(p, 'text'), summary: str(p, 'summary'),
+          tone: tone === 'warning' || tone === 'info' ? tone : 'success',
         });
         break;
       }

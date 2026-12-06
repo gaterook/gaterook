@@ -63,6 +63,11 @@ export class GwRunComposer {
   readonly agent = input.required<string>();
   /** The run's turn ended: the message asks for changes. */
   readonly review = input(false);
+  /**
+   * What the page's alert asks of the person (the approval of the plan, or the brief or the plan not reported): its
+   * button is the primary action, so Send is a default one; on the plan, the text says what to change in it.
+   */
+  readonly asked = input<'approval' | 'brief' | 'plan' | null>(null);
   /** The question that waits for an answer: the text answers it. */
   readonly question = input<string | null>(null);
   /** A request that waits; when no question does, the text refuses it with a note, as in Claude Desktop. */
@@ -86,7 +91,11 @@ export class GwRunComposer {
   protected readonly busy = computed(() => this.sending() || this.fileDraft.pending());
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
-  protected readonly mode = linkedSignal<string>(() => this.run().mode);
+  /** While the run plans in Plan only, the mode shown and chosen is the one the work takes. */
+  protected readonly mode = linkedSignal<string>(() => this.run().pipeline?.workMode ?? this.run().mode);
+  protected readonly planning = computed(() => !!this.run().pipeline?.workMode);
+  /** Send is a default button while the review's Hand off or the alert's action is the primary one. */
+  protected readonly quiet = computed(() => this.review() || !!this.asked());
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
@@ -117,18 +126,22 @@ export class GwRunComposer {
       ? `Answer ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.review()
-          ? `Ask ${this.agent()} for changes`
-          : `Message ${this.agent()}`,
+        : this.asked() === 'approval'
+          ? `Tell ${this.agent()} what to change in its plan`
+          : this.review()
+            ? `Ask ${this.agent()} for changes`
+            : `Message ${this.agent()}`,
   );
   protected readonly fieldLabel = computed(() =>
     this.question()
       ? `Your answer to ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.review()
-          ? `Ask ${this.agent()} for changes`
-          : `Message to ${this.agent()}`,
+        : this.asked() === 'approval'
+          ? `What ${this.agent()} should change in its plan`
+          : this.review()
+            ? `Ask ${this.agent()} for changes`
+            : `Message to ${this.agent()}`,
   );
   /** Answers and notes carry text only; files and folders go with a message. */
   protected readonly canAdd = computed(

@@ -23,7 +23,7 @@
     <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() || refusing() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="writeDraft($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
     <div class="gw-menu-host send">
       <div class="gw-btn-group" role="group" aria-label="Send">
-        <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!review() || offerContinuation()" [class.gw-btn--secondary]="review() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.title]="canWait() ? (run().takesInput ? agent() + ' reads it at its next step' : agent() + ' reads it once this turn ends') : null" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
+        <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!quiet() || offerContinuation()" [class.gw-btn--secondary]="quiet() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.title]="canWait() ? (run().takesInput ? agent() + ' reads it at its next step' : agent() + ' reads it once this turn ends') : null" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
           @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
           @if (offerContinuation()) {Continue in {{ agent() }}?}
           @else if (!busy()) {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}
@@ -57,6 +57,7 @@
     <div class="gw-menu-host">
       <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
       <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-reply-mode" role="listbox" aria-label="Mode" hidden (picked)="change('mode', $event.value)">
+        @if (planning()) {<p class="gw-menu__note">For the work, once the plan is through. Until then {{ agent() }} plans in Plan only</p>}
         <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
         @for (m of modes; track m.id) {
           <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}</span></button>

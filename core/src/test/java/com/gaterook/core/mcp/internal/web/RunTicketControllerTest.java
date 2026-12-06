@@ -1,8 +1,11 @@
 package com.gaterook.core.mcp.internal.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +41,7 @@ class RunTicketControllerTest {
   void active() {
     when(tickets.authenticate("active")).thenReturn(Optional.of(access));
     when(access.runId()).thenReturn("run-1");
+    when(access.role()).thenReturn(RunTickets.Role.MAIN);
   }
 
   @Test
@@ -63,7 +67,7 @@ class RunTicketControllerTest {
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
         .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill", "merge_branch",
-            "update_from_branch");
+            "update_from_branch", "report_brief", "report_plan");
     ObjectNode discover = rpc("server/discover");
     ObjectNode meta = discover.putObject("params").putObject("_meta");
     meta.put(EraResolver.META_VERSION, Era.MODERN_VERSION);
@@ -152,6 +156,51 @@ class RunTicketControllerTest {
     assertThat(controller.post(http(cancel)).getStatusCode().value()).isEqualTo(202);
     verify(access).cancelComment("1");
     verify(later, never()).cancelComment("1");
+  }
+
+  @Test
+  void aSessionThatReviewsThePlanOnlyReadsAndReportsItsReview() throws Exception {
+    when(access.role()).thenReturn(RunTickets.Role.PLAN_REVIEW);
+    assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
+        .containsExactly("list_tickets", "get_ticket", "list_skills", "get_skill", "report_plan_review");
+    ObjectNode args = json.createObjectNode().put("key", "PAY-2").put("body", "Fixed").put("target", "main");
+    for (String other : List.of("add_comment", "merge_branch", "update_from_branch", "report_brief", "report_plan")) {
+      assertThat(post(call(other, args)).at("/error/code").asInt()).as(other).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    ObjectNode review = json.createObjectNode().put("verdict", "no-blockers");
+    review.putArray("notes").add("Name the rounding mode in the test");
+    when(runs.reportStage(access, "report_plan_review", review)).thenReturn("GateRook has your review.");
+    assertThat(post(call("report_plan_review", review)).at("/result/structuredContent/next").asString())
+        .isEqualTo("GateRook has your review.");
+    verify(access, never()).comment(any(), any(), any());
+    verify(runs, never()).mergeForAgent(any(), any(), any());
+  }
+
+  @Test
+  void aReportReachesTheRunOnlyAsItsSchemaAllowsAndTheAnswerSaysWhatComesNext() throws Exception {
+    ObjectNode brief = json.createObjectNode().put("goal", "Round refunds half up").put("risk", "low")
+        .put("riskReason", "One function changes");
+    brief.putArray("criteria").add("0.005 rounds to 0.01");
+    when(runs.reportStage(access, "report_brief", brief)).thenReturn("GateRook has the brief. Next, the plan.");
+    JsonNode answer = post(call("report_brief", brief)).at("/result/structuredContent");
+    assertThat(answer.path("recorded").asBoolean()).isTrue();
+    assertThat(answer.path("next").asString()).isEqualTo("GateRook has the brief. Next, the plan.");
+
+    JsonNode missing = post(call("report_brief", json.createObjectNode().put("goal", "x"))).path("result");
+    assertThat(missing.path("isError").asBoolean()).isTrue();
+    assertThat(missing.at("/content/0/text").asString()).startsWith("Fix these fields and call report_brief again:");
+    assertThat(post(call("report_brief", brief.deepCopy().put("approved", true))).at("/result/isError").asBoolean())
+        .as("a field the tool doesn't take").isTrue();
+    verify(runs, times(1)).reportStage(any(), eq("report_brief"), any());
+
+    ObjectNode plan = json.createObjectNode().put("now", "Truncates").put("threats", "None").put("rollback", "Revert");
+    plan.putArray("steps").add("Write the failing test");
+    when(runs.reportStage(access, "report_plan", plan)).thenThrow(ProblemException.conflict("Brief first",
+        "Report the brief with report_brief before the plan."));
+    JsonNode refused = post(call("report_plan", plan)).path("result");
+    assertThat(refused.path("isError").asBoolean()).isTrue();
+    assertThat(refused.at("/content/0/text").asString()).isEqualTo("Report the brief with report_brief before the "
+        + "plan.");
   }
 
   @Test

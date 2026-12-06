@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal, viewChild } from '@angular/core';
-import { Run, RunPipeline, RunStageId } from '../../core/api/development.api';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import { Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 
@@ -25,6 +26,16 @@ export const FOLLOWS: Readonly<Partial<Record<RunStageId, RunStageId>>> = { 'pla
 
 export const stageLabel = (id: RunStageId): string => STAGES.find((s) => s.id === id)?.label ?? id;
 
+/** A stage the task file has: a finished one that left a result (a report, or that it ended without one). */
+export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended');
+
+/** `at` is today on the core's clock. */
+export const today = (time: TimeService, at: string | null | undefined): boolean => !!at && time.date(at) === 'Today';
+
+/** When a stage ended: "14:07" today, "Sep 25" on another day. */
+export const endedText = (time: TimeService, at: string | null | undefined): string =>
+  !at ? '' : today(time, at) ? time.clock(at) : time.date(at);
+
 /** A stage as the Stages card shows it: its marker's tone and icon, what a screen reader hears, and one line. */
 export interface StageRow {
   readonly id: RunStageId;
@@ -36,6 +47,10 @@ export interface StageRow {
   readonly sr: string;
   readonly meta: string | null;
   readonly changeable: boolean;
+  /** A finished stage that left a result: its name opens the task file at it. */
+  readonly link: boolean;
+  /** When a finished stage ended. */
+  readonly at: string | null;
 }
 
 type Look = Pick<StageRow, 'tone' | 'icon' | 'sr' | 'meta'>;
@@ -70,10 +85,31 @@ function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): stri
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
 
+/** "No blockers, 1 note" from the review, or why there is no verdict. */
+function verdict(review: RunStage | undefined): string {
+  if (review?.summary) return review.summary;
+  return review?.outcome === 'ended' ? 'No verdict' : 'Not reviewed';
+}
+
 /** The stage the run is on: why it stands when it waits for the person, else that it is under way. */
-function now(stage: RunStageId, run: Run | null, agent: string): Look {
+function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null): Look {
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
+  const between = run.state === 'idle' || run.state === 'ready';
+  // Between turns the stages wait for the person: their approval of the plan, or the brief or the plan not reported.
+  if (between && p?.waiting === 'approval')
+    return {
+      tone: 'warning',
+      icon: 'user-check',
+      sr: ', waits for your approval',
+      meta: `${verdict(p.stages.find((s) => s.id === 'plan-review'))} · waits for your approval`,
+    };
+  if (between && p?.waiting)
+    return { tone: 'warning', icon: 'triangle-alert', sr: ', not reported', meta: 'Not reported · waits for you' };
+  // The review's own session works while the agent's turn is over.
+  if (between && stage === 'plan-review') return { ...going, meta: working(stage, agent, run) };
+  // A plan reported before is being revised: after the review's blockers or the person's message.
+  const revising = stage === 'plan' && (p?.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
   const plan = stage === 'implementation' ? run.plan : null;
   const step = plan?.total ? `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}` : null;
   // On Implementation the step comes first: "Step 3 of 4 · asked you a question".
@@ -94,7 +130,7 @@ function now(stage: RunStageId, run: Run | null, agent: string): Look {
   switch (run.state) {
     case 'starting':
     case 'working':
-      return { ...going, meta: working(stage, agent, run) };
+      return { ...going, meta: revising ? `${agent} is revising it` : working(stage, agent, run) };
     case 'idle':
     case 'ready':
       return stage === 'hand-off'
@@ -128,14 +164,25 @@ export function stageRows(
     const stage = pipeline?.stages.find((s) => s.id === id);
     const state = pipeline ? stage?.state ?? 'pending' : off.includes(id) ? 'skipped' : 'pending';
     const changeable = pipeline ? !!stage?.changeable : id !== 'implementation';
-    const base = { id, label, state, changeable };
+    const base = { id, label, state, changeable, link: false, at: null };
     switch (state) {
-      case 'done':
-        return { ...base, tone: 'success', icon: 'check', sr: ', done', meta: null };
+      case 'done': {
+        const meta = stage?.summary ?? (stage?.outcome === 'ended' ? 'Ended without a verdict' : null);
+        const link = !!stage && filed(stage);
+        return {
+          ...base,
+          tone: 'success',
+          icon: 'check',
+          sr: link ? ', done: open its result' : ', done',
+          meta,
+          link,
+          at: stage?.endedAt ?? null,
+        };
+      }
       case 'skipped':
         return { ...base, tone: '', icon: 'skip-forward', sr: ', skipped', meta: 'Skipped by you' };
       case 'current':
-        return { ...base, ...now(id, run, agent) };
+        return { ...base, ...now(id, run, agent, pipeline) };
       default:
         return { ...base, tone: '', icon: null, sr: ', not started', meta: null };
     }
@@ -224,6 +271,11 @@ export class GwRunStages {
   readonly saving = input(false);
   /** Every stage the person wants off, after Save in Stages of this run. */
   readonly changed = output<readonly RunStageId[]>();
+  /** A finished stage's name: the page opens the task file at it. */
+  readonly openFile = output<{ readonly stage: RunStageId; readonly opener: HTMLElement }>();
+
+  protected readonly time = inject(TimeService);
+  protected readonly ended = (at: string | null): string => endedText(this.time, at);
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
 

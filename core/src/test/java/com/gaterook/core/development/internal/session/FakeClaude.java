@@ -4,6 +4,10 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,7 +38,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code half <text>} (text that never ends its block),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
- * its output and goes on running), {@code mode} and {@code model} (say them). It records every start
+ * its output and goes on running), {@code mode} and {@code model} (say them), {@code report <tool> <json>} (calls
+ * that tool of GateRook's ticket server, as its MCP configuration gives it, and says the answer). A prompt that asks
+ * for a plan review reports the verdict in {@code plan-review.json} next to the program, if there is one, and says
+ * {@code no verdict} otherwise. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file.
  */
@@ -52,6 +59,7 @@ public final class FakeClaude {
   private static volatile String stopTask;
   private static String session;
   private static Path record;
+  private static String mcpConfig;
 
   private FakeClaude() {}
 
@@ -60,8 +68,8 @@ public final class FakeClaude {
     Files.createDirectories(bin);
     Path claude = bin.resolve("claude");
     Files.writeString(claude, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
-        + "\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -cp \"" + System.getProperty("java.class.path") + "\" "
-        + FakeClaude.class.getName() + " \"$@\"\n");
+        + "\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Dfake.claude.home=\"" + bin + "\" -cp \""
+        + System.getProperty("java.class.path") + "\" " + FakeClaude.class.getName() + " \"$@\"\n");
     if (!claude.toFile().setExecutable(true)) {
       throw new IOException("can't make " + claude + " executable");
     }
@@ -82,6 +90,7 @@ public final class FakeClaude {
       return;
     }
     record = Path.of(arg(argv, "--settings")).getParent();
+    mcpConfig = arg(argv, "--mcp-config");
     mode = arg(argv, "--permission-mode");
     model = arg(argv, "--model");
     session = arg(argv, "--session-id") != null ? arg(argv, "--session-id") : arg(argv, "--resume");
@@ -169,6 +178,13 @@ public final class FakeClaude {
     String text = content.isString() ? content.asString() : content.get(0).get("text").asString();
     emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
         .put("permissionMode", mode));
+    if (text.startsWith("You review a plan for")) {
+      Path verdict = Path.of(System.getProperty("fake.claude.home", ".")).resolve("plan-review.json");
+      say(Files.exists(verdict) ? "review " + report("report_plan_review", JSON.readTree(Files.readString(verdict)))
+          : "no verdict");
+      turnResult(List.of(turn), 0);
+      return;
+    }
     for (String line : text.split("\n")) {
       // GateRook sends messages that waited for one turn as one, a blank line apart.
       if (line.isBlank()) continue;
@@ -199,6 +215,10 @@ public final class FakeClaude {
         case "exit-after-reply" -> TURNS.add(NullNode.instance);
         case "mode" -> say("mode " + mode);
         case "model" -> say("model " + model);
+        case "report" -> {
+          String tool = rest.substring(0, rest.indexOf(' '));
+          say("report " + tool + ": " + report(tool, JSON.readTree(rest.substring(rest.indexOf(' ') + 1))));
+        }
         case "write" -> {
           String file = rest.substring(0, rest.indexOf(' '));
           String body = rest.substring(rest.indexOf(' ') + 1);
@@ -361,6 +381,28 @@ public final class FakeClaude {
         .put("utilization", 0.42).put("resetsAt", 1_900_000_000L);
     emit(limit);
     turnResult(List.of(turn), 0);
+  }
+
+  /**
+   * Calls a tool of GateRook's ticket server as Claude would, at the address and with the token of its MCP
+   * configuration: the answer's {@code next}, or {@code error: } and what GateRook said.
+   */
+  private static String report(String tool, JsonNode args) throws Exception {
+    JsonNode server = JSON.readTree(Files.readString(Path.of(mcpConfig))).path("mcpServers")
+        .path(AgentSession.Endpoint.TICKET_SERVER);
+    ObjectNode call = object().put("jsonrpc", "2.0").put("id", IDS.incrementAndGet()).put("method", "tools/call");
+    call.putObject("params").put("name", tool).set("arguments", args);
+    HttpRequest request = HttpRequest.newBuilder(URI.create(server.get("url").asString()))
+        .header("Authorization", server.at("/headers/Authorization").asString())
+        .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+        .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(call))).build();
+    try (HttpClient http = HttpClient.newHttpClient()) {
+      JsonNode answer = JSON.readTree(http.send(request, HttpResponse.BodyHandlers.ofString()).body());
+      JsonNode result = answer.path("result");
+      return answer.has("error") ? "error: " + answer.at("/error/message").asString()
+          : result.path("isError").asBoolean() ? "error: " + result.at("/content/0/text").asString()
+          : result.at("/structuredContent/next").asString();
+    }
   }
 
   private static void lifecycle(JsonNode user, String state) {

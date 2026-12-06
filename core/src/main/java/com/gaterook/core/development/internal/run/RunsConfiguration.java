@@ -19,6 +19,7 @@ import com.gaterook.core.development.internal.git.PullRequestHost;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunStageRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.session.AgentSession;
@@ -50,6 +51,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.core.env.Environment;
 import org.springframework.transaction.PlatformTransactionManager;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The beans of runs: Claude Code's sessions, the run rows, events and tokens, the ways to a pull request, and the run
@@ -79,6 +81,12 @@ class RunsConfiguration {
   PipelineRows developmentRunPipelines(DevelopmentRunPipelineRepository pipelines, RowMac mac, IntegrityAlerts alerts,
       PlatformTransactionManager transactions) {
     return new PipelineRows(pipelines, mac, alerts, transactions);
+  }
+
+  @Bean
+  StageRows developmentRunStages(DevelopmentRunStageRepository stages, RowMac mac, IntegrityAlerts alerts,
+      PlatformTransactionManager transactions, JsonMapper json) {
+    return new StageRows(stages, mac, alerts, transactions, json);
   }
 
   /** In development only, never in a release, {@code gateway.development.test-program.<agent>} names its program. */
@@ -124,14 +132,16 @@ class RunsConfiguration {
   @Bean(initMethod = "recover", destroyMethod = "shutdown")
   RunService runService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
       PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows, PipelineRows pipelines,
-      DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens, RunTickets tickets,
+      StageRows stageRows, DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens,
+      RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
       RunBrowser browser,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
-        pullRequests, factories, rows, pipelines, items, endpoints::list, tokens, tickets, grants, settings, masker,
+        pullRequests, factories, rows, pipelines, stageRows, items, endpoints::list, tokens, tickets, grants, settings,
+        masker,
         events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
         restartWindow);

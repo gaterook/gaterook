@@ -36,6 +36,10 @@ public class DevelopmentRunPipelineEntity {
   @Column(name = "waiting", length = 16)
   private String waiting;
 
+  /** The mode the person chose for the work, kept while the run plans in Plan only; {@code null} after. */
+  @Column(name = "work_mode", length = 16)
+  private String workMode;
+
   /** HMAC of the row ({@code platform.RowMac}); written after the flush that settled {@code version}. */
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
@@ -65,6 +69,8 @@ public class DevelopmentRunPipelineEntity {
   public void setRound(int round) { this.round = round; }
   public String getWaiting() { return waiting; }
   public void setWaiting(String waiting) { this.waiting = waiting; }
+  public String getWorkMode() { return workMode; }
+  public void setWorkMode(String workMode) { this.workMode = workMode; }
   public byte[] getMac() { return mac; }
   public void setMac(byte[] mac) { this.mac = mac; }
   public long getVersion() { return version; }

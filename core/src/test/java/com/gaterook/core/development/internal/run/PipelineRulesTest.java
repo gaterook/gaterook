@@ -55,6 +55,26 @@ class PipelineRulesTest {
   }
 
   @Test
+  void aRunMovesToTheNextStageOfItsMainLineThatIsOn() {
+    assertThat(PipelineRules.after(BRIEF, Set.of())).isEqualTo(PLAN);
+    assertThat(PipelineRules.after(PLAN, Set.of())).isEqualTo(PLAN_REVIEW);
+    // The test plan starts with the work, so the main line goes from the plan's review to Implementation.
+    assertThat(PipelineRules.after(PLAN_REVIEW, Set.of())).isEqualTo(IMPLEMENTATION);
+    assertThat(PipelineRules.after(BRIEF, PipelineRules.off(Set.of(PLAN)))).isEqualTo(IMPLEMENTATION);
+    assertThat(PipelineRules.after(PLAN, Set.of(PLAN_REVIEW))).isEqualTo(IMPLEMENTATION);
+    assertThat(PipelineRules.after(IMPLEMENTATION, PipelineRules.off(Set.of(CHECKS)))).isEqualTo(HAND_OFF);
+    assertThat(PipelineRules.after(HAND_OFF, Set.of())).isEqualTo(CLOSE);
+    assertThat(PipelineRules.after(HAND_OFF, Set.of(CLOSE))).isNull();
+    assertThat(PipelineRules.after(CLOSE, Set.of())).isNull();
+  }
+
+  @Test
+  void aRunPlansUntilItReachesTheWork() {
+    assertThat(EnumSet.allOf(Stage.class)).filteredOn(PipelineRules::planning)
+        .containsExactly(BRIEF, PLAN, PLAN_REVIEW);
+  }
+
+  @Test
   void beforeTheRunEveryStageButTheWorkCanChange() {
     for (Stage stage : Stage.values()) {
       assertThat(PipelineRules.changeable(stage, null)).as(stage.id()).isEqualTo(stage != IMPLEMENTATION);

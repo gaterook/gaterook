@@ -224,6 +224,54 @@ describe('Conversation', () => {
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
   });
 
+  it('shows a stage’s event with what it left, and GateRook’s messages to the agent, which Messages only hides', async () => {
+    const queued = {
+      id: 'user-5',
+      afterSeq: 4,
+      at: '2026-10-22T12:05:00Z',
+      text: 'Fix the blocker.',
+      attachments: [],
+      gateRook: true,
+      later: true,
+    };
+    const stages = conversation(
+      [
+        item(1, 'user', { text: 'Work on PAY-311' }),
+        item(2, 'stage', { stage: 'brief', text: 'Brief written', summary: '2 criteria · medium risk', tone: 'success' }),
+        item(3, 'user', { text: 'GateRook has the brief. Next, the plan.', by: 'gaterook' }),
+        item(4, 'stage', { stage: 'plan-review', text: 'Plan reviewed', summary: '1 blocker', tone: 'warning' }),
+      ],
+      'plan',
+      null,
+      [],
+      [queued],
+    );
+    const { el, titles, host, settle, squash } = await render((h) => h.entries.set(stages));
+    expect(titles()).toEqual([
+      'You started the run',
+      'Brief written',
+      'GateRook to Claude Code',
+      'Plan reviewed',
+      'GateRook to Claude Code',
+    ]);
+    const rows = Array.from(el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item'));
+    const meta = (i: number) => squash(rows[i].querySelector('.gw-timeline__meta')?.textContent);
+    expect([meta(1), meta(3), meta(4)]).toEqual([
+      '2 criteria · medium risk',
+      '1 blocker',
+      'Goes to Claude Code when its turn ends',
+    ]);
+    expect(rows[1].querySelector('.gw-timeline__marker')!.className).toContain('gw-timeline__marker--success');
+    expect(rows[3].querySelector('.gw-timeline__marker')!.className).toContain('gw-timeline__marker--warning');
+    // A message GateRook delivered says only what it told the agent.
+    expect(squash(rows[2].querySelector('gw-chat-markdown')?.textContent)).toBe('GateRook has the brief. Next, the plan.');
+    expect(rows[2].querySelector('.gw-timeline__meta')).toBeNull();
+
+    host.messagesOnly.set(true);
+    await settle();
+    expect(titles()).toEqual(['You started the run', 'Brief written', 'Plan reviewed']);
+  });
+
   it('says last what the agent does now, in Messages only too, with each subagent that still works', async () => {
     const { el, titles, host, settle, squash } = await render((h) => {
       h.messagesOnly.set(true);

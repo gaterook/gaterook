@@ -13,6 +13,7 @@ import {
   RunDiff,
   RunFileDiff,
   RunItem,
+  RunPipeline,
 } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
@@ -25,7 +26,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
-import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, pipeline, preview, run } from './task.fixtures';
+import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, pipeline, preview, run, waitingApproval, withStage } from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
 const fakeTime: Partial<TimeService> = {
@@ -35,6 +36,7 @@ const fakeTime: Partial<TimeService> = {
   absolute: (t) => t ?? '',
   iso: (t) => t ?? '',
   clock: (t) => t?.slice(11, 16) ?? '',
+  date: (t) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 21'),
   secondsUntil: () => 180,
 };
 
@@ -2795,5 +2797,121 @@ describe('Task: the stages of a run', () => {
     const { el, steps } = await open();
     expect(steps()).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(el.querySelector('[aria-labelledby="tk-stages-t"]')).toBeNull();
+  });
+
+  it('asks for the approval of the plan in one alert above the stage’s card, and approves it in one click', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    const approved = run({ state: 'working', mode: 'edit', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }) });
+    api['approvePlan'] = vi.fn().mockResolvedValue(approved);
+    const { el, text, button, click, lastToast } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(text('.gw-alert__title', alert)).toBe('Approve the plan');
+    expect(text('.gw-alert__body', alert)).toBe(
+      'Medium risk, so nothing changes in a file until you approve. The review found no blockers and left 1 note.',
+    );
+    expect(text('.gw-alert__actions .gw-text-caption', alert)).toBe('or write what to change below');
+    const approve = button('Approve plan', alert)!;
+    expect(approve.classList).toContain('gw-btn--primary');
+    // One primary action at a time: Send is a default button, and the box says what a message does now.
+    expect(el.querySelector('form[gwRunComposer] button[type="submit"]')?.classList).not.toContain('gw-btn--primary');
+    expect(el.querySelector('#tk-reply-text')?.getAttribute('placeholder')).toBe('Tell Claude Code what to change in its plan');
+    // The mode under the box is the one the work takes; until then the agent plans in Plan only.
+    expect(text('#tk-reply-mode .gw-menu__note')).toBe('For the work, once the plan is through. Until then Claude Code plans in Plan only');
+    // The alert, then the stage's card, in the first column; the agent's own plan card is gone, and Interrupt too.
+    const first = [...el.querySelectorAll('.gw-split__detail > *')].map((n) => n.id || n.getAttribute('aria-labelledby'));
+    expect(first.indexOf('tk-asked')).toBeGreaterThan(-1);
+    expect(first.indexOf('tk-asked')).toBeLessThan(first.indexOf('tk-stage-t'));
+    expect(text('#tk-stage-t')).toBe('Plan review');
+    expect(el.querySelector('#tk-plan-t')).toBeNull();
+    expect(button('Interrupt')).toBeNull();
+    expect(text('[data-stage="plan-review"]', card(el))).toBe(
+      'Plan review, waits for your approval No blockers, 1 note · waits for your approval',
+    );
+
+    api['runs'].mockResolvedValue([approved]);
+    await click(approve);
+    expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(lastToast()).toMatchObject({ tone: 'success', title: 'Plan approved', body: 'Claude Code starts the work.' });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(el.querySelector('#tk-stage-t')).toBeNull();
+  });
+
+  it('says why the plan wasn’t approved, and keeps the alert', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    api['approvePlan'] = vi.fn().mockRejectedValue(new ApiError('conflict', 409, {
+      title: 'Nothing to approve', detail: 'The plan doesn’t wait for your approval now.',
+    }));
+    const { el, button, click, lastToast } = await open();
+    await click(button('Approve plan'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Nothing to approve' });
+    expect(el.querySelector('#tk-asked')).not.toBeNull();
+    expect(button('Approve plan')?.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('asks the agent for a brief it didn’t report, in one click', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: pipeline('brief', [], { waiting: 'brief' }) })]);
+    const asked = run({ state: 'working', mode: 'plan', pipeline: pipeline('brief') });
+    api['askForStage'] = vi.fn().mockResolvedValue(asked);
+    const { el, text, button, click, lastToast } = await open();
+    expect(text('#tk-asked .gw-alert__title')).toBe('Claude Code didn’t report the brief');
+    expect(text('#tk-asked .gw-text-caption')).toBe('or write to Claude Code below');
+    expect(text('#tk-stage-t')).toBe('Brief');
+    expect(text('[data-stage="brief"]', card(el))).toBe('Brief, not reported Not reported · waits for you');
+    api['runs'].mockResolvedValue([asked]);
+    await click(button('Ask for the brief'));
+    expect(api['askForStage']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(lastToast()).toMatchObject({ title: 'Asked for the brief', body: 'Claude Code gets GateRook’s message now.' });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(text('[data-stage="brief"]', card(el))).toBe('Brief, in progress Claude Code is writing it');
+  });
+
+  it('opens the task file at a finished stage from the Stages card', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    const { el, text, click } = await open();
+    await click(card(el).querySelector('[data-stage="plan"] .gw-timeline__title button'));
+    const file = el.querySelector<HTMLDialogElement>('dialog#tk-file')!;
+    expect(file.open).toBe(true);
+    expect(document.activeElement?.id).toBe('tk-file-plan');
+    expect(text('#tk-file-plan .gw-text-caption')).toBe('Written by Claude Code at 12:10');
+  });
+
+  it('shows what the stages left from the run’s own read, which goes again as the run moves on', async () => {
+    // The list says where the stages are and nothing of what they left.
+    const bare = (p: RunPipeline): RunPipeline =>
+      ({ ...p, stages: p.stages.map(({ id, state, changeable }) => ({ id, state, changeable })) });
+    const reviewed = waitingApproval();
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: bare(reviewed) })]);
+    api['run'] = vi.fn().mockResolvedValue(run({ state: 'idle', mode: 'plan', pipeline: reviewed }));
+    const { el, text, click, settle, squash } = await open();
+    expect(api['run']).toHaveBeenCalledWith('run_1');
+    expect(text('[data-stage="brief"]', card(el))).toBe('Brief, done: open its result 2 criteria · medium risk 12:07');
+    // The alert has the review's verdict, and the stage's card the plan.
+    expect(text('#tk-asked .gw-alert__body')).toBe(
+      'Medium risk, so nothing changes in a file until you approve. The review found no blockers and left 1 note.',
+    );
+
+    // Approved elsewhere: the work starts, and the names of the three stages it went through open what each left.
+    const moved = pipeline('implementation', [], { risk: 'medium', done: 3 });
+    const left = reviewed.stages.reduce((p, s) => withStage(p, s.id, {
+      summary: s.summary, rounds: s.rounds, outcome: s.outcome, endedAt: s.endedAt, report: s.report,
+    }), moved);
+    api['runs'].mockResolvedValue([run({ state: 'working', seq: 12, pipeline: bare(moved) })]);
+    api['run'].mockResolvedValue(run({ state: 'working', seq: 12, pipeline: left }));
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(api['run']).toHaveBeenCalledTimes(2);
+    const links = [...card(el).querySelectorAll('.gw-timeline button.gw-btn--link')];
+    expect(links.map((b) => squash(b.textContent))).toEqual([
+      'Brief, done: open its result', 'Plan, done: open its result', 'Plan review, done: open its result',
+    ]);
+    await click(links[1]);
+    expect(el.querySelector<HTMLDialogElement>('dialog#tk-file')!.open).toBe(true);
+    expect(text('#tk-file-plan .gw-text-caption')).toBe('Written by Claude Code at 12:10');
+  });
+
+  it('takes the keyboard to the alert from Review plan on Tasks', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    await open('/tasks/task?connection=tc_1&key=PAY-311#tk-asked');
+    expect(document.activeElement?.id).toBe('tk-asked');
   });
 });

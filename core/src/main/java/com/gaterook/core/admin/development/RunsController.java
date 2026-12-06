@@ -205,6 +205,18 @@ class RunsController {
     return runs.stages(id, texts(b, "stagesOff"));
   }
 
+  /** The person approves the plan that waits for them; the work starts. */
+  @PostMapping("/api/development/runs/{id}/plan/approve")
+  RunService.RunView approvePlan(@PathVariable String id) {
+    return runs.approvePlan(id);
+  }
+
+  /** Asks the agent for the brief or the plan it ended its turn without reporting. */
+  @PostMapping("/api/development/runs/{id}/stages/ask")
+  RunService.RunView askForReport(@PathVariable String id) {
+    return runs.askForReport(id);
+  }
+
   @PostMapping("/api/development/runs/{id}/interrupt")
   RunService.RunView interrupt(@PathVariable String id) {
     return runs.interrupt(id);

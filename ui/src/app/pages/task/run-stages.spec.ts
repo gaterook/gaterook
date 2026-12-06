@@ -1,6 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Run, RunPipeline, RunStageId } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import {
@@ -12,7 +13,7 @@ import {
   stagesCount,
   stagesSaved,
 } from './run-stages';
-import { pipeline, run } from './task.fixtures';
+import { PLAN_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
 
@@ -82,6 +83,51 @@ describe('stageRows', () => {
       tone: 'success', icon: 'git-pull-request', sr: ', ready for your review', meta: 'Ready for your review',
     });
   });
+
+  it('says what a finished stage left and when it ended, and links it to the task file', () => {
+    const rows = stageRows(waitingApproval(), [], run({ state: 'idle' }), 'Claude Code');
+    expect(row(rows, 'brief')).toMatchObject({
+      state: 'done', tone: 'success', icon: 'check', sr: ', done: open its result', meta: '2 criteria · medium risk',
+      link: true, at: '2026-10-22T12:07:00Z',
+    });
+    expect(row(rows, 'plan')).toMatchObject({ meta: '3 steps', link: true });
+    // A stage that finished without a result has nothing to open.
+    const bare = stageRows(pipeline('implementation'), [], run({ state: 'working' }), 'Codex');
+    expect(row(bare, 'brief')).toMatchObject({ sr: ', done', meta: null, link: false, at: null });
+    const ended = withStage(pipeline('implementation'), 'plan-review', { outcome: 'ended', endedAt: '2026-10-22T12:11:00Z' });
+    expect(row(stageRows(ended, [], run({ state: 'working' }), 'Codex'), 'plan-review'))
+      .toMatchObject({ meta: 'Ended without a verdict', link: true });
+  });
+
+  it('says that the plan waits for the person’s approval, with the review’s verdict or why there is none', () => {
+    const review = (p: RunPipeline) => row(stageRows(p, [], run({ state: 'idle' }), 'Claude Code'), 'plan-review');
+    expect(review(waitingApproval())).toMatchObject({
+      state: 'current', tone: 'warning', icon: 'user-check', sr: ', waits for your approval',
+      meta: 'No blockers, 1 note · waits for your approval',
+    });
+    expect(review(waitingApproval({ summary: null, report: null, outcome: 'ended' })).meta)
+      .toBe('No verdict · waits for your approval');
+    expect(review(waitingApproval({ summary: null, report: null, outcome: null, rounds: 0, endedAt: null })).meta)
+      .toBe('Not reviewed · waits for your approval');
+  });
+
+  it('says that the brief wasn’t reported, and that the review works between the agent’s turns', () => {
+    const brief = stageRows(pipeline('brief', [], { waiting: 'brief' }), [], run({ state: 'idle' }), 'Codex');
+    expect(row(brief, 'brief')).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', sr: ', not reported', meta: 'Not reported · waits for you',
+    });
+    const review = stageRows(pipeline('plan-review'), [], run({ state: 'idle' }), 'Codex');
+    expect(row(review, 'plan-review')).toMatchObject({
+      tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: 'A separate session is checking it',
+    });
+  });
+
+  it('says that the agent revises a plan it reported before, unless it waits for the person', () => {
+    const again = withStage(pipeline('plan'), 'plan', { rounds: 1, report: PLAN_REPORT });
+    expect(row(stageRows(again, [], run({ state: 'working' }), 'Codex'), 'plan').meta).toBe('Codex is revising it');
+    expect(row(stageRows(again, [], run({ state: 'working', waiting: 'question' }), 'Codex'), 'plan').meta)
+      .toBe('Asked you a question');
+  });
 });
 
 describe('stagesCount', () => {
@@ -145,7 +191,7 @@ describe('stagesSaved', () => {
 @Component({
   imports: [GwRunStages],
   template: `<section gwRunStages [pipeline]="pipeline()" [off]="off()" [run]="run()" agent="Claude Code"
-    [saving]="saving()" (changed)="saved.push($event)"></section>`,
+    [saving]="saving()" (changed)="saved.push($event)" (openFile)="files.push($event)"></section>`,
 })
 class Host {
   readonly pipeline = signal<RunPipeline | null>(null);
@@ -153,10 +199,18 @@ class Host {
   readonly run = signal<Run | null>(null);
   readonly saving = signal(false);
   readonly saved: (readonly RunStageId[])[] = [];
+  readonly files: { readonly stage: RunStageId; readonly opener: HTMLElement }[] = [];
 }
 
+const time: Partial<TimeService> = {
+  iso: (t) => t ?? '',
+  absolute: (t) => t ?? '',
+  clock: (t) => t?.slice(11, 16) ?? '',
+  date: (t) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 21'),
+};
+
 beforeEach(() => {
-  TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+  TestBed.configureTestingModule({ providers: [provideKitIcons(), { provide: TimeService, useValue: time }] });
   TestBed.inject(AriaDisabledGuard).install();
 });
 afterEach(() => (document.body.innerHTML = ''));
@@ -269,6 +323,26 @@ describe('GwRunStages', () => {
       h.run.set(run({ state: 'handed-off' }));
     });
     expect(closing.change()).toBeUndefined();
+  });
+
+  it('opens the task file from a finished stage’s name, and says when the stage ended', async () => {
+    const p = withStage(waitingApproval(), 'brief', { endedAt: '2026-10-21T16:40:00Z' });
+    const { el, click, host } = await render((h) => {
+      h.pipeline.set(p);
+      h.run.set(run({ state: 'idle', pipeline: p }));
+    });
+    const brief = el.querySelector<HTMLButtonElement>('[data-stage="brief"] .gw-timeline__title button')!;
+    expect(squash(brief.textContent)).toBe('Brief, done: open its result');
+    expect(squash(el.querySelector('[data-stage="brief"] .gw-timeline__meta')?.textContent)).toBe('2 criteria · medium risk');
+    // Another day says the day; today the time.
+    expect(squash(el.querySelector('[data-stage="brief"] time')?.textContent)).toBe('Oct 21');
+    expect(squash(el.querySelector('[data-stage="plan"] time')?.textContent)).toBe('12:10');
+    // The stage the run is on has no result to open yet.
+    expect(el.querySelector('[data-stage="plan-review"] button')).toBeNull();
+    expect(squash(el.querySelector('[data-stage="plan-review"]')?.textContent))
+      .toBe('Plan review, waits for your approval No blockers, 1 note · waits for your approval');
+    await click(brief);
+    expect(host.files).toEqual([{ stage: 'brief', opener: brief }]);
   });
 
   it('waits while a change is being saved', async () => {

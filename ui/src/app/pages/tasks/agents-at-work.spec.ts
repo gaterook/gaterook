@@ -5,7 +5,7 @@ import { Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { pipeline, run } from '../task/task.fixtures';
+import { pipeline, run, waitingApproval } from '../task/task.fixtures';
 import { GwAgentsAtWork, planLine } from './agents-at-work';
 
 describe('planLine', () => {
@@ -36,6 +36,16 @@ describe('planLine', () => {
     expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', [], { round: 2 }) }))
       .toBe('All 3 checks passed in round 2');
     expect(planLine({ state: 'handed-off', pipeline: pipeline('close') })).toBe('Waits for the merge');
+  });
+
+  it('says first what the stages wait for between turns, and that a separate session still checks the plan', () => {
+    expect(planLine({ state: 'idle', pipeline: waitingApproval() })).toBe('The plan waits for your approval');
+    expect(planLine({ state: 'idle', pipeline: pipeline('brief', [], { waiting: 'brief' }) }))
+      .toBe('The brief wasn’t reported');
+    expect(planLine({ state: 'ready', pipeline: pipeline('plan', [], { waiting: 'plan' }) }))
+      .toBe('The plan wasn’t reported');
+    // The agent's turn ended, and the review of its plan goes on.
+    expect(planLine({ state: 'idle', pipeline: pipeline('plan-review') })).toBe('A separate session is checking the plan');
   });
 
   it('names the stages turned off, so nobody takes them for checked', () => {
@@ -79,6 +89,29 @@ describe('Agents at work', () => {
     expect(host.querySelector('li .gw-badge')?.textContent).toContain('Ready for review');
     expect(host.querySelector('.gw-client-card__actions a')?.getAttribute('href')).toContain('#tk-review');
     expect(host.querySelector('li .gw-text-caption')?.textContent).toContain('finished');
+  });
+
+  it('takes the person to the plan that waits for approval, and to a stage the agent didn’t report', () => {
+    const host = mount([
+      run({ state: 'idle', pipeline: waitingApproval() }),
+      run({ id: 'run_2', key: 'PAY-312', state: 'idle', pipeline: pipeline('brief', [], { waiting: 'brief' }) }),
+      // A plan under review waits for that session, not for the person.
+      run({ id: 'run_3', key: 'PAY-313', state: 'idle', pipeline: pipeline('plan-review') }),
+    ]);
+    expect(host.querySelector('.gw-counter')?.textContent).toContain('2 need you');
+    const actions = Array.from(host.querySelectorAll('.gw-client-card__actions a')).map((a) => [
+      a.textContent?.replace(/\s+/g, ' ').trim(),
+      a.getAttribute('href')?.split('#')[1] ?? null,
+    ]);
+    expect(actions).toEqual([
+      ['Review plan of PAY-311', 'tk-asked'],
+      ['Open task PAY-312', 'tk-asked'],
+      ['Open task PAY-313', null],
+    ]);
+    expect(Array.from(host.querySelectorAll('li .gw-badge')).map((b) => b.textContent?.trim())).toEqual([
+      'Plan waits for your approval',
+      'Brief not reported',
+    ]);
   });
 
   it('is left out while no agent is at work', () => {

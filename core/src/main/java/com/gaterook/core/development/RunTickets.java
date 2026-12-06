@@ -3,6 +3,7 @@ package com.gaterook.core.development;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.run.StageReports;
 import com.gaterook.core.development.internal.session.AgentSession.Endpoint;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.RunItem;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Ticket access issued to one start of a managed agent. The provider credential stays inside Trackers. */
 @Service
@@ -34,7 +36,24 @@ public final class RunTickets {
   private static final String PREFIX = TokenService.NAMED_PREFIX + "run_";
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Duration TTL = Duration.ofDays(7);
-  private final Map<ActiveRun, Access> sessions = new ConcurrentHashMap<>();
+
+  /**
+   * Who holds a run's ticket access: the session that works on the task, or a separate session that reviews its plan
+   * and may only read and report its review.
+   */
+  public enum Role { MAIN, PLAN_REVIEW }
+
+  /** A tool through which a session reports its stage to GateRook: its name, what it says and its input schema. */
+  public record ReportTool(String name, String description, ObjectNode schema) {}
+
+  /** Live accesses by their token's digest; a run has at most one of each role. */
+  private final Map<String, Access> sessions = new ConcurrentHashMap<>();
+
+  /** The report tools {@code role} may call, in the order a run uses them. */
+  public static List<ReportTool> reportTools(Role role) {
+    return (role == Role.MAIN ? StageReports.MAIN_TOOLS : StageReports.REVIEW_TOOLS).stream()
+        .map(name -> new ReportTool(name, StageReports.description(name), StageReports.schema(name))).toList();
+  }
   private final RunRows rows;
   private final Trackers trackers;
   private final LocalListener listener;
@@ -50,30 +69,45 @@ public final class RunTickets {
   }
 
   List<Endpoint> endpoints(ActiveRun run, List<Endpoint> selected) {
+    List<Endpoint> result = new ArrayList<>(selected);
+    result.add(issue(run, Role.MAIN));
+    return List.copyOf(result);
+  }
+
+  /** The ticket server for a session that reviews the run's plan, in place of an earlier one's. */
+  Endpoint review(ActiveRun run) {
+    return issue(run, Role.PLAN_REVIEW);
+  }
+
+  private Endpoint issue(ActiveRun run, Role role) {
     byte[] bytes = new byte[32];
     RANDOM.nextBytes(bytes);
     String token = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    List<Endpoint> result = new ArrayList<>(selected);
-    result.add(Endpoint.tickets(listener.origin() + PATH, token));
     synchronized (run) {
       if (run.ending() || !ActiveRun.UNFINISHED.contains(run.state())) {
         throw inactive();
       }
-      sessions.put(run, new Access(run, TokenService.hash(token), clock.instant().plus(TTL)));
+      sessions.values().removeIf(a -> a.run == run && a.role == role);
+      String digest = TokenService.hash(token);
+      sessions.put(digest, new Access(run, role, digest, clock.instant().plus(TTL)));
     }
-    return List.copyOf(result);
+    return Endpoint.tickets(listener.origin() + PATH, token);
   }
 
   void close(ActiveRun run) {
-    sessions.remove(run);
+    sessions.values().removeIf(a -> a.run == run);
+  }
+
+  /** Ends the access of the session that reviews the run's plan. */
+  void closeReview(ActiveRun run) {
+    sessions.values().removeIf(a -> a.run == run && a.role == Role.PLAN_REVIEW);
   }
 
   public Optional<Access> authenticate(String token) {
     if (token == null || token.length() != PREFIX.length() + 43 || !token.startsWith(PREFIX)) {
       return Optional.empty();
     }
-    String digest = TokenService.hash(token);
-    return sessions.values().stream().filter(s -> s.digest.equals(digest) && s.live()).findFirst();
+    return Optional.ofNullable(sessions.get(TokenService.hash(token))).filter(Access::live);
   }
 
   private static ProblemException inactive() {
@@ -114,12 +148,14 @@ public final class RunTickets {
   /** A request bound to the authenticated run. The caller supplies neither the connection nor the project. */
   public final class Access {
     private final ActiveRun run;
+    private final Role role;
     private final String digest;
     private final Instant expires;
     private final Map<String, CommentRequest> comments = new ConcurrentHashMap<>();
 
-    private Access(ActiveRun run, String digest, Instant expires) {
+    private Access(ActiveRun run, Role role, String digest, Instant expires) {
       this.run = run;
+      this.role = role;
       this.digest = digest;
       this.expires = expires;
     }
@@ -128,13 +164,18 @@ public final class RunTickets {
       return run.id();
     }
 
+    /** Whose access this is: the tools it may call follow from it. */
+    public Role role() {
+      return role;
+    }
+
     /** The live run this access was issued to; the caller checks {@link #verifiedRun} first. */
     ActiveRun activeRun() {
       return run;
     }
 
     private boolean live() {
-      return sessions.get(run) == this && !run.ending() && ActiveRun.UNFINISHED.contains(run.state())
+      return sessions.get(digest) == this && !run.ending() && ActiveRun.UNFINISHED.contains(run.state())
           && clock.instant().isBefore(expires);
     }
 

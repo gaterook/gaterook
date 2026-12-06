@@ -1,0 +1,140 @@
+import { Component, signal, viewChild } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { Run, RunStage } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { provideKitIcons } from '../../kit/icons';
+import { GwRunTaskFile, GwStageReport } from './stage-report';
+import { PLAN_REPORT, run, waitingApproval, withStage } from './task.fixtures';
+
+const time: Partial<TimeService> = {
+  iso: (t) => t ?? '',
+  absolute: (t) => t ?? '',
+  clock: (t) => t?.slice(11, 16) ?? '',
+  date: (t) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 21'),
+};
+
+@Component({
+  imports: [GwStageReport],
+  template: `<gw-stage-report [stage]="stage()" />`,
+})
+class ReportHost {
+  readonly stage = signal<RunStage>(waitingApproval().stages[0]);
+}
+
+@Component({
+  imports: [GwRunTaskFile],
+  template: `<button type="button" id="opener">Brief</button><gw-run-task-file [run]="run()" agent="Claude Code" />`,
+})
+class FileHost {
+  readonly run = signal<Run>(run({ state: 'idle', pipeline: waitingApproval() }));
+  readonly file = viewChild.required(GwRunTaskFile);
+}
+
+beforeEach(() => {
+  TestBed.configureTestingModule({ providers: [provideKitIcons(), { provide: TimeService, useValue: time }] });
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+const squash = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+const kv = (el: ParentNode) =>
+  Object.fromEntries(
+    [...el.querySelectorAll('.gw-kv__row')].map((r) => [squash(r.querySelector('dt')?.textContent), squash(r.querySelector('dd')?.textContent)]),
+  );
+
+async function report(stage: RunStage) {
+  const fixture = TestBed.createComponent(ReportHost);
+  fixture.componentInstance.stage.set(stage);
+  await fixture.whenStable();
+  return fixture.nativeElement as HTMLElement;
+}
+
+describe('GwStageReport', () => {
+  const p = waitingApproval();
+  const stage = (id: RunStage['id']) => p.stages.find((s) => s.id === id)!;
+
+  it('shows the brief: the goal, numbered criteria, the scope, the risk class with its reason, the questions', async () => {
+    expect(kv(await report(stage('brief')))).toEqual({
+      Goal: 'A refund webhook that fails is sent again, so customers learn about their refund.',
+      'Acceptance criteria':
+        '1. A failed refund webhook is retried with backoff2. After the last try, the failure is logged with the refund id',
+      'Out of scope': 'The payment provider’s own retries',
+      'Risk class': 'Medium: it changes how refunds reach customers',
+      'Questions for you': '1. How many tries before it gives up?',
+    });
+  });
+
+  it('says when the brief names nothing out of scope and asks nothing', async () => {
+    const plain = { ...stage('brief'), report: { ...p.stages[0].report!, outOfScope: [], questions: undefined } } as RunStage;
+    const rows = kv(await report(plain));
+    expect(rows['Out of scope']).toBe('Nothing named');
+    expect(rows['Questions for you']).toBe('None');
+  });
+
+  it('shows the plan: its numbered steps, then how it works now, the alternatives, threats and rollback', async () => {
+    const el = await report(stage('plan'));
+    expect([...el.querySelectorAll('ol li')].map((li) => squash(li.textContent))).toEqual([
+      '1. Add a failing test for a retry that succeeds', '2. Retry failed webhooks with backoff', '3. Log the last failure',
+    ]);
+    expect(Object.keys(kv(el))).toEqual(['How it works now', 'Alternatives', 'Threats', 'Rollback']);
+    const none = await report({ ...stage('plan'), report: { ...PLAN_REPORT, alternatives: undefined } });
+    expect(Object.keys(kv(none))).toEqual(['How it works now', 'Threats', 'Rollback']);
+  });
+
+  it('shows the review’s verdict with a badge, its blockers and its notes', async () => {
+    expect(kv(await report(stage('plan-review')))).toEqual({ Verdict: 'No blockers', Notes: 'Cap the total wait.' });
+    const blocked = await report({
+      ...stage('plan-review'),
+      report: { verdict: 'blockers', blockers: ['The retry has no limit', 'Nothing logs the refund id'] },
+    });
+    expect(blocked.querySelector('.gw-badge--warning')?.textContent?.trim()).toBe('2 blockers');
+    expect(kv(blocked)).toEqual({
+      Verdict: '2 blockers',
+      Blockers: '1. The retry has no limit2. Nothing logs the refund id',
+      Notes: 'None',
+    });
+  });
+});
+
+describe('GwRunTaskFile', () => {
+  async function render(setup: (h: FileHost) => void = () => undefined) {
+    const fixture = TestBed.createComponent(FileHost);
+    setup(fixture.componentInstance);
+    document.body.appendChild(fixture.nativeElement);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    return { el, host: fixture.componentInstance, fixture, dialog: () => el.querySelector<HTMLDialogElement>('dialog')! };
+  }
+
+  it('opens at a finished stage, which takes the keyboard, with what each finished stage left in order', async () => {
+    const { el, host, dialog, fixture } = await render();
+    const opener = el.querySelector<HTMLButtonElement>('#opener')!;
+    opener.focus();
+    host.file().open('plan', opener);
+    await fixture.whenStable();
+    expect(dialog().open).toBe(true);
+    expect(squash(dialog().querySelector('.gw-drawer__title')?.textContent)).toBe('Task file · PAY-311');
+    // The review the plan waits on is on its stage's card: the file has what is finished.
+    expect([...dialog().querySelectorAll('section')].map((s) => s.id)).toEqual(['tk-file-brief', 'tk-file-plan']);
+    expect(document.activeElement?.id).toBe('tk-file-plan');
+    expect(squash(dialog().querySelector('#tk-file-brief .gw-text-caption')?.textContent))
+      .toBe('Written by Claude Code at 12:07, from PAY-311');
+    dialog().close();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('says on which day a stage ended on another day, and that a review ended without a verdict', async () => {
+    const p = withStage(
+      withStage(waitingApproval(), 'brief', { endedAt: '2026-10-21T16:40:00Z' }),
+      'plan-review',
+      { state: 'done', summary: null, report: null, outcome: 'ended' },
+    );
+    const { el, host, dialog, fixture } = await render((h) => h.run.set(run({ state: 'working', pipeline: p })));
+    host.file().open('plan-review', el.querySelector<HTMLButtonElement>('#opener')!);
+    await fixture.whenStable();
+    expect(squash(dialog().querySelector('#tk-file-brief .gw-text-caption')?.textContent))
+      .toBe('Written by Claude Code on Oct 21, from PAY-311');
+    expect(squash(dialog().querySelector('#tk-file-plan-review')?.textContent))
+      .toBe('Plan review Ended without a verdict at 12:11 No result: the session ended without one.');
+  });
+});

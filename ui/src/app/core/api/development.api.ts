@@ -470,22 +470,60 @@ export type RunStageId =
   | 'hand-off'
   | 'close';
 
-/** A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. */
+/** The brief an agent reported (`report_brief`), in its own words, unverified. */
+export interface BriefReport {
+  readonly goal: string;
+  readonly criteria: readonly string[];
+  readonly outOfScope?: readonly string[];
+  readonly risk: 'low' | 'medium' | 'high';
+  readonly riskReason: string;
+  readonly questions?: readonly string[];
+}
+
+/** The plan an agent reported (`report_plan`), in its own words, unverified. */
+export interface PlanReport {
+  readonly steps: readonly string[];
+  readonly now: string;
+  readonly alternatives?: string;
+  readonly threats: string;
+  readonly rollback: string;
+}
+
+/** What a separate session found in the plan (`report_plan_review`), unverified. */
+export interface PlanReviewReport {
+  readonly verdict: 'no-blockers' | 'blockers';
+  readonly blockers?: readonly string[];
+  readonly notes?: readonly string[];
+}
+
+/**
+ * A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. What it
+ * left comes from its latest report: one line of it, how many times it was reported, how that round ended (`ended`:
+ * without a report, such as a review without a verdict) and when. The run list leaves all of that out: the run's own
+ * read has it.
+ */
 export interface RunStage {
   readonly id: RunStageId;
   readonly state: 'done' | 'current' | 'pending' | 'skipped';
   readonly changeable: boolean;
+  readonly summary?: string | null;
+  readonly rounds?: number;
+  readonly outcome?: 'working' | 'done' | 'ended' | null;
+  readonly endedAt?: Iso | null;
+  readonly report?: BriefReport | PlanReport | PlanReviewReport | null;
 }
 
 /**
  * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
- * what it waits for from the person, its round of checks, how many stages are done, how many it goes through (nine
- * less those turned off) and how many are off.
+ * what it waits for from the person (`brief` or `plan` the agent didn't report, `approval` of the plan), the mode the
+ * person chose for the work while the agent plans in Plan only, its round of checks, how many stages are done, how
+ * many it goes through (nine less those turned off) and how many are off.
  */
 export interface RunPipeline {
   readonly stage: RunStageId;
   readonly risk: 'low' | 'medium' | 'high' | null;
-  readonly waiting: string | null;
+  readonly waiting: 'brief' | 'plan' | 'approval' | null;
+  readonly workMode?: RunMode | null;
   readonly round: number;
   readonly done: number;
   readonly total: number;
@@ -643,6 +681,8 @@ export interface QueuedMessage {
   readonly sending?: boolean;
   /** The message waits for the end of the turn in progress, which is never offered it. */
   readonly later?: boolean;
+  /** GateRook's own message to the agent about its stages, not the person's. */
+  readonly gateRook?: boolean;
   readonly id: string;
   readonly text: string;
   readonly truncated?: boolean;
@@ -1283,6 +1323,16 @@ export class DevelopmentApi {
   /** Turns stages on or off: `stagesOff` lists every stage that is to be off, the others go on. */
   setRunStages(id: string, stagesOff: readonly RunStageId[]): Promise<Run> {
     return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff });
+  }
+
+  /** Approves the plan that waits for the person (`pipeline.waiting` is `approval`): the work starts. */
+  approvePlan(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`);
+  }
+
+  /** Asks the agent for the brief or the plan it ended its turn without reporting. */
+  askForStage(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/ask`);
   }
 
   interruptRun(id: string): Promise<Run> {

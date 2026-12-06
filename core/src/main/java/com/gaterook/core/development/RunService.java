@@ -31,6 +31,8 @@ import com.gaterook.core.development.internal.run.RunWorkspace;
 import com.gaterook.core.development.internal.run.RunWorkspace.Checkout;
 import com.gaterook.core.development.internal.run.RunWorkspace.Scope;
 import com.gaterook.core.development.internal.run.Stage;
+import com.gaterook.core.development.internal.run.StageReports;
+import com.gaterook.core.development.internal.run.StageRows;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -182,26 +184,32 @@ public class RunService {
 
   /**
    * A run's place in its stages: the stage it is on, the risk class its brief gave ({@code low}, {@code medium},
-   * {@code high} or {@code null} until then), what it waits for from the person ({@code null} when nothing), its
-   * round of checks, how many stages are done, how many it goes through (the nine less those turned off) and how
-   * many the person turned off, with each stage in order.
+   * {@code high} or {@code null} until then), what it waits for from the person ({@code null} when nothing:
+   * {@code brief} or {@code plan} that the agent didn't report, {@code approval} of the plan), the mode the work
+   * takes once the plan is through ({@code null} when the run isn't planning), its round of checks, how many stages
+   * are done, how many it goes through (the nine less those turned off) and how many the person turned off, with each
+   * stage in order.
    */
-  public record PipelineView(String stage, String risk, String waiting, int round, int done, int total, int skipped,
-      List<StageView> stages) {}
+  public record PipelineView(String stage, String risk, String waiting, String workMode, int round, int done,
+      int total, int skipped, List<StageView> stages) {}
 
   /**
    * A stage of a run. {@code state}: {@code done}, {@code current}, {@code pending} or {@code skipped} (turned off
-   * by the person); {@code changeable} says that the person can still turn it on or off.
+   * by the person); {@code changeable} says that the person can still turn it on or off. Its latest result, the agent's
+   * own words and unverified: {@code summary} in one line, how many {@code rounds} it took, its {@code outcome}
+   * ({@code working}, {@code done} or {@code ended} without a report), when it ended, and the whole {@code report},
+   * masked, on the run's own page only.
    */
-  public record StageView(String id, String state, boolean changeable) {}
+  public record StageView(String id, String state, boolean changeable, String summary, int rounds, String outcome,
+      Instant endedAt, JsonNode report) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
    * to a preview, while the individual run returns their full text. A {@code later} message waits for the end of the
-   * turn in progress.
+   * turn in progress; a {@code gateRook} one is GateRook's own, such as the one that starts the work.
    */
   public record QueuedView(String id, String text, List<QueuedAttachment> attachments, Instant at, long afterSeq,
-      boolean truncated, boolean sending, boolean later) {}
+      boolean truncated, boolean sending, boolean later, boolean gateRook) {}
 
   /** A file, a picture or a folder that goes with a waiting message: {@code file}, {@code image} or {@code folder}. */
   public record QueuedAttachment(String kind, String name, boolean preview) {}
@@ -485,6 +493,10 @@ public class RunService {
   private final Map<String, AgentSession.Factory> factories = new ConcurrentHashMap<>();
   private final RunRows rows;
   private final PipelineRows pipelines;
+  /** What each stage of a run left; {@code null} in tests of runs without stages. */
+  private final StageRows stageRows;
+  /** The session that reviews each run's plan now, by run. */
+  private final Map<String, PlanReview> reviews = new ConcurrentHashMap<>();
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
@@ -533,7 +545,8 @@ public class RunService {
    */
   public RunService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
       GitRunner git, PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
-      PipelineRows pipelines, DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints,
+      PipelineRows pipelines, StageRows stageRows, DevelopmentRunItemRepository items,
+      Supplier<List<EndpointService.Summary>> endpoints,
       RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
@@ -553,6 +566,7 @@ public class RunService {
     this.pullRequests = pullRequests;
     this.rows = rows;
     this.pipelines = pipelines;
+    this.stageRows = stageRows;
     this.items = items;
     this.endpoints = endpoints;
     this.tokens = tokens;
@@ -856,11 +870,15 @@ public class RunService {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
     }
-    Mode mode = modeId == null ? Mode.EDIT : mode(modeId);
-    if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+    Mode workMode = modeId == null ? Mode.EDIT : mode(modeId);
+    if (workMode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
       throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
           + "without asking, outside its worktree too. Confirm it to start the run this way.", "/confirm");
     }
+    // A run that starts by planning stays in Plan only until its plan is through: the mode chosen is for the work.
+    Stage firstStage = PipelineRules.first(off);
+    boolean plans = PipelineRules.planning(firstStage);
+    Mode mode = plans ? Mode.PLAN : workMode;
     String cleanModel = model(model);
     String cleanEffort = effort(effort);
     String text = message == null || message.isBlank() ? null : text(message, MAX_MESSAGE, "/message");
@@ -952,6 +970,7 @@ public class RunService {
       try {
         scratch = scratch(draft.getId());
         broker = new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots, scratch));
+        broker.stagedPlanning(plans);
         issued = tokens.issue(draft.getId(), Worktrees.slug(p.key()), pending.agent().id(), chosen);
         try {
           firstAttachments = prepare(draft.getId(), 0, broker, selected);
@@ -959,7 +978,7 @@ public class RunService {
           // The run and its stages are stored together: a run without them would go on as one started before them.
           row = new TransactionTemplate(transactions).execute(s -> {
             DevelopmentRunEntity inserted = rows.insert(draft);
-            pipelines.create(inserted.getId(), off);
+            pipelines.create(inserted.getId(), off, workMode.id());
             return inserted;
           });
         } catch (RuntimeException e) {
@@ -998,7 +1017,8 @@ public class RunService {
         : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
-    String first = FirstMessage.instructions(p.key(), prepared.repositories(), scratch)
+    String first = FirstMessage.instructions(p.key(), prepared.repositories(), scratch,
+        FirstMessage.stages(off, firstStage))
         + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "") + "\n\n" + taskMessage;
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
@@ -1454,10 +1474,13 @@ public class RunService {
    */
   private void send(ActiveRun run, List<ActiveRun.Queued> messages) {
     messages.forEach(m -> run.recordSent(m, false));
+    String stages = stagesBeforeTurn(run, messages);
     // Persist the turn boundary before the provider can update an existing quota item.
     run.items().flush();
     run.working(clock.instant());
-    AgentSession.Prompt prompt = ActiveRun.Queued.prompt(messages);
+    AgentSession.Prompt sent = ActiveRun.Queued.prompt(messages);
+    AgentSession.Prompt prompt = stages == null ? sent
+        : new AgentSession.Prompt(stages + "\n\n" + sent.text(), sent.attachments(), sent.itemId());
     Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, prompt));
   }
 
@@ -1517,10 +1540,14 @@ public class RunService {
     ActiveRun run = active(id);
     Mode was;
     Mode mode;
+    boolean planning;
     synchronized (run) {
       DevelopmentRunEntity row = verified(id);
       requireRecipient(run, row, agentGeneration);
-      was = Mode.of(row.getMode());
+      // While the run plans through its stages the agent stays in Plan only: the mode chosen is the work's.
+      PipelineRows.Pipeline stages = pipelines.find(row).pipeline();
+      planning = stages != null && stages.workMode() != null;
+      was = Mode.of(planning ? stages.workMode() : row.getMode());
       mode = modeId == null ? was : mode(modeId);
       String nextModel = model == null ? row.getModel() : model(model);
       String nextEffort = effort == null ? row.getEffort() : effort(effort);
@@ -1529,21 +1556,28 @@ public class RunService {
             + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
       }
       AgentSession session = run.session();
-      if (session == null || !session.configure(new AgentSession.Settings(mode, nextModel, nextEffort))) {
+      if (session == null || !session.configure(new AgentSession.Settings(planning ? Mode.PLAN : mode, nextModel,
+          nextEffort))) {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
-      run.broker().mode(mode);
+      if (planning) {
+        pipelines.update(row, p -> p.withWorkMode(mode.id()));
+      } else {
+        run.broker().mode(mode);
+      }
       rows.update(id, r -> {
         if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
-        r.setMode(mode.id());
+        if (!planning) r.setMode(mode.id());
         r.setModel(nextModel);
         r.setEffort(nextEffort);
       });
     }
     if (mode != was) {
       run.items().put(run.nextId("notice"), "notice", JsonNodeFactory.instance.objectNode().put("level", "info")
-          .put("text", "Mode: " + label(mode) + ". GateRook decides the agent's requests this way from now on; the "
-              + "agent follows it from its next turn.").put("apply", offer), true);
+          .put("text", planning ? "Mode for the work: " + label(mode) + ". The agent plans in Plan only until the plan "
+              + "is through, then works this way." : "Mode: " + label(mode) + ". GateRook decides the agent's "
+              + "requests this way from now on; the agent follows it from its next turn.")
+          .put("apply", offer && !planning), true);
       run.items().flush();
       synchronized (run) {
         // The pages read the run again: whether its turn still runs in the earlier mode.
@@ -1602,6 +1636,475 @@ public class RunService {
       events.changed(id, view.state(), view.waiting(), view.seq());
       return view;
     }
+  }
+
+  /** What a run's stages wait for from the person: the brief or the plan the agent didn't report, or their approval. */
+  static final String WAIT_BRIEF = "brief";
+  static final String WAIT_PLAN = "plan";
+  static final String WAIT_APPROVAL = "approval";
+  /** The part of a stage the run's own session or a single separate session reports. */
+  private static final String MAIN = "main";
+  /** The private folders of a run's stage sessions, next to the run's own ({@code <run>-<name>}). */
+  private static final List<String> STAGE_FOLDERS = List.of("plan-review");
+
+  /**
+   * A stage's report from a session of the run, through its ticket server ({@link StageReports}): kept masked and
+   * signed, shown in the conversation, and the run moves on. Returns what the session is told to do next; 409 when the
+   * run isn't on that stage, 422 for a report that can't be kept.
+   */
+  public String reportStage(RunTickets.Access access, String tool, JsonNode args) {
+    Stage stage = StageReports.stage(tool);
+    boolean reviewer = access.role() == RunTickets.Role.PLAN_REVIEW;
+    if (reviewer != (stage == Stage.PLAN_REVIEW)) {
+      throw ProblemException.conflict("Not this session's report", reviewer
+          ? "This session reviews the plan: report it with report_plan_review."
+          : "Only the separate session that reviews the plan reports its review.");
+    }
+    ObjectNode report;
+    try {
+      report = StageReports.clean(tool, args, text -> mask(text).text());
+    } catch (IllegalArgumentException e) {
+      throw ProblemException.unprocessable("Report", e.getMessage(), null);
+    }
+    ActiveRun run = access.activeRun();
+    String next;
+    synchronized (run) {
+      DevelopmentRunEntity row = access.verifiedRun();
+      PipelineRows.Pipeline p = stagesOf(row);
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) {
+        throw RunRows.changedOutside();
+      }
+      next = switch (stage) {
+        case BRIEF -> reportBrief(run, row, p, file, report);
+        case PLAN -> reportPlan(run, row, p, file, report);
+        default -> reportReview(run, row, p, file, report);
+      };
+      run.items().flush();
+      announce(run);
+    }
+    return next;
+  }
+
+  private String reportBrief(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, StageRows.Found file,
+      ObjectNode report) {
+    if (p.off().contains(Stage.BRIEF)) {
+      throw ProblemException.conflict("Brief is off", "The person turned the brief off for this run"
+          + (p.off().contains(Stage.PLAN) ? "." : ": report the plan with report_plan."));
+    }
+    if (p.stage() != Stage.BRIEF && (p.stage() != Stage.PLAN || WAIT_APPROVAL.equals(p.waiting()))) {
+      throw ProblemException.conflict("Brief is behind", PipelineRules.planning(p.stage())
+          ? "Your plan is with GateRook now: end your turn." : "The work has started, so the brief is behind it.");
+    }
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.BRIEF, StageRows.nextRound(file, Stage.BRIEF), MAIN, "done", report, null, now,
+        now);
+    stageItem(run, Stage.BRIEF, "Brief written", StageReports.summary(Stage.BRIEF, report), "success");
+    String risk = report.path("risk").asString();
+    if (!p.off().contains(Stage.PLAN)) {
+      pipelines.update(row, q -> q.withRisk(risk).at(Stage.PLAN, null));
+      return "GateRook has the brief. Next, the plan: " + FirstMessage.PLAN_STEP;
+    }
+    // Without a plan, the brief ends the planning: the work starts with GateRook's next message.
+    startWork(run, row, pipelines.update(row, q -> q.withRisk(risk)), false);
+    return "GateRook has the brief, and the plan is off for this run. End your turn now: GateRook's next message "
+        + "starts the work.";
+  }
+
+  private String reportPlan(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, StageRows.Found file,
+      ObjectNode report) {
+    if (p.off().contains(Stage.PLAN)) {
+      throw ProblemException.conflict("Plan is off", "The person turned the plan off for this run.");
+    }
+    if (p.stage() == Stage.BRIEF) {
+      throw ProblemException.conflict("Brief first", "Report the brief with report_brief before the plan.");
+    }
+    if (!PipelineRules.planning(p.stage())) {
+      throw ProblemException.conflict("Plan is through", "The work has started: say in your messages what changes "
+          + "in the plan.");
+    }
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.PLAN, StageRows.nextRound(file, Stage.PLAN), MAIN, "done", report, null, now,
+        now);
+    stageItem(run, Stage.PLAN, "Plan written", StageReports.summary(Stage.PLAN, report), "success");
+    // A newer plan makes a review of the one before it moot.
+    stopPlanReview(run);
+    if (!p.off().contains(Stage.PLAN_REVIEW)) {
+      PipelineRows.Pipeline reviewing = pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, null));
+      startPlanReview(run, row, reviewing);
+      return "GateRook has the plan, and a separate session reviews it now. End your turn: GateRook tells you when "
+          + "to start the work.";
+    }
+    // The approval of a medium or high risk is part of the review: with the review off, Stages of this run told the
+    // person that the plan no longer waits for them. Calls that change their services still do.
+    startWork(run, row, p, false);
+    return "GateRook has the plan. End your turn now: GateRook's next message starts the work.";
+  }
+
+  private String reportReview(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, StageRows.Found file,
+      ObjectNode report) {
+    PlanReview review = reviews.get(run.id());
+    if (review == null || p.stage() != Stage.PLAN_REVIEW || p.waiting() != null) {
+      throw ProblemException.conflict("Review not wanted", "GateRook no longer waits for this review: end your "
+          + "turn.");
+    }
+    review.reported = true;
+    Instant now = clock.instant();
+    int round = StageRows.nextRound(file, Stage.PLAN_REVIEW);
+    stageRows.put(row.getId(), Stage.PLAN_REVIEW, round, MAIN, "done", report, null, now, now);
+    stageItem(run, Stage.PLAN_REVIEW, "Plan reviewed", StageReports.summary(Stage.PLAN_REVIEW, report),
+        StageReports.blocked(report) ? "warning" : "success");
+    if (StageReports.blocked(report) && round < PipelineRules.ROUNDS) {
+      pipelines.update(row, q -> q.at(Stage.PLAN, null));
+      tellAgent(run, FirstMessage.blockers(agentName(row.getAgent()), StageReports.text(Stage.PLAN_REVIEW, report)));
+    } else if (StageReports.blocked(report) || PipelineRules.needsApproval(p.risk())) {
+      // Blockers after the last round, like a plan of medium or high risk, wait for the person.
+      pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
+    } else {
+      startWork(run, row, p, false);
+    }
+    return "GateRook has your review. End your turn: this session ends with it.";
+  }
+
+  /** The person approves the plan that waits for them, and the work starts. 409 when no plan waits for them. */
+  public RunView approvePlan(String id) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      sendable(run);
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      if (!WAIT_APPROVAL.equals(p.waiting())) {
+        throw ProblemException.conflict("Nothing to approve", "The plan doesn't wait for your approval now.");
+      }
+      startWork(run, row, p, true);
+      run.items().flush();
+      announce(run);
+    }
+    return get(id);
+  }
+
+  /**
+   * Asks the agent for the stage it ended its turn without reporting: the brief or the plan. 409 when none is
+   * missing.
+   */
+  public RunView askForReport(String id) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      sendable(run);
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      Stage missing = WAIT_BRIEF.equals(p.waiting()) ? Stage.BRIEF : WAIT_PLAN.equals(p.waiting()) ? Stage.PLAN
+          : null;
+      if (missing == null) {
+        throw ProblemException.conflict("Nothing to ask for", "The agent has reported its stage.");
+      }
+      // The person's click, in the conversation's own words: GateRook's message to the agent is one of its steps.
+      stageItem(run, missing, "You asked for the " + missing.id(), null, "info");
+      tellAgent(run, FirstMessage.askFor(missing));
+      run.items().flush();
+      announce(run);
+    }
+    return get(id);
+  }
+
+  /** The run's stages, which must verify; 409 for a run started before GateRook kept them. */
+  private PipelineRows.Pipeline stagesOf(DevelopmentRunEntity row) {
+    PipelineRows.Found found = pipelines.find(row);
+    if (!found.verified()) {
+      throw RunRows.changedOutside();
+    }
+    if (found.pipeline() == null) {
+      throw ProblemException.conflict("No stages", "This run started before GateRook kept stages.");
+    }
+    return found.pipeline();
+  }
+
+  /** The run's stages when its row and stages verify; {@code null} for a run without them or one that doesn't. */
+  private PipelineRows.Pipeline stagesNow(DevelopmentRunEntity row) {
+    if (!rows.verified(row)) {
+      return null;
+    }
+    PipelineRows.Found found = pipelines.find(row);
+    return found.verified() ? found.pipeline() : null;
+  }
+
+  /**
+   * The plan is through: the run leaves Plan only for the mode the person chose, and GateRook's message tells the agent
+   * to start, at once or when its turn in progress ends. Under the run's lock.
+   */
+  private void startWork(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, boolean approved) {
+    Mode work = Mode.of(p.workMode() == null ? row.getMode() : p.workMode());
+    Stage next = PipelineRules.after(Stage.PLAN_REVIEW, p.off());
+    // The stage and the mode change together: a run never works on in Plan only, nor plans in the mode of the work.
+    new TransactionTemplate(transactions).executeWithoutResult(s -> {
+      pipelines.update(row, q -> q.at(next, null).withWorkMode(null));
+      rows.update(row.getId(), r -> r.setMode(work.id()));
+    });
+    run.broker().mode(work);
+    run.broker().stagedPlanning(false);
+    AgentSession session = run.session();
+    if (session != null && !session.configure(new AgentSession.Settings(work, row.getModel(), row.getEffort()))) {
+      run.notice(RunItem.Notice.Level.WARNING, "The agent couldn't leave Plan only on its own. Choose "
+          + label(work) + " for it once its turn ends.");
+    }
+    if (approved) {
+      stageItem(run, p.stage(), "You approved the plan", null, "success");
+    }
+    tellAgent(run, FirstMessage.go(p.off(), approved, label(work)));
+  }
+
+  /** GateRook's own message to the agent: it starts a turn now, or waits for the end of the one in progress. */
+  private void tellAgent(ActiveRun run, String text) {
+    ActiveRun.Queued message = ActiveRun.Queued.fromGateRook(run.nextId("user"), text, clock.instant(),
+        run.items().seq());
+    if (ActiveRun.IDLE.equals(run.state())) {
+      send(run, List.of(message));
+    } else {
+      run.enqueue(message);
+      announce(run);
+    }
+  }
+
+  /**
+   * A stage's entry in the run's conversation: what happened, what the stage left in one line, and its tone (success,
+   * warning or info), as its marker shows it.
+   */
+  private void stageItem(ActiveRun run, Stage stage, String text, String summary, String tone) {
+    ObjectNode fields = JsonNodeFactory.instance.objectNode().put("stage", stage.id()).put("text", text)
+        .put("tone", tone);
+    if (summary != null) {
+      fields.put("summary", summary);
+    }
+    run.items().put(run.nextId("stage"), "stage", fields, true);
+  }
+
+  /**
+   * What a turn that starts with {@code messages} changes in the run's stages: an answer to a stage the agent didn't
+   * report ends that wait, and the person's message while the plan waits for its review or for them sends it back to
+   * Plan, with what goes before it for the agent ({@code null}: nothing). Under the run's lock.
+   */
+  private String stagesBeforeTurn(ActiveRun run, List<ActiveRun.Queued> messages) {
+    DevelopmentRunEntity row = rows.get(run.id());
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null) {
+      return null;
+    }
+    if (WAIT_BRIEF.equals(p.waiting()) || WAIT_PLAN.equals(p.waiting())) {
+      pipelines.update(row, q -> q.at(q.stage(), null));
+      return null;
+    }
+    boolean person = messages.stream().anyMatch(m -> !m.gateRook());
+    // An agent reads a slash command only at the start of a message, so nothing goes before one.
+    boolean command = messages.getFirst().text().stripLeading().startsWith("/");
+    boolean reviewing = p.stage() == Stage.PLAN_REVIEW && p.waiting() == null;
+    if (!person || command || !reviewing && !WAIT_APPROVAL.equals(p.waiting())) {
+      return null;
+    }
+    stopPlanReview(run);
+    pipelines.update(row, q -> q.at(Stage.PLAN, null));
+    stageItem(run, Stage.PLAN, "Back to Plan with your message", null, "info");
+    return FirstMessage.feedback(reviewing, !p.off().contains(Stage.PLAN_REVIEW));
+  }
+
+  /**
+   * After a turn that ended on its own: a brief or a plan the agent didn't report waits for the person, who asks for it
+   * in one click or answers the agent.
+   */
+  private void stagesAfterTurn(ActiveRun run, String stopReason) {
+    if (!"end_turn".equals(stopReason)) {
+      return;
+    }
+    synchronized (run) {
+      if (active.get(run.id()) != run || run.ending() || !run.queue().isEmpty()) {
+        return;
+      }
+      DevelopmentRunEntity row = rows.get(run.id());
+      PipelineRows.Pipeline p = stagesNow(row);
+      if (p == null || p.waiting() != null || p.stage() != Stage.BRIEF && p.stage() != Stage.PLAN) {
+        return;
+      }
+      pipelines.update(row, q -> q.at(q.stage(), p.stage() == Stage.BRIEF ? WAIT_BRIEF : WAIT_PLAN));
+    }
+  }
+
+  /** A resumed run goes on with the review of its plan, which ended with the run's earlier program. */
+  private void resumeStages(ActiveRun run) {
+    synchronized (run) {
+      if (active.get(run.id()) != run || run.ending()) {
+        return;
+      }
+      DevelopmentRunEntity row = rows.get(run.id());
+      PipelineRows.Pipeline p = stagesNow(row);
+      if (p != null && p.stage() == Stage.PLAN_REVIEW && p.waiting() == null && !reviews.containsKey(run.id())) {
+        startPlanReview(run, row, p);
+        run.items().flush();
+      }
+    }
+  }
+
+  /** The stage guide for a run's agent from where the run is now, or {@code null} for a run without stages. */
+  private String stageGuide(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    return p == null ? null : FirstMessage.stages(p.off(), p.stage());
+  }
+
+  /** Whether the run plans through its stages now, in Plan only, with the mode for the work kept aside. */
+  private boolean stagedPlanning(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    return p != null && p.workMode() != null;
+  }
+
+  /**
+   * A separate session of a run's agent that reviews its plan: the same agent, account, model and effort, in Plan only,
+   * in the run's worktree, with only the tools to read tickets and skills and to report the review. What it does stays
+   * out of the run's conversation; it never asks the person, and a request its mode leaves to them is refused.
+   */
+  private final class PlanReview implements SessionSink {
+    private final ActiveRun run;
+    private final PermissionBroker broker;
+    private final java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile AgentSession session;
+    private volatile boolean reported;
+
+    PlanReview(ActiveRun run, PermissionBroker broker) {
+      this.run = run;
+      this.broker = broker;
+    }
+
+    @Override
+    public void item(RunItem item) {}
+
+    @Override
+    public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
+      return broker.auto(ask).orElseGet(() -> SessionSink.PermissionDecision.deny(ask.options().stream()
+          .filter(o -> o.kind() == SessionSink.PermissionOption.Kind.REJECT_ONCE)
+          .map(SessionSink.PermissionOption::id).findFirst().orElse(null), ask.kind() == RunItem.ToolKind.SWITCH_MODE
+              ? "GateRook takes your review through the report_plan_review tool of the "
+                  + AgentSession.Endpoint.TICKET_SERVER + " MCP server: call it, then end your turn."
+              : "A plan review only reads: GateRook refuses what would wait for the person."));
+    }
+
+    @Override
+    public String question(SessionSink.Question question) {
+      return null;
+    }
+
+    @Override
+    public void turnEnded(SessionSink.TurnEnd end) {
+      reviewEnded(this);
+    }
+
+    @Override
+    public void exited(Integer exitCode, List<String> lastLines) {
+      reviewEnded(this);
+    }
+  }
+
+  /**
+   * Starts the separate session that reviews the run's plan. When it can't start, the plan waits for the person, who
+   * approves it or writes what to change. Under the run's lock.
+   */
+  private void startPlanReview(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    PlanReview review = null;
+    try {
+      StageRows.Found file = stageRows.find(row);
+      StageRows.Result plan = file.latest(Stage.PLAN, MAIN);
+      StageRows.Result brief = p.off().contains(Stage.BRIEF) ? null : file.latest(Stage.BRIEF, MAIN);
+      if (!file.verified() || plan == null || plan.report() == null) {
+        throw new IllegalStateException("GateRook can't read the plan to review.");
+      }
+      AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow(() -> new IllegalStateException("GateRook no "
+          + "longer knows this run's agent."));
+      AgentDetector.Detection found = programs.find(agent);
+      if (!runnable(found)) {
+        throw new IllegalStateException(agent.name() + " isn't installed on this computer.");
+      }
+      Map<String, String> env = AgentCatalog.launch(agent, found.program(), accounts.folderFor(row.getAccountId()),
+          System.getenv()).env();
+      Path worktree = checkedWorkspace(row);
+      List<Path> roots = RunWorkspace.roots(repositories(row));
+      review = new PlanReview(run, new PermissionBroker(Mode.PLAN, new PathPolicy(worktree, List.of(), roots, null)));
+      Path dir = privateFolder("runs", row.getId() + "-" + STAGE_FOLDERS.getFirst());
+      AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(row.getId() + "-"
+          + STAGE_FOLDERS.getFirst(), agent, found.program(), worktree, dir, env, new AgentSession.Settings(Mode.PLAN,
+          row.getModel(), row.getEffort()), List.of(tickets.review(run)), List.of(), null, roots, null), review);
+      review.session = session;
+      reviews.put(run.id(), review);
+      stageItem(run, Stage.PLAN_REVIEW, "A separate session of " + agent.name() + " reviews the plan", null, "info");
+      PlanReview started = review;
+      String prompt = FirstMessage.review(row.getIssueKey(), brief == null || brief.report() == null ? null
+          : StageReports.text(Stage.BRIEF, brief.report()), StageReports.text(Stage.PLAN, plan.report()));
+      Thread.ofVirtual().name("development-plan-review-" + run.id()).start(() -> {
+        try {
+          session.open();
+          session.prompt(new AgentSession.Prompt(prompt, List.of(), "plan-review"));
+        } catch (SessionException | RuntimeException e) {
+          LOG.warn("Development run {}: plan review didn't start: {}", run.id(), e.getClass().getSimpleName());
+          reviewEnded(started);
+        }
+      });
+    } catch (IOException | GitException | RuntimeException e) {
+      if (review != null) {
+        reviews.remove(run.id(), review);
+        tickets.closeReview(run);
+      }
+      LOG.warn("Development run {}: plan review not started: {}", run.id(), e.getClass().getSimpleName());
+      run.notice(RunItem.Notice.Level.WARNING, shown("GateRook could not start the review of the plan: "
+          + e.getMessage() + " The plan waits for you: approve it or write what to change."));
+      pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
+    }
+  }
+
+  /** The review's session ended. Without a verdict, the plan waits for the person. */
+  private void reviewEnded(PlanReview review) {
+    if (!review.over.compareAndSet(false, true)) {
+      return;
+    }
+    ActiveRun run = review.run;
+    reviews.remove(run.id(), review);
+    tickets.closeReview(run);
+    AgentSession session = review.session;
+    if (session != null) {
+      Thread.ofVirtual().name("development-plan-review-end-" + run.id()).start(session::close);
+    }
+    if (review.reported) {
+      return;
+    }
+    synchronized (run) {
+      if (active.get(run.id()) != run || run.ending()) {
+        return;
+      }
+      DevelopmentRunEntity row = rows.get(run.id());
+      PipelineRows.Pipeline p = stagesNow(row);
+      StageRows.Found file = p == null ? null : stageRows.find(row);
+      if (p == null || p.stage() != Stage.PLAN_REVIEW || p.waiting() != null || !file.verified()) {
+        return;
+      }
+      Instant now = clock.instant();
+      stageRows.put(run.id(), Stage.PLAN_REVIEW, StageRows.nextRound(file, Stage.PLAN_REVIEW), MAIN, "ended", null,
+          null, now, now);
+      stageItem(run, Stage.PLAN_REVIEW, "The review ended without a verdict", null, "warning");
+      pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
+      run.items().flush();
+      announce(run);
+    }
+  }
+
+  /** Ends the review of the run's plan, if one runs: a newer plan, the person's message or the run's end. */
+  private void stopPlanReview(ActiveRun run) {
+    PlanReview review = reviews.remove(run.id());
+    if (review == null || !review.over.compareAndSet(false, true)) {
+      return;
+    }
+    tickets.closeReview(run);
+    AgentSession session = review.session;
+    if (session != null) {
+      Thread.ofVirtual().name("development-plan-review-end-" + run.id()).start(session::close);
+    }
+  }
+
+  private static String agentName(String agentId) {
+    return AgentCatalog.find(agentId).map(AgentSpec::name).orElse(agentId);
   }
 
   // ── Stop, resume, discard ───────────────────────────────────────────────────────────────────────────────────
@@ -1813,6 +2316,7 @@ public class RunService {
       List<String> slugs = wanted.stream().filter(available::contains).toList();
       Path scratch = scratch(id);
       PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree, List.of(), roots, scratch));
+      broker.stagedPlanning(stagedPlanning(row));
       String slot = change == null ? id : "switch:" + id;
       reserve(slot, account, previous == null ? null : id);
       List<Attachment> attachments = List.of();
@@ -2033,6 +2537,7 @@ public class RunService {
         for (long generation = 0; generation <= row.getAgentGeneration(); generation++) {
           deleteTree(parent.resolve(privateFolderId(id, generation)));
         }
+        STAGE_FOLDERS.forEach(name -> deleteTree(parent.resolve(id + "-" + name)));
       }
       RunScratch scratches = scratches();
       if (scratches != null) {
@@ -3290,6 +3795,7 @@ public class RunService {
           send(run, waiting);
         }
       }
+      resumeStages(run);
     } catch (SessionException | RuntimeException e) {
       fail(run, e.getMessage());
     }
@@ -3310,7 +3816,7 @@ public class RunService {
                 + "and review the updated summary before sharing it.");
           }
           run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row),
-              run.broker().paths().scratch(), summary, prompt));
+              run.broker().paths().scratch(), stageGuide(row), summary, prompt));
         } catch (SessionException e) {
           run.releaseSwitchContext();
           throw e;
@@ -3468,8 +3974,9 @@ public class RunService {
       }
 
       @Override
-      public void turnEnded(ActiveRun run) {
+      public void turnEnded(ActiveRun run, String stopReason) {
         RunService.this.turnEnded(run);
+        stagesAfterTurn(run, stopReason);
       }
 
       @Override
@@ -3540,8 +4047,9 @@ public class RunService {
     return browser == null ? all : browser.endpoints(run, all);
   }
 
-  /** The program ended: the run gives up its place and its tokens. */
+  /** The program ended: the run gives up its place and its tokens, and the review of its plan ends with it. */
   private void ended(ActiveRun run) {
+    stopPlanReview(run);
     tickets.close(run);
     if (browser != null) {
       browser.close(run);
@@ -3951,10 +4459,12 @@ public class RunService {
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
-        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), pipeline(stages.pipeline()));
+        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(),
+        pipeline(stages.pipeline(), stages.pipeline() == null || previewQueue ? null : stageRows.find(r)));
   }
 
-  private static PipelineView pipeline(PipelineRows.Pipeline p) {
+  /** {@code results}: the stages' results with their reports, for the run's own page; {@code null} in a list. */
+  private static PipelineView pipeline(PipelineRows.Pipeline p, StageRows.Found results) {
     if (p == null) {
       return null;
     }
@@ -3963,10 +4473,15 @@ public class RunService {
     for (Stage stage : Stage.values()) {
       String state = stageState(stage, p);
       done += "done".equals(state) ? 1 : 0;
-      stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage())));
+      StageRows.Result latest = results == null || !results.verified() ? null : results.latest(stage, MAIN);
+      int rounds = latest == null ? 0 : (int) results.results().stream().filter(x -> x.stage() == stage).count();
+      stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
+          latest == null ? null : StageReports.summary(stage, latest.report()), rounds,
+          latest == null ? null : latest.state(), latest == null ? null : latest.endedAt(),
+          latest == null ? null : latest.report()));
     }
-    return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.round(), done, Stage.values().length
-        - p.off().size(), p.off().size(), List.copyOf(stages));
+    return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), done,
+        Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages));
   }
 
   /** The test plan is written next to the work, so it is where Implementation is. */
@@ -3985,7 +4500,7 @@ public class RunService {
     String text = preview ? cut(q.text(), 2000) : q.text();
     return new QueuedView(q.id(), text, q.attachments().stream().map(a -> new QueuedAttachment(
         a.kind().name().toLowerCase(Locale.ROOT), a.name(), a.previewDigest() != null)).toList(), q.at(), q.afterSeq(),
-        text.length() < q.text().length(), sending, q.later());
+        text.length() < q.text().length(), sending, q.later(), q.gateRook());
   }
 
   /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */

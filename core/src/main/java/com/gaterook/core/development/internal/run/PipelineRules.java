@@ -40,12 +40,28 @@ public final class PipelineRules {
 
   /** Where a new run starts: the first stage of the main line that is on. */
   public static Stage first(Set<Stage> off) {
-    for (Stage stage : Stage.values()) {
-      if (stage != Stage.TEST_PLAN && !off.contains(stage)) {
-        return stage;
+    return after(null, off);
+  }
+
+  /**
+   * The stage of the main line that comes after {@code stage} ({@code null}: the first), skipping those turned off,
+   * or {@code null} when none is left. Implementation can't be off, so a run always reaches it.
+   */
+  public static Stage after(Stage stage, Set<Stage> off) {
+    for (Stage next : Stage.values()) {
+      if ((stage == null || next.ordinal() > stage.ordinal()) && next != Stage.TEST_PLAN && !off.contains(next)) {
+        return next;
       }
     }
-    return Stage.IMPLEMENTATION;
+    return null;
+  }
+
+  /**
+   * Whether a run on {@code stage} is still planning: until the plan is through, the agent works in Plan only, so
+   * nothing changes in a file before then.
+   */
+  public static boolean planning(Stage stage) {
+    return stage.ordinal() < Stage.TEST_PLAN.ordinal();
   }
 
   /**

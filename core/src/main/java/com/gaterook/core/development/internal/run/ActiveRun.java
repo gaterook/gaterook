@@ -61,8 +61,11 @@ public final class ActiveRun implements SessionSink {
     /** The agent's program ended: the run is no longer active. */
     void ended(ActiveRun run);
 
-    /** A turn ended, before the run waits for the person again: what the host adds goes into the conversation. */
-    default void turnEnded(ActiveRun run) {}
+    /**
+     * A turn ended ({@code stopReason} as the agent said, such as {@code end_turn}), before the run waits for the
+     * person again: what the host adds goes into the conversation, and what it queues starts the next turn.
+     */
+    default void turnEnded(ActiveRun run, String stopReason) {}
 
     /** The turn ended and {@code messages} waited for that: together they start the next turn. Under the run's lock. */
     void send(ActiveRun run, List<Queued> messages);
@@ -83,14 +86,27 @@ public final class ActiveRun implements SessionSink {
    * message waits for the end of the turn in progress and is never offered to that turn.
    */
   public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
-      boolean later) {
+      boolean later, boolean gateRook) {
 
     public Queued {
       attachments = List.copyOf(attachments);
     }
 
+    public Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
+        boolean later) {
+      this(id, text, attachments, at, afterSeq, later, false);
+    }
+
     public Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq) {
-      this(id, text, attachments, at, afterSeq, false);
+      this(id, text, attachments, at, afterSeq, false, false);
+    }
+
+    /**
+     * GateRook's own message to the agent, such as the one that starts the work once the plan is through. It waits
+     * for the end of a turn in progress.
+     */
+    public static Queued fromGateRook(String id, String text, Instant at, long afterSeq) {
+      return new Queued(id, text, List.of(), at, afterSeq, true, true);
     }
 
     public AgentSession.Prompt prompt() {
@@ -334,6 +350,7 @@ public final class ActiveRun implements SessionSink {
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", message.text())
         .put("submittedAt", message.at().toString()).put("afterSeq", message.afterSeq());
     if (steered) fields.put("steered", true);
+    if (message.gateRook()) fields.put("by", "gaterook");
     recordAttachments(fields, message.attachments());
     items.put(message.id(), "user", fields, true);
   }
@@ -384,7 +401,7 @@ public final class ActiveRun implements SessionSink {
   public synchronized boolean promote(Queued message) {
     if (!takesInput()) return false;
     queue.addFirst(message.later() ? new Queued(message.id(), message.text(), message.attachments(), message.at(),
-        message.afterSeq()) : message);
+        message.afterSeq(), false, message.gateRook()) : message);
     steerable();
     return true;
   }
@@ -591,7 +608,7 @@ public final class ActiveRun implements SessionSink {
       notice(RunItem.Notice.Level.INFO, "The turn was interrupted.");
     }
     if (endState == null) {
-      host.turnEnded(this);
+      host.turnEnded(this, end.stopReason());
     }
     items.flush();
     // Shutdown and new messages share this lock with the steering acknowledgment and the next turn.

@@ -56,6 +56,35 @@ class RunTicketsTest {
   }
 
   @Test
+  void aPlanReviewGetsAnAccessOfItsOwnThatEndsWithoutTouchingTheRunsOwn() {
+    when(clock.instant()).thenReturn(start);
+    var main = tickets.endpoints(run, List.of()).getFirst();
+    var review = tickets.review(run);
+    var mainAccess = tickets.authenticate(main.token()).orElseThrow();
+    var reviewAccess = tickets.authenticate(review.token()).orElseThrow();
+    assertThat(mainAccess.role()).isEqualTo(RunTickets.Role.MAIN);
+    assertThat(reviewAccess.role()).isEqualTo(RunTickets.Role.PLAN_REVIEW);
+    assertThat(reviewAccess.runId()).isEqualTo(mainAccess.runId()).isEqualTo("run");
+
+    var next = tickets.review(run);
+    assertThat(tickets.authenticate(review.token())).as("a new review replaces the earlier one's access").isEmpty();
+    assertThat(tickets.authenticate(next.token())).isPresent();
+    tickets.closeReview(run);
+    assertThat(tickets.authenticate(next.token())).isEmpty();
+    assertThat(tickets.authenticate(main.token())).as("the run's own access stays").isPresent();
+
+    var again = tickets.review(run);
+    tickets.close(run);
+    assertThat(tickets.authenticate(again.token())).isEmpty();
+    assertThat(tickets.authenticate(main.token())).isEmpty();
+    assertThat(RunTickets.reportTools(RunTickets.Role.MAIN)).extracting(RunTickets.ReportTool::name)
+        .containsExactly("report_brief", "report_plan");
+    assertThat(RunTickets.reportTools(RunTickets.Role.PLAN_REVIEW)).extracting(RunTickets.ReportTool::name)
+        .containsExactly("report_plan_review");
+    verifyNoInteractions(rows, trackers, skills);
+  }
+
+  @Test
   void cancellationWithdrawsOnlyThisGrantsWaitingCommentAndPreventsLaterApproval() throws Exception {
     when(clock.instant()).thenReturn(start);
     PermissionBroker broker = new PermissionBroker(Mode.ASK, null);

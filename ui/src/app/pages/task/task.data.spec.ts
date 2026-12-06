@@ -22,7 +22,9 @@ import {
   othersStay,
   permissionTitle,
   phaseOf,
+  planning,
   planOf,
+  stageWait,
   usageLimit,
   questionMeta,
   runOfIssue,
@@ -35,8 +37,10 @@ import {
   stepsOf,
   subagentsOf,
   took,
+  withResults,
   workingOf,
 } from './task.data';
+import { pipeline, waitingApproval } from './task.fixtures';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -119,6 +123,24 @@ describe('a run’s status', () => {
     expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();
   });
 
+  it('adds what the stages left from the run’s own read to the stages the list has', () => {
+    const reviewed = waitingApproval();
+    // The list's stages: where they are, nothing they left; and one stage moved on since the read.
+    const listed = { ...pipeline('implementation', [], { risk: 'medium', done: 3 }) };
+    const merged = withResults(run({ pipeline: listed }), run({ pipeline: reviewed }));
+    const stage = (id: string) => merged.pipeline!.stages.find((s) => s.id === id)!;
+    expect(stage('plan-review')).toMatchObject({ state: 'done', summary: 'No blockers, 1 note', rounds: 1, outcome: 'done' });
+    expect(stage('brief').report).toBe(reviewed.stages[0].report);
+    // Where the stages are stays the list's.
+    expect(merged.pipeline!.stage).toBe('implementation');
+    expect(stage('implementation').state).toBe('current');
+    // A read of another run, or none, adds nothing.
+    const alone = run({ pipeline: listed });
+    expect(withResults(alone, run({ id: 'run_2', pipeline: reviewed }))).toBe(alone);
+    expect(withResults(alone, null)).toBe(alone);
+    expect(withResults(run(), run({ pipeline: reviewed })).pipeline).toBeUndefined();
+  });
+
   it('counts an issue’s runs and names the others a dialog leaves as they are', () => {
     const first = run({ id: 'a', createdAt: '2026-10-22T10:00:00Z' });
     const second = run({ id: 'b', state: 'stopped', createdAt: '2026-10-22T11:00:00Z' });
@@ -131,6 +153,49 @@ describe('a run’s status', () => {
     expect(othersStay('ORD-482', ['Codex'])).toBe("Codex's run on ORD-482 stays as it is.");
     expect(othersStay('ORD-482', ['Codex', 'Cursor'])).toBe('The other 2 runs on ORD-482 stay as they are.');
     expect(othersStay('ORD-482', [])).toBe('');
+  });
+
+  it('waits for the person on a run’s stages between turns: the plan to approve, a brief or plan not reported', () => {
+    const approval = run({ state: 'idle', pipeline: waitingApproval() });
+    expect(stageWait(approval)).toBe('approval');
+    expect(runStatus(approval)).toMatchObject({
+      label: 'Plan waits for your approval',
+      icon: 'user-check',
+      badge: true,
+      fragment: 'tk-asked',
+    });
+    const brief = run({ state: 'idle', pipeline: pipeline('brief', [], { waiting: 'brief' }) });
+    expect(runStatus(brief)).toMatchObject({ label: 'Brief not reported', icon: 'triangle-alert', fragment: 'tk-asked' });
+    const plan = run({ state: 'ready', pipeline: pipeline('plan', [], { waiting: 'plan' }) });
+    expect(runStatus(plan)).toMatchObject({ label: 'Plan not reported', fragment: 'tk-asked' });
+    expect([approval, brief, plan].map(needsYou)).toEqual([true, true, true]);
+    // While the agent works, and once the run ended, the stages wait for nothing.
+    for (const state of ['working', 'stopped'] as const) {
+      expect(stageWait(run({ state, pipeline: waitingApproval() }))).toBeNull();
+    }
+    expect(needsYou(run({ state: 'stopped', pipeline: waitingApproval() }))).toBe(false);
+  });
+
+  it('before the work, a turn that ended waits for a message, and a plan under review is still work', () => {
+    const reviewing = run({ state: 'idle', pipeline: pipeline('plan-review') });
+    expect(runStatus(reviewing)).toMatchObject({ label: 'Working', badge: false, fragment: null });
+    expect(needsYou(reviewing)).toBe(false);
+    // An interrupted brief or plan waits for the person's message: there is no result to review yet.
+    const interrupted = run({ state: 'idle', pipeline: pipeline('plan') });
+    expect(runStatus(interrupted)).toMatchObject({ label: 'Ready for your message', fragment: 'tk-reply' });
+    expect(needsYou(interrupted)).toBe(true);
+    expect([reviewing, interrupted].map(phaseOf)).toEqual(['work', 'work']);
+    // Once the work started, a turn that ended is for review again.
+    const implementing = run({ state: 'idle', pipeline: pipeline('implementation') });
+    expect(phaseOf(implementing)).toBe('review');
+    expect(runStatus(implementing).label).toBe('Ready for review');
+    expect((['brief', 'plan', 'plan-review', 'test-plan', 'implementation'] as const).map(planning)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('counts calls that wait in Approvals, names a handed-off or discarded run, and lets a discarded one go', () => {
@@ -295,6 +360,40 @@ describe('the conversation', () => {
     expect(entries[3]).toMatchObject({ command: 'npm test', status: 'completed' });
     expect(entries[4]).toMatchObject({ title: 'A tool call' });
     expect(entries[5]).toMatchObject({ kind: 'agent', text: 'Done.' });
+  });
+
+  it('has each stage’s event, and GateRook’s messages to the agent as steps, never as the person’s', () => {
+    const queued = {
+      id: 'user-6',
+      afterSeq: 5,
+      at: '2026-10-22T12:06:00Z',
+      text: 'Start the work.',
+      attachments: [],
+      gateRook: true,
+      later: true,
+    };
+    const entries = conversation(
+      [
+        item(1, 'user', { text: 'GateRook: write the brief first', by: 'gaterook' }),
+        item(2, 'user', { text: 'Work on PAY-311' }),
+        item(3, 'stage', { stage: 'brief', text: 'Brief written', summary: '2 criteria · medium risk', tone: 'success' }),
+        item(4, 'stage', { stage: 'plan-review', text: 'Plan reviewed', summary: '1 blocker', tone: 'warning' }),
+        item(5, 'stage', { stage: 'plan', text: 'Back to Plan with your message', tone: 'other' }),
+      ],
+      'plan',
+      null,
+      [],
+      [queued, { ...queued, id: 'user-7', later: false, sending: true }],
+    );
+    expect(entries.map((e) => e.kind)).toEqual(['gaterook', 'start', 'stage', 'stage', 'stage', 'gaterook', 'gaterook']);
+    expect(entries[0]).toMatchObject({ text: 'GateRook: write the brief first', delivery: undefined });
+    expect(entries[2]).toMatchObject({ text: 'Brief written', summary: '2 criteria · medium risk', tone: 'success' });
+    expect(entries[3]).toMatchObject({ tone: 'warning' });
+    // A tone GateRook doesn't know reads as done.
+    expect(entries[4]).toMatchObject({ summary: '', tone: 'success' });
+    expect(entries.slice(5).map((e) => (e.kind === 'gaterook' ? e.delivery : null))).toEqual(['later', 'sending']);
+    // Messages only leaves GateRook's word to the agent out: the stage's own entry says what happened.
+    expect(entries.map(isStep)).toEqual([true, false, false, false, false, true, true]);
   });
 
   it('folds tool calls in a row into one row that says what they were', () => {
