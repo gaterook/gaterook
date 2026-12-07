@@ -8,7 +8,11 @@ import { handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequ
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
 export const STAGES: readonly { readonly id: RunStageId; readonly label: string; readonly hint: string }[] = [
-  { id: 'brief', label: 'Brief', hint: 'Criteria, scope, risk class, questions for you' },
+  {
+    id: 'brief',
+    label: 'Brief',
+    hint: 'Criteria, scope, risk class, questions for you. Off: the risk is unknown, so the reviewed plan waits for you.',
+  },
   { id: 'plan', label: 'Plan', hint: 'Steps, threats, rollback' },
   {
     id: 'plan-review',

@@ -541,6 +541,29 @@ class RunStagesIT {
   }
 
   @Test
+  void withTheBriefOffTheReviewedPlanWaitsForThePersonAndARevisedBriefNeverLowersTheRisk() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    // Nobody judged the risk, so the plan waits as one of medium risk does.
+    String id = start(PLAN, ",\"stagesOff\":[\"brief\"]").at("/run/id").asString();
+    JsonNode waiting = awaitRun(id, r -> "approval".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the person's approval of a plan of unknown risk");
+    assertThat(waiting.at("/pipeline/risk").isNull()).isTrue();
+    assertThat(waiting.at("/pipeline/stage").asString()).isEqualTo("plan-review");
+    assertThat(waiting.get("mode").asString()).isEqualTo("plan");
+    assertThat(stage(waiting.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
+
+    // A brief the agent revises while it plans may raise the risk, never lower it below what the person saw.
+    String other = start(BRIEF.formatted("medium") + "\n" + BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id")
+        .asString();
+    JsonNode kept = awaitRun(other, r -> "approval".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the person's approval of a plan that stayed of medium risk");
+    assertThat(kept.at("/pipeline/risk").asString()).isEqualTo("medium");
+    assertThat(said(other)).contains("report report_brief: error: The brief before had medium risk, and a revised "
+        + "brief can't lower it. Report it again with medium risk or higher, and say in riskReason what changed.");
+    assertThat(stage(kept.get("pipeline"), "brief").get("rounds").asInt()).as("the refused brief isn't kept").isOne();
+  }
+
+  @Test
   void blockersSendThePlanBackAndAPlanTheAgentDidntReportWaitsForOneClick() throws Exception {
     nextReview("{\"verdict\":\"blockers\",\"blockers\":[\"No rollback for refunds already stored\"]}");
     String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();

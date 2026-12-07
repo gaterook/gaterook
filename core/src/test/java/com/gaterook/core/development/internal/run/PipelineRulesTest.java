@@ -126,12 +126,24 @@ class PipelineRulesTest {
   }
 
   @Test
-  void aPlanWaitsForThePersonFromMediumRiskUp() {
+  void aPlanWaitsForThePersonUnlessItsRiskIsKnownToBeLow() {
     assertThat(PipelineRules.needsApproval("low")).isFalse();
-    assertThat(PipelineRules.needsApproval(null)).isFalse();
     assertThat(PipelineRules.needsApproval("medium")).isTrue();
     assertThat(PipelineRules.needsApproval("high")).isTrue();
+    // With the brief off nobody judged the risk.
+    assertThat(PipelineRules.needsApproval(null)).isTrue();
     assertThat(PipelineRules.ROUNDS).isEqualTo(3);
+  }
+
+  @Test
+  void aRevisedBriefCanRaiseTheRiskButNeverLowerIt() {
+    assertThat(PipelineRules.lowers("high", "medium")).isTrue();
+    assertThat(PipelineRules.lowers("high", "low")).isTrue();
+    assertThat(PipelineRules.lowers("medium", "low")).isTrue();
+    assertThat(PipelineRules.lowers("medium", "medium")).isFalse();
+    assertThat(PipelineRules.lowers("low", "high")).isFalse();
+    // The first brief sets it.
+    assertThat(PipelineRules.lowers(null, "low")).isFalse();
   }
 
   @Test

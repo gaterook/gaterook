@@ -11,13 +11,17 @@ import java.util.stream.Collectors;
  * The rules of a run's stages that hold whatever the agent does. Every stage is on unless the person turns it off; the
  * work itself (Implementation) and the person's decision on it (Hand off) can't be; Plan review goes off with Plan and
  * Findings with Checks, since they work on them; a stage that has started or ended stays as it is. The test plan is
- * written next to the work, so the main line a run moves along leaves it out. A plan of medium or high risk waits for
- * the person, and after {@link #ROUNDS} rounds of checks with findings the run stops for them.
+ * written next to the work, so the main line a run moves along leaves it out. A reviewed plan waits for the person
+ * unless its risk is known to be low, a revised brief can't lower the risk, and after {@link #ROUNDS} rounds of checks
+ * with findings the run stops for them.
  */
 public final class PipelineRules {
 
   /** Rounds of checks before a run with findings stops for the person. */
   public static final int ROUNDS = 3;
+
+  /** The risk classes of a brief, from the lowest. */
+  private static final List<String> RISKS = List.of("low", "medium", "high");
 
   private PipelineRules() {}
 
@@ -90,9 +94,20 @@ public final class PipelineRules {
     return next;
   }
 
-  /** Whether a plan of this risk class waits for the person's approval. */
+  /**
+   * Whether a reviewed plan of this risk class waits for the person's approval: all but a known low risk, so a plan
+   * whose brief is off, of a risk nobody judged, waits as a medium one does.
+   */
   public static boolean needsApproval(String risk) {
-    return "medium".equals(risk) || "high".equals(risk);
+    return !"low".equals(risk);
+  }
+
+  /**
+   * Whether a revised brief's risk class {@code next} is lower than the {@code before} one the run has, which would let
+   * the plan go on without the person it waited for.
+   */
+  public static boolean lowers(String before, String next) {
+    return before != null && RISKS.indexOf(next) < RISKS.indexOf(before);
   }
 
   /** Stages named by their ids in a request; 422 for an id that isn't a stage. */

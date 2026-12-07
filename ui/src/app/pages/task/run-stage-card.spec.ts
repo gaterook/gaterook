@@ -62,6 +62,11 @@ describe('stageAsk', () => {
     expect(stageAsk(quiet, 'Claude Code')?.body).toBe(
       'Medium risk, so nothing changes in a file until you approve. The review found no blockers.',
     );
+    // With the brief off nobody judged the risk, and the plan waits as for a medium one.
+    const unjudged = idle({ ...waitingApproval({ report: { verdict: 'no-blockers' } }), risk: null });
+    expect(stageAsk(unjudged, 'Claude Code')?.body).toBe(
+      'The brief is off, so the risk is unknown and nothing changes in a file until you approve. The review found no blockers.',
+    );
   });
 
   it('says what still blocks the plan after the last round, and why there is no verdict', () => {

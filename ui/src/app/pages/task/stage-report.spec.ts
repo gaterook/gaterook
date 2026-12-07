@@ -114,6 +114,9 @@ describe('GwStageReport', () => {
     expect(kv(await report(blocked, 'low'))['Verdict'])
       .toBe('1 blocker After 3 rounds, so it waited for you: approved by you on Oct 21');
     expect(kv(await report(done, 'low'))['Verdict']).toBe('No blockers Low risk, so it was approved without you');
+    // With the brief off, the risk is unknown and the plan waited as for a medium one.
+    expect(kv(await report({ ...done, approvedAt: '2026-10-22T12:13:00Z' }, null))['Verdict'])
+      .toBe('No blockers Unknown risk, so it waited for you: approved by you at 12:13');
     // A plan that still waits for the person says nothing more: the alert asks them.
     expect(kv(await report(stage('plan-review'), 'medium'))['Verdict']).toBe('No blockers');
   });

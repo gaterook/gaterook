@@ -227,7 +227,10 @@ export function stageAsk(
     body = `The review still found ${blockers} after ${count(review?.rounds ?? 1, 'round')}. ${hold}`;
   } else if (r) {
     const notes = r.notes?.length ?? 0;
-    const risk = p.risk ? `${capital(p.risk)} risk, so nothing changes in a file until you approve.` : hold;
+    // With the brief off nobody judged the risk, so the plan waits as a medium or high one does.
+    const risk = p.risk
+      ? `${capital(p.risk)} risk, so nothing changes in a file until you approve.`
+      : 'The brief is off, so the risk is unknown and nothing changes in a file until you approve.';
     body = `${risk} The review found no blockers${notes ? ` and left ${count(notes, 'note')}` : ''}.`;
   } else if (review?.outcome === 'ended') {
     body = `The review ended without a verdict. ${hold}`;

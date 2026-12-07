@@ -1880,11 +1880,17 @@ public class RunService {
       throw ProblemException.conflict("Brief is behind", PipelineRules.planning(p.stage())
           ? "Your plan is with GateRook now: end your turn." : "The work has started, so the brief is behind it.");
     }
+    String risk = report.path("risk").asString();
+    // The person may have seen the higher risk, and a plan of it waits for them: a revision doesn't take that away.
+    if (PipelineRules.lowers(p.risk(), risk)) {
+      throw ProblemException.conflict("Risk can't go down", "The brief before had " + p.risk() + " risk, and a revised "
+          + "brief can't lower it. Report it again with " + p.risk() + " risk or higher, and say in riskReason what "
+          + "changed.");
+    }
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.BRIEF, StageRows.nextRound(file, Stage.BRIEF), MAIN, "done", report, null, now,
         now);
     stageItem(run, Stage.BRIEF, "Brief written", StageReports.summary(Stage.BRIEF, report), "success");
-    String risk = report.path("risk").asString();
     if (!p.off().contains(Stage.PLAN)) {
       pipelines.update(row, q -> q.withRisk(risk).at(Stage.PLAN, null));
       return "GateRook has the brief. Next, the plan: " + FirstMessage.PLAN_STEP;
@@ -1919,7 +1925,7 @@ public class RunService {
       return "GateRook has the plan, and a separate session reviews it now. End your turn: GateRook tells you when "
           + "to start the work.";
     }
-    // The approval of a medium or high risk is part of the review: with the review off, Stages of this run told the
+    // The approval of a risk that isn't low is part of the review: with the review off, Stages of this run told the
     // person that the plan no longer waits for them. Calls that change their services still do.
     startWork(run, row, p, false);
     return "GateRook has the plan. End your turn now: GateRook's next message starts the work.";
@@ -1941,7 +1947,7 @@ public class RunService {
       pipelines.update(row, q -> q.at(Stage.PLAN, null));
       tellAgent(run, FirstMessage.blockers(agentName(row.getAgent()), StageReports.text(Stage.PLAN_REVIEW, report)));
     } else if (StageReports.blocked(report) || PipelineRules.needsApproval(p.risk())) {
-      // Blockers after the last round, like a plan of medium or high risk, wait for the person.
+      // Blockers after the last round, like a plan of a risk that isn't known to be low, wait for the person.
       pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
     } else {
       startWork(run, row, p, false);

@@ -161,15 +161,16 @@ const KIND: Record<TestPlanCase['kind'], string> = { main: 'Main', edge: 'Edge',
 
 /**
  * Who let a reviewed plan through, before the time of the person's approval: why it waited for them and that they
- * approved it, or that a low risk went on without them. Empty for another stage, or a plan nobody approved yet.
+ * approved it, or that a low risk went on without them. A plan with the brief off has an unknown risk, which waits as
+ * a medium one does. Empty for another stage, or a plan nobody approved yet.
  */
 export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: TimeService): string {
   if (stage.id !== 'plan-review') return '';
   const r = reviewOf(stage);
   if (stage.approvedAt) {
     const by = `approved by you ${today(time, stage.approvedAt) ? 'at' : 'on'}`;
-    const why = r?.verdict === 'blockers' ? `After ${count(stage.rounds ?? 1, 'round')}` : risk ? `${capital(risk)} risk` : '';
-    return why ? `${why}, so it waited for you: ${by}` : capital(by);
+    const why = r?.verdict === 'blockers' ? `After ${count(stage.rounds ?? 1, 'round')}` : `${capital(risk ?? 'unknown')} risk`;
+    return `${why}, so it waited for you: ${by}`;
   }
   return stage.state === 'done' && r?.verdict === 'no-blockers' && risk === 'low' ? 'Low risk, so it was approved without you' : '';
 }
