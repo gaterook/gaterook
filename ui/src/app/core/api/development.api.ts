@@ -609,7 +609,7 @@ export interface HandOffLocalReport {
 }
 
 /** CI as Close reads it: on a pull request's head, or on its merge. `unknown`: GateRook couldn't tell. */
-export type CloseCi = 'passed' | 'failed' | 'pending' | 'none' | 'unknown';
+export type CloseCi = 'passed' | 'failed' | 'pending' | 'none' | 'unknown' | 'unfinished';
 
 /**
  * A pull request Close follows: its repository, branch and folder; once read, its number and address, whether it is

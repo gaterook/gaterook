@@ -94,6 +94,12 @@ describe('closeRows', () => {
       ['Until then', 'The worktree stays, and PAY-311 stays In Review in Jira', undefined],
     ]);
     expect(keyed(closing([CI_AFTER_MERGE]), 'CI')).toMatchObject({ icon: 'clock', tone: 'muted' });
+    // Still running on main 2 hours after the merge: Close stopped waiting for it, and says so.
+    const unfinished = { ...MERGED, report: { pulls: [{ ...MERGED_214, mainCi: 'unfinished' as const }], via: 'cli' } };
+    expect(keyed(closing([unfinished], { waiting: 'environment' }), 'CI'))
+      .toEqual({ key: 'CI', icon: 'clock', tone: 'warning', text: 'Didn’t finish on', code: 'main', rest: ' within 2 hours' });
+    expect(keyed(closing([unfinished], { waiting: 'environment' }), 'Test environment')?.text)
+      .toBe('1 case of the test plan waits for your start');
   });
 
   it('marks a pull request closed without a merge, a merge you marked and one made on this computer', () => {

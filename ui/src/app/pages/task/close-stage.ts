@@ -71,7 +71,7 @@ export interface CloseRow {
   readonly lines?: readonly string[];
 }
 
-/** CI as a row: "Passed on pull request #42", "Running on main", "None ran on main". */
+/** CI as a row: "Passed on pull request #42", "Running on main", "None ran on main", "Didn’t finish on main within 2 hours". */
 function ciRow(ci: CloseCi | undefined, on: string, branch?: string): CloseRow {
   const base = { key: 'CI', code: branch };
   switch (ci) {
@@ -83,6 +83,11 @@ function ciRow(ci: CloseCi | undefined, on: string, branch?: string): CloseRow {
       return { ...base, icon: 'clock', tone: 'muted', text: `Running on${on}` };
     case 'none':
       return { ...base, icon: null, tone: null, text: `None ran on${on}` };
+    case 'unfinished':
+      // Still running on a merge 2 hours after it: Close stopped waiting for it.
+      return branch
+        ? { ...base, icon: 'clock', tone: 'warning', text: 'Didn’t finish on', rest: ' within 2 hours' }
+        : { ...base, icon: 'clock', tone: 'warning', text: `Didn’t finish on${on} within 2 hours` };
     default:
       return { ...base, icon: null, tone: null, text: `GateRook couldn’t read it on${on}` };
   }

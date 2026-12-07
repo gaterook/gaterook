@@ -535,9 +535,21 @@ public class Trackers {
     return call(connectionId, (tracker, link) -> tracker.pullRequestFrom(link, repository, head));
   }
 
-  /** CI on the commit {@code sha} of {@code repository} ({@link PullState#ci}). */
+  /**
+   * CI on the commit {@code sha} of {@code repository} ({@link PullState#ci}); {@link PullState#UNKNOWN} when the
+   * host refuses to show it, as it does a token without access to checks.
+   */
   public String commitChecks(String connectionId, String repository, String sha) {
-    return call(connectionId, (tracker, link) -> tracker.commitChecks(link, repository, sha));
+    return call(connectionId, (tracker, link) -> {
+      try {
+        return tracker.commitChecks(link, repository, sha);
+      } catch (TrackerException e) {
+        if (e.kind() == TrackerException.Kind.REJECTED || e.kind() == TrackerException.Kind.NOT_FOUND) {
+          return PullState.UNKNOWN;
+        }
+        throw e;
+      }
+    });
   }
 
   // ── Runs: settings, what an agent gets, moves and work ──────────────────────────────────────────────────────

@@ -18,7 +18,6 @@ class PullStateTest {
   void oneFailureFailsItAndOneStillRunningKeepsItPending() {
     assertThat(PullState.ci(of("success", "failure"), of())).isEqualTo(PullState.FAILED);
     assertThat(PullState.ci(of("SUCCESS", "TIMED_OUT"), of())).isEqualTo(PullState.FAILED);
-    assertThat(PullState.ci(of("success", "cancelled"), of())).isEqualTo(PullState.FAILED);
     assertThat(PullState.ci(of("action_required"), of())).isEqualTo(PullState.FAILED);
     assertThat(PullState.ci(of("startup_failure"), of())).isEqualTo(PullState.FAILED);
     assertThat(PullState.ci(of(), of("success", "error"))).isEqualTo(PullState.FAILED);
@@ -40,6 +39,16 @@ class PullStateTest {
     assertThat(PullState.ci(of("SUCCESS"), of())).isEqualTo(PullState.PASSED);
     assertThat(PullState.ci(of(), of("success"))).isEqualTo(PullState.PASSED);
     assertThat(PullState.ci(of(), of())).isEqualTo(PullState.NONE);
+  }
+
+  @Test
+  void aCancelledCheckRunCountsAsNoneAsANewerRunReplacedIt() {
+    // A concurrency group on the branch cancels the run on a merge when the next push comes: no failure.
+    assertThat(PullState.ci(of("success", "cancelled"), of())).isEqualTo(PullState.PASSED);
+    assertThat(PullState.ci(of("CANCELLED"), of())).isEqualTo(PullState.NONE);
+    assertThat(PullState.ci(of("cancelled"), of("success"))).isEqualTo(PullState.PASSED);
+    assertThat(PullState.ci(of("cancelled", null), of())).isEqualTo(PullState.PENDING);
+    assertThat(PullState.ci(of("cancelled", "failure"), of())).isEqualTo(PullState.FAILED);
   }
 
   @Test

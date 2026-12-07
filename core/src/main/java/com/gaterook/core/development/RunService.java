@@ -4757,6 +4757,11 @@ public class RunService {
       WAIT_ENVIRONMENT, WAIT_RULE, WAIT_RETRO);
   /** CI that says nothing this soon after the merge may not have started yet. */
   private static final Duration CI_SETTLES = Duration.ofMinutes(2);
+  /**
+   * CI still running this long after the merge isn't waited for any longer: a status that never reports, or a job that
+   * waits for a runner or an approval, would hold Close with nothing for the person to do.
+   */
+  private static final Duration CI_GIVEN_UP = Duration.ofHours(2);
   /** A pull request's number at the end of its address. */
   private static final Pattern PULL_NUMBER = Pattern.compile("/pull/([1-9][0-9]{0,8})$");
 
@@ -4955,7 +4960,8 @@ public class RunService {
 
   /**
    * CI on a merged pull request's merge as Close weighs it: CI that says nothing this soon after the merge may not have
-   * started, and a merge GateRook can't name is let through, as CI it can't read is.
+   * started, CI still running {@link #CI_GIVEN_UP} after it is let through as unfinished, and a merge GateRook can't
+   * name is let through, as CI it can't read is.
    */
   private String settled(PullState pr, String mainCi) {
     if (!pr.merged()) {
@@ -4964,8 +4970,12 @@ public class RunService {
     if (pr.mergeSha() == null || mainCi == null) {
       return PullState.UNKNOWN;
     }
-    boolean fresh = pr.mergedAt() != null && clock.instant().isBefore(pr.mergedAt().plus(CI_SETTLES));
-    return PullState.NONE.equals(mainCi) && fresh ? PullState.PENDING : mainCi;
+    Instant now = clock.instant();
+    if (PullState.NONE.equals(mainCi) && pr.mergedAt() != null && now.isBefore(pr.mergedAt().plus(CI_SETTLES))) {
+      return PullState.PENDING;
+    }
+    boolean givenUp = pr.mergedAt() != null && !now.isBefore(pr.mergedAt().plus(CI_GIVEN_UP));
+    return PullState.PENDING.equals(mainCi) && givenUp ? PullState.UNFINISHED : mainCi;
   }
 
   /**

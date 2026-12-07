@@ -101,6 +101,12 @@ class PullRequestHostTest {
         if [ "$(cat "$here/gh-mode" 2>/dev/null)" = refuse ]; then
           echo "GraphQL: Could not resolve to a PullRequest with the number of 42." >&2; exit 1
         fi
+        if [ "$1" = api ] && [ "$(cat "$here/gh-mode" 2>/dev/null)" = forbidden ]; then
+          echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1
+        fi
+        if [ "$1" = api ] && [ "$(cat "$here/gh-mode" 2>/dev/null)" = limited ]; then
+          echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2; exit 1
+        fi
         case "$1 $2" in
           "pr view") cat "$here/view.json";;
           "pr list") cat "$here/list.json";;
@@ -219,6 +225,18 @@ class PullRequestHostTest {
     // Only a commit's full name goes to gh.
     assertThatThrownBy(() -> host.checksWithCli(dir, origin, GITHUB, "HEAD~1"))
         .isInstanceOf(GitRunner.GitException.class);
+  }
+
+  @Test
+  void ciTheHostRefusesToShowIsUnknownWhileARateLimitIsReadAgain() throws Exception {
+    PullRequestHost host = new PullRequestHost(new GitRunner(readingGh(), System::getenv));
+    // A sign-in that may read the pull request but not its checks: GateRook can't read CI, which lets it through.
+    Files.writeString(dir.resolve("bin/gh-mode"), "forbidden");
+    assertThat(host.checksWithCli(dir, origin, GITHUB, MERGE)).contains(PullState.UNKNOWN);
+    // A rate limit passes: the read fails, and the next one tries again.
+    Files.writeString(dir.resolve("bin/gh-mode"), "limited");
+    assertThatThrownBy(() -> host.checksWithCli(dir, origin, GITHUB, MERGE))
+        .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("rate limit");
   }
 
   @Test

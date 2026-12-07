@@ -1738,6 +1738,11 @@ class RunStagesIT {
    * its head {@code passed}, {@code failed} or still running.
    */
   private static void pullRequest(String branch, String state, String ci) throws IOException {
+    pullRequest(branch, state, ci, "2026-01-02T03:04:05Z");
+  }
+
+  /** The pull request, merged at {@code mergedAt} when its state is MERGED. */
+  private static void pullRequest(String branch, String state, String ci, String mergedAt) throws IOException {
     String rollup = switch (ci) {
       case "passed" -> "[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]";
       case "failed" -> "[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}]";
@@ -1746,7 +1751,7 @@ class RunStagesIT {
     boolean merged = "MERGED".equals(state);
     stageFile("gh-pr.json", "{\"number\":42,\"url\":\"https://github.com/acme/shop/pull/42\",\"state\":\"" + state
         + "\",\"baseRefName\":\"main\",\"headRefName\":\"" + branch + "\",\"isCrossRepository\":false,"
-        + "\"headRefOid\":\"" + "a".repeat(40) + "\",\"mergedAt\":" + (merged ? "\"2026-01-02T03:04:05Z\"" : "null")
+        + "\"headRefOid\":\"" + "a".repeat(40) + "\",\"mergedAt\":" + (merged ? "\"" + mergedAt + "\"" : "null")
         + ",\"mergeCommit\":" + (merged ? "{\"oid\":\"" + "b".repeat(40) + "\"}" : "null")
         + ",\"statusCheckRollup\":" + rollup + "}");
   }
@@ -1768,6 +1773,16 @@ class RunStagesIT {
 
   private static JsonNode close(JsonNode run) {
     return stage(run.get("pipeline"), "close");
+  }
+
+  /** What Close last read of the pull requests: the report of its merge part. */
+  private static JsonNode mergeRead(JsonNode run) {
+    for (JsonNode part : close(run).get("parts")) {
+      if ("merge".equals(part.get("part").asString())) {
+        return part.get("report");
+      }
+    }
+    throw new AssertionError("No merge part in " + close(run));
   }
 
   private static JsonNode closed(String id) {
@@ -1807,12 +1822,24 @@ class RunStagesIT {
       assertThat(close(listed(id)).get("state").asString()).as("a list tells a task that waits from a closed one")
           .isEqualTo("current");
 
-      // Merged, with CI on main passed: the test plan's case for the test environment waits for one click.
+      // Merged a minute ago, CI on main still running beside a run a newer push cancelled: Close waits for CI.
+      pullRequest(branch, "MERGED", "passed", java.time.Instant.now().minusSeconds(60).toString());
+      stageFile("gh-checks.json", "{\"check_runs\":[{\"status\":\"in_progress\",\"conclusion\":null},"
+          + "{\"status\":\"completed\",\"conclusion\":\"cancelled\"}]}");
+      follow();
+      JsonNode running = run(id);
+      assertThat(running.at("/pipeline/waiting").isNull()).as("nothing for the person yet").isTrue();
+      assertThat(parts(running, "close")).containsExactly(
+          "1 merge waiting Pull request #42 merged · waits for CI on main");
+      assertThat(mergeRead(running).at("/pulls/0/mainCi").asString()).isEqualTo("pending");
+
+      // Still running two hours after the merge: Close stops waiting for it and says so, and the test plan's case for
+      // the test environment waits for one click.
       pullRequest(branch, "MERGED", "passed");
-      mainCi("success");
       follow();
       JsonNode merged = run(id);
       assertThat(merged.at("/pipeline/waiting").asString()).isEqualTo("environment");
+      assertThat(mergeRead(merged).at("/pulls/0/mainCi").asString()).isEqualTo("unfinished");
       assertThat(close(merged).get("summary").asString()).isEqualTo("Pull request #42 merged");
       assertThat(stageItems(id)).contains("Pull request #42 merged");
       assertThat(merged.get("state").asString()).as("nothing runs until the person asks").isEqualTo("handed-off");
@@ -2149,9 +2176,11 @@ class RunStagesIT {
       String[] pull = {null};
       gitHub.on("GET", "/api/v3/repos/acme/shop/pulls", r -> TrackerServer.json(200, r.getUrl().encodedPath()
           .endsWith("/pulls") ? "[" + (pull[0] == null ? "" : pull[0]) + "]" : pull[0]));
-      gitHub.on("GET", "/api/v3/repos/acme/shop/commits/", r -> TrackerServer.json(200, r.getUrl().encodedPath()
-          .endsWith("/status") ? "{\"statuses\":[]}" : "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":"
-          + "\"success\"}]}"));
+      // CI on the head passed; on the merge, the token may not read it, as a token without access to checks.
+      gitHub.on("GET", "/api/v3/repos/acme/shop/commits/", r -> r.getUrl().encodedPath().contains(merge)
+          ? TrackerServer.json(403, "{\"message\":\"Resource not accessible by personal access token\"}")
+          : TrackerServer.json(200, r.getUrl().encodedPath().endsWith("/status") ? "{\"statuses\":[]}"
+              : "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":\"success\"}]}"));
       String id = readyToHandOff();
       origin("https://" + URI.create(web).getHost() + "/acme/shop.git");
       try {
@@ -2170,7 +2199,8 @@ class RunStagesIT {
         assertThat(waiting.at("/report/via").asString()).isEqualTo("connection");
         assertThat(waiting.at("/report/pulls/0/ci").asString()).isEqualTo("passed");
 
-        // Merged, with CI on the merge read through the connection too: no test plan, so the retrospective follows.
+        // Merged, with CI on the merge the token may not read: the merge counts, as CI GateRook can't read lets it
+        // through. No test plan, so the retrospective follows.
         stageFile("retro.json", NO_RULE);
         pull[0] = open.replace("\"state\":\"open\",\"merged_at\":null", "\"state\":\"closed\",\"merged_at\":"
             + "\"2026-01-02T03:04:05Z\",\"merge_commit_sha\":\"" + merge + "\"");
@@ -2178,6 +2208,8 @@ class RunStagesIT {
         JsonNode over = closed(id);
         assertThat(parts(over, "close")).contains("1 merge done Pull request #42 merged",
             "1 retro done No rule suggested");
+        assertThat(mergeRead(over).at("/pulls/0/mainCi").asString()).isEqualTo("unknown");
+        assertThat(mergeRead(over).has("problem")).as("not a failed read").isFalse();
         assertThat(gitHub.to("GET", "/api/v3/repos/acme/shop/commits/" + merge + "/check-runs")).isNotEmpty();
         assertThat(base.resolve("bin/gh-args.txt")).as("gh was never asked").doesNotExist();
       } finally {

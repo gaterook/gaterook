@@ -40,6 +40,9 @@ public final class PullRequestHost {
   private static final JsonMapper JSON = JsonMapper.builder().build();
   /** gh's exit code when it needs the person to sign in first ({@code gh help exit-codes}). */
   private static final int SIGNED_OUT = 4;
+  /** How gh's {@code api} ends what the host refused (HTTP 403 or 404); a rate limit's 403 says so in its words. */
+  private static final Pattern REFUSED = Pattern.compile("\\(HTTP 40[34]\\)");
+  private static final Pattern RATE_LIMIT = Pattern.compile("(?i)rate limit");
 
   private final GitRunner gh;
 
@@ -151,8 +154,12 @@ public final class PullRequestHost {
       throw new GitException("GateRook reads CI only on a commit's full name.");
     }
     String commit = "repos/" + origin.owner() + "/" + origin.repo() + "/commits/" + sha;
-    JsonNode runs = read(dir, "api", "--hostname=" + origin.host(), commit + "/check-runs?per_page=100");
-    JsonNode status = read(dir, "api", "--hostname=" + origin.host(), commit + "/status");
+    JsonNode runs = readChecks(dir, "api", "--hostname=" + origin.host(), commit + "/check-runs?per_page=100");
+    JsonNode status = runs == null ? null : readChecks(dir, "api", "--hostname=" + origin.host(), commit + "/status");
+    if (runs == null || status == null) {
+      // A sign-in that may read the pull request but not its CI: CI GateRook can't read.
+      return Optional.of(PullState.UNKNOWN);
+    }
     List<String> conclusions = new ArrayList<>();
     runs.path("check_runs").forEach(r -> conclusions.add("completed".equals(r.path("status").asString(""))
         ? r.path("conclusion").asString("") : null));
@@ -165,9 +172,20 @@ public final class PullRequestHost {
     return origin.host() + "/" + origin.owner() + "/" + origin.repo();
   }
 
+  /** What gh printed of CI, read as JSON, or {@code null} when the host refused it, rate limits aside. */
+  private JsonNode readChecks(Path dir, String... args) throws GitException {
+    GitRunner.Result r = gh.exec(dir, READ_TIMEOUT, Map.of(), args);
+    boolean refused = !r.ok() && r.exit() != SIGNED_OUT && REFUSED.matcher(r.err()).find()
+        && !RATE_LIMIT.matcher(r.err()).find();
+    return refused ? null : parsed(r);
+  }
+
   /** What gh printed, read as JSON. */
   private JsonNode read(Path dir, String... args) throws GitException {
-    GitRunner.Result r = gh.exec(dir, READ_TIMEOUT, Map.of(), args);
+    return parsed(gh.exec(dir, READ_TIMEOUT, Map.of(), args));
+  }
+
+  private static JsonNode parsed(GitRunner.Result r) throws GitException {
     if (!r.ok()) {
       throw new GitException("The GitHub CLI could not read the pull request: " + (r.exit() == SIGNED_OUT
           ? "it is signed out. Run gh auth login in a terminal, and GateRook reads it again." : r.problem()));
