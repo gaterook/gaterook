@@ -7,6 +7,7 @@ import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunBrowser;
 import com.gaterook.core.development.RunCloseWatch;
 import com.gaterook.core.development.RunService;
+import com.gaterook.core.development.TaskUsageLedger;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
 import com.gaterook.core.development.TaskSkills;
@@ -137,7 +138,7 @@ class RunsConfiguration {
       RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
-      RunBrowser browser,
+      RunBrowser browser, TaskUsageLedger usageLedger,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
@@ -145,7 +146,7 @@ class RunsConfiguration {
         masker,
         events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
-        restartWindow);
+        restartWindow, usageLedger);
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")

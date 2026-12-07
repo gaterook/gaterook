@@ -86,6 +86,10 @@ public sealed interface RunItem {
     }
   }
 
+  /** Provider accounting. Input includes cache reads and writes; null means the agent didn't report the field. */
+  record ModelUsage(String model, Long inputTokens, Long cachedInputTokens, Long cacheWriteTokens, Long outputTokens,
+      Double costUsd) {}
+
   /** Something the person should see that isn't the agent's answer: a warning, an error, a mode change. */
   record Notice(String itemId, Level level, String text) implements RunItem {
 

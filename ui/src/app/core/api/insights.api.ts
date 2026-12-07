@@ -184,11 +184,47 @@ export interface InsightsQuery {
   readonly to?: Iso | null;
 }
 
+export interface TaskUsageTotals {
+  /** Input includes tokens read from and written to the prompt cache. */
+  readonly inputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly reportedUsd: number | null;
+  readonly estimatedUsd: number | null;
+  readonly unpricedSamples: number;
+}
+
+export interface ModelCost {
+  readonly agent: string;
+  readonly model: string | null;
+  readonly totals: TaskUsageTotals;
+}
+
+export interface TaskCost {
+  readonly connectionId: string;
+  readonly issueKey: string;
+  readonly summary: string | null;
+  readonly runId: string;
+  readonly totals: TaskUsageTotals;
+  readonly models: readonly ModelCost[];
+}
+
+export interface TaskCostReport {
+  readonly tasks: readonly TaskCost[];
+  readonly models: readonly ModelCost[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class InsightsApi {
   private readonly api = inject(ApiClient);
 
   get(query: InsightsQuery = {}): Promise<Insights> {
     return this.api.get('/api/insights', { q: query.q, from: query.from, to: query.to });
+  }
+
+  /** Reported usage in the time range, ranked by known cost. Audit filters apply only to gateway calls. */
+  taskCosts(range: { readonly from: Iso; readonly to: Iso }): Promise<TaskCostReport> {
+    return this.api.get('/api/development/task-costs', range);
   }
 }

@@ -55,7 +55,7 @@ public final class ClaudeStreamSession implements AgentSession {
   static final Duration START = Duration.ofSeconds(60);
   static final Duration CONTROL = Duration.ofSeconds(15);
   static final int MAX_LINE = 32 << 20;
-  private static final Pattern SESSION_ID = Pattern.compile(
+  static final Pattern SESSION_ID = Pattern.compile(
       "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
   private static final List<PermissionOption> OPTIONS = List.of(
       new PermissionOption("allow", "Allow", PermissionOption.Kind.ALLOW_ONCE),
@@ -144,7 +144,7 @@ public final class ClaudeStreamSession implements AgentSession {
     this.sink = sink;
     this.launcher = launcher;
     this.sandbox = sandbox;
-    this.frames = new ClaudeFrames(sink, json);
+    this.frames = new ClaudeFrames(sink, json, spec.endpoints());
   }
 
   @Override
@@ -364,6 +364,7 @@ public final class ClaudeStreamSession implements AgentSession {
       throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
     }
     Program p = new Program(process);
+    frames.opened(sessionId, spoken);
     steering = false;
     program = p;
     p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
@@ -514,6 +515,7 @@ public final class ClaudeStreamSession implements AgentSession {
   }
 
   private void result(JsonNode frame) {
+    if (turn) frames.meter(frame, firstUuid);
     TurnEnd end = frames.result(frame, interrupted);
     synchronized (turns) {
       JsonNode answered = frame.path("user_message_uuids");

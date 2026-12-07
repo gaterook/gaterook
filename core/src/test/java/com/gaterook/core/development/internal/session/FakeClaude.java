@@ -493,6 +493,13 @@ public final class FakeClaude {
     ArrayNode ids = done.putArray("user_message_uuids");
     for (JsonNode message : messages) ids.add(message.path("uuid").asString());
     done.putObject("usage").put("input_tokens", 10).put("output_tokens", 5);
+    if ("usage-fixture".equals(model)) {
+      String folder = record.getFileName().toString();
+      String billed = folder.endsWith("-test-plan") ? "fixture-test-plan"
+          : folder.endsWith("-plan-review") ? "fixture-plan-review" : "fixture-main";
+      done.putObject("modelUsage").putObject(billed).put("inputTokens", 10).put("cacheReadInputTokens", 4)
+          .put("outputTokens", 5).put("costUSD", 0.0123);
+    }
     emit(done);
   }
 

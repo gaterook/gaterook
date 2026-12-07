@@ -486,8 +486,72 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void modelCountersIncludeCacheAndKeepTheirIdentityAcrossResumeAndSparseErrors() {
+    var usageSink = new FakeAgents.Sink();
+    ClaudeFrames frames = new ClaudeFrames(usageSink, JSON, List.of());
+    String session = "claude-session";
+    JsonNode models = JSON.readTree("""
+        {"session_id":"claude-session","modelUsage":{
+          "sonnet":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":60,"cacheCreationInputTokens":30,"costUSD":0.12},
+          "haiku":{"inputTokens":5,"outputTokens":1,"costBasis":"unknown","costUSD":0}},
+         "total_cost_usd":0.12}
+        """);
+    frames.opened(session, false);
+    frames.meter(models, "first");
+    frames.meter(JSON.readTree("""
+        {"session_id":"claude-session","total_cost_usd":0.12,"usage":{"input_tokens":0,"output_tokens":0}}
+        """), "error");
+    frames.opened(session, true);
+    frames.meter(models, "second");
+    frames.meter(JSON.readTree("""
+        {"session_id":"foreign-session","modelUsage":{"opus":{"inputTokens":300000}}}
+        """), "foreign");
+    frames.meter(JSON.readTree("""
+        {"session_id":"claude-session","modelUsage":{"opus":{"inputTokens":15}}}
+        """), "third");
+    assertThat(usageSink.samples).isEmpty();
+    assertThat(usageSink.counters).hasSize(5);
+    assertThat(usageSink.counters.get(0).usage())
+        .isEqualTo(new RunItem.ModelUsage("sonnet", 100L, 60L, 30L, 20L, 0.12));
+    assertThat(usageSink.counters.get(1).usage().costUsd()).isNull();
+    assertThat(usageSink.counters.get(2).id()).isEqualTo(usageSink.counters.get(0).id());
+    assertThat(usageSink.counters.get(2).resumed()).isTrue();
+    assertThat(usageSink.counters.get(4).usage().model()).isEqualTo("opus");
+    assertThat(usageSink.counters.get(4).resumed()).isFalse();
+    assertThat(usageSink.counters.get(1).id()).isNotEqualTo(usageSink.counters.get(0).id());
+  }
+
+  @Test
+  void legacyClaudeCountsEachProgramsTotalsSeparatelyAndRejectsMalformedMeasurements() {
+    var usageSink = new FakeAgents.Sink();
+    var endpoint = AgentSession.Endpoint.tickets("https://example.invalid", "secret-model");
+    ClaudeFrames frames = new ClaudeFrames(usageSink, JSON, List.of(endpoint));
+    JsonNode legacy = JSON.readTree("""
+        {"type":"system","subtype":"init","claude_code_version":"2.1.250"}
+        """);
+    JsonNode result = JSON.readTree("""
+        {"session_id":"c1","uuid":"r1","total_cost_usd":0.03,"usage":{"input_tokens":5,"cache_read_input_tokens":6,
+          "cache_creation_input_tokens":1,"output_tokens":3}}
+        """);
+    for (boolean resume : List.of(false, true)) {
+      frames.opened("c1", resume);
+      frames.frame(legacy);
+      frames.meter(result.deepCopy(), "t1");
+    }
+    assertThat(usageSink.counters).hasSize(2);
+    assertThat(usageSink.counters.get(1).id()).isNotEqualTo(usageSink.counters.get(0).id());
+    assertThat(usageSink.counters.get(1).resumed()).isFalse();
+    assertThat(usageSink.samples.get(0).usage()).isEqualTo(new RunItem.ModelUsage(null, 12L, 6L, 1L, 3L, null));
+    assertThat(usageSink.samples.get(1).id()).isEqualTo(usageSink.samples.get(0).id());
+    assertThat(SessionUsage.claudeResult(JSON.readTree("""
+        {"modelUsage":{"secret-model":{"inputTokens":5},"haiku":{"inputTokens":9223372036854775807,
+        "cacheReadInputTokens":1},"sonnet":{"outputTokens":-1,"inputTokens":"18","costUSD":-3}}}
+        """), List.of(endpoint))).isEmpty();
+  }
+
+  @Test
   void rejectedAndRecoveredRateLimitEventsReportTheirStatusWithoutUsingTheRoundedPercentage() {
-    ClaudeFrames frames = new ClaudeFrames(sink, JSON);
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
     for (String status : List.of("allowed_warning", "rejected", "allowed")) {
       frames.frame(JSON.readTree("""
           {"type":"rate_limit_event","rate_limit_info":{"status":"%s","utilization":0.999,"resetsAt":1900000000}}
@@ -499,7 +563,7 @@ class ClaudeStreamSessionTest {
 
   @Test
   void onlyTheMainAssistantsTypedErrorIdentifiesALimitedTurn() {
-    ClaudeFrames frames = new ClaudeFrames(sink, JSON);
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
     JsonNode failed = JSON.readTree("""
         {"type":"result","subtype":"error_during_execution","is_error":true,"result":"Token limit reached"}
         """);
