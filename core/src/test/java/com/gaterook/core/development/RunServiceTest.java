@@ -8,12 +8,14 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
+import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
@@ -25,6 +27,7 @@ import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.run.StageRows;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
@@ -41,6 +44,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -187,6 +191,40 @@ class RunServiceTest {
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
         null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+  }
+
+  @Test
+  void closeReadsATaskThatClosedOrARunThatWasDiscardedOnceUntilGateRookStartsAgain() {
+    RunRows rows = mock(RunRows.class);
+    PipelineRows pipelines = mock(PipelineRows.class);
+    StageRows stages = mock(StageRows.class);
+    DevelopmentRunEntity closed = row("claude", "edit");
+    closed.setState(RunService.HANDED_OFF);
+    DevelopmentRunEntity discarded = row("claude", "edit");
+    discarded.setState(RunService.DISCARDED);
+    for (DevelopmentRunEntity row : List.of(closed, discarded)) {
+      when(rows.get(row.getId())).thenReturn(row);
+      when(rows.verified(row)).thenReturn(true);
+      when(pipelines.find(row)).thenReturn(new PipelineRows.Found(true,
+          new PipelineRows.Pipeline(row.getId(), Set.of(), Stage.CLOSE, "low", 1, 3, null, null)));
+    }
+    when(pipelines.runsOn(any())).thenReturn(List.of(closed.getId(), discarded.getId()));
+    Instant at = Instant.parse("2026-01-02T03:04:05Z");
+    // The task closed in its round: Close's own result is done.
+    when(stages.find(closed)).thenReturn(new StageRows.Found(true, List.of(new StageRows.Result(Stage.CLOSE, 1, "main",
+        "done", JsonNodeFactory.instance.objectNode().put("outcome", "none"), null, at, at))));
+    when(stages.find(discarded)).thenReturn(new StageRows.Found(true, List.of()));
+    RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
+        List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
+        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+
+    service.followClose();
+    service.followClose();
+    service.followClose();
+
+    // Read in the first pass, to settle what their turns left and to see that Close is done with them; never again.
+    verify(rows, times(2)).get(closed.getId());
+    verify(rows, times(2)).get(discarded.getId());
   }
 
   @Test

@@ -565,6 +565,11 @@ public class RunService {
   /** Runs whose conversation in another app is being read now. */
   private final Set<String> catchingUp = ConcurrentHashMap.newKeySet();
   /**
+   * Runs Close is done with for good: their task closed, or they were discarded. {@link #followClose()} skips them
+   * until GateRook starts again, so what it reads every minute doesn't grow with every task done.
+   */
+  private final Set<String> closeSettled = ConcurrentHashMap.newKeySet();
+  /**
    * What the protected places of a run held when its turn began, by run, for an agent whose changes GateRook doesn't
    * see: Codex in Edit (its sandbox applies them), any agent with Bypass permissions.
    */
@@ -4791,6 +4796,9 @@ public class RunService {
       if (coreStopping) {
         return;
       }
+      if (closeSettled.contains(id)) {
+        continue;
+      }
       try {
         followClose(id);
       } catch (RuntimeException e) {
@@ -4836,7 +4844,11 @@ public class RunService {
     } catch (ProblemException e) {
       return null;
     }
-    PipelineRows.Pipeline p = DISCARDED.equals(row.getState()) || git == null ? null : stagesNow(row);
+    if (DISCARDED.equals(row.getState())) {
+      closeSettled.add(id);
+      return null;
+    }
+    PipelineRows.Pipeline p = git == null ? null : stagesNow(row);
     if (p == null || p.stage() != Stage.HAND_OFF && p.stage() != Stage.CLOSE) {
       return null;
     }
@@ -4852,11 +4864,15 @@ public class RunService {
         return null;
       }
       asked = main.report();
+    } else if (closed(file, p)) {
+      // A closed task never opens again: another run works on it.
+      closeSettled.add(id);
+      return null;
     } else {
       kept = result(file, Stage.CLOSE, p.round(), MERGE);
       boolean waits = p.waiting() == null || CloseRules.WAIT_MERGE.equals(p.waiting())
           || CloseRules.WAIT_FAILED.equals(p.waiting());
-      if (p.off().contains(Stage.CLOSE) || closed(file, p) || !waits || kept != null
+      if (p.off().contains(Stage.CLOSE) || !waits || kept != null
           && (CloseRules.MERGED.equals(kept.state()) || "stopped".equals(kept.state()))) {
         return null;
       }
