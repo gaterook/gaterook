@@ -517,18 +517,21 @@
   }
 </ng-template>
 
-<!-- The conversation while the agent works, and of a run that ended. A run with stages folds it to the line of its
-     latest entry (kit task.html): the entry count toggles the conversation. Folded, it says that
-     it loads, that it has nothing yet, or that it didn't load, with Try again in view. -->
+<!-- The entry count toggles the conversation. Its collapsed preview follows the last message as the run progresses. -->
 <ng-template #chat let-chatRun>
   @let fold = foldsChat();
   @let n = entryTotal();
   <section class="gw-card" aria-labelledby="tk-chat-t">
     <header class="gw-card__header">
-      <div class="gw-card__heading">
+      <div class="gw-card__heading tk-chat-heading">
         <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>
         @if (fold) {
-          @if (latest(); as l) {
+          @if (!chatOpen() && latestMessage(); as message) {
+            <div id="tk-chat-preview">
+              <p class="gw-card__description">{{ message.author }} · <time [attr.datetime]="time.iso(message.at)" [attr.title]="time.absolute(message.at)">{{ latestAt(message.at) }}</time></p>
+              <p class="gw-text-small tk-chat-preview__text" dir="auto">{{ message.text }}</p>
+            </div>
+          } @else if (latest(); as l) {
             <p class="gw-card__description">Latest: {{ l.text }} · <time [attr.datetime]="time.iso(l.at)" [attr.title]="time.absolute(l.at)">{{ latestAt(l.at) }}</time></p>
           } @else if (itemsError()) {
             <!-- The alert under the header says it. -->

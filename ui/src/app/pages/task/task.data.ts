@@ -1169,6 +1169,40 @@ export function latestOf(
   return last ? { text: latestText(last, agent), at: last.at } : null;
 }
 
+/** The last exchange between the person and the agent in conversation order. */
+export function latestMessageOf(entries: readonly Entry[], agent: string): { author: string; text: string; at: string } | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    let author = entry.author?.agent ?? agent;
+    let text: string | undefined;
+    switch (entry.kind) {
+      case 'you':
+        if (entry.delivery) continue;
+        author = 'You';
+        text = entry.text;
+        break;
+      case 'agent':
+        text = entry.text;
+        break;
+      case 'finished':
+        text = entry.summary;
+        break;
+      case 'question':
+        if (entry.state === 'answered' && entry.answer.trim()) {
+          author = 'You';
+          text = entry.answer;
+        } else {
+          text = entry.text;
+        }
+        break;
+      default:
+        continue;
+    }
+    if (text?.trim()) return { author, text: text.trim(), at: entry.at };
+  }
+  return null;
+}
+
 /**
  * A suggested answer as it shows. An agent marks its own pick by ending it with "(Recommended)": that becomes a
  * badge. The answer sent stays the agent's text.
