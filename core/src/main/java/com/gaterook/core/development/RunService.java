@@ -2236,6 +2236,8 @@ public class RunService {
           pipelines.update(row, q -> q.at(q.stage(), null));
         }
         startTestPlan(run, row, p);
+        // A test plan that can't start lets the checks that wait for it start without it.
+        maybeStartChecks(run, row);
       } else if (p.stage() == Stage.CHECKS && (p.waiting() == null || limited)) {
         if (limited) {
           pipelines.update(row, q -> q.at(Stage.CHECKS, null));
@@ -2247,22 +2249,33 @@ public class RunService {
   }
 
   /**
-   * Whether the work goes on without the test plan it should have next to it, and no session writes it: on
-   * Implementation, or on Checks before they start, since they test by it; {@code limited}: one that a usage limit
-   * stopped counts too.
+   * Whether the work goes on without the test plan it should have next to it, and no session writes it, while the run
+   * still takes one ({@link #takesTestPlan}); {@code limited}: one that a usage limit stopped counts too.
    */
   private boolean testPlanOwed(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, boolean limited) {
-    if (p.stage() != Stage.IMPLEMENTATION && p.stage() != Stage.CHECKS || p.off().contains(Stage.TEST_PLAN)
-        || stageSession(run, RunTickets.Role.TEST_PLAN) != null) {
+    if (p.off().contains(Stage.TEST_PLAN) || stageSession(run, RunTickets.Role.TEST_PLAN) != null) {
       return false;
     }
     StageRows.Found file = stageRows.find(row);
-    if (!file.verified() || p.stage() == Stage.CHECKS && checksStarted(file, p.round())) {
+    if (!file.verified() || !takesTestPlan(p, file)) {
       return false;
     }
     StageRows.Result last = file.latest(Stage.TEST_PLAN, MAIN);
     return last == null || WORKING.equals(last.state()) || QUEUED.equals(last.state())
         || limited && LIMITED.equals(last.state());
+  }
+
+  /**
+   * Whether the run still takes its test plan: next to the work; on Checks until they start, as they test by it; with
+   * the checks off, on Hand off too, as Close runs its cases on the test environment after the merge.
+   */
+  private static boolean takesTestPlan(PipelineRows.Pipeline p, StageRows.Found file) {
+    return switch (p.stage()) {
+      case IMPLEMENTATION -> true;
+      case CHECKS -> !checksStarted(file, p.round());
+      case HAND_OFF -> p.off().contains(Stage.CHECKS);
+      default -> false;
+    };
   }
 
   /** The stage guide for a run's agent from where the run is now, or {@code null} for a run without stages. */
@@ -2575,8 +2588,7 @@ public class RunService {
   private String reportTestPlan(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p,
       ObjectNode report) {
     StageSession writer = stageSession(run, RunTickets.Role.TEST_PLAN);
-    if (writer == null || p.off().contains(Stage.TEST_PLAN) || p.stage() != Stage.IMPLEMENTATION
-        && (p.stage() != Stage.CHECKS || checksStarted(stageRows.find(row), p.round()))) {
+    if (writer == null || p.off().contains(Stage.TEST_PLAN) || !takesTestPlan(p, stageRows.find(row))) {
       throw ProblemException.conflict("Test plan not wanted", "GateRook no longer waits for this test plan: end your "
           + "turn.");
     }
@@ -2622,7 +2634,9 @@ public class RunService {
           pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
         }
         case TEST_PLAN -> {
-          if (!s.reported && (p.stage() == Stage.IMPLEMENTATION || p.stage() == Stage.CHECKS)) {
+          // Wherever the run is, a session that ended without its test plan leaves none being written.
+          StageRows.Result last = result(file, Stage.TEST_PLAN, s.round, MAIN);
+          if (!s.reported && last != null && (WORKING.equals(last.state()) || QUEUED.equals(last.state()))) {
             stageRows.put(run.id(), Stage.TEST_PLAN, s.round, MAIN, "ended", null, null, now, now);
             stageItem(run, Stage.TEST_PLAN, "The test plan session ended without one", null, "warning");
           }
@@ -2732,8 +2746,7 @@ public class RunService {
       boolean started = checksStarted(file, p.round());
       boolean againReview = p.stage() == Stage.PLAN_REVIEW && WAIT_LIMIT.equals(p.waiting()) && review != null
           && LIMITED.equals(review.state()) && stageSession(run, RunTickets.Role.PLAN_REVIEW) == null;
-      boolean againTests = (p.stage() == Stage.IMPLEMENTATION || p.stage() == Stage.CHECKS && !started)
-          && !p.off().contains(Stage.TEST_PLAN) && tests != null
+      boolean againTests = takesTestPlan(p, file) && !p.off().contains(Stage.TEST_PLAN) && tests != null
           && (LIMITED.equals(tests.state()) || "ended".equals(tests.state()))
           && stageSession(run, RunTickets.Role.TEST_PLAN) == null;
       boolean againChecks = p.stage() == Stage.CHECKS && started && RunTickets.Role.CHECKS.stream().anyMatch(role -> {
@@ -2754,6 +2767,8 @@ public class RunService {
           pipelines.update(row, q -> q.at(Stage.CHECKS, null));
         }
         startTestPlan(run, row, p);
+        // A test plan that can't start lets the checks that wait for it start without it.
+        maybeStartChecks(run, row);
       }
       if (againChecks) {
         stageItem(run, Stage.CHECKS, "You asked to run the checks again", null, "info");
@@ -4742,6 +4757,13 @@ public class RunService {
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, leftOut ? "waiting" : "done", report, null, now, now);
     pipelines.update(row, q -> q.at(leftOut ? Stage.HAND_OFF : Stage.CLOSE, null));
+    // With the checks off, a session may still write the test plan: the hand-off ended it, so the run has none.
+    StageRows.Found file = p.off().contains(Stage.TEST_PLAN) ? null : stageRows.find(row);
+    StageRows.Result tests = file == null || !file.verified() ? null : file.latest(Stage.TEST_PLAN, MAIN);
+    if (tests != null && (WORKING.equals(tests.state()) || QUEUED.equals(tests.state()))) {
+      stageRows.put(row.getId(), Stage.TEST_PLAN, tests.round(), MAIN, "ended", null, null, tests.startedAt(), now);
+      stageNote(row.getId(), Stage.TEST_PLAN, "The test plan wasn't written before the hand-off", null, "warning");
+    }
   }
 
   // ── Close ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -6961,7 +6983,8 @@ public class RunService {
 
   /**
    * Where a stage is: the test plan is written next to the work, so it is current while a session writes it or owes
-   * it, from Implementation until the checks start, and done once written or once the run is past it.
+   * it, from Implementation until the checks start (with the checks off, until the hand-off), and done once written or
+   * once the run is past it.
    */
   private static String stageState(Stage stage, PipelineRows.Pipeline p, StageRows.Result latest) {
     if (p.off().contains(stage)) {
@@ -6979,7 +7002,9 @@ public class RunService {
       boolean writing = latest == null ? p.stage() == Stage.IMPLEMENTATION
           : WORKING.equals(latest.state()) || QUEUED.equals(latest.state()) || LIMITED.equals(latest.state())
               || "ended".equals(latest.state()) && p.stage() == Stage.IMPLEMENTATION;
-      return writing && p.stage().ordinal() <= Stage.CHECKS.ordinal() ? "current" : "done";
+      boolean taken = p.stage().ordinal() <= Stage.CHECKS.ordinal()
+          || p.stage() == Stage.HAND_OFF && p.off().contains(Stage.CHECKS);
+      return writing && taken ? "current" : "done";
     }
     if (stage == p.stage()) {
       return "current";

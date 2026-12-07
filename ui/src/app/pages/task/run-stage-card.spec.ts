@@ -998,6 +998,18 @@ describe('GwRunStageCard', () => {
       state: 'idle', pipeline: withStage(afterWork('hand-off', ['test-plan']), 'checks', { parts: checks(1) }),
     }));
     expect(untested.kv('tk-stage-open-t').map(([key]) => key)).not.toContain('Risks');
+    // With the checks off, the work waits for the hand-off while a session still writes the test plan.
+    const writing = { state: 'current', outcome: 'working', summary: null, report: null } as const;
+    const early = await render(run({ state: 'idle', pipeline: withStage(afterWork('hand-off', ['checks']), 'test-plan', writing) }));
+    expect(early.kv('tk-stage-open-t')).toContainEqual(
+      ['Risks', 'The test plan is still being written: hand off after it, or Close has no cases to run on the test environment'],
+    );
+    const unclosed = await render(run({
+      state: 'idle', pipeline: withStage(afterWork('hand-off', ['checks', 'close']), 'test-plan', writing),
+    }));
+    expect(unclosed.kv('tk-stage-open-t')).toContainEqual(
+      ['Risks', 'The test plan is still being written: a hand-off now ends it without one'],
+    );
 
     // With Findings off, what the checks found is still open, under who found it.
     const found = { report: { verdict: 'findings', findings: [{ finding: 'The order is logged at debug', cause: 'implementation' }], evidence: [] } } as const;

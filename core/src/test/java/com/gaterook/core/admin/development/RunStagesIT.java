@@ -21,6 +21,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -736,6 +737,67 @@ class RunStagesIT {
     assertThat(written.get("rounds").asInt()).as("the limited round was tried again").isEqualTo(2);
     assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
     api.expect(404, HttpMethod.POST, "/api/development/runs/dr_unknown/stages/retry", null);
+  }
+
+  @Test
+  void withTheChecksOffTheTestPlanComesInOnHandOffAndAHandOffBeforeItEndsItsSession() throws Exception {
+    stageFile("test-plan.hold", "");
+    stageFile("test-plan.json", TEST_PLAN);
+    String id = startWorking(CHANGE, "checks");
+    JsonNode ready = awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r)
+        && "working".equals(stage(r.get("pipeline"), "test-plan").path("outcome").asString()), "the work on Hand off");
+    assertThat(stage(ready.get("pipeline"), "test-plan").get("state").asString())
+        .as("still written while the work waits for the hand-off").isEqualTo("current");
+
+    // Close runs its case on the test environment after the merge, so the test plan still comes in.
+    stageFile("test-plan.hold", null);
+    JsonNode written = awaitTestPlan(id, "done");
+    assertThat(written.get("state").asString()).isEqualTo("done");
+    assertThat(written.get("summary").asString()).isEqualTo("3 cases · 1 on the test environment");
+    assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("hand-off");
+    assertThat(stageItems(id)).contains("Test plan written");
+
+    // Handed off before its test plan is in, a run has none: the hand-off ended the session that wrote it.
+    stageFile("test-plan.hold", "");
+    String other = startWorking(CHANGE, "checks");
+    awaitRun(other, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r)
+        && "working".equals(stage(r.get("pipeline"), "test-plan").path("outcome").asString()), "the second hand-off");
+    origin("https://github.com/acme/shop.git");
+    try {
+      JsonNode done = handOff(other, "").at("/run/pipeline");
+      assertThat(done.get("stage").asString()).isEqualTo("close");
+      JsonNode none = stage(done, "test-plan");
+      assertThat(none.get("state").asString()).isEqualTo("done");
+      assertThat(none.get("outcome").asString()).isEqualTo("ended");
+      assertThat(stageItems(other)).contains("The test plan wasn't written before the hand-off");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aTestPlanThatCantStartAgainOnChecksLetsTheChecksStartWithoutIt() throws Exception {
+    checksPass();
+    stageFile("test-plan.limit", "");
+    String id = startWorking(CHANGE);
+    awaitRun(id, r -> waits(r, "limit") && "checks".equals(r.at("/pipeline/stage").asString()),
+        "the checks waiting for the test plan");
+    stageFile("test-plan.limit", null);
+    Path claude = base.resolve("bin").resolve("claude");
+    Set<PosixFilePermission> runs = Files.getPosixFilePermissions(claude);
+    Files.setPosixFilePermissions(claude, PosixFilePermissions.fromString("rw-------"));
+    try {
+      // Claude Code is gone when the person tries again: neither the test plan nor the checks start.
+      retry(id, 200);
+      JsonNode waits = awaitRun(id, r -> waits(r, "check"), "the checks that couldn't start");
+      assertThat(stage(waits.get("pipeline"), "test-plan").get("outcome").asString()).isEqualTo("ended");
+      assertThat(outcome(waits, "checks", 1, "tests")).isEqualTo("ended");
+    } finally {
+      Files.setPosixFilePermissions(claude, runs);
+    }
+    retry(id, 200);
+    JsonNode ready = awaitStage(id, "hand-off");
+    assertThat(stage(ready.get("pipeline"), "checks").get("summary").asString()).isEqualTo("All 3 passed");
   }
 
   /** Four runs of one account that start on the work, each with a test plan. */

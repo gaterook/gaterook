@@ -868,19 +868,25 @@ export class GwRunStageCard {
 
   /**
    * The test plan's cases that only the test environment runs, after the merge at Close, for the package's Still open:
-   * nobody has run them before the hand-off.
+   * nobody has run them before the hand-off. With the checks off, the test plan may still be written: a hand-off now
+   * ends it.
    */
   protected readonly stagedCases = computed(() => {
     const p = this.pipeline();
+    const closeOff = p.stages.find((s) => s.id === 'close')?.state === 'skipped';
+    if (this.testPlanWriting())
+      return closeOff
+        ? 'The test plan is still being written: a hand-off now ends it without one'
+        : 'The test plan is still being written: hand off after it, or Close has no cases to run on the test environment';
     const report = p.stages.find((s) => s.id === 'test-plan')?.report as TestPlanReport | null | undefined;
     const n = (report?.cases ?? []).filter((c) => c.where === 'test-environment').length;
     if (!n) return null;
     const cases = n === 1 ? '1 case of the test plan needs' : `${n} cases of the test plan need`;
-    return p.stages.find((s) => s.id === 'close')?.state === 'skipped'
+    return closeOff
       ? `${cases} the test environment, and Close, which runs ${n === 1 ? 'it' : 'them'} after the merge, is off`
       : `${cases} the test environment: ${n === 1 ? 'it runs' : 'they run'} after the merge, at Close`;
   });
-  /** Whether the checks of the round wait for the test plan, which a separate session still writes. */
+  /** Whether a separate session still writes the test plan: the checks of the round wait for it. */
   private readonly testPlanWriting = computed(() =>
     this.pipeline().stages.find((s) => s.id === 'test-plan')?.state === 'current');
   /** What starts before the round's sessions do: the tests check the test plan's cases, when there is one. */

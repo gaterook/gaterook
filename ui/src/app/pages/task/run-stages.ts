@@ -274,7 +274,11 @@ function testPlanNow(stage: RunStage | undefined, run: Run | null, agent: string
     case 'ended':
       return { tone: 'warning', icon: 'triangle-alert', sr: ', ended without a test plan', meta: endedWithout('test-plan') };
     default:
-      return { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: working('test-plan', agent, run) };
+      // With the checks off, the work can reach Hand off before its test plan is in.
+      return {
+        tone: 'brand', icon: 'loader-circle', sr: ', in progress',
+        meta: p?.stage === 'hand-off' ? 'Still being written' : working('test-plan', agent, run),
+      };
   }
 }
 

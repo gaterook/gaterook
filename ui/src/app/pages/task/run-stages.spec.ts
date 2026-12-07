@@ -246,6 +246,11 @@ describe('stageRows', () => {
       tone: 'warning', icon: 'triangle-alert', sr: ', ended without a test plan', meta: 'Ended without a test plan',
     });
     expect(tests({ outcome: 'working' }, 'ready')).toMatchObject({ tone: 'brand', meta: 'Alongside the work' });
+    // With the checks off, the work can wait for the hand-off while its test plan is still written.
+    const late = withStage(pipeline('hand-off'), 'test-plan', { state: 'current', outcome: 'working' });
+    expect(row(stageRows(late, [], run({ state: 'idle' }), 'Codex', time), 'test-plan')).toMatchObject({
+      tone: 'brand', icon: 'loader-circle', meta: 'Still being written',
+    });
     // A run the person stopped stands as the run does.
     expect(tests({ outcome: 'limited' }, 'stopped')).toMatchObject({ icon: 'circle-stop', meta: 'Stopped by you' });
     // Written: done while the work goes on, with what it left.
