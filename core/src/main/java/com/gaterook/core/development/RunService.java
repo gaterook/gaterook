@@ -2427,22 +2427,19 @@ public class RunService {
 
   /** Takes one of the account's places for the session, or has it wait for one; its role says which. */
   private void claimPlace(StageSession s) {
-    boolean now;
     synchronized (waitingForSlot) {
       long taken = stageSessions.values().stream().flatMap(m -> m.values().stream())
           .filter(x -> x.working && x.account.equals(s.account)).count();
-      now = taken < SESSIONS_PER_ACCOUNT;
-      if (now) {
-        s.working = true;
-      } else {
+      if (taken >= SESSIONS_PER_ACCOUNT) {
+        // Queued before it can be given a place: a place given at once is never written over as queued.
+        stageRows.put(s.run.id(), s.role.stage(), s.round, s.role.part(), QUEUED, null, null, clock.instant(), null);
         waitingForSlot.add(s);
+        return;
       }
+      s.working = true;
     }
-    stageRows.put(s.run.id(), s.role.stage(), s.round, s.role.part(), now ? WORKING : QUEUED, null, null,
-        clock.instant(), null);
-    if (now) {
-      launch(s);
-    }
+    stageRows.put(s.run.id(), s.role.stage(), s.round, s.role.part(), WORKING, null, null, clock.instant(), null);
+    launch(s);
   }
 
   /** Gives back the session's place: the oldest session of its account that waits for one starts. */
