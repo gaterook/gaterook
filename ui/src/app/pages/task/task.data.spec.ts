@@ -181,6 +181,19 @@ describe('a run’s status', () => {
     expect(still.done).toBe(3);
   });
 
+  it('keeps an unfinished test plan visible at hand-off after skipping checks in the same round', () => {
+    const listed = pipeline('hand-off', [], { round: 2 });
+    const read = withStage(listed, 'test-plan', { state: 'current', outcome: 'working' });
+    const merged = withResults(run({ pipeline: listed }), run({ pipeline: read })).pipeline!;
+    expect(merged.stages.find(s => s.id === 'test-plan')?.state).toBe('current');
+    expect(merged.done).toBe(listed.done - 1);
+    for (const stale of [{ ...read, round: 1 }, { ...read, stage: 'checks' as const }]) {
+      const current = withResults(run({ pipeline: listed }), run({ pipeline: stale })).pipeline!;
+      expect(current.stages.find(s => s.id === 'test-plan')?.state).toBe('done');
+      expect(current.done).toBe(listed.done);
+    }
+  });
+
   it('counts Close done once the run’s own read has the task closed', () => {
     const listed = closing([]);
     const read = closing([MERGED], {}, { state: 'done', outcome: 'done', summary: 'Closed' });

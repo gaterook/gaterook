@@ -120,6 +120,8 @@ export function checkCell(part: RunStagePart | undefined, time: TimeService | nu
       return { tone: 'warning', icon: 'triangle-alert', label: 'No verdict', spinner: false, text: 'Ended without one' };
     case 'stopped':
       return { tone: 'neutral', icon: 'circle-stop', label: 'Stopped', spinner: false, text: 'For your message' };
+    case 'skipped':
+      return { tone: 'neutral', icon: 'skip-forward', label: 'Skipped', spinner: false, text: '' };
     case 'queued':
       return { tone: 'neutral', icon: 'clock', label: 'Queued', spinner: false, text: 'This account already runs 3 sessions' };
     case 'working':
@@ -133,7 +135,7 @@ export function checkCell(part: RunStagePart | undefined, time: TimeService | nu
 export function roundHeading(stage: RunStage, round: number, time: TimeService): string {
   const parts = (stage.parts ?? []).filter((x) => x.round === round);
   const starts = parts.map((x) => x.startedAt).filter((at): at is string => !!at).sort();
-  const over = parts.length === CHECKS.length && parts.every((x) => x.outcome === 'done');
+  const over = parts.length === CHECKS.length && parts.every((x) => x.outcome === 'done' || x.outcome === 'skipped');
   const ends = over ? parts.map((x) => x.endedAt).filter((at): at is string => !!at).sort() : [];
   const from = starts.length ? endedText(time, starts[0]) : '';
   const to = ends.length ? endedText(time, ends[ends.length - 1]) : '';
@@ -437,6 +439,7 @@ export class GwRunTaskFile {
         return w?.from && w.at ? [by, text(', '), { text: '', at: w.from }, text(' to '), { text: '', at: w.at }] : [by, ...at(w?.at)];
       }
       case 'checks': {
+        if (s.outcome === 'skipped') return [text('You skipped the remaining checks'), ...at(s.endedAt)];
         const rounds = roundsOf(s).length;
         const limit = this.run().pipeline?.limit;
         // With Findings off nothing goes back, so there is no limit of rounds.
@@ -444,6 +447,7 @@ export class GwRunTaskFile {
         return [text(`By three separate sessions of ${agent}, at the same time. ${count(rounds, 'round')}${counted ? ` of ${Math.max(limit, rounds)}` : ''}.`)];
       }
       case 'findings': {
+        if (s.outcome === 'skipped') return [text('You continued to hand-off'), ...at(s.endedAt)];
         const sorted = (s.parts ?? []).map((x) => x.endedAt ?? x.startedAt).filter((x): x is string => !!x).sort();
         const checks = stages.find((x) => x.id === 'checks');
         // Past Findings, the last round's checks all passed: nothing was left.

@@ -272,18 +272,38 @@ export function stageAsk(
   };
 }
 
-/** The checks' last round in one sentence for the hand-off: all passed, what they found, or that nobody checked. */
+/** Findings carried into hand-off, including GateRook's own finding if the files changed during verification. */
+function handOffFindings(p: RunPipeline): readonly string[] {
+  const stage = p.stages.find(s => s.id === 'findings');
+  const report = findingsOf(stage);
+  if (stage?.outcome === 'skipped' && report?.round === p.round) {
+    return report.findings.map(f => f.from ? `${FOUND_BY[f.from]}: ${f.finding}` : f.finding);
+  }
+  if (stage?.state !== 'skipped') return [];
+  return roundChecks(p).flatMap(part => ((part.report as CheckReport | null)?.findings ?? [])
+    .map(f => `${FOUND_BY[(f.from ?? part.part) as FindingSource]}: ${f.finding}`));
+}
+
+/** The current round's verdicts and remaining findings at hand-off. */
 function checkedText(p: RunPipeline): { readonly tone: 'success' | 'warning' | 'neutral'; readonly text: string } {
   const checks = p.stages.find((s) => s.id === 'checks');
   if (!checks || checks.state === 'skipped') return { tone: 'neutral', text: 'Checks is off for this run, so nobody checked the work' };
-  const parts = checks.parts ?? [];
-  const round = Math.max(0, ...parts.map((x) => x.round));
-  const found = parts.filter((x) => x.round === round).flatMap((x) => (x.report as CheckReport | null)?.findings ?? []);
-  if (found.length) {
-    const n = found.length;
+  const parts = roundChecks(p);
+  const n = handOffFindings(p).length;
+  const open = `${count(n, 'finding')} ${n === 1 ? 'is' : 'are'} still open`;
+  if (checks.outcome === 'skipped') {
+    const skipped = parts.filter(x => x.outcome === 'skipped').length;
+    const text = skipped ? `You skipped ${count(skipped, 'check')}` : 'You skipped the remaining checks';
+    return { tone: 'warning', text: n ? `${text}. ${capital(open)}` : text };
+  }
+  if (n) {
+    if (p.stages.find(s => s.id === 'findings')?.outcome === 'skipped') return { tone: 'warning', text: capital(open) };
     return { tone: 'warning', text: `Findings is off for this run, so ${count(n, 'finding')} from the checks ${n === 1 ? 'is' : 'are'} still open` };
   }
-  return { tone: 'success', text: `All 3 checks passed${round > 1 ? ` in round ${round}` : ''}` };
+  if (!CHECKS.every(c => parts.some(x => x.part === c.part && (x.report as CheckReport | null)?.verdict === 'passed'))) {
+    return { tone: 'neutral', text: 'Full check results are unavailable' };
+  }
+  return { tone: 'success', text: `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` };
 }
 
 /**
@@ -306,13 +326,13 @@ function handedBefore(done: HandOffDone | null | undefined): string | null {
 function handOffAsk(run: Run, p: RunPipeline): StageAsk {
   const partial = !!run.handoff?.partial;
   const checked = checkedText(p);
-  const open = checked.tone === 'warning';
+  const warning = partial || checked.tone === 'warning';
   return {
     wait: 'hand-off',
-    tone: partial || open ? 'warning' : 'success',
+    tone: warning ? 'warning' : 'success',
     limited: false,
-    icon: partial || open ? 'triangle-alert' : 'circle-check',
-    title: partial ? 'Hand-off incomplete' : open ? 'Ready for review, with open findings' : 'Ready for review',
+    icon: warning ? 'triangle-alert' : 'circle-check',
+    title: partial ? 'Hand-off incomplete' : handOffFindings(p).length ? 'Ready for review, with open findings' : 'Ready for review',
     body: partial
       ? 'Part of the hand-off is done already. Review what is left and finish it.'
       : `${checked.text}. ${handedBefore(run.handoff) ?? 'Nothing has left this computer'}.`,
@@ -950,14 +970,7 @@ export class GwRunStageCard {
     });
   });
   protected readonly skipped = computed(() => skippedOpen(this.pipeline()));
-  /** With Findings off, what the last round of checks found stays open: "Code review: The order is logged at debug". */
-  protected readonly openFindings = computed(() => {
-    if (this.findingsStage()?.state !== 'skipped') return [];
-    const parts = this.checksStage()?.parts ?? [];
-    const round = Math.max(0, ...parts.map((x) => x.round));
-    return parts.filter((x) => x.round === round).flatMap((x) =>
-      ((x.report as CheckReport | null)?.findings ?? []).map((f) => `${FOUND_BY[(f.from ?? x.part) as FindingSource]}: ${f.finding}`));
-  });
+  protected readonly openFindings = computed(() => handOffFindings(this.pipeline()));
 
   /**
    * The test plan's cases that only the test environment runs, after the merge at Close, for the package's Still open:
@@ -967,11 +980,16 @@ export class GwRunStageCard {
   protected readonly stagedCases = computed(() => {
     const p = this.pipeline();
     const closeOff = p.stages.find((s) => s.id === 'close')?.state === 'skipped';
+    const testPlan = this.find('test-plan');
+    if (testPlan?.state === 'current' && (testPlan.outcome === 'limited' || testPlan.outcome === 'queued')) {
+      const status = testPlan.outcome === 'limited' ? 'The test plan stopped at the usage limit' : 'The test plan is queued';
+      return `${status}. ${closeOff ? 'The plan is unfinished' : 'Handing off now leaves Close without cases for the test environment'}`;
+    }
     if (this.testPlanWriting())
       return closeOff
         ? 'The test plan is still being written: a hand-off now ends it without one'
         : 'The test plan is still being written: hand off after it, or Close has no cases to run on the test environment';
-    const report = p.stages.find((s) => s.id === 'test-plan')?.report as TestPlanReport | null | undefined;
+    const report = testPlan?.report as TestPlanReport | null | undefined;
     const n = (report?.cases ?? []).filter((c) => c.where === 'test-environment').length;
     if (!n) return null;
     const cases = n === 1 ? '1 case of the test plan needs' : `${n} cases of the test plan need`;

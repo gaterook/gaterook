@@ -69,6 +69,7 @@ import { pictureSrc } from './attachment-image';
 import { AgentAsk, GwRunAsks } from './run-asks';
 import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
+import { verificationProgress, VerificationTarget } from './run-verification';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTicketDescription } from './ticket-description';
 import {
@@ -126,7 +127,7 @@ function handOffOpens(r: Run): boolean {
 }
 
 /** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
-type Busy = 'skip-review' | 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
+type Busy = 'skip-review' | 'skip-verification' | 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
 
 interface ReplyTarget {
   readonly itemId: string;
@@ -497,7 +498,7 @@ export class TaskPage {
   /** What the agent does now, the conversation's last line; null when it doesn't work or waits for the person. */
   protected readonly working = computed<Working | null>(() => {
     const r = this.run();
-    if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
+    if (!r || (r.state !== 'starting' && r.state !== 'working') || this.verification()) return null;
     if (r.waiting || r.approvals || this.approvals() || this.replyTarget()) return null;
     if (r.state === 'starting') return { starting: true, now: null, agents: [] };
     return { starting: false, ...workingOf(this.agentItems()) };
@@ -509,6 +510,7 @@ export class TaskPage {
     return !!r && active(r) && p?.stage === 'plan-review' && !p.waiting &&
       p.stages.some(s => s.id === 'plan-review' && s.outcome === 'working');
   });
+  protected readonly verification = computed(() => verificationProgress(this.run()));
   protected readonly planned = computed(() => planOf(this.agentItems()));
   /** Where the read of the conversation stands: the steps, own checks and summary come from it. */
   protected readonly itemsState = computed(() => (this.itemsError() ? 'error' : this.itemsLoaded() ? 'ready' : 'loading'));
@@ -555,7 +557,7 @@ export class TaskPage {
   });
   /** "14 entries": the rows of the opened conversation, the one of its waiting calls too. None: nothing to open. */
   protected readonly entryTotal = computed(
-    () => folded(this.entries()).length + Number(this.reviewingPlan())
+    () => folded(this.entries()).length + Number(this.reviewingPlan()) + Number(!!this.verification())
       + (this.conversationRun()?.state === 'working' && this.waitingCalls().length ? 1 : 0),
   );
   /** When the latest entry was: "14:27" today, "Sep 25 at 17:12" another day. */
@@ -1440,6 +1442,25 @@ export class TaskPage {
     if (!run || run.id !== choice.runId || this.busy() || this.savingStages()) return;
     if (await this.act('skip-review', () => this.api.skipPlanReview(run.id, choice.planRound, choice.afterBlockers), 'Implementation didn’t start')) {
       this.toasts.show({ tone: 'success', title: 'Plan approved', body: 'Implementation is starting with the selected plan.' });
+      this.arrive('tk-stage-t');
+    }
+  }
+
+  protected async skipVerification(choice: VerificationTarget): Promise<void> {
+    const target = this.verification()?.target;
+    if (!target || target.runId !== choice.runId || target.stage !== choice.stage || target.round !== choice.round
+      || this.busy() || this.savingStages()) return;
+    const next = await this.act('skip-verification', () => this.api.skipVerification(choice.runId, choice.stage, choice.round),
+      'The verification step wasn’t skipped');
+    const current = this.run();
+    if (next?.pipeline?.stage === 'hand-off' && current?.id === choice.runId && current.pipeline?.stage === 'hand-off') {
+      // Use the action's full reports immediately, even if an earlier read of the running checks is still in flight.
+      this.results.set(next);
+      if (this.resultsRead) {
+        this.resultsRead = null;
+        void this.readResults(choice.runId);
+      }
+      this.toasts.show({ title: 'Ready for hand off', body: 'Review the changes and any open findings.' });
       this.arrive('tk-stage-t');
     }
   }

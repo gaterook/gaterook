@@ -40,16 +40,17 @@ export const FOLLOWS: Readonly<Partial<Record<RunStageId, RunStageId>>> = { 'pla
 export const stageLabel = (id: RunStageId): string => STAGES.find((s) => s.id === id)?.label ?? id;
 
 /** A stage the task file has: a finished one that left a result (a report, or that it ended without one). */
-export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended' || done(s));
+export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended' || hasRoundResult(s));
 
-/** A stage that keeps a result per round and has one: the work, the checks or the findings of an earlier round. */
-const done = (s: RunStage): boolean => (s.parts ?? []).some((x) => x.outcome === 'done' && !!x.report);
+/** A completed report or a recorded decision to skip checks or findings. */
+const hasRoundResult = (s: RunStage): boolean => (s.parts ?? []).some(x =>
+  (x.outcome === 'done' && !!x.report) || (x.outcome === 'skipped' && (s.id === 'checks' || s.id === 'findings')));
 
 /**
  * What the task file has: every finished stage with a result, and the earlier rounds of a stage the run is on again,
  * such as the checks and findings of round 1 while the work goes on in round 2.
  */
-export const inFile = (s: RunStage): boolean => filed(s) || (s.state !== 'skipped' && done(s));
+export const inFile = (s: RunStage): boolean => filed(s) || (s.state !== 'skipped' && hasRoundResult(s));
 
 /** What a stage's round left when it ended without its report: "Ended without a verdict". */
 export const endedWithout = (id: RunStageId): string =>
@@ -318,7 +319,13 @@ export function stageRows(
         if (id === 'plan-review' && stage?.outcome === 'skipped') {
           return {
             ...base, tone: '', icon: 'skip-forward', sr: ', review skipped', meta: 'Skipped by you',
-            link: done(stage), at: stage.endedAt ?? null,
+            link: hasRoundResult(stage), at: stage.endedAt ?? null,
+          };
+        }
+        if ((id === 'checks' || id === 'findings') && stage?.outcome === 'skipped') {
+          return {
+            ...base, tone: 'warning', icon: 'skip-forward', sr: ', skipped by you',
+            meta: stage.summary ?? 'Skipped by you', link: filed(stage), at: stage.endedAt ?? null,
           };
         }
         // Hand off from the run's record first: it counts the pull requests of every repository.
@@ -400,7 +407,8 @@ export function phaseRows(rows: readonly StageRow[]): readonly PhaseRow[] {
       // A phase is no better than its stages: checks that found something mark Verify too.
       const worst = own.find((r) => r.tone === 'danger') ?? own.find((r) => r.tone === 'warning');
       return worst
-        ? { ...base, state: 'done', tone: worst.tone, icon: worst.icon, sr: worst.id === 'checks' ? ', done: the checks found something' : ', done', at: ends.at(-1) ?? null }
+        ? { ...base, state: 'done', tone: worst.tone, icon: worst.icon, sr: worst.icon === 'skip-forward' ? ', verification skipped'
+            : worst.id === 'checks' ? ', done: the checks found something' : ', done', at: ends.at(-1) ?? null }
         : { ...base, state: 'done', tone: 'success', icon: 'check', sr: ', done', at: ends.at(-1) ?? null };
     }
     return { ...base, state: 'pending', tone: '', icon: null, sr: ', not started' };

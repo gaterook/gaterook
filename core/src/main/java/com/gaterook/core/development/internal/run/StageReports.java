@@ -334,6 +334,9 @@ public final class StageReports {
       case CHECKS -> passed(report) ? "Passed" : count(report.path("findings").size(), "finding", "findings");
       case FINDINGS -> {
         int n = report.path("findings").size();
+        if (report.path("skipped").asBoolean(false)) {
+          yield n == 0 ? "Skipped by you" : count(n, "finding left open", "findings left open");
+        }
         Stage back = Stage.of(report.path("back").asString("")).orElse(null);
         yield back == null ? "Stopped after " + count(report.path("round").asInt(), "round", "rounds") + " · "
             + count(n, "finding left", "findings left")

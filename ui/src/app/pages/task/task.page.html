@@ -536,9 +536,9 @@
             <p class="gw-card__description">Latest: {{ l.text }} · <time [attr.datetime]="time.iso(l.at)" [attr.title]="time.absolute(l.at)">{{ latestAt(l.at) }}</time></p>
           } @else if (itemsError()) {
             <!-- The alert under the header says it. -->
-          } @else if (itemsLoaded()) {
+          } @else if (itemsLoaded() && !verification()) {
             <p class="gw-card__description">Nothing yet</p>
-          } @else {
+          } @else if (!itemsLoaded()) {
             <p class="gw-card__description" role="status">Loading the conversation…</p>
           }
         }
@@ -553,9 +553,11 @@
       <!-- Folded or open, a conversation that didn't load says so in view. -->
       <div class="gw-card__body"><ng-container [ngTemplateOutlet]="chatError" /></div>
     }
-    @if (collapsed && (working() || reviewingPlan())) {
+    @if (collapsed && (working() || reviewingPlan() || verification())) {
       <div class="gw-card__body">
-        <ol gwRunTimeline [run]="chatRun" [agent]="agentName()" [entries]="[]" [working]="working()" [reviewingPlan]="reviewingPlan()" aria-label="Current work"></ol>
+        <ol gwRunTimeline [run]="chatRun" [agent]="agentName()" [entries]="[]" [working]="working()" [reviewingPlan]="reviewingPlan()"
+          [verification]="verification()" [actionBusy]="!!busy() || savingStages()" [skipping]="busy() === 'skip-verification'"
+          (skipVerification)="skipVerification($event)" aria-label="Current work"></ol>
       </div>
     }
     @if (fold ? n > 0 : itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
@@ -564,6 +566,8 @@
           <ng-container [ngTemplateOutlet]="chatError" />
         }
         <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="collapsed ? null : working()" [reviewingPlan]="!collapsed && reviewingPlan()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="true" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+          [verification]="collapsed ? null : verification()" [actionBusy]="!!busy() || savingStages()" [skipping]="busy() === 'skip-verification'"
+          (skipVerification)="skipVerification($event)"
           [canReply]="canCompose() && !replyTarget()" (replyToQuestion)="replyToBrief($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>

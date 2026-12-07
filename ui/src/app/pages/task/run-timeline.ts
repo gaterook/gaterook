@@ -25,6 +25,7 @@ import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
 import { ReviewAction } from './run-review';
+import { checkPreviews, VerificationProgress, VerificationTarget } from './run-verification';
 import { GwStageReport } from './stage-report';
 import {
   Entry,
@@ -129,6 +130,13 @@ import {
       --gw-color-bg-active: transparent;
     }
     .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .verification-skip {
+      align-self: flex-start;
+      max-inline-size: 100%;
+      block-size: auto;
+      min-block-size: var(--gw-size-control-sm);
+      white-space: normal;
+    }
     .review-blockers {
       margin-block: var(--gw-space-1);
       padding-inline-start: var(--gw-space-4);
@@ -162,6 +170,10 @@ export class GwRunTimeline {
   /** What the agent does now, while it works and nothing waits for the person. */
   readonly working = input<Working | null>(null);
   readonly reviewingPlan = input(false);
+  readonly verification = input<VerificationProgress | null>(null);
+  readonly actionBusy = input(false);
+  readonly skipping = input(false);
+  readonly skipVerification = output<VerificationTarget>();
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
@@ -229,6 +241,9 @@ export class GwRunTimeline {
   ));
   protected readonly reviews = computed(() => planReviewReports(
     this.entries(), this.run().pipeline?.stages.find(s => s.id === 'plan-review'), this.summaryState() === 'ready',
+  ));
+  protected readonly checkResults = computed(() => checkPreviews(
+    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'checks'), this.summaryState() === 'ready',
   ));
   protected readonly shown = computed(() =>
     folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),

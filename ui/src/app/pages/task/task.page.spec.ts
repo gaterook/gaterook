@@ -3629,6 +3629,51 @@ describe('Task: the stages of a run', () => {
     });
   };
 
+  it.each(['checks', 'findings'] as const)('skips the displayed %s round from the conversation and opens Hand off', async stage => {
+    const checking = withStage(afterWork('checks'), 'checks', {
+      parts: checks(1, { security: { outcome: 'working', report: null } }), outcome: 'working',
+    });
+    const before = run({ state: 'idle', pipeline: stage === 'checks' ? checking : stuck() });
+    api['runs'].mockResolvedValue([before]);
+    let finish!: (r: Run) => void;
+    api['skipVerification'] = vi.fn().mockReturnValue(new Promise<Run>(resolve => { finish = resolve; }));
+    const { el, click, settle, text } = await open();
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    if (stage === 'findings') await click(chat.querySelector('[aria-controls="tk-chat"]'));
+    const buttons = [...chat.querySelectorAll('button')].filter(b => b.textContent?.includes(`Skip ${stage}`));
+    expect(buttons).toHaveLength(1);
+    const skip = buttons[0];
+    expect(skip.closest('[hidden]')).toBeNull();
+    expect(!!skip.closest('#tk-chat')).toBe(stage === 'findings');
+    await click(skip);
+    expect(skip.getAttribute('aria-busy')).toBe('true');
+    await click(skip);
+    expect(api['skipVerification']).toHaveBeenCalledExactlyOnceWith(before.id, stage, before.pipeline!.round);
+    const next = run({ state: 'idle', version: before.version + 1, pipeline: afterWork('hand-off') });
+    api['runs'].mockResolvedValue([next]);
+    finish(next);
+    await settle();
+    expect(text('#tk-stage-t')).toBe('Hand off');
+    expect(chat.textContent).not.toContain(`Skip ${stage}`);
+    expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(false);
+    expect(api['handOff']).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the conversation after the displayed verification round changes before the click arrives', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: stuck() })]);
+    api['skipVerification'] = vi.fn().mockRejectedValue(new ApiError('conflict', 409, {
+      title: 'Verification changed', detail: 'Review the current stage.',
+    }));
+    const { el, click, text, lastToast } = await open();
+    const skip = [...el.querySelectorAll<HTMLButtonElement>('[gwRunTimeline] button')].find(b => b.textContent?.includes('Skip findings'))!;
+    const current = run({ state: 'working', pipeline: pipeline('implementation', [], { round: 4 }) });
+    api['runs'].mockResolvedValue([current]);
+    await click(skip);
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Verification changed', body: 'Review the current stage.' });
+    expect(text('#tk-stage-t')).toBe('Implementation');
+    expect(skip.isConnected).toBe(false);
+  });
+
   it('after the last round of checks, sends the run back to Plan in one click, beside one more round', async () => {
     api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: stuck() })]);
     const back = run({ state: 'working', mode: 'plan', pipeline: pipeline('plan', [], { round: 4, limit: 4 }) });

@@ -237,6 +237,12 @@ class RunsController {
     return runs.retryStages(id);
   }
 
+  @PostMapping("/api/development/runs/{id}/stages/skip-verification")
+  RunService.RunView skipVerification(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("stage", "round"));
+    return runs.skipVerification(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"));
+  }
+
   /** A run stopped after its rounds of checks goes back to Plan with its findings. */
   @PostMapping("/api/development/runs/{id}/stages/send-back")
   RunService.RunView sendBackToPlan(@PathVariable String id) {

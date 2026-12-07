@@ -345,6 +345,15 @@ describe('stageRows', () => {
     expect(verify(review)).toMatchObject({ state: 'done', tone: 'warning', icon: 'triangle-alert', sr: ', done: the checks found something' });
     expect(verify(tests)).toMatchObject({ tone: 'danger', icon: 'x' });
     expect(verify(passed)).toMatchObject({ tone: 'success', icon: 'check', sr: ', done' });
+    const skipped = withStage(review, 'checks', { outcome: 'skipped' });
+    expect(at(skipped)).toMatchObject({ icon: 'skip-forward', link: true });
+    expect(verify(skipped)).toMatchObject({ tone: 'warning', sr: ', verification skipped' });
+    const allSkipped = checks(1).map(x => ({ ...x, outcome: 'skipped' as const, report: null }));
+    expect(at(withStage(passed, 'checks', { outcome: 'skipped', parts: allSkipped })).link).toBe(true);
+    const later = withStage(afterWork('implementation', [], { round: 2 }), 'findings', {
+      parts: [{ round: 1, part: 'main', outcome: 'skipped', report: { round: 1, findings: [] } }],
+    });
+    expect(row(stageRows(later, [], run({ state: 'idle' }), 'Codex'), 'findings')).toMatchObject({ state: 'pending', link: true });
   });
 
   it('in a later round, puts the round first on Implementation and opens what earlier rounds left', () => {

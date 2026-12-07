@@ -50,7 +50,7 @@
             <!-- Any other phase is one row: its stages' names, a finished one's opening the task file at it. -->
             <p class="gw-timeline__meta">
               @for (row of phase.stages; track row.id; let last = $last) {
-                @if (row.link) {<button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" [attr.data-stage]="row.id" (click)="openFile.emit({ stage: row.id, opener: $any($event.currentTarget) })">{{ row.label }}@if (row.icon === 'skip-forward') { skipped<span class="gw-sr-only">: open earlier reviews</span>} @else {<span class="gw-sr-only">{{ row.sr }}</span>}</button>} @else {<span [attr.data-stage]="row.id">{{ row.label }}{{ row.icon === 'skip-forward' ? ' skipped' : '' }}</span>}@if (!last) {<span aria-hidden="true"> · </span>}
+                @if (row.link) {<button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" [attr.data-stage]="row.id" (click)="openFile.emit({ stage: row.id, opener: $any($event.currentTarget) })">{{ row.label }}@if (row.icon === 'skip-forward') { skipped<span class="gw-sr-only">{{ row.id === 'plan-review' ? ': open earlier reviews' : ': open its report' }}</span>} @else {<span class="gw-sr-only">{{ row.sr }}</span>}</button>} @else {<span [attr.data-stage]="row.id">{{ row.label }}{{ row.icon === 'skip-forward' ? ' skipped' : '' }}</span>}@if (!last) {<span aria-hidden="true"> · </span>}
               }
             </p>
           }

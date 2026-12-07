@@ -459,22 +459,29 @@ export function openingRun(runs: readonly Run[]): Run | null {
 export function withResults(run: Run, full: Run | null): Run {
   if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
   const left = new Map(full.pipeline.stages.map((s) => [s.id, s]));
-  let written = 0;
+  const sameRoundAndStage = full.pipeline.round === run.pipeline.round && full.pipeline.stage === run.pipeline.stage;
+  let done = run.pipeline.done;
   const stages = run.pipeline.stages.map((s) => {
     const f = left.get(s.id);
     if (!f) return s;
-    // The test plan is done once written, while the work it goes with goes on: only its result says so. A task that
-    // closed since the list was read is closed too.
-    const done = (s.id === 'test-plan' || s.id === 'close') && s.state === 'current' && f.state === 'done';
-    if (done) written++;
+    // Only the full read knows when the test plan finished or is still being written after skipping checks.
+    const testPlan = s.id === 'test-plan' && sameRoundAndStage;
+    let state = s.state;
+    if ((testPlan || s.id === 'close') && state === 'current' && f.state === 'done') {
+      state = 'done';
+      done++;
+    } else if (testPlan && state === 'done' && f.state === 'current') {
+      state = 'current';
+      done--;
+    }
     return {
-      ...s, state: done ? f.state : s.state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,
+      ...s, state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,
       endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt, parts: f.parts,
     };
   });
   return { ...run, projectRules: full.projectRules ?? null,
     watchingPullRequest: full.version === run.version ? full.watchingPullRequest : run.watchingPullRequest,
-    pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
+    pipeline: { ...run.pipeline, done, stages } };
 }
 
 /** The run an issue's task page opens with. */
@@ -963,6 +970,9 @@ export type Entry =
       readonly tone: 'success' | 'warning' | 'info';
       /** Only on a completed plan review. Older events recorded its summary without the round. */
       readonly reviewRound?: number | null;
+      /** A check report's identity. Older check events recorded only the check name and count in their text. */
+      readonly checkPart?: string | null;
+      readonly checkRound?: number | null;
       /** Only on a reported brief. Older events omitted the questions themselves. */
       readonly briefQuestions?: readonly string[] | null;
     })
@@ -1497,6 +1507,9 @@ export function conversation(
             ? { briefQuestions: 'questions' in p ? strs(p, 'questions').filter(q => q.trim()) : null } : {}),
           ...(p['stage'] === 'plan-review' && text === 'Plan reviewed'
             ? { reviewRound: 'reviewRound' in p ? num(p, 'reviewRound') : null } : {}),
+          ...(p['stage'] === 'checks' && tone === 'warning'
+            ? { checkPart: 'checkPart' in p ? str(p, 'checkPart') : null,
+                checkRound: 'checkRound' in p ? num(p, 'checkRound') : null } : {}),
         });
         break;
       }

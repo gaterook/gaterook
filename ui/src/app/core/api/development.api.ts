@@ -564,8 +564,7 @@ export interface CheckReport {
 }
 
 /**
- * A round's findings: the stage they went back to (`back`), or none while the run waits for the person after its last
- * round of checks.
+ * A round's findings. `back` identifies the stage responsible for fixing them. Open findings have no destination.
  */
 export interface FindingsReport {
   readonly round: number;
@@ -706,7 +705,7 @@ export interface RunStagePart {
  * A stage with a session of its own (Plan review, Test plan, each check) is `working`, `queued` for a place (an account
  * runs 3 such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets;
  * `ended` is a round without a report, such as a review without a verdict; `stopped`: checks the person's message
- * stopped; `skipped`: the person started work before this review finished; `waiting`: findings that wait for the
+ * stopped; `skipped`: the person chose to advance past the review, checks or findings; `waiting`: findings that wait for the
  * person after the last round. Plan review records when the person approved the plan. The run detail includes
  * completed briefs and plan reviews and each round of Implementation, Checks, Findings and Close in `parts`.
  */
@@ -1577,6 +1576,10 @@ export class DevelopmentApi {
   /** Skip the remaining review of the exact stored plan the person selected. */
   skipPlanReview(id: string, planRound: number, afterBlockers: boolean): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-plan-review`, { planRound, afterBlockers });
+  }
+
+  skipVerification(id: string, stage: 'checks' | 'findings', round: number): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-verification`, { stage, round });
   }
 
   /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */

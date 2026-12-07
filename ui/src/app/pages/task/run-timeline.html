@@ -346,6 +346,11 @@
         <div class="gw-timeline__content">
           <p class="gw-timeline__title">{{ e.text }}</p>
           @if (e.summary) {<p class="gw-timeline__meta">{{ e.summary }}</p>}
+          @if (checkResults().get(e.id); as result) {
+            @if (!verification()?.findings.length || result.round !== verification()?.target.round) {
+              <ng-container [ngTemplateOutlet]="findingList" [ngTemplateOutletContext]="{ findings: result.findings }" />
+            }
+          }
           @let questions = e.briefQuestions === null ? earlierBriefQuestions().get(e.id) : e.briefQuestions;
           @if (questions?.length) {
             <ul class="brief-questions gw-stack gw-stack--sm gw-text-small" aria-label="Questions in the brief">
@@ -481,6 +486,29 @@
     <div class="gw-timeline__content"><p class="gw-timeline__title" role="status">Plan review in progress</p></div>
   </li>
 }
+@if (verification(); as v) {
+  <li class="gw-timeline__item" aria-current="step">
+    <span class="gw-timeline__marker gw-timeline__marker--brand" aria-hidden="true">
+      @if (v.running) {<span class="gw-spinner gw-spinner--sm"></span>}
+      @else {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg>}
+    </span>
+    <div class="gw-timeline__content">
+      <div role="status">
+        <p class="gw-timeline__title">{{ v.title }}</p>
+        <p class="gw-timeline__meta">{{ v.detail }}</p>
+      </div>
+      @if (v.findings.length) {
+        <ng-container [ngTemplateOutlet]="findingList" [ngTemplateOutletContext]="{ findings: v.findings }" />
+      }
+      <button type="button" class="gw-btn gw-btn--sm verification-skip" [attr.aria-disabled]="actionBusy() || skipping() ? 'true' : null"
+        [attr.aria-busy]="skipping() ? 'true' : null" (click)="skipVerification.emit(v.target)">
+        @if (skipping()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+        @else {<svg lucideIcon="skip-forward" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>}
+        Skip {{ v.target.stage }} and continue to hand-off
+      </button>
+    </div>
+  </li>
+}
 @if (calls().length && answeredAbove()) {
   <li class="gw-timeline__item" aria-current="step">
     <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg></span>
@@ -505,6 +533,20 @@
     <time class="gw-timeline__time" [attr.datetime]="time.iso(callsAt())" [attr.title]="time.absolute(callsAt())">{{ time.clock(callsAt()) }}</time>
   </li>
 }
+
+<ng-template #findingList let-findings="findings">
+  <ul class="review-blockers gw-text-small" aria-label="Findings">
+    @for (finding of findings.slice(0, 3); track $index) {<li><span>{{ finding }}</span></li>}
+  </ul>
+  @if (findings.length > 3) {
+    <details class="gw-text-small">
+      <summary>{{ findings.length - 3 }} more {{ findings.length === 4 ? 'finding' : 'findings' }}</summary>
+      <ul class="review-blockers" aria-label="More findings">
+        @for (finding of findings.slice(3); track $index) {<li><span>{{ finding }}</span></li>}
+      </ul>
+    </details>
+  }
+</ng-template>
 
 <ng-template #messageControls let-at="at" let-text="text" let-label="label" let-queued="queued">
   <time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>

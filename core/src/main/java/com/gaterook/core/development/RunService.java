@@ -216,7 +216,7 @@ public class RunService {
    * by the person); {@code changeable} says that the person can still turn it on or off. Its latest result, the agent's
    * own words and unverified: {@code summary} in one line, how many {@code rounds} it took, its {@code outcome}
    * ({@code working}, {@code queued}, {@code limited}, {@code done}, {@code ended} without a report, {@code stopped},
-   * {@code skipped} for a review the person let through, or {@code waiting} for the person), when it ended, and the
+   * {@code skipped} for a review, checks or findings the person skipped, or {@code waiting} for the person), when it ended, and the
    * whole masked {@code report} on the run's own page. On Plan review, {@code approvedAt} records the person's
    * approval. Checks sum up their latest round. The run's own page includes completed briefs, plan reviews and results of
    * Implementation, Checks, Findings and Close by round in {@code parts}. A list reads only whether the task closed.
@@ -2012,7 +2012,8 @@ public class RunService {
     stageRows.put(row.getId(), Stage.CHECKS, check.round, role.part(), "done", report, null, now, now);
     boolean passed = StageReports.passed(report);
     stageItem(run, Stage.CHECKS, checkName(role) + (passed ? " passed" : " found " + StageReports.count(
-        report.path("findings").size(), "finding", "findings")), null, passed ? "success" : "warning");
+        report.path("findings").size(), "finding", "findings")), null, passed ? "success" : "warning",
+        JsonNodeFactory.instance.objectNode().put("checkRound", check.round).put("checkPart", role.part()));
     checksDone(run, row);
     return "GateRook has your check. End your turn: this session ends with it.";
   }
@@ -2378,14 +2379,14 @@ public class RunService {
   }
 
   /**
-   * Whether the run still takes its test plan: next to the work; on Checks until they start, as they test by it; with
-   * the checks off, on Hand off too, as Close runs its cases on the test environment after the merge.
+   * The run takes its test plan next to the work and until the checks start. If the round bypassed the checks before
+   * they started, Hand off can still take the test plan for Close's cases after the merge.
    */
   private static boolean takesTestPlan(PipelineRows.Pipeline p, StageRows.Found file) {
     return switch (p.stage()) {
       case IMPLEMENTATION -> true;
       case CHECKS -> !checksStarted(file, p.round());
-      case HAND_OFF -> p.off().contains(Stage.CHECKS);
+      case HAND_OFF -> file.verified() && !checksStarted(file, p.round());
       default -> false;
     };
   }
@@ -3008,12 +3009,7 @@ public class RunService {
     if (p.waiting() != null) {
       return;
     }
-    ArrayNode findings = JsonNodeFactory.instance.arrayNode();
-    for (int i = 0; i < results.size(); i++) {
-      for (JsonNode f : results.get(i).report().path("findings")) {
-        findings.add(((ObjectNode) f.deepCopy()).put("from", RunTickets.Role.CHECKS.get(i).part()));
-      }
-    }
+    ArrayNode findings = checkFindings(results);
     // The verdicts hold for the changes the checks started on, not for files changed while they ran; changes GateRook
     // couldn't read can't show that nothing changed, so they don't pass either.
     StageRows.Result tree = result(file, Stage.CHECKS, round, TREE);
@@ -3054,6 +3050,16 @@ public class RunService {
       return;
     }
     sendFindings(run, row, report, null, null);
+  }
+
+  private static ArrayNode checkFindings(List<StageRows.Result> checks) {
+    ArrayNode findings = JsonNodeFactory.instance.arrayNode();
+    for (StageRows.Result check : checks) {
+      for (JsonNode finding : check.report().path("findings")) {
+        findings.add(((ObjectNode) finding.deepCopy()).put("from", check.part()));
+      }
+    }
+    return findings;
   }
 
   /**
@@ -3147,6 +3153,71 @@ public class RunService {
         }
       }
     }
+  }
+
+  /** The person leaves the current round's remaining checks or findings open and advances to Hand off. */
+  public RunView skipVerification(String id, String stage, long round) {
+    if (!Stage.CHECKS.id().equals(stage) && !Stage.FINDINGS.id().equals(stage)) {
+      throw ProblemException.unprocessable("Verification stage", "Choose Checks or Findings.", "/stage");
+    }
+    ActiveRun run = active(id);
+    synchronized (run) {
+      String state = sendable(run);
+      if (active.get(id) != run) throw recipientChanged();
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      if (ActiveRun.STARTING.equals(state) || !p.stage().id().equals(stage) || p.round() != round
+          || p.stage() == Stage.FINDINGS && !WAIT_ROUNDS.equals(p.waiting())) {
+        throw ProblemException.conflict("Verification changed", "Read the current stage before skipping verification.");
+      }
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) throw RunRows.changedOutside();
+      ObjectNode report;
+      if (p.stage() == Stage.FINDINGS) {
+        StageRows.Result stuck = result(file, Stage.FINDINGS, p.round(), MAIN);
+        if (stuck == null || !(stuck.report() instanceof ObjectNode saved)) throw RunRows.changedOutside();
+        report = saved.deepCopy();
+      } else {
+        report = JsonNodeFactory.instance.objectNode().put("round", p.round());
+        report.set("findings", checkFindings(file.results().stream().filter(r -> r.stage() == Stage.CHECKS
+            && r.round() == p.round() && !TREE.equals(r.part()) && "done".equals(r.state())).toList()));
+      }
+      report.put("skipped", true);
+      Instant now = clock.instant();
+      // A queued check can be promoted from another run's thread. Keep it from overwriting a skipped outcome.
+      synchronized (waitingForSlot) {
+        new TransactionTemplate(transactions).executeWithoutResult(s -> {
+          pipelines.update(row, q -> {
+            if (!q.equals(p)) {
+              throw ProblemException.conflict("Verification changed", "Read the current stage before skipping verification.");
+            }
+            return q.at(Stage.HAND_OFF, null);
+          });
+          if (p.stage() == Stage.CHECKS) {
+            for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+              StageRows.Result check = result(file, Stage.CHECKS, p.round(), role.part());
+              if (check == null || !"done".equals(check.state())) {
+                stageRows.put(id, Stage.CHECKS, p.round(), role.part(), "skipped", null, null, now, now);
+              }
+            }
+          }
+          if (!p.off().contains(Stage.FINDINGS)) {
+            stageRows.put(id, Stage.FINDINGS, p.round(), MAIN, "skipped", report, null, now, now);
+          }
+        });
+        List<StageSession> retired = RunTickets.Role.CHECKS.stream().map(role -> stageSession(run, role))
+            .filter(Objects::nonNull).filter(this::retire).toList();
+        retired.forEach(this::releasePlace);
+      }
+      int open = report.path("findings").size();
+      String summary = "Ready to hand off" + (open == 0 ? "" : " · "
+          + StageReports.count(open, "finding left open", "findings left open"));
+      stageItem(run, p.stage(), p.stage() == Stage.FINDINGS ? "You skipped the findings"
+          : "You skipped the remaining checks", summary, "warning");
+      run.items().flush();
+      announce(run);
+    }
+    return get(id);
   }
 
   /** The person sends a run that stopped after its rounds of checks back to Plan, with its findings. */
@@ -7226,6 +7297,9 @@ public class RunService {
       // retrospective.
       StageRows.Result shown = stage == Stage.CLOSE && read && p.stage() == Stage.CLOSE
           && (latest == null || latest.round() < p.round()) ? closeNow(results, p.round()) : latest;
+      if (stage == Stage.FINDINGS && shown != null && shown.round() < p.round() && "skipped".equals(shown.state())) {
+        shown = null;
+      }
       stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
           shown == null ? null : StageReports.summary(stage, shown.report()), rounds,
           shown == null ? null : shown.state(), shown == null ? null : shown.endedAt(),
@@ -7247,7 +7321,8 @@ public class RunService {
       return new StageView(Stage.CHECKS.id(), state, changeable, null, 0, null, null, null, null, parts);
     }
     long in = last.stream().filter(x -> "done".equals(x.outcome())).count();
-    String outcome = last.stream().anyMatch(x -> LIMITED.equals(x.outcome())) ? LIMITED
+    String outcome = last.stream().anyMatch(x -> "skipped".equals(x.outcome())) ? "skipped"
+        : last.stream().anyMatch(x -> LIMITED.equals(x.outcome())) ? LIMITED
         : last.stream().anyMatch(x -> WORKING.equals(x.outcome()) || QUEUED.equals(x.outcome())) ? WORKING
         : last.stream().anyMatch(x -> "ended".equals(x.outcome())) ? "ended"
         : last.stream().anyMatch(x -> "stopped".equals(x.outcome())) ? "stopped"
@@ -7266,10 +7341,12 @@ public class RunService {
       case LIMITED -> "Usage limit · " + in + " of 3 in" + of;
       case "ended" -> "A check ended without a verdict" + of;
       case "stopped" -> "Stopped for your message" + of;
+      case "skipped" -> "Skipped by you · " + in + " of 3 reported";
       default -> in + " of 3 in" + (round > 1 ? of : "");
     };
-    Instant ended = !"done".equals(outcome) ? null : last.stream().map(PartView::endedAt).filter(Objects::nonNull)
-        .max(Comparator.naturalOrder()).orElse(null);
+    Instant ended = "done".equals(outcome) || "skipped".equals(outcome)
+        ? last.stream().map(PartView::endedAt).filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null)
+        : null;
     return new StageView(Stage.CHECKS.id(), state, changeable, summary, rounds, outcome, ended, null, null, parts);
   }
 
@@ -7294,8 +7371,7 @@ public class RunService {
       boolean writing = latest == null ? p.stage() == Stage.IMPLEMENTATION
           : WORKING.equals(latest.state()) || QUEUED.equals(latest.state()) || LIMITED.equals(latest.state())
               || "ended".equals(latest.state()) && p.stage() == Stage.IMPLEMENTATION;
-      boolean taken = p.stage().ordinal() <= Stage.CHECKS.ordinal()
-          || p.stage() == Stage.HAND_OFF && p.off().contains(Stage.CHECKS);
+      boolean taken = p.stage().ordinal() <= Stage.CHECKS.ordinal() || p.stage() == Stage.HAND_OFF;
       return writing && taken ? "current" : "done";
     }
     if (stage == p.stage()) {

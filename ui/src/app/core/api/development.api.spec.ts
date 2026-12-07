@@ -247,6 +247,11 @@ describe('DevelopmentApi', () => {
     expect(http.post).toHaveBeenCalledWith('/api/development/runs/run%2F1/stages/skip-plan-review', { planRound: 2, afterBlockers: true });
   });
 
+  it('skips the verification stage and round displayed in the conversation', async () => {
+    await api.skipVerification('run/1', 'checks', 2);
+    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run%2F1/stages/skip-verification', { stage: 'checks', round: 2 });
+  });
+
   it('reads runs and their items, talks to a run and changes it', async () => {
     await api.runs();
     await api.run('run/1');

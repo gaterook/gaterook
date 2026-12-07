@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, computed, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
@@ -12,8 +12,9 @@ import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
+import { verificationProgress, VerificationTarget } from './run-verification';
 import { Entry, Working, conversation } from './task.data';
-import { BRIEF_REPORT, ITEMS, item, pipeline, run, withStage } from './task.fixtures';
+import { BRIEF_REPORT, ITEMS, check, checks, item, pipeline, run, withStage } from './task.fixtures';
 
 const PERMISSION = item(8, 'permission', {
   kind: 'execute',
@@ -37,6 +38,9 @@ const PERMISSION = item(8, 'permission', {
     [canReply]="canReply()"
     (replyToQuestion)="replies.push($event)"
     [working]="working()"
+    [verification]="verification()"
+    [skipping]="skipping()"
+    (skipVerification)="skips.push($event)"
     [calls]="calls()"
     [answeredAbove]="answeredAbove()"
     (diff)="diffs = diffs + 1"
@@ -51,6 +55,9 @@ class Host {
   readonly canReply = signal(false);
   readonly replies: string[] = [];
   readonly working = signal<Working | null>(null);
+  readonly verification = computed(() => verificationProgress(this.run()));
+  readonly skips: VerificationTarget[] = [];
+  readonly skipping = signal(false);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   readonly answeredAbove = signal(false);
   diffs = 0;
@@ -124,6 +131,113 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Conversation', () => {
+  it('shows the live check names, current-round progress and reported findings between turns', async () => {
+    const names = ['<b>Missing rollback</b>', 'Retries never stop', 'Missing ownership check', 'Deadline ignored'];
+    const parts = [
+      check('tests', { report: { verdict: 'findings', evidence: [], findings: [{ finding: 'Old finding', cause: 'plan' }] } }),
+      ...checks(2, {
+        tests: { outcome: 'working', report: null },
+        'code-review': { outcome: 'queued', report: null },
+        security: { report: { verdict: 'findings', evidence: [], findings: names.map(finding => ({ cause: 'plan', finding })) } },
+      }),
+    ];
+    const p = withStage(pipeline('checks', [], { round: 2 }), 'checks', { parts });
+    const { el, host, settle, button } = await render(h => {
+      h.messagesOnly.set(true);
+      h.entries.set([]);
+      h.run.set(run({ state: 'idle', pipeline: p }));
+    });
+    const status = () => el.querySelector('[role="status"]')!;
+    expect(status().textContent).toContain('1 of 3 checks complete');
+    expect(status().textContent).toContain('Running tests');
+    expect(status().textContent).toContain('Waiting to start code review');
+    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).not.toBeNull();
+    expect(Array.from(el.querySelectorAll('[aria-label="Findings"] li'), li => li.textContent)).toEqual(
+      names.slice(0, 3).map(f => 'Security review · ' + f),
+    );
+    expect(el.querySelector('b')).toBeNull();
+    expect(el.textContent).not.toContain('Old finding');
+    expect(el.querySelector('summary')?.textContent).toBe('1 more finding');
+    host.run.set(run({ state: 'idle', pipeline: withStage(p, 'checks', {
+      parts: parts.map(c => c.part === 'code-review' ? { ...c, outcome: 'working' } : c),
+    }) }));
+    await settle();
+    expect(status().textContent).toContain('Running tests and code review');
+    const skip = button('Skip checks and continue to hand-off');
+    skip.click();
+    expect(host.skips).toEqual([{ runId: 'run_1', stage: 'checks', round: 2 }]);
+    host.skipping.set(true);
+    await settle();
+    expect(skip.getAttribute('aria-busy')).toBe('true');
+    skip.click();
+    expect(host.skips.length).toBe(1);
+    host.run.set(run({ state: 'stopped', pipeline: p }));
+    await settle();
+    expect(el.querySelector('button, .gw-spinner')).toBeNull();
+  });
+
+  it('keeps showing the active check while its peers wait at the usage limit', async () => {
+    const p = pipeline('checks', [], { waiting: 'limit' });
+    const limited = { outcome: 'limited', report: null } as const;
+    const at = (security: Partial<RunStagePart>) => run({ state: 'idle', pipeline: withStage(p, 'checks', {
+      parts: checks(1, { tests: limited, 'code-review': limited, security }),
+    }) });
+    const { el, host, settle } = await render(h => {
+      h.entries.set([]);
+      h.run.set(at({ outcome: 'working', report: null }));
+    });
+    const status = () => el.querySelector('[role="status"]')!.textContent;
+    expect(status()).toContain('Checking the work');
+    expect(status()).toContain('Running security review');
+    expect(status()).toContain('Usage limit reached for tests and code review');
+    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).not.toBeNull();
+    host.run.set(at({}));
+    await settle();
+    expect(status()).toContain('Verification paused at the usage limit');
+    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).toBeNull();
+  });
+
+  it('shows open findings, including GateRook’s, without a work spinner while awaiting a decision', async () => {
+    const p = withStage(pipeline('findings', [], { round: 3, waiting: 'rounds' }), 'findings', {
+      report: { round: 3, findings: [{ finding: 'Files changed during checks', from: 'gaterook', cause: 'implementation' }] },
+    });
+    const { el, host, button } = await render(h => {
+      h.entries.set([]);
+      h.run.set(run({ state: 'idle', pipeline: p }));
+    });
+    expect(el.querySelector('.gw-spinner')).toBeNull();
+    expect(el.textContent).toContain('Findings need your decision');
+    expect(el.querySelector('[aria-label="Findings"] li')?.textContent).toBe('GateRook · Files changed during checks');
+    button('Skip findings and continue to hand-off').click();
+    expect(host.skips).toEqual([{ runId: 'run_1', stage: 'findings', round: 3 }]);
+  });
+
+  it('keeps past check previews with their own reports and omits ambiguous legacy matches', async () => {
+    const event = (seq: number, round?: number) => item(seq, 'stage', {
+      stage: 'checks', text: 'Security review found 1 finding', tone: 'warning',
+      ...(round ? { checkRound: round, checkPart: 'security' } : {}),
+    });
+    const report = (round: number, finding: string) => check('security', {
+      round, endedAt: event(round).at, report: { verdict: 'findings', evidence: [], findings: [{ cause: 'plan', finding }] },
+    });
+    const past = (parts: RunStagePart[]) => run({ state: 'ready', pipeline: withStage(pipeline('hand-off'), 'checks', { parts }) });
+    const first = report(1, 'First-round finding');
+    const second = report(2, 'Second-round finding');
+    const { el, host, settle } = await render(h => {
+      h.entries.set(conversation([event(1)], 'edit', null));
+      h.run.set(past([first]));
+    });
+    const findings = () => Array.from(el.querySelectorAll('[aria-label="Findings"] li'), li => li.textContent);
+    expect(findings()).toEqual(['First-round finding']);
+    host.entries.set(conversation([event(1), event(2, 2)], 'edit', null));
+    host.run.set(past([second, first]));
+    await settle();
+    expect(findings()).toEqual(['Second-round finding']);
+    host.entries.set(conversation([event(1, 1), event(2, 2)], 'edit', null));
+    await settle();
+    expect(findings()).toEqual(['First-round finding', 'Second-round finding']);
+  });
+
   it('keeps historical stderr out of the exit title and shows plain text on demand', async () => {
     const { el, titles } = await render((h) => h.entries.set(conversation([
       item(1, 'notice', { level: 'error', text: "The agent's program ended with exit code 130: \x1b[31mERROR\x1b[0m <b>MCP HTTP headers helper exited with status 2</b>" }),

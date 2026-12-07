@@ -1051,6 +1051,27 @@ describe('GwRunStageCard', () => {
     expect(open.kv('tk-stage-open-t')).toContainEqual(['Findings', 'Code review: The order is logged at debug']);
   });
 
+  it('keeps skipped checks and open findings visible at hand-off', async () => {
+    const skipped = { outcome: 'skipped', report: null } as const;
+    const finding = { finding: 'Retries can send the same refund twice', cause: 'implementation', from: 'code-review' } as const;
+    const parts = checks(1, { tests: skipped, security: skipped, 'code-review': {
+      report: { verdict: 'findings', findings: [finding], evidence: [] },
+    } });
+    const p = withStage(afterWork('hand-off'), 'checks', { outcome: 'skipped', parts });
+    const r = run({ state: 'idle', pipeline: withStage(p, 'findings', {
+      outcome: 'skipped', report: { round: 1, findings: [finding] },
+    }) });
+    const { kv } = await render(r);
+    expect(kv('tk-stage-checked-t')).toContainEqual(['Tests, by the test plan', 'Skipped']);
+    expect(kv('tk-stage-open-t')).toContainEqual(['Findings', 'Code review: Retries can send the same refund twice']);
+    expect(stageAsk(r, 'Codex')).toMatchObject({ tone: 'warning', title: 'Ready for review, with open findings',
+      body: 'You skipped 2 checks. 1 finding is still open. Nothing has left this computer.' });
+    const limited = withStage(p, 'test-plan', { state: 'current', outcome: 'limited', report: null });
+    const paused = await render(run({ state: 'idle', pipeline: limited }));
+    expect(paused.kv('tk-stage-open-t')).toContainEqual(['Risks',
+      'The test plan stopped at the usage limit. Handing off now leaves Close without cases for the test environment']);
+  });
+
   it('on Close, says what it waits for, opens the pull request and says what stays until the merge', async () => {
     const { title, description, action, rows, host } = await render(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }));
     expect(title()).toBe('Close');

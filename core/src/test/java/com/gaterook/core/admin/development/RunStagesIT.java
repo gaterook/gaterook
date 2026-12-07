@@ -877,6 +877,10 @@ class RunStagesIT {
     assertThat(legacy.get("state").asString()).isNotEqualTo("changed");
     assertThat(api.expect(409, HttpMethod.PATCH, "/api/development/runs/" + id + "/stages", "{\"stagesOff\":[]}")
         .get("detail").asString()).contains("started before");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/skip-verification",
+        Map.of("stage", "checks", "round", 1)).path("title").asString()).isEqualTo("No stages");
+    api.expect(404, HttpMethod.POST, "/api/development/runs/dr_unknown/stages/skip-verification",
+        Map.of("stage", "checks", "round", 1));
   }
 
   // ── The test plan, next to the work ───────────────────────────────────────────────────────────────────────────
@@ -1363,6 +1367,103 @@ class RunStagesIT {
         .extracting(JsonNode::asString).containsSequence("--permission-mode", "plan");
     assertThat(sent(runDir(id + "-tests")).getFirst()).contains("You test the work by its test plan, by reading only",
         "say in your evidence that you ran nothing").doesNotContain("Run the project's own tests");
+  }
+
+  @Test
+  void skippingChecksKeepsTheVerdictsAndRevokesOutstandingChecksForOnlyThatRound() throws Exception {
+    checksPass();
+    stageFile("security.json", finding("Refunds can be submitted twice", "implementation"));
+    stageFile("tests.hold", "");
+    String id = startWorking(WORK, "test-plan");
+    String skip = "/api/development/runs/" + id + "/stages/skip-verification";
+    Map<String, Object> displayed = Map.of("stage", "checks", "round", 1);
+    awaitRun(id, r -> idle(r) && "done".equals(outcome(r, "checks", 1, "security"))
+        && "done".equals(outcome(r, "checks", 1, "code-review")), "two check reports");
+    Path tests = runDir(id + "-tests");
+    sentAtLeast(tests, 1);
+    Tickets old = Tickets.of(tests);
+    assertThat(old.tools()).contains("report_check").doesNotContain("skip_verification");
+    assertThat(api.sendUnsigned(HttpMethod.POST, skip, displayed).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.POST, skip, Map.of("stage", "implementation", "round", 1));
+    api.expect(422, HttpMethod.POST, skip, Map.of("stage", "checks"));
+    api.expect(409, HttpMethod.POST, skip, Map.of("stage", "findings", "round", 1));
+    api.expect(409, HttpMethod.POST, skip, Map.of("stage", "checks", "round", 2));
+    String changeState = "update development_run_stage set state = ? where run_id = ? and stage = 'checks'"
+        + " and part = 'tests'";
+    core.jdbc().update(changeState, "done", id);
+    assertThat(api.expect(409, HttpMethod.POST, skip, displayed).path("title").asString())
+        .isEqualTo("Changed outside GateRook");
+    core.jdbc().update(changeState, "working", id);
+    JsonNode handoff = api.expect(200, HttpMethod.POST, skip, displayed);
+    assertThat(handoff.at("/pipeline/stage").asString()).isEqualTo("hand-off");
+    assertThat(outcome(handoff, "checks", 1, "tests")).isEqualTo("skipped");
+    assertThat(outcome(handoff, "checks", 1, "security")).isEqualTo("done");
+    assertThat(stage(handoff.path("pipeline"), "checks").path("summary").asString())
+        .isEqualTo("Skipped by you · 2 of 3 reported");
+    JsonNode findings = stage(handoff.path("pipeline"), "findings");
+    assertThat(findings.path("outcome").asString()).isEqualTo("skipped");
+    assertThat(findings.at("/report/findings/0/finding").asString()).isEqualTo("Refunds can be submitted twice");
+    assertThat(findings.at("/report/findings/0/from").asString()).isEqualTo("security");
+    assertThat(old.post("tools/call", "{\"name\":\"report_check\",\"arguments\":" + PASSED + "}").statusCode())
+        .isEqualTo(401);
+    api.expect(409, HttpMethod.POST, skip, displayed);
+    assertThat(stageItems(id)).containsOnlyOnce("You skipped the remaining checks")
+        .doesNotContain("All 3 checks passed", "Findings went back to Implementation");
+    assertThat(items(id, "stage").stream().filter(i -> "Security review found 1 finding".equals(
+        i.at("/payload/text").asString()))).singleElement().satisfies(i -> {
+          assertThat(i.at("/payload/checkRound").asInt()).isOne();
+          assertThat(i.at("/payload/checkPart").asString()).isEqualTo("security");
+        });
+
+    checksPass();
+    say(id, WORK);
+    awaitRun(id, r -> r.at("/pipeline/round").asInt() == 2 && "working".equals(outcome(r, "checks", 2, "tests")),
+        "the next round of checks");
+    api.expect(409, HttpMethod.POST, skip, displayed);
+    stageFile("tests.hold", null);
+    JsonNode next = awaitStage(id, "hand-off");
+    assertThat(stage(next.path("pipeline"), "checks").path("outcome").asString()).isEqualTo("done");
+    assertThat(stage(next.path("pipeline"), "findings").path("outcome").isNull()).isTrue();
+    assertThat(outcome(next, "findings", 1, "main")).isEqualTo("skipped");
+  }
+
+  @Test
+  void skippingFindingsAtTheRoundLimitKeepsTheirEvidenceOpenAtHandOff() throws Exception {
+    checksPass();
+    stageFile("security.json", finding("Refunds can be submitted twice", "implementation"));
+    String id = startWorking(WORK, "test-plan");
+    for (int round = 2; round <= 3; round++) {
+      int now = round;
+      awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == now, "work in round " + now);
+      say(id, WORK);
+    }
+    JsonNode stuck = awaitRun(id, r -> waits(r, "rounds"), "the decision on findings");
+    String skip = "/api/development/runs/" + id + "/stages/skip-verification";
+    api.expect(409, HttpMethod.POST, skip, Map.of("stage", "checks", "round", 3));
+    JsonNode ready = api.expect(200, HttpMethod.POST, skip, Map.of("stage", "findings", "round", 3));
+    assertThat(ready.at("/pipeline/stage").asString()).isEqualTo("hand-off");
+    assertThat(stage(ready.path("pipeline"), "checks").path("outcome").asString()).isEqualTo("done");
+    JsonNode findings = stage(ready.path("pipeline"), "findings");
+    assertThat(findings.path("summary").asString()).isEqualTo("1 finding left open");
+    assertThat(findings.at("/report/findings")).isEqualTo(stage(stuck.path("pipeline"), "findings").at("/report/findings"));
+    assertThat(stageItems(id)).containsOnlyOnce("You skipped the findings");
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/allow-round", null);
+  }
+
+  @Test
+  void skippingChecksBeforeTheyStartStillTakesTheIndependentTestPlanForClose() throws Exception {
+    stageFile("test-plan.hold", "");
+    stageFile("test-plan.json", TEST_PLAN);
+    String id = startWorking(WORK);
+    awaitStage(id, "checks");
+    JsonNode ready = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stages/skip-verification",
+        Map.of("stage", "checks", "round", 1));
+    assertThat(states(ready.path("pipeline"))).contains("test-plan:current", "hand-off:current");
+    assertThat(parts(ready, "checks")).containsExactlyInAnyOrder("1 tests skipped", "1 security skipped",
+        "1 code-review skipped");
+    stageFile("test-plan.hold", null);
+    assertThat(awaitTestPlan(id, "done").at("/report/cases").isEmpty()).isFalse();
+    assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("hand-off");
   }
 
   @Test
