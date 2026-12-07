@@ -66,6 +66,8 @@ public class TrackerScopes {
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int MAX_FOLDERS = 64;
   private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+");
+  /** Characters that show nothing, such as bidirectional marks and zero-width spaces: a rule keeps none. */
+  private static final Pattern INVISIBLE = Pattern.compile("\\p{Cf}+");
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
   private static final Pattern AGENT = Pattern.compile("[a-z][a-z0-9-]{0,31}");
   /** An agent account's id ({@code aa_…}). */
@@ -261,11 +263,11 @@ public class TrackerScopes {
   public boolean addRule(String connectionId, String scopeKey, String text, String from, Instant at) {
     String key = scopeKey(scopeKey);
     String rule = ruleText(text);
-    String source = from == null || from.isBlank() ? null : SPACE.matcher(from.strip()).replaceAll(" ");
+    String source = from == null ? null : plain(from);
     if (source != null && source.length() > 200) {
       source = source.substring(0, 200);
     }
-    String task = source;
+    String task = source == null || source.isEmpty() ? null : source;
     return Boolean.TRUE.equals(writeTx.execute(s -> {
       DevelopmentScopeEntity row = scopes.findById(new DevelopmentScopeEntity.Key(connectionId, key)).orElse(null);
       if (row == null) {
@@ -291,7 +293,7 @@ public class TrackerScopes {
 
   /** A rule as it is kept: one line of at most {@link #MAX_RULE} characters. */
   private static String ruleText(String text) {
-    String rule = text == null ? "" : SPACE.matcher(text).replaceAll(" ").strip();
+    String rule = text == null ? "" : plain(text);
     if (rule.isEmpty() || rule.length() > MAX_RULE) {
       throw ProblemException.unprocessable("Invalid rule", "A rule for agents is one sentence of at most " + MAX_RULE
           + " characters.", "/rule");
@@ -301,8 +303,13 @@ public class TrackerScopes {
 
   /** Whether {@code rules} hold {@code text} already: the same words, whatever their case and spacing. */
   public static boolean has(List<Rule> rules, String text) {
-    String same = comparable(SPACE.matcher(text == null ? "" : text).replaceAll(" ").strip());
+    String same = comparable(plain(text == null ? "" : text));
     return rules.stream().anyMatch(r -> comparable(r.text()).equals(same));
+  }
+
+  /** {@code text} on one line, as the person reads it: without invisible characters, its white space single. */
+  private static String plain(String text) {
+    return SPACE.matcher(INVISIBLE.matcher(text).replaceAll("")).replaceAll(" ").strip();
   }
 
   private static String comparable(String rule) {

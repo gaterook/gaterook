@@ -580,12 +580,17 @@ public final class StageReports {
     }
   }
 
-  /** A text without its outer white space; blank is none. Line breaks stay; other control characters are refused. */
+  /**
+   * A text without its outer white space; blank is none. Line breaks stay; other control characters are refused, and so
+   * are invisible ones (bidirectional marks and overrides, zero-width characters, tags), with which a text, or a rule
+   * the person adds from it, would read otherwise than it is.
+   */
   private static String clean(String text, String field) {
     String stripped = text.replace("\r\n", "\n").strip();
-    if (stripped.chars().anyMatch(c -> c != '\n' && c != '\t' && Character.isISOControl(c) || c == 0x2028
-        || c == 0x2029)) {
-      throw new IllegalArgumentException("Write " + field + " as plain text, without control characters.");
+    if (stripped.codePoints().anyMatch(c -> c != '\n' && c != '\t' && Character.isISOControl(c) || c == 0x2028
+        || c == 0x2029 || Character.getType(c) == Character.FORMAT)) {
+      throw new IllegalArgumentException("Write " + field + " as plain text, without control characters or invisible "
+          + "ones such as bidirectional marks and zero-width spaces.");
     }
     return stripped.isEmpty() ? null : stripped;
   }

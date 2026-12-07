@@ -445,6 +445,8 @@ class TrackersApiIT {
         .isTrue();
     assertThat(scopes.addRule(id, "acme/api", "round money HALF up in  the one helper for it.", "api#9", at))
         .as("the same words, whatever their case and spacing").isFalse();
+    assertThat(scopes.addRule(id, "acme/api", "Round money half\u200b up in the one \u202ehelper for it.", "api#10", at))
+        .as("invisible characters make no other rule").isFalse();
     assertThat(scopes.addRule(id, "acme/api", "Keep list endpoints paged.", null, at.plusSeconds(60))).isTrue();
 
     JsonNode listed = api.ok(path).get(0);

@@ -80,6 +80,12 @@ class StageReportsTest {
     assertThatThrownBy(() -> StageReports.clean("report_plan", json("""
         {"steps":["a\\u0007b"],"now":"n","threats":"t","rollback":"r"}"""), MASK))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("control characters");
+    // Invisible characters would make a text, or a rule added from it, read otherwise than it is.
+    for (String invisible : new String[] {"\\u202e", "\\u2066", "\\u200b", "\\u200f", "\\ufeff", "\\udb40\\udc41"}) {
+      assertThatThrownBy(() -> StageReports.clean("report_retro", json("""
+          {"rule":"Run the tests%s before a hand-off","why":"w"}""".formatted(invisible)), MASK))
+          .as(invisible).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("invisible");
+    }
     assertThatThrownBy(() -> StageReports.clean("report_plan_review", json("""
         {"verdict":"blockers","notes":["n"]}"""), MASK))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Name each blocker");
