@@ -5,6 +5,7 @@ import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentScopeEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentScopeRepository;
+import com.gaterook.core.development.internal.run.InvisibleText;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.ProblemException;
@@ -65,9 +66,8 @@ public class TrackerScopes {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int MAX_FOLDERS = 64;
-  private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+");
-  /** Characters that show nothing, such as bidirectional marks and zero-width spaces: a rule keeps none. */
-  private static final Pattern INVISIBLE = Pattern.compile("\\p{Cf}+");
+  /** White space and control characters of any script, line and paragraph separators among them. */
+  private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
   private static final Pattern AGENT = Pattern.compile("[a-z][a-z0-9-]{0,31}");
   /** An agent account's id ({@code aa_…}). */
@@ -309,7 +309,7 @@ public class TrackerScopes {
 
   /** {@code text} on one line, as the person reads it: without invisible characters, its white space single. */
   private static String plain(String text) {
-    return SPACE.matcher(INVISIBLE.matcher(text).replaceAll("")).replaceAll(" ").strip();
+    return SPACE.matcher(InvisibleText.strip(text)).replaceAll(" ").strip();
   }
 
   private static String comparable(String rule) {

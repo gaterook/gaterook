@@ -447,6 +447,8 @@ class TrackersApiIT {
         .as("the same words, whatever their case and spacing").isFalse();
     assertThat(scopes.addRule(id, "acme/api", "Round money half\u200b up in the one \u202ehelper for it.", "api#10", at))
         .as("invisible characters make no other rule").isFalse();
+    assertThat(scopes.addRule(id, "acme/api", "Round money half\u2028up in the\u00a0one helper for it.", "api#11", at))
+        .as("a line separator and a no-break space are spaces").isFalse();
     assertThat(scopes.addRule(id, "acme/api", "Keep list endpoints paged.", null, at.plusSeconds(60))).isTrue();
 
     JsonNode listed = api.ok(path).get(0);
@@ -475,6 +477,11 @@ class TrackersApiIT {
     assertThat(sql("select coalesce(rules, 'none') from development_scope where connection_id = ?", id))
         .as("a row without rules keeps the MAC input it had before them").isEqualTo("none");
     assertThat(api.ok(path).get(0).get("version").asLong()).isEqualTo(none.get("version").asLong());
+
+    // A rule in Persian ("Run the tests."): the joiner in its word for tests belongs to the word, so the rule keeps it.
+    String persian = "\u062a\u0633\u062a\u200c\u0647\u0627 \u0631\u0627 \u0627\u062c\u0631\u0627 \u06a9\u0646.";
+    assertThat(scopes.addRule(id, "acme/web", persian, "web#1", at)).isTrue();
+    assertThat(scopes.get(id, "acme/web").rules()).extracting(TrackerScopes.Rule::text).containsExactly(persian);
   }
 
   @Test

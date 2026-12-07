@@ -81,11 +81,17 @@ class StageReportsTest {
         {"steps":["a\\u0007b"],"now":"n","threats":"t","rollback":"r"}"""), MASK))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("control characters");
     // Invisible characters would make a text, or a rule added from it, read otherwise than it is.
-    for (String invisible : new String[] {"\\u202e", "\\u2066", "\\u200b", "\\u200f", "\\ufeff", "\\udb40\\udc41"}) {
+    for (String invisible : new String[] {"\\u202e", "\\u2066", "\\u200b", "\\u200f", "\\ufeff", "\\udb40\\udc41",
+        "\\u200d", "\\u200c"}) {
       assertThatThrownBy(() -> StageReports.clean("report_retro", json("""
           {"rule":"Run the tests%s before a hand-off","why":"w"}""".formatted(invisible)), MASK))
           .as(invisible).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("invisible");
     }
+    // The joiners a script or an emoji needs are text: a Persian word and a woman technologist stay as they are.
+    ObjectNode joined = StageReports.clean("report_retro", json("""
+        {"rule":"Mark \\u0645\\u06cc\\u200c\\u062e\\u0648\\u0627\\u0647\\u0645 \
+        with \\ud83d\\udc69\\u200d\\ud83d\\udcbb","why":"w"}"""), MASK);
+    assertThat(joined.get("rule").asString()).contains("\u06cc\u200c\u062e", "\ud83d\udc69\u200d\ud83d\udcbb");
     assertThatThrownBy(() -> StageReports.clean("report_plan_review", json("""
         {"verdict":"blockers","notes":["n"]}"""), MASK))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Name each blocker");
