@@ -83,6 +83,7 @@ import {
   folded,
   handOffSteps,
   latestOf,
+  latestMessageOf,
   matchingFiles,
   modelLine,
   openingRun,
@@ -186,6 +187,16 @@ interface ReplyTarget {
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
+    .tk-chat-heading { flex: 1 1 12rem; }
+    .tk-chat-preview__text {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      white-space: pre-line;
+      margin: var(--gw-space-1) 0 0;
+    }
     @media (min-width: 1280px) {
       .gw-split:not(.tk-split--browser) > .gw-split__list {
         padding-inline-end: var(--gw-space-3);
@@ -532,9 +543,10 @@ export class TaskPage {
    * the stage's card has their rows with Review.
    */
   protected readonly callsAsk = computed(() => (this.run()?.pipeline && !this.agentAsks() ? this.calls().length : 0));
-  /** Start expanded. The disclosure restores the person's last choice if they have toggled it. */
-  protected readonly chatOpen = signal(true);
+  /** Start collapsed unless the person previously chose to keep the conversation open. */
+  protected readonly chatOpen = signal(false);
   protected readonly foldsChat = computed(() => !!this.conversationRun()?.pipeline);
+  protected readonly latestMessage = computed(() => latestMessageOf(this.entries(), this.agentName()));
   /** "Claude Code asked you a question · 14:27". */
   protected readonly latest = computed(() => {
     const calls = this.conversationRun()?.state === 'working' ? this.waitingCalls() : [];
