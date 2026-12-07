@@ -2081,6 +2081,18 @@ public class RunService {
   }
 
   /**
+   * The run's stages for a step they allow or refuse: {@code null} for a run without them, 409 when the run's row or its
+   * stages changed outside GateRook, so such a step never goes ahead on stages GateRook can't trust.
+   */
+  private PipelineRows.Pipeline stagesChecked(DevelopmentRunEntity row) {
+    PipelineRows.Found found = rows.verified(row) ? pipelines.find(row) : null;
+    if (found == null || !found.verified()) {
+      throw RunRows.changedOutside();
+    }
+    return found.pipeline();
+  }
+
+  /**
    * The plan is through: the run leaves Plan only for the mode the person chose, and GateRook's message tells the agent
    * to start, at once or when its turn in progress ends. Under the run's lock.
    */
@@ -4215,7 +4227,7 @@ public class RunService {
    * would push changes nothing checked. A run without stages has no such order.
    */
   private void requireHandOffStage(DevelopmentRunEntity row) {
-    PipelineRows.Pipeline p = stagesNow(row);
+    PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() == Stage.HAND_OFF) {
       return;
     }
@@ -4234,7 +4246,7 @@ public class RunService {
    * through Implementation and the checks first. A run without stages has no such order.
    */
   private void requireAgentMergeStage(DevelopmentRunEntity row) {
-    PipelineRows.Pipeline p = stagesNow(row);
+    PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() == Stage.HAND_OFF) {
       return;
     }
@@ -4254,7 +4266,7 @@ public class RunService {
    * checks see it. A run without stages has no such order.
    */
   private void requireBringInStage(DevelopmentRunEntity row, boolean agent) {
-    PipelineRows.Pipeline p = stagesNow(row);
+    PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage().ordinal() <= Stage.IMPLEMENTATION.ordinal() || !agent && p.stage() == Stage.HAND_OFF) {
       return;
     }
@@ -5506,7 +5518,7 @@ public class RunService {
 
   /** 409 for a task that closed: its run is over, and another run works on the task again. */
   private void requireOpen(DevelopmentRunEntity row) {
-    PipelineRows.Pipeline p = stagesNow(row);
+    PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() != Stage.CLOSE) {
       return;
     }

@@ -35,6 +35,7 @@ import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,6 +55,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.IntStream;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -191,6 +193,29 @@ class RunServiceTest {
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
         null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+  }
+
+  @Test
+  void anAgentsMergeOnStagesChangedOutsideGateRookIsRefusedBeforeThePersonIsAsked() {
+    RunRows rows = mock(RunRows.class);
+    PipelineRows pipelines = mock(PipelineRows.class);
+    DevelopmentRunEntity row = row("claude", "ask");
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    // The run's row holds, its stages don't: their gate stays shut rather than reading as a run without stages.
+    when(pipelines.find(row)).thenReturn(new PipelineRows.Found(false, null));
+    RunTickets.Access access = mock(RunTickets.Access.class);
+    when(access.runId()).thenReturn(row.getId());
+    when(access.verifiedRun()).thenReturn(row);
+    RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
+        factory("acp"), factory("codex-app-server")), rows, pipelines, mock(StageRows.class), null, null, null, null,
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+
+    for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.mergeForAgent(access, null, "main"),
+        () -> service.bringInForAgent(access, null, "main"))) {
+      assertThatThrownBy(call).isInstanceOfSatisfying(ProblemException.class,
+          e -> assertThat(e.title()).isEqualTo("Changed outside GateRook"));
+    }
   }
 
   @Test
