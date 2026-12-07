@@ -30,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 /** Codex app-server sessions against a scripted agent program. */
@@ -90,6 +92,7 @@ class CodexAppServerSessionTest {
     assertThat(server.get("url").asString()).isEqualTo(FakeAgents.ENDPOINT.url());
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer " + TOKEN);
     assertThat(server.has("tools")).isFalse();
+    assertThat(start.at("/config").has("skills.include_instructions")).isFalse();
     // The worktree's own Codex settings never run programs outside the sandbox, and trust is never saved for it.
     assertThat(start.at("/config/projects").get(fake.worktree().toString()).get("trust_level").asString())
         .isEqualTo("untrusted");
@@ -97,17 +100,22 @@ class CodexAppServerSessionTest {
     assertThat(start.at("/config/project_root_markers").size()).isZero();
   }
 
-  @Test
-  void onlyTheDedicatedTicketToolsDelegateApprovalToGateRookInPlanMode() throws Exception {
-    AgentSession.Spec base = fake.spec("codex", Mode.PLAN, null);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void taskThreadsDiscoverSkillsOnDemandAndDelegateOnlyTicketToolsToGateRook(boolean resume) throws Exception {
+    AgentSession.Spec base = fake.spec("codex", Mode.PLAN, resume ? "th-old" : null);
     AgentSession.Endpoint tickets = AgentSession.Endpoint.tickets("http://127.0.0.1:9/mcp/run/tickets", "ticket-token");
     AgentSession.Spec spec = new AgentSession.Spec(base.runId(), base.agent(), base.program(), base.worktree(),
-        base.runDir(), base.accountEnv(), base.settings(), List.of(FakeAgents.ENDPOINT, tickets), List.of(), null);
-    fake.script(INIT, START);
+        base.runDir(), base.accountEnv(), base.settings(), List.of(FakeAgents.ENDPOINT, tickets), List.of(),
+        base.resumeId());
+    String method = resume ? "thread/resume" : "thread/start";
+    fake.script(INIT, resume ? "{'expect':'thread/resume'},{'reply':'thread/resume','result':{'thread':{'id':'th-old'}}}"
+        : START);
     session = new CodexAppServerSession(spec, sink, fake.launcher());
     session.open();
 
-    JsonNode config = fake.sent("thread/start").at("/params/config");
+    JsonNode config = fake.sent(method).at("/params/config");
+    assertThat(config.get("skills.include_instructions").booleanValue()).isFalse();
     JsonNode server = config.get("mcp_servers.gaterook_tickets");
     assertThat(server.path("url").asString()).isEqualTo(tickets.url());
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer ticket-token");

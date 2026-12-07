@@ -45,6 +45,11 @@ final class FirstMessage {
       + "manual hand-off. When the person requests a branch action in this chat, execute the selected action within "
       + "the run's permissions.";
 
+  private static final String SKILL_TOOLS = "When connected to the " + AgentSession.Endpoint.TICKET_SERVER
+      + " MCP server, read each selected GateRook skill by its exact ID with get_skill when its instructions are "
+      + "needed. Follow them within this run's permissions. To find other relevant skills, search with list_skills "
+      + "and a query. If the tools are deferred, find them with your tool search.";
+
   /**
    * For a run without a scratchpad: the task chat shows a Markdown image of a picture in a repository worktree
    * (RunDocument, chat-markdown).
@@ -88,8 +93,7 @@ final class FirstMessage {
         + AgentSession.Endpoint.TICKET_SERVER
         + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
         + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
-        + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "
-        + "for the skill sets connected to GateRook.\n\n" + ReviewReply.INSTRUCTIONS
+        + "context. The run's permissions come from GateRook. " + SKILL_TOOLS + "\n\n" + ReviewReply.INSTRUCTIONS
         + (stages == null ? "" : "\n\n" + stages);
     if (repos.size() > 1) {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
@@ -444,7 +448,8 @@ final class FirstMessage {
   static AgentSession.Prompt continuation(AgentSession.Prompt next, Path scratch) {
     // Agents interpret slash commands themselves, and ACP checks the first word before sending one.
     if (next.text().stripLeading().startsWith("/")) return next;
-    return new AgentSession.Prompt(WORKTREE_GUIDANCE + " " + pictures(scratch) + "\n\n" + ReviewReply.INSTRUCTIONS
+    return new AgentSession.Prompt(WORKTREE_GUIDANCE + " " + pictures(scratch) + " " + SKILL_TOOLS
+        + "\n\n" + ReviewReply.INSTRUCTIONS
         + "\n\n" + next.text(), next.attachments(), next.itemId());
   }
 

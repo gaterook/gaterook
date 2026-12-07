@@ -110,6 +110,7 @@ class AcpSessionTest {
     fake.script(INIT, NEW);
 
     assertThat(session("cursor", Mode.EDIT, null).open()).isEqualTo("s-1");
+    assertThat(session.supportsHttpMcp()).isTrue();
 
     JsonNode init = fake.sent("initialize").get("params");
     assertThat(init.get("protocolVersion").asInt()).isEqualTo(1);
@@ -416,6 +417,7 @@ class AcpSessionTest {
     session("copilot", Mode.EDIT, null).open();
 
     assertThat(fake.sent("session/new").at("/params/mcpServers").size()).isZero();
+    assertThat(session.supportsHttpMcp()).isFalse();
     assertThat(sink.awaitItem(Notice.class, n -> n.text().contains("dev-db")).level())
         .isEqualTo(Notice.Level.WARNING);
     assertThat(fake.transcriptText()).doesNotContain(TOKEN);

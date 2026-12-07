@@ -213,13 +213,18 @@ final class AcpSession extends JsonRpcAgentSession {
     }
   }
 
+  @Override
+  public boolean supportsHttpMcp() {
+    return capabilities.at("/mcpCapabilities/http").asBoolean(false);
+  }
+
   /** Negotiate HTTP MCP before handing any of the run's bearer tokens to the agent. */
   private ArrayNode mcpServers() throws SessionException {
     ArrayNode servers = GppJson.MAPPER.createArrayNode();
     if (spec.endpoints().isEmpty()) {
       return servers;
     }
-    if (!capabilities.at("/mcpCapabilities/http").asBoolean(false)) {
+    if (!supportsHttpMcp()) {
       if ("antigravity".equals(spec.agent().id())) {
         throw new SessionException("Antigravity cannot connect to this run's MCP tools. Update Antigravity CLI "
             + "on the AI apps page, then reopen the run.");

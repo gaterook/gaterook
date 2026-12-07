@@ -350,7 +350,7 @@
           <div class="gw-field">
             <label class="gw-field__label" for="tk-prompt">First message</label>
             <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" id="tk-prompt" rows="16" spellcheck="false" maxlength="100000" [attr.aria-describedby]="pv.masked ? 'tk-prompt-hint tk-prompt-masked' : 'tk-prompt-hint'" [value]="message()" (input)="edited.set($any($event.target).value)"></textarea>
-            <p class="gw-field__hint" id="tk-prompt-hint">GateRook includes the selected skills in the agent’s first message and asks the agent to plan its steps before it changes any file. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+            <p class="gw-field__hint" id="tk-prompt-hint">The first message names your selected skills and asks the agent to plan its steps before editing files. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
           </div>
           @if (pv.masked) {
             <div class="gw-alert gw-alert--info gw-alert--compact" id="tk-prompt-masked">

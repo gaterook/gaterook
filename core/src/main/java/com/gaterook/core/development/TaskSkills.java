@@ -178,6 +178,13 @@ public final class TaskSkills {
       return masker.log(workflow.bundled().reference(reference));
     }
 
+    /** A task with skill tools opens each selected document when needed. Other agents receive the selected bodies. */
+    String taskMessage(String text, List<String> ids, boolean httpMcp) {
+      if (ids.isEmpty()) return text;
+      String selection = httpMcp ? "Selected GateRook task skills\n" + String.join("\n", validate(ids)) : prompt(ids);
+      return selection + "\n\n" + text;
+    }
+
     /** Use only the connected instructions even if the agent has no corresponding local plugin. */
     public String prompt(List<String> ids) {
       List<Workflow> selected = validate(ids).stream().map(workflows::get).toList();

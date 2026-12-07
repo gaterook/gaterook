@@ -449,14 +449,29 @@ class RunsApiIT {
       api.expect(422, HttpMethod.POST, "/api/development/runs", invalid.toString());
       String id = api.expect(201, HttpMethod.POST, "/api/development/runs", start.toString()).at("/run/id").asString();
       awaitRun(id, RunsApiIT::idle, "the recommended skill to reach the agent");
-      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains(skill, instructions, "say ready");
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains(skill, "say ready")
+          .doesNotContain(instructions);
       String switchPreview = "/api/development/runs/" + id + "/switch-context";
       JsonNode selected = api.ok(switchPreview);
       assertThat(selected.path("text").asString()).startsWith("Selected task skills (read with get_skill)\n" + skill + "\n\n");
-      assertThat(Files.readString(runDir(id).resolve("stdin.jsonl"))).contains(instructions);
+      assertThat(Files.readString(runDir(id).resolve("stdin.jsonl"))).contains("get_skill", skill)
+          .doesNotContain(instructions);
       String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
-      assertThat(ticketCall(url, bearer, "list_skills", Map.of()).at("/structuredContent/skills")
-          .valueStream().map(s -> s.path("id").asString())).contains(skill);
+      assertThat(ticketCall(url, bearer, "list_skills", Map.of("query", skill)).at("/structuredContent/skills")
+          .valueStream().map(s -> s.path("id").asString())).containsExactly(skill);
+      List<String> listed = new ArrayList<>();
+      String after = null;
+      do {
+        JsonNode page = ticketCall(url, bearer, "list_skills", after == null ? Map.of() : Map.of("after", after))
+            .path("structuredContent");
+        var ids = page.path("skills").valueStream().map(s -> s.path("id").asString()).toList();
+        assertThat(ids).isNotEmpty();
+        listed.addAll(ids);
+        assertThat(listed).doesNotHaveDuplicates();
+        after = page.path("next").asString(null);
+      } while (after != null);
+      assertThat(listed).containsExactlyInAnyOrderElementsOf(p.path("skills").valueStream()
+          .map(s -> s.path("id").asString()).toList());
       assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill)).at("/structuredContent/instructions").asString())
           .contains(instructions);
       assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", "/ecc:orch-fix-defect"))
@@ -474,10 +489,11 @@ class RunsApiIT {
       String manual = start("say no skills", "plan", ",\"skills\":[]").at("/run/id").asString();
       awaitRun(manual, RunsApiIT::idle, "the run with no skills to start");
       assertThat(items(manual, "user").getFirst().at("/payload/text").asString()).isEqualTo("say no skills");
-      String python = start("Review the test suite", "plan", ",\"skills\":[\"/ecc:python-testing\"]")
+      String allSkills = start("Review the test suite", "plan", ",\"skills\":" + JSON.writeValueAsString(listed))
           .at("/run/id").asString();
-      awaitRun(python, RunsApiIT::idle, "the manually selected ECC skill to reach the agent");
-      assertThat(Files.readString(runDir(python).resolve("stdin.jsonl"))).contains("/ecc:python-testing", "pytest");
+      awaitRun(allSkills, RunsApiIT::idle, "the complete skill selection to reach the agent");
+      assertThat(Files.readString(runDir(allSkills).resolve("stdin.jsonl"))).contains("/ecc:python-testing", skill)
+          .doesNotContain("# Python Testing Patterns", instructions);
       JsonNode old = preview();
       api.expect(204, HttpMethod.DELETE, setUrl, null);
       JsonNode disconnected = api.ok(switchPreview);

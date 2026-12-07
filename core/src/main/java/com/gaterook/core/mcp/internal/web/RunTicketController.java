@@ -5,6 +5,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
+import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.mcp.internal.Envelope;
 import com.gaterook.core.mcp.internal.Era;
 import com.gaterook.core.mcp.internal.EraResolver;
@@ -17,6 +18,7 @@ import com.gaterook.core.platform.SchemaValidator;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +34,8 @@ import tools.jackson.databind.node.ObjectNode;
 /** Local MCP for an issue run. The bearer token binds every tool to one live run and its ticket project. */
 @RestController
 class RunTicketController {
+  private static final int SKILLS_PER_PAGE = 12;
+  private static final int SKILL_PART_CHARS = 8 * 1024;
   private final RunTickets tickets;
   private final RunService runs;
   private final RequestBudget budget;
@@ -55,11 +59,17 @@ class RunTicketController {
     ObjectNode comment = tool("add_comment", "Append a comment to a ticket in this run's project.", false);
     string(comment, "key", 160, true);
     string(comment, "body", RunTickets.MAX_COMMENT, true);
-    ObjectNode skills = tool("list_skills", "List connected skills. Search by name, ID, provider or description to narrow the catalog.", true);
+    ObjectNode skills = tool("list_skills", "Search connected skills by name, ID, provider or description. "
+        + "To continue the same search, pass next as after until next is null.", true);
     string(skills, "query", 160, false);
-    ObjectNode skill = tool("get_skill", "Read a connected skill by ID, or an exact reference listed in its instructions.", true);
+    string(skills, "after", 256, false);
+    ObjectNode skill = tool("get_skill", "Read a connected skill by ID, or an exact reference listed in its "
+        + "instructions. To finish a long document, repeat with the same ID and reference and pass next as offset "
+        + "until next is null.", true);
     string(skill, "id", 256, true);
     string(skill, "reference", 512, false);
+    ((ObjectNode) skill.at("/inputSchema/properties")).putObject("offset").put("type", "integer")
+        .put("minimum", 0).put("maximum", Integer.MAX_VALUE);
     ObjectNode merge = tool("merge_branch", "Merge this task's work into a local branch. GateRook commits the "
         + "task's uncommitted work on the task branch first, then merges it into the target, also when that branch is "
         + "checked out in another folder. Nothing is pushed. The person may be asked first. When the changes conflict "
@@ -214,9 +224,8 @@ class RunTicketController {
       data = switch (name) {
         case "list_tickets" -> page(access.list(args.path("query").asString(null), args.path("cursor").asString(null)));
         case "get_ticket" -> ticket(access.get(key));
-        case "list_skills" -> json.createObjectNode().set("skills", json.valueToTree(access.listSkills(args.path("query").asString(""))));
-        case "get_skill" -> json.createObjectNode().put("id", args.get("id").asString())
-            .put("instructions", access.skillInstructions(args.get("id").asString(), args.path("reference").asString(null)));
+        case "list_skills" -> skills(access, args);
+        case "get_skill" -> skill(access, args);
         case "add_comment" -> json.createObjectNode().put("added", true)
             .put("masked", access.comment(key, args.get("body").asString(), env.id().toString()));
         case "merge_branch" -> json.createObjectNode().put("merged", true).put("message",
@@ -235,6 +244,32 @@ class RunTicketController {
       return ResultWriter.toolError(env, e.getMessage(), null);
     }
     return ResultWriter.callToolResult(env, ToolResult.json(data, json.writeValueAsString(data)), null, null, null);
+  }
+
+  private ObjectNode skills(RunTickets.Access access, JsonNode args) {
+    String after = args.path("after").asString("");
+    var matches = access.listSkills(args.path("query").asString("")).stream()
+        .filter(s -> s.id().compareTo(after) > 0).sorted(Comparator.comparing(TaskSkills.Skill::id))
+        .limit(SKILLS_PER_PAGE + 1).toList();
+    var page = matches.subList(0, Math.min(matches.size(), SKILLS_PER_PAGE));
+    ObjectNode out = json.createObjectNode().put("next", page.size() < matches.size() ? page.getLast().id() : null);
+    out.set("skills", json.valueToTree(page));
+    return out;
+  }
+
+  private ObjectNode skill(RunTickets.Access access, JsonNode args) {
+    String id = args.get("id").asString();
+    String text = access.skillInstructions(id, args.path("reference").asString(null));
+    int offset = args.path("offset").asInt(0);
+    if (offset > text.length() || (offset < text.length() && Character.isLowSurrogate(text.charAt(offset)))) {
+      throw ProblemException.unprocessable("Skill offset", "Use the next offset returned by get_skill.", "/offset");
+    }
+    int end = Math.min(text.length(), offset + SKILL_PART_CHARS);
+    if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+    ObjectNode out = json.createObjectNode().put("id", id).put("instructions", text.substring(offset, end));
+    if (end < text.length()) out.put("next", end);
+    else out.putNull("next");
+    return out;
   }
 
   private ObjectNode brought(RunService.BroughtIn b) {

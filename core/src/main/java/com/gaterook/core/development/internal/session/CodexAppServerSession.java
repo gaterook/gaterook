@@ -282,6 +282,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       ObjectNode server = config.putObject("mcp_servers." + e.name().replaceAll("[^A-Za-z0-9_-]", "-"));
       server.put("url", e.url()).putObject("http_headers").put("Authorization", "Bearer " + e.token());
       if (Endpoint.TICKET_SERVER.equals(e.name())) {
+        // Task skills are discovered through list_skills and loaded through get_skill. Skip Codex's eager host
+        // catalog in this thread. Codex still resolves explicit $skill mentions and provides configured tools.
+        config.put("skills.include_instructions", false);
         ObjectNode tools = server.putObject("tools");
         Endpoint.TICKET_TOOLS.forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
       } else if (Endpoint.BROWSER_SERVER.equals(e.name())) {

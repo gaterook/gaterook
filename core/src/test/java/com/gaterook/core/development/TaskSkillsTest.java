@@ -67,6 +67,21 @@ class TaskSkillsTest {
   }
 
   @Test
+  void skillToolsCanLoadAnySelectionOnDemandAndAnAgentWithoutHttpReceivesTheSelectedInstructions() {
+    List<String> ids = skills.catalog().stream().map(TaskSkills.Skill::id).toList();
+    String task = "Review the defect.";
+    String message = skills.taskMessage(task, ids, true);
+    assertThat(message).contains("Selected GateRook task skills", String.join("\n", ids))
+        .doesNotContain("# Orchestrator Pipeline").endsWith(task);
+    assertThat(skills.taskMessage(task, List.of(FIX, FIX), true)).containsOnlyOnce(FIX);
+    assertThat(skills.taskMessage(task, List.of(FIX), false)).contains("# Orchestrator Pipeline", "regression test")
+        .doesNotContain(ADD).endsWith(task);
+    assertThat(skills.taskMessage(task, List.of(), false)).isEqualTo(task);
+    assertThatThrownBy(() -> skills.taskMessage(task, List.of("/unknown:skill"), true))
+        .isInstanceOf(ProblemException.class);
+  }
+
+  @Test
   void combinesOnlyTheSelectedWorkflowsInOrderWithoutRepeatingSharedSteps() {
     var selected = List.of(ADD, FIX, ADD);
     assertThat(skills.validate(selected)).containsExactly(ADD, FIX);

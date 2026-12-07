@@ -937,7 +937,6 @@ public class RunService {
     if (!available.catalog().stream().map(TaskSkills.Skill::id).toList().containsAll(requested)) {
       throw ProblemException.conflict("Preview expired", "A selected skill set was disconnected. Open a new preview.");
     }
-    String skillInstructions = available.prompt(requested);
     List<IssueContext.Image> images = pending.images();
     if (imageIds != null) {
       Set<String> kept = new HashSet<>(imageIds);
@@ -1061,15 +1060,15 @@ public class RunService {
     Masker.MaskedText task = text == null && branch == null ? new Masker.MaskedText(said, Masker.Outcome.NONE)
         : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
-    String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
-    String first = FirstMessage.instructions(p.key(), prepared.repositories(), scratch,
+    String taskMessage = available.taskMessage(task.text(), requested, true);
+    String guidance = FirstMessage.instructions(p.key(), prepared.repositories(), scratch,
         FirstMessage.stages(off, firstStage))
-        + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "") + "\n\n" + taskMessage;
+        + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "");
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
     ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0), broker, host());
     ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
-    if (!skillInstructions.isEmpty()) {
+    if (!requested.isEmpty()) {
       user.put("requestText", task.text());
       user.set("selectedSkills", JSON.valueToTree(requested.stream().distinct().toList()));
     }
@@ -1101,7 +1100,7 @@ public class RunService {
       }
       run.items().flush();
       Thread.ofVirtual().name("development-run-" + row.getId())
-          .start(() -> open(run, new AgentSession.Prompt(first, firstAttachments, userItem), requested));
+          .start(() -> open(run, guidance, new AgentSession.Prompt(task.text(), firstAttachments, userItem), requested));
     } catch (RuntimeException e) {
       // The run gives its place and its tokens back rather than stay starting.
       fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
@@ -6223,7 +6222,7 @@ public class RunService {
 
   // ── Running ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private void open(ActiveRun run, AgentSession.Prompt first, List<String> skillIds) {
+  private void open(ActiveRun run, String guidance, AgentSession.Prompt task, List<String> skillIds) {
     try {
       String sessionId = run.session().open();
       synchronized (run) {
@@ -6236,8 +6235,9 @@ public class RunService {
       }
       beforeTurn(run, verified(run.id()));
       // A set may have been disconnected while fetching a base branch or opening the agent session.
-      if (!skillIds.isEmpty()) skills.snapshot().validate(skillIds);
-      run.session().prompt(first);
+      String text = skillIds.isEmpty() ? task.text()
+          : skills.snapshot().taskMessage(task.text(), skillIds, run.session().supportsHttpMcp());
+      run.session().prompt(new AgentSession.Prompt(guidance + "\n\n" + text, task.attachments(), task.itemId()));
       resumeStages(run, false);
     } catch (SessionException | RuntimeException e) {
       fail(run, e.getMessage());

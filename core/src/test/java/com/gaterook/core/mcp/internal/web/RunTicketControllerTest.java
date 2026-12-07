@@ -13,6 +13,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
+import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.mcp.internal.Era;
 import com.gaterook.core.mcp.internal.EraResolver;
 import com.gaterook.core.mcp.internal.JsonRpc;
@@ -21,6 +22,7 @@ import com.gaterook.core.platform.SchemaValidator;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
@@ -99,6 +101,46 @@ class RunTicketControllerTest {
     assertThat(post(call("add_comment", json.createObjectNode().put("key", "PAY-2").put("body", "Fixed")))
         .at("/result/structuredContent/masked").asInt()).isOne();
     verify(access).comment("PAY-2", "Fixed", "1");
+  }
+
+  @Test
+  void skillSearchContinuesAfterTheLastIdEvenIfItWasDisconnected() throws Exception {
+    var skills = IntStream.range(0, 13)
+        .mapToObj(i -> new TaskSkills.Skill("/set:item-" + (10 + i), "Set", "Item", "Description")).toList();
+    when(access.listSkills("item")).thenReturn(skills.reversed());
+    ObjectNode args = json.createObjectNode().put("query", "item");
+    JsonNode first = post(call("list_skills", args)).at("/result/structuredContent");
+    assertThat(first.path("skills")).hasSize(12);
+    assertThat(first.at("/skills/0/id").asString()).isEqualTo(skills.getFirst().id());
+    String next = first.path("next").asString();
+    assertThat(next).isEqualTo(first.at("/skills/11/id").asString());
+    when(access.listSkills("item")).thenReturn(List.of(skills.getLast()));
+    JsonNode last = post(call("list_skills", args.put("after", next))).at("/result/structuredContent");
+    assertThat(last.path("skills")).hasSize(1);
+    assertThat(last.at("/skills/0/id").asString()).isEqualTo(skills.getLast().id());
+    assertThat(last.path("next").isNull()).isTrue();
+  }
+
+  @Test
+  void longSkillReferencesCanBeReadInFullAndEveryPartRequiresFreshAccess() throws Exception {
+    String id = "/set:workflow";
+    String ref = "examples.md";
+    String body = "x".repeat(8191) + "📋 examples";
+    when(access.skillInstructions(id, ref)).thenReturn(body);
+    ObjectNode args = json.createObjectNode().put("id", id).put("reference", ref);
+    JsonNode first = post(call("get_skill", args)).at("/result/structuredContent");
+    assertThat(first.path("instructions").asString()).isEqualTo(body.substring(0, 8191));
+    JsonNode last = post(call("get_skill", args.put("offset", first.path("next").intValue())))
+        .at("/result/structuredContent");
+    assertThat(last.path("instructions").asString()).isEqualTo("📋 examples");
+    assertThat(last.path("next").isNull()).isTrue();
+    for (int invalid : List.of(8192, Integer.MAX_VALUE)) {
+      assertThat(post(call("get_skill", args.put("offset", invalid))).at("/result/isError").asBoolean()).isTrue();
+    }
+    assertThat(post(call("get_skill", args.put("offset", -1))).at("/error/code").asInt())
+        .isEqualTo(JsonRpc.INVALID_PARAMS);
+    when(access.skillInstructions(id, ref)).thenThrow(ProblemException.conflict("Ended", "Skill access ended."));
+    assertThat(post(call("get_skill", args.put("offset", 8191))).at("/result/isError").asBoolean()).isTrue();
   }
 
   @Test
