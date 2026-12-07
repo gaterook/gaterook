@@ -2937,8 +2937,11 @@ describe('Task: the stages of a run', () => {
     api['runs'].mockResolvedValue([planning(p)]);
     api['run'] = vi.fn().mockResolvedValue(planning(withStage(p, 'plan-review', { outcome: 'queued' })));
     const { el, emit, settle, click } = await open();
-    await click(el.querySelector('[aria-controls="tk-chat"]'));
-    const status = () => el.querySelector('#tk-chat [role="status"].gw-timeline__title');
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    const toggle = chat.querySelector('[aria-controls="tk-chat"]')!;
+    const status = () => [...chat.querySelectorAll('[role="status"].gw-timeline__title')]
+      .find(row => !row.closest('[hidden]')) ?? null;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(status()).toBeNull();
 
     // The main agent stays idle as the queued reviewer gets its slot.
@@ -2947,6 +2950,8 @@ describe('Task: the stages of a run', () => {
     await settle();
     expect(status()?.textContent).toBe('Plan review in progress');
     expect(status()?.closest('li')?.querySelector('.gw-spinner')?.getAttribute('aria-hidden')).toBe('true');
+    await click(toggle);
+    expect(status()?.closest('#tk-chat')).toBe(chat.querySelector('#tk-chat'));
 
     api['runs'].mockResolvedValue([planning(waitingApproval())]);
     api['run'].mockResolvedValue(planning(waitingApproval()));
@@ -3180,13 +3185,22 @@ describe('Task: the stages of a run', () => {
     expect(stage.querySelector('[aria-label^="Requests of this run"]')).toBeNull();
   });
 
-  it('previews the latest delivered message while collapsed, including live replies followed by tool activity', async () => {
-    api['runs'].mockResolvedValue([run({ pipeline: pipeline('implementation') })]);
+  it('keeps the latest message and current work visible as a collapsed conversation updates', async () => {
+    const currentRun = run({ pipeline: pipeline('implementation') });
+    api['runs'].mockResolvedValue([currentRun]);
     const agent = item(2, 'text', { text: 'I found the missing retry.' });
     api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [
       ITEMS[0], agent, item(3, 'tool', { kind: 'execute', command: 'git status' }),
     ], seq: 3, more: false });
     const { el, text, click, emit, settle } = await open();
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    const expectWork = (activity: string) => {
+      const rows = chat.querySelectorAll('#tk-working');
+      expect(rows).toHaveLength(1);
+      expect(rows[0].closest('[hidden]')).toBeNull();
+      expect(text('.gw-timeline__title', rows[0])).toBe('Claude Code is working');
+      expect(text('.gw-timeline__meta', rows[0])).toBe(activity);
+    };
     const preview = () => el.querySelector<HTMLElement>('#tk-chat-preview');
     const toggle = el.querySelector<HTMLElement>('[aria-controls="tk-chat"]')!;
     const history = el.querySelector<HTMLElement>('#tk-chat')!;
@@ -3197,10 +3211,11 @@ describe('Task: the stages of a run', () => {
     expect(text('#tk-chat-preview')).toContain('Claude Code');
     expect(preview()?.querySelector('time')?.getAttribute('datetime')).toBe(agent.at);
     expect(text('time', preview()!)).toBe('12:07');
+    expectWork('Ran git status');
 
     const reply = item(4, 'user', { text: 'Cover the timeout case too.' });
     api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [
-      reply, item(5, 'tool', { kind: 'read', paths: ['src/retry.ts'] }),
+      reply, item(5, 'tool', { kind: 'read', paths: ['src/retry.ts'], status: 'in_progress' }),
     ], seq: 5, more: false });
     emit('development.run', { runId: 'run_1', state: 'working', seq: 5 });
     await settle();
@@ -3208,12 +3223,21 @@ describe('Task: the stages of a run', () => {
     expect(text('.tk-chat-preview__text', preview()!)).toBe('Cover the timeout case too.');
     expect(text('#tk-chat-preview')).toContain('You');
     expect(preview()?.querySelector('time')?.getAttribute('datetime')).toBe(reply.at);
+    expectWork('Reading retry.ts');
     await click(toggle);
     expect(history.hidden).toBe(false);
     expect(preview()).toBeNull();
     expect(text('ol[gwRunTimeline]', history)).toContain('Cover the timeout case too.');
+    expectWork('Reading retry.ts');
     await click(toggle);
     expect(history.hidden).toBe(true);
+    expect(text('.tk-chat-preview__text', preview()!)).toBe('Cover the timeout case too.');
+    expectWork('Reading retry.ts');
+
+    api['runs'].mockResolvedValue([{ ...currentRun, state: 'idle' }]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(chat.querySelector('#tk-working')).toBeNull();
     expect(text('.tk-chat-preview__text', preview()!)).toBe('Cover the timeout case too.');
   });
 
@@ -3241,7 +3265,8 @@ describe('Task: the stages of a run', () => {
     expect(el.querySelector('#tk-chat-preview')).not.toBeNull();
   });
 
-  it('says that the folded conversation loads, then that it has nothing yet, with nothing to open', async () => {
+  it('shows current work when there are no conversation entries to open', async () => {
+    localStorage.setItem('gw-toggle-task-conversation', 'open');
     api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('implementation', [], { done: 3 }) })]);
     let deliver!: (page: unknown) => void;
     api['runItems'].mockReturnValueOnce(new Promise((done) => (deliver = done)));
@@ -3260,6 +3285,8 @@ describe('Task: the stages of a run', () => {
     expect(text('.gw-card__description', chat)).toBe('Nothing yet');
     expect(chat.querySelector('.gw-card__actions button, [role="alert"]')).toBeNull();
     expect(el.querySelector('#tk-chat')).toBeNull();
+    expect(text('#tk-working .gw-timeline__title', chat)).toBe('Claude Code is working');
+    expect(chat.querySelector('#tk-working')!.closest('[hidden]')).toBeNull();
     expect(text('.gw-card__body > p', stage)).toBe(
       'Claude Code hasn’t listed its steps yet. They show here as it marks them with its plan or to-do tool.',
     );

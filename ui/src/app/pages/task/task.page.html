@@ -517,16 +517,17 @@
   }
 </ng-template>
 
-<!-- The entry count toggles the conversation. Its collapsed preview follows the last message as the run progresses. -->
+<!-- The entry count toggles the history. Current work stays visible in either view. -->
 <ng-template #chat let-chatRun>
   @let fold = foldsChat();
   @let n = entryTotal();
+  @let collapsed = fold && (!chatOpen() || n === 0);
   <section class="gw-card" aria-labelledby="tk-chat-t">
     <header class="gw-card__header">
       <div class="gw-card__heading tk-chat-heading">
         <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>
         @if (fold) {
-          @if (!chatOpen() && latestMessage(); as message) {
+          @if (collapsed && latestMessage(); as message) {
             <div id="tk-chat-preview">
               <p class="gw-card__description">{{ message.author }} · <time [attr.datetime]="time.iso(message.at)" [attr.title]="time.absolute(message.at)">{{ latestAt(message.at) }}</time></p>
               <p class="gw-text-small tk-chat-preview__text" dir="auto">{{ message.text }}</p>
@@ -552,12 +553,17 @@
       <!-- Folded or open, a conversation that didn't load says so in view. -->
       <div class="gw-card__body"><ng-container [ngTemplateOutlet]="chatError" /></div>
     }
+    @if (collapsed && (working() || reviewingPlan())) {
+      <div class="gw-card__body">
+        <ol gwRunTimeline [run]="chatRun" [agent]="agentName()" [entries]="[]" [working]="working()" [reviewingPlan]="reviewingPlan()" aria-label="Current work"></ol>
+      </div>
+    }
     @if (fold ? n > 0 : itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
-      <div class="gw-card__body" id="tk-chat" [hidden]="fold && !chatOpen()">
+      <div class="gw-card__body" id="tk-chat" [hidden]="collapsed">
         @if (!fold && itemsError()) {
           <ng-container [ngTemplateOutlet]="chatError" />
         }
-        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [reviewingPlan]="reviewingPlan()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="true" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="collapsed ? null : working()" [reviewingPlan]="!collapsed && reviewingPlan()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="true" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           [canReply]="canCompose() && !replyTarget()" (replyToQuestion)="replyToBrief($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
