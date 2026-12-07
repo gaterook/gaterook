@@ -97,6 +97,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.function.SingletonSupplier;
@@ -551,6 +552,7 @@ public class RunService {
   private final PlatformTransactionManager transactions;
   private final Path userHome;
   private final DevelopmentRunItemRepository items;
+  private final TaskUsageLedger usageLedger;
   private final Map<String, Pending> previews = new ConcurrentHashMap<>();
   private volatile boolean coreStopping;
   private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
@@ -591,7 +593,7 @@ public class RunService {
       RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
-      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow) {
+      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow, TaskUsageLedger usageLedger) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -624,6 +626,7 @@ public class RunService {
     this.transactions = transactions;
     this.userHome = userHome;
     this.restartWindow = restartWindow;
+    this.usageLedger = usageLedger;
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -2340,6 +2343,7 @@ public class RunService {
   private final class StageSession implements SessionSink {
     private final ActiveRun run;
     private final RunTickets.Role role;
+    private final String meteringScope = "stage/" + UUID.randomUUID();
     private final int round;
     private final String account;
     private final String agent;
@@ -2363,6 +2367,16 @@ public class RunService {
 
     @Override
     public void item(RunItem item) {}
+
+    @Override
+    public void usage(String id, RunItem.ModelUsage usage) {
+      if (!over.get()) run.recordUsage(meteringScope, id, usage, false, false);
+    }
+
+    @Override
+    public void cumulativeUsage(String id, RunItem.ModelUsage usage, boolean resumed) {
+      if (!over.get()) run.recordUsage(meteringScope, id, usage, true, resumed);
+    }
 
     @Override
     public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
@@ -3364,6 +3378,15 @@ public class RunService {
   public boolean contextWorkCurrent(ContextWork work) {
     DevelopmentRunEntity owner = verified(work.id());
     return sameContextOwner(owner, work) && rows.memory(owner).covered() == work.afterPosition();
+  }
+
+  void recordContextUsage(ContextWork work, String sampleId, RunItem.ModelUsage usage) {
+    synchronized (lock(work.id())) {
+      if (contextWorkCurrent(work)) {
+        usageLedger.record(work.id(), work.generation(), work.agent(), "memory",
+            sampleId + "/" + Objects.toString(usage.model(), ""), usage, false, false);
+      }
+    }
   }
 
   public boolean saveContext(ContextWork work, String summary) {
@@ -6431,6 +6454,21 @@ public class RunService {
 
   ActiveRun.Host host() {
     return new ActiveRun.Host() {
+      @Override
+      public void usage(ActiveRun run, String source, String id, RunItem.ModelUsage value, boolean cumulative,
+          boolean resumed) {
+        if (active.get(run.id()) != run) return;
+        try {
+          DevelopmentRunEntity owner = verified(run.id());
+          if (owner.getAgentGeneration() == run.items().generation()) {
+            usageLedger.record(run.id(), run.items().generation(), owner.getAgent(), source, id, value, cumulative, resumed);
+          }
+        } catch (DataAccessException | ProblemException e) {
+          // An unavailable measurement must not interrupt the CLI's protocol reader.
+          LOG.warn("Development run {}: could not record model usage ({})", run.id(), e.getClass().getSimpleName());
+        }
+      }
+
       @Override
       public boolean coreStopping() {
         return coreStopping;

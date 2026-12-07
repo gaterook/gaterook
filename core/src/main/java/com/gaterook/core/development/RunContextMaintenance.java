@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -68,7 +69,9 @@ public final class RunContextMaintenance implements AutoCloseable {
       Launch launch = runs.contextLaunch(work);
       if (launch == null) return false;
       String input = JSON.writeValueAsString(Map.of("previousSummary", memory, "conversation", chunk));
-      memory = compressor.compress(work.agent(), launch, work.model(), input);
+      String request = UUID.randomUUID().toString();
+      memory = compressor.compress(work.agent(), launch, work.model(), input,
+          usage -> runs.recordContextUsage(work, request, usage));
       if (memory == null || memory.isBlank()) return false;
     }
     return runs.saveContext(work, memory);

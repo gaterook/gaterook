@@ -23,7 +23,7 @@ final class CodexInferenceModel {
       + "(literal (param \"GLOBAL\")) (literal (param \"OVERRIDE\")))";
 
   static Launch launch(Launch account, Path cwd, ClassificationModel model, String instructions,
-      List<CreateRequest.Image> pictures) throws IOException {
+      List<CreateRequest.Image> pictures, boolean jsonOutput) throws IOException {
     Path home = model.accountHome().toRealPath();
     Path global = home.resolve("AGENTS.md");
     Path override = home.resolve("AGENTS.override.md");
@@ -31,7 +31,7 @@ final class CodexInferenceModel {
     // original home and restrict the inference process. A symbolic link could resolve outside the literal denial.
     if (Files.isSymbolicLink(global) || Files.isSymbolicLink(override)) return null;
     boolean mac = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac");
-    List<String> args = args(cwd, model.id(), instructions, pictures);
+    List<String> args = args(cwd, model.id(), instructions, pictures, jsonOutput);
     if (mac && Files.isExecutable(MAC_SANDBOX)) {
       var command = new ArrayList<>(List.of("-D", "GLOBAL=" + global, "-D", "OVERRIDE=" + override, "-p", MAC_PROFILE,
           account.program().toString()));
@@ -42,7 +42,8 @@ final class CodexInferenceModel {
     return new Launch(account.program(), args, account.env());
   }
 
-  private static List<String> args(Path cwd, String model, String instructions, List<CreateRequest.Image> pictures) throws IOException {
+  private static List<String> args(Path cwd, String model, String instructions, List<CreateRequest.Image> pictures,
+      boolean jsonOutput) throws IOException {
     var catalog = JSON.createObjectNode();
     var profile = catalog.putArray("models").addObject();
     profile.put("slug", model).put("display_name", model).put("description", "Tool-free inference")
@@ -66,6 +67,7 @@ final class CodexInferenceModel {
         "--disable", "image_generation", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_search",
         "--disable", "code_mode", "--disable", "code_mode_host", "--disable", "in_app_browser", "--disable", "artifact",
         "--disable", "goals"));
+    if (jsonOutput) args.add("--json");
     for (CreateRequest.Image picture : pictures) {
       // The validator assigns the name. Only the private copy is exposed to the CLI.
       Path file = Files.write(cwd.resolve(picture.name()), picture.data(), StandardOpenOption.CREATE_NEW);

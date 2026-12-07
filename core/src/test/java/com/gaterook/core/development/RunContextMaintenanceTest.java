@@ -35,7 +35,7 @@ class RunContextMaintenanceTest {
     when(runs.contextCandidates()).thenReturn(Map.of("task", 49L));
     when(runs.contextWork("task")).thenReturn(work);
     when(runs.contextLaunch(work)).thenReturn(launch);
-    when(compressor.compress(eq("codex"), eq(launch), eq("model"), anyString())).thenAnswer(call -> {
+    when(compressor.compress(eq("codex"), eq(launch), eq("model"), anyString(), any())).thenAnswer(call -> {
       var input = JSON.readTree((String) call.getArgument(3));
       if ("First new messages".equals(input.path("conversation").asString())) {
         assertThat(input.path("previousSummary").asString()).isEqualTo("Reviewed earlier work");
@@ -59,11 +59,11 @@ class RunContextMaintenanceTest {
     when(runs.contextCandidates()).thenReturn(Map.of("task", 49L));
     when(runs.contextWork("task")).thenReturn(work);
     when(runs.contextLaunch(work)).thenReturn(launch, (Launch) null);
-    when(compressor.compress(eq("codex"), eq(launch), eq("model"), anyString())).thenReturn("First summary");
+    when(compressor.compress(eq("codex"), eq(launch), eq("model"), anyString(), any())).thenReturn("First summary");
     try (var worker = new RunContextMaintenance(runs, compressor, clock)) {
       worker.refresh();
       verify(runs, times(2)).contextLaunch(work);
-      verify(compressor).compress(eq("codex"), eq(launch), eq("model"), anyString());
+      verify(compressor).compress(eq("codex"), eq(launch), eq("model"), anyString(), any());
       verify(runs, never()).saveContext(any(), anyString());
 
       when(clock.instant()).thenReturn(start.plusSeconds(899));

@@ -59,8 +59,6 @@ public final class TaskSkillRecommender {
 
   String prompt(String issueType, String title, String description, List<TaskSkills.Skill> catalog) {
     var request = JSON.createObjectNode();
-    request.putObject("issue").put("type", masked(issueType, 80)).put("title", masked(title, 320))
-        .put("description", masked(description, 1400));
     var providers = new LinkedHashMap<String, Integer>();
     var skills = request.putArray("skills");
     for (int i = 0; i < catalog.size(); i++) {
@@ -70,6 +68,9 @@ public final class TaskSkillRecommender {
     }
     var names = request.putArray("providers");
     providers.keySet().forEach(name -> names.add(masked(name, 48)));
+    // Keep the full catalog prefix reusable for other issues with the same authorized skill set.
+    request.putObject("issue").put("type", masked(issueType, 80)).put("title", masked(title, 320))
+        .put("description", masked(description, 1400));
     // Keep CLI file-mention syntax out of the raw prompt while preserving the JSON string value.
     return request.toString().replace("@", "\\u0040");
   }

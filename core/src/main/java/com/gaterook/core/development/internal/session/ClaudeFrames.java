@@ -7,12 +7,15 @@ import com.gaterook.core.development.internal.session.RunItem.ToolCall;
 import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
 import com.gaterook.core.development.internal.session.RunItem.Usage;
 import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
+import com.gaterook.plugin.protocol.Semver;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import tools.jackson.core.JacksonException;
@@ -37,6 +40,13 @@ final class ClaudeFrames {
 
   private final SessionSink sink;
   private final JsonMapper json;
+  private final List<AgentSession.Endpoint> endpoints;
+  private String processKey;
+  private String sessionId;
+  private boolean resumed;
+  private boolean processTotals;
+  private String meteredSession;
+  private boolean perModel;
   private final Set<String> streamed = new HashSet<>();
   private final Set<String> tools = new HashSet<>();
   private final Set<String> plans = new HashSet<>();
@@ -52,9 +62,17 @@ final class ClaudeFrames {
   private String assistantError;
   private RunItem.Limit accountLimit;
 
-  ClaudeFrames(SessionSink sink, JsonMapper json) {
+  ClaudeFrames(SessionSink sink, JsonMapper json, List<AgentSession.Endpoint> endpoints) {
     this.sink = sink;
     this.json = json;
+    this.endpoints = endpoints;
+  }
+
+  void opened(String sessionId, boolean resumed) {
+    this.sessionId = sessionId;
+    this.resumed = resumed;
+    processKey = UUID.randomUUID().toString();
+    processTotals = false;
   }
 
   /** One frame that is not a control message. */
@@ -67,9 +85,22 @@ final class ClaudeFrames {
       }
       case "assistant" -> assistant(f);
       case "user" -> user(f);
+      case "conversation_reset" -> {
+        String next = ClaudeTools.text(f, "new_conversation_id");
+        if (sessionId != null && sessionId.equals(ClaudeTools.text(f, "session_id"))
+            && next != null && ClaudeStreamSession.SESSION_ID.matcher(next).matches()) {
+          sessionId = next;
+          resumed = false;
+        }
+      }
       case "rate_limit_event" -> rateLimit(f.get("rate_limit_info"));
       case "system" -> {
         switch (ClaudeTools.text(f, "subtype") == null ? "" : ClaudeTools.text(f, "subtype")) {
+          case "init" -> {
+            // Earlier CLIs start their cumulative counters at zero even when resuming a conversation.
+            String version = ClaudeTools.text(f, "claude_code_version");
+            processTotals = Semver.valid(version) && Semver.parse(version).compareTo(new Semver(2, 1, 277, null)) < 0;
+          }
           case "compact_boundary" -> sink.item(new Notice("compact-" + Instant.now().toEpochMilli(),
               Notice.Level.INFO, "Claude Code compacted the conversation to make room."));
           case "task_started" -> taskStarted(f);
@@ -129,6 +160,44 @@ final class ClaudeFrames {
       usage = new Usage(usage.itemId(), usage.inputTokens(), usage.outputTokens(), usage.costUsd(), null, accountLimit);
     }
     return new TurnEnd(stop, text == null || text.isBlank() ? "Claude Code stopped with an error." : cut(text), usage);
+  }
+
+  /** Streaming results mix cumulative per-model spend with a per-turn main-loop fallback. */
+  void meter(JsonNode result, String turnId) {
+    String id = ClaudeTools.text(result, "session_id");
+    if (sessionId == null || !main(result) || (result.has("session_id") && !sessionId.equals(id))) return;
+    if (id == null) id = sessionId;
+    String scope = processTotals ? processKey : id;
+    boolean baseline = !processTotals && resumed;
+    boolean hasModels = result.path("modelUsage").isObject() && !result.path("modelUsage").isEmpty();
+    if (!id.equals(meteredSession)) {
+      if (!hasModels && SessionUsage.claudeSummary(result) == null) return;
+      meteredSession = id;
+      perModel = hasModels;
+    }
+    // A sparse error result must never add the whole conversation to its model counters a second time.
+    if (perModel) {
+      if (!hasModels) return;
+      var readings = SessionUsage.claudeResult(result, endpoints);
+      for (var usage : readings) {
+        sink.cumulativeUsage(SessionUsage.key("claude-model", scope, id, usage.model()), usage, baseline);
+      }
+      // The first complete model map covers the restored history. A model added afterwards starts in this run.
+      if (!readings.isEmpty()) resumed = false;
+      return;
+    }
+    var usage = SessionUsage.claudeSummary(result);
+    if (usage == null) return;
+    String resultId = ClaudeTools.text(result, "uuid");
+    if (resultId == null) resultId = turnId;
+    var tokens = SessionUsage.counts(null, usage.inputTokens(), usage.cachedInputTokens(), usage.cacheWriteTokens(),
+        usage.outputTokens(), null, false);
+    if (tokens != null && resultId != null) sink.usage(SessionUsage.key("claude-turn", id, resultId), tokens);
+    if (usage.costUsd() != null) {
+      sink.cumulativeUsage(SessionUsage.key("claude-cost", scope, id),
+          new RunItem.ModelUsage(null, null, null, null, null, usage.costUsd()), baseline);
+      resumed = false;
+    }
   }
 
   /** Claude's task id of the subagent whose call matches the run item, or {@code null} when Claude didn't say it. */

@@ -60,7 +60,10 @@ let answer: (q: InsightsQuery) => Promise<Insights>;
 let events: FakeEvents;
 let core: { running: ReturnType<typeof signal<boolean>>; instanceChanges: ReturnType<typeof signal<number>> };
 
-function setup(first: (q: InsightsQuery) => Promise<Insights> = () => Promise.resolve(insights())): void {
+function setup(
+  first: (q: InsightsQuery) => Promise<Insights> = () => Promise.resolve(insights()),
+  taskCosts: InsightsApi['taskCosts'] = () => Promise.resolve({ tasks: [], models: [] }),
+): void {
   queries = [];
   answer = first;
   events = new FakeEvents();
@@ -74,6 +77,7 @@ function setup(first: (q: InsightsQuery) => Promise<Insights> = () => Promise.re
       {
         provide: InsightsApi,
         useValue: {
+          taskCosts,
           get: (q: InsightsQuery = {}) => {
             queries.push(q);
             return answer(q);
@@ -126,6 +130,82 @@ const target = (a: Element | null) => {
 const card = (el: HTMLElement, title: string) => byText<HTMLElement>(el, '.gw-card__title', title)!.closest('.gw-card') as HTMLElement;
 
 describe('Insights page', () => {
+  it('compares task costs even without gateway calls and discloses the models behind each total', async () => {
+    const unknown = { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 16,
+      reportedUsd: null, estimatedUsd: null, unpricedSamples: 1 };
+    const priced = { inputTokens: 1200, cachedInputTokens: 300, cacheWriteTokens: 0, outputTokens: 24,
+      reportedUsd: null, estimatedUsd: 0.00125, unpricedSamples: 0 };
+    const taskCosts = vi.fn<InsightsApi['taskCosts']>().mockResolvedValue({ tasks: [
+      { connectionId: 'tc_1', issueKey: 'APP-3', summary: 'Fix imports', runId: 'run_1',
+        totals: { ...priced, outputTokens: 40, unpricedSamples: 1 }, models: [
+          { agent: 'codex', model: 'model-a', totals: priced }, { agent: 'copilot', model: null, totals: unknown },
+        ] },
+      { connectionId: 'tc_2', issueKey: 'APP-3', summary: 'Review bill', runId: 'run_2', totals: unknown,
+        models: [{ agent: 'copilot', model: null, totals: unknown }] },
+    ], models: [
+      { agent: 'codex', model: 'model-a', totals: priced },
+      { agent: 'copilot', model: null, totals: { ...unknown, outputTokens: 32, unpricedSamples: 2 } },
+    ] });
+    setup(() => Promise.resolve(firstRun()), taskCosts);
+    const { fixture, el } = await render({ q: 'client:codex', range: '7d' });
+    expect(taskCosts).toHaveBeenCalledExactlyOnceWith({ from: new Date(NOW - 7 * 24 * HOUR).toISOString(), to: new Date(NOW).toISOString() });
+    const costs = card(el, 'Coding task costs');
+    expect(text(costs.querySelector('#in-task-costs-note'))).toContain('30-minute cache writes');
+    expect(text(costs.querySelector('.gw-card__description'))).toContain('Activity filters apply only to gateway calls.');
+    const groups = Array.from(costs.querySelectorAll('tbody'));
+    expect(groups.map(g => g.hidden)).toEqual([false, true, false, true]);
+    expect(target(groups[0].querySelector('a')).query).toEqual({ connection: 'tc_1', key: 'APP-3', run: 'run_1' });
+    expect(target(groups[2].querySelector('a')).query).toEqual({ connection: 'tc_2', key: 'APP-3', run: 'run_2' });
+    expect(Array.from(groups[0].querySelectorAll('td'), text)).toEqual(['$0.00125Estimated · 1 usage report without a separate price', '1,200', '300', '0', '40']);
+    const toggle = groups[0].querySelector('button')!;
+    toggle.click();
+    await settle(fixture);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(groups[1].hidden).toBe(false);
+    const modelRows = Array.from(groups[1].querySelectorAll('tr'));
+    expect(text(modelRows[0].querySelector('th'))).toContain('model-a');
+    expect(text(modelRows[1].querySelector('th'))).toContain('Model not reported');
+    expect(Array.from(modelRows[1].querySelectorAll('td'), text)).toEqual(['Unavailable', '—', '—', '—', '16']);
+  });
+
+  it('switches from tasks to the ranked model totals across tickets without another request', async () => {
+    const totals = { inputTokens: 400, cachedInputTokens: 100, cacheWriteTokens: 0, outputTokens: 20,
+      reportedUsd: 0.12, estimatedUsd: null, unpricedSamples: 0 };
+    const model = { agent: 'codex', model: 'model-a', totals };
+    const task = { connectionId: 'tc_1', summary: null, totals, models: [model] };
+    const taskCosts = vi.fn<InsightsApi['taskCosts']>().mockResolvedValue({
+      tasks: [{ ...task, issueKey: 'APP-1', runId: 'r1' }, { ...task, issueKey: 'APP-2', runId: 'r2' }],
+      models: [{ ...model, totals: { ...totals, inputTokens: 800, cachedInputTokens: 200, outputTokens: 40, reportedUsd: 0.24 } }],
+    });
+    setup(undefined, taskCosts);
+    const { fixture, el } = await render();
+    const card = el.querySelector('gw-task-costs')!;
+    const byModel = card.querySelector<HTMLInputElement>('input[value="model"]')!;
+    byModel.click();
+    await settle(fixture);
+    expect(byModel.checked).toBe(true);
+    expect(card.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(text(card.querySelector('tbody th'))).toContain('model-a');
+    expect(Array.from(card.querySelectorAll('tbody td'), text)).toEqual(['$0.24Reported', '800', '200', '0', '40']);
+    card.querySelector<HTMLInputElement>('input[value="task"]')!.click();
+    await settle(fixture);
+    expect(Array.from(card.querySelectorAll('tbody a'), text)).toEqual(['APP-1', 'APP-2']);
+    expect(taskCosts).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed cost read independently of gateway calls and shows when no usage was recorded', async () => {
+    const taskCosts = vi.fn<InsightsApi['taskCosts']>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ tasks: [], models: [] });
+    setup(undefined, taskCosts);
+    const { fixture, el } = await render();
+    const costs = card(el, 'Coding task costs');
+    expect(text(costs.querySelector('[role="status"]'))).toBe("Task costs couldn't be loaded.");
+    byText<HTMLButtonElement>(costs, 'button', 'Retry task costs')!.click();
+    await settle(fixture);
+    expect(text(costs)).toContain('No task usage was recorded in this range.');
+    expect(taskCosts).toHaveBeenCalledTimes(2);
+    expect(queries).toHaveLength(1);
+  });
+
   it('shows nothing for a moment, then the skeleton until the core answers', async () => {
     const later = deferred<Insights>();
     setup(() => later.promise);

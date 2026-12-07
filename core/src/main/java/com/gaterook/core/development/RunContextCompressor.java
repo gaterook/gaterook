@@ -3,11 +3,14 @@ package com.gaterook.core.development;
 import com.gaterook.core.development.internal.agents.AgentCatalog.Launch;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
+import com.gaterook.core.development.internal.session.RunItem.ModelUsage;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
+import java.util.function.Consumer;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -39,6 +42,10 @@ public final class RunContextCompressor {
 
   /** Reads the scheduler's previousSummary/conversation envelope. Null preserves the previous checkpoint. */
   public String compress(String agentId, Launch account, String model, String context) {
+    return compress(agentId, account, model, context, null);
+  }
+
+  String compress(String agentId, Launch account, String model, String context, Consumer<ModelUsage> usage) {
     if (!ToolFreeAgent.supports(agentId) || account == null || context == null || context.length() > MAX_ENVELOPE_CHARS
         || (model != null && !AgentModelCatalog.validModel(model))) return null;
     String prompt;
@@ -54,7 +61,8 @@ public final class RunContextCompressor {
     } catch (JacksonException e) {
       return null;
     }
-    String reply = inference.complete(agentId, account, model, false, INSTRUCTIONS, prompt, MAX_REPLY_BYTES);
+    String reply = inference.complete(agentId, account, model, false, INSTRUCTIONS, prompt, MAX_REPLY_BYTES,
+        List.of(), usage);
     if (reply == null) return null;
     try {
       var result = JSON.readTree(reply);

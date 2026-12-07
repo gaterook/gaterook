@@ -11,6 +11,12 @@ public interface SessionSink {
   /** Something the agent said or did; an item with the same id updates the earlier one. */
   void item(RunItem item);
 
+  /** A single observation of spend, replaceable by its id if the provider delivers it again. */
+  default void usage(String sampleId, RunItem.ModelUsage usage) {}
+
+  /** A running counter. A resumed session's first observation is a baseline if no earlier reading was saved. */
+  default void cumulativeUsage(String counterId, RunItem.ModelUsage usage, boolean resumed) {}
+
   /** The provider can take more user input during this turn. Schedules pending delivery and returns. */
   default void steerable() {}
 

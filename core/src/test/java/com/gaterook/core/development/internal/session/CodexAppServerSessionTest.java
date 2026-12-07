@@ -177,10 +177,13 @@ class CodexAppServerSessionTest {
         note("item/agentMessage/delta", "'turnId':'tu-1','itemId':'a1','delta':'it.'"),
         note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a1','text':'Fixed it.'}"),
         note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a2','text':'Also done.'}"),
+        note("thread/tokenUsage/updated", "'turnId':'old-turn','tokenUsage':{'total':{'inputTokens':999999}}"),
+        child("thread/tokenUsage/updated", "'turnId':'other','tokenUsage':{'total':{'inputTokens':999999}}"),
+        note("model/rerouted", "'turnId':'tu-1','toModel':'gpt-6.1-sol'"),
         note("thread/tokenUsage/updated", "'turnId':'tu-1','tokenUsage':{'last':{'inputTokens':900,"
             + "'outputTokens':80,'cachedInputTokens':0,'reasoningOutputTokens':10,'totalTokens':980},'total':"
-            + "{'inputTokens':900,'outputTokens':80,'cachedInputTokens':0,'reasoningOutputTokens':10,"
-            + "'totalTokens':980}}"),
+            + "{'inputTokens':1500,'outputTokens':180,'cachedInputTokens':1200,'cacheWriteInputTokens':100,"
+            + "'reasoningOutputTokens':10,'totalTokens':1680}}"),
         "{'send':{'method':'account/rateLimits/updated','params':{'rateLimits':{'primary':{'usedPercent':42,"
             + "'windowDurationMins':300}}}}}",
         note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
@@ -207,6 +210,8 @@ class CodexAppServerSessionTest {
     assertThat(end.usage().inputTokens()).isEqualTo(900L);
     assertThat(end.usage().outputTokens()).isEqualTo(80L);
     assertThat(end.usage().limit()).contains("42%");
+    assertThat(sink.counters).extracting(FakeAgents.Sink.Reading::usage)
+        .containsExactly(new RunItem.ModelUsage("gpt-6.1-sol", 1500L, 1200L, 100L, 180L, null));
     assertThat(sink.items(RunItem.Usage.class)).singleElement()
         .satisfies(u -> assertThat(u.status()).isEqualTo(new RunItem.Limit(false, null)));
     assertThat(sink.text(Thinking.class)).isEqualTo("Thinking.");
@@ -546,9 +551,12 @@ class CodexAppServerSessionTest {
     fake.script(INIT, START, TURN,
         note("item/started", "'turnId':'tu-1','item':{" + spawn + ",'status':'inProgress','receiverThreadIds':[],"
             + "'agentsStates':{}}"),
-        "{'send':{'method':'thread/started','params':{'thread':{'id':'th-2','parentThreadId':'th-1'}}}}",
+        "{'send':{'method':'thread/started','params':{'thread':{'id':'th-2','model':'gpt-6.2-sol',"
+            + "'parentThreadId':'th-1'}}}}",
         "{'send':{'method':'thread/started','params':{'thread':{'id':'th-7','parentThreadId':'th-6'}}}}",
         child("turn/started", "'turn':{'id':'tu-9','status':'inProgress','items':[]}"),
+        child("thread/tokenUsage/updated", "'turnId':'tu-9','tokenUsage':{'last':{'inputTokens':60,'outputTokens':10,"
+            + "'cachedInputTokens':25},'total':{'totalTokens':18760}}"),
         note("item/completed", "'turnId':'tu-1','item':{" + spawn + ",'status':'completed',"
             + "'receiverThreadIds':['th-2'],'agentsStates':{'th-2':{'status':'running','message':null}}}"),
         activity("one", "th-2", "tests", "started"),
@@ -574,6 +582,8 @@ class CodexAppServerSessionTest {
     session.stopSubagent("s1"::equals);
     sink.awaitTurnEnd(1);
 
+    assertThat(sink.samples).extracting(FakeAgents.Sink.Reading::usage)
+        .containsExactly(new RunItem.ModelUsage("gpt-6.2-sol", 60L, 25L, null, 10L, null));
     JsonNode interrupt = fake.sent("turn/interrupt").get("params");
     assertThat(interrupt.get("threadId").asString()).isEqualTo("th-2");
     assertThat(interrupt.get("turnId").asString()).isEqualTo("tu-9");

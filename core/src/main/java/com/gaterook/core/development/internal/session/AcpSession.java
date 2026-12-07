@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.function.BooleanSupplier;
@@ -84,6 +85,7 @@ final class AcpSession extends JsonRpcAgentSession {
   /** The last refused call was refused as not signed in. */
   private volatile boolean refusedSignIn;
   private volatile String sessionId;
+  private volatile String effectiveModel;
   private volatile AcpChoices choices = AcpChoices.read(null);
   private volatile Mode mode;
   /** Drops the conversation an agent replays while {@code session/load} runs. */
@@ -119,6 +121,8 @@ final class AcpSession extends JsonRpcAgentSession {
       authMethods = answer.path("authMethods");
       JsonNode opened = openConversation(mcpServers());
       choices = AcpChoices.read(opened);
+      effectiveModel = choices.model() != null ? choices.model().current()
+          : opened == null ? null : text(opened.at("/models/currentModelId"));
       log.info("Run {}: {} offers modes {} (now {}), model choice {}, thinking levels {}", spec.runId(), name(),
           choices.modes(), choices.mode(), choices.model() != null || !choices.models().isEmpty(),
           choices.effort() != null);
@@ -303,13 +307,15 @@ final class AcpSession extends JsonRpcAgentSession {
       if (value == null) {
         return false;
       }
-      if (!value.equals(option.current())) {
+      if (!value.equals(effectiveModel)) {
         setOption(option.configId(), value);
       }
+      effectiveModel = value;
       return true;
     }
     if (choices.models().contains(model)) {
       call("session/set_model", GppJson.object().put("sessionId", sessionId).put("modelId", model), SHORT);
+      effectiveModel = model;
       return true;
     }
     return false;
@@ -385,7 +391,8 @@ final class AcpSession extends JsonRpcAgentSession {
               + "smaller files."
           : name() + " isn't running.");
     }
-    call.future().whenComplete((answer, error) -> answered(turn, answer, error));
+    String sampleId = UUID.randomUUID().toString();
+    call.future().whenComplete((answer, error) -> answered(turn, sampleId, answer, error));
   }
 
   private ArrayNode blocks(Prompt prompt) throws SessionException {
@@ -413,7 +420,7 @@ final class AcpSession extends JsonRpcAgentSession {
   }
 
   /** The answer to {@code session/prompt}: the turn's end. A program that went away ends it as it ends. */
-  private void answered(Turn turn, JsonNode answer, Throwable error) {
+  private void answered(Turn turn, String sampleId, JsonNode answer, Throwable error) {
     Throwable e = error instanceof CompletionException c && c.getCause() != null ? c.getCause() : error;
     if (e instanceof PeerClosedException) {
       return;
@@ -428,8 +435,9 @@ final class AcpSession extends JsonRpcAgentSession {
       String reason = answer == null ? "" : answer.path("stopReason").asString("");
       JsonNode u = answer == null ? null : answer.get("usage");
       RunItem.Usage usage = u == null || !u.isObject() ? null : new RunItem.Usage("t" + turn.number + "-usage",
-          u.has("inputTokens") ? u.get("inputTokens").asLong() : null,
-          u.has("outputTokens") ? u.get("outputTokens").asLong() : null, costUsd, null);
+          SessionUsage.count(u, "inputTokens"), SessionUsage.count(u, "outputTokens"), costUsd, null);
+      // Process preceding model/cost notifications first, and queue the normal turn completion independently.
+      if (u != null && u.isObject()) later(() -> recordUsage(u, sampleId));
       endTurn(turn, switch (reason) {
         case "cancelled" -> new SessionSink.TurnEnd("cancelled", null, usage);
         case "max_tokens" -> new SessionSink.TurnEnd("max_tokens", null, usage);
@@ -439,6 +447,19 @@ final class AcpSession extends JsonRpcAgentSession {
         default -> new SessionSink.TurnEnd("end_turn", null, usage);
       });
     }
+  }
+
+  private void recordUsage(JsonNode u, String sampleId) {
+    // Copilot v1 returns inclusive, session-cumulative counts. Antigravity reports per-turn uncached input.
+    boolean copilot = "copilot".equals(spec.agent().id());
+    var usage = SessionUsage.counts(SessionUsage.model(effectiveModel, spec.endpoints()),
+        SessionUsage.count(u, "inputTokens"), SessionUsage.count(u, "cachedReadTokens"),
+        SessionUsage.count(u, "cachedWriteTokens"), SessionUsage.count(u, "outputTokens"), null,
+        "antigravity".equals(spec.agent().id()));
+    if (usage == null) return;
+    if (copilot) sink.cumulativeUsage(SessionUsage.key("acp-tokens", sessionId), usage,
+        sessionId.equals(spec.resumeId()));
+    else sink.usage(sampleId, usage);
   }
 
   @Override
@@ -472,8 +493,8 @@ final class AcpSession extends JsonRpcAgentSession {
       withdrawAsks(key -> String.valueOf(key).equals(id));
       return;
     }
-    if (!"session/update".equals(method) || params == null || loading
-        || !String.valueOf(sessionId).equals(params.path("sessionId").asString(""))) {
+    if (!"session/update".equals(method) || params == null || loading || sessionId == null
+        || !sessionId.equals(params.path("sessionId").asString(""))) {
       return;
     }
     JsonNode update = params.path("update");
@@ -488,6 +509,7 @@ final class AcpSession extends JsonRpcAgentSession {
       }
       case "config_option_update" -> {
         AcpChoices now = AcpChoices.read(update);
+        if (now.model() != null) effectiveModel = now.model().current();
         if (now.mode() != null && !now.mode().equals(choices.mode()) && choices.modeConfig() != null) {
           modeChanged(now.mode());
         }
@@ -495,7 +517,10 @@ final class AcpSession extends JsonRpcAgentSession {
       case "usage_update" -> {
         JsonNode cost = update.get("cost");
         if (cost != null && "USD".equalsIgnoreCase(cost.path("currency").asString(""))) {
-          costUsd = cost.path("amount").asDouble();
+          costUsd = SessionUsage.usd(cost, "amount");
+          if (costUsd != null) sink.cumulativeUsage(SessionUsage.key("acp-cost", sessionId),
+              new RunItem.ModelUsage(SessionUsage.model(effectiveModel, spec.endpoints()), null, null, null, null,
+                  costUsd), sessionId.equals(spec.resumeId()));
         }
       }
       default -> {
