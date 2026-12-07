@@ -2574,6 +2574,7 @@ public class RunService {
         return;
       }
       s.working = false;
+      if (coreStopping) return;
       for (StageSession w : waitingForSlot) {
         if (w.account.equals(s.account) && !w.over.get() && !w.run.ending()) {
           next = w;
@@ -2599,9 +2600,9 @@ public class RunService {
     Thread.ofVirtual().name("development-" + s.role.folder() + "-" + s.run.id()).start(() -> {
       try {
         // A session stopped meanwhile never starts, and one stopped while it opened ends again.
-        if (s.over.get() || s.run.ending()) return;
+        if (coreStopping || s.over.get() || s.run.ending()) return;
         s.session.open();
-        if (s.over.get() || s.run.ending()) {
+        if (coreStopping || s.over.get() || s.run.ending()) {
           s.session.close();
           return;
         }
@@ -2730,7 +2731,9 @@ public class RunService {
     synchronized (run) {
       if (!retire(s)) return;
       releasePlace(s);
-      if (active.get(run.id()) != run || run.ending() || s.reported && s.role == RunTickets.Role.PLAN_REVIEW) {
+      // A child process can exit before its parent run sees shutdown. Keep unfinished stages eligible for resume.
+      if (coreStopping || active.get(run.id()) != run || run.ending()
+          || s.reported && s.role == RunTickets.Role.PLAN_REVIEW) {
         return;
       }
       DevelopmentRunEntity row = rows.get(run.id());
@@ -2778,7 +2781,7 @@ public class RunService {
   private void stageLimited(StageSession s, SessionSink.TurnEnd end) {
     List<StageSession> stopped = new ArrayList<>();
     synchronized (waitingForSlot) {
-      if (s.over.get() || s.run.ending()) return;
+      if (coreStopping || s.over.get() || s.run.ending()) return;
       waitingForSlot.removeIf(w -> {
         boolean same = w.account.equals(s.account);
         if (same) {
@@ -3369,15 +3372,16 @@ public class RunService {
     return resume(id, false);
   }
 
-  /** Continues the stopped stage. Separate review sessions restart on reopen and a pending decision still waits. */
+  /** Continues a stopped or interrupted stage when requested. A pending decision still waits on reopen. */
   public RunView resume(String id, boolean continueStage) {
     rows.get(id);
     synchronized (lock(id)) {
       DevelopmentRunEntity row = verified(id);
-      if (continueStage && !ActiveRun.STOPPED.equals(row.getState())) {
-        throw ProblemException.conflict("Run not stopped", "Only a stopped run can continue its stage.");
+      boolean stopped = ActiveRun.STOPPED.equals(row.getState());
+      if (continueStage && !stopped && !ActiveRun.INTERRUPTED.equals(row.getState())) {
+        throw ProblemException.conflict("Run cannot continue its stage", "Only a stopped or interrupted run can continue its stage.");
       }
-      if (ActiveRun.STOPPED.equals(row.getState()) && watchableState(row.getWaiting())) {
+      if (stopped && watchableState(row.getWaiting())) {
         stagesOf(row);
         requireOpen(row);
         DevelopmentRunEntity resumed = rows.update(id, r -> {

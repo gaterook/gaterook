@@ -66,8 +66,6 @@ class RunStagesIT {
   @BeforeAll
   static void start() throws Exception {
     base = Files.createTempDirectory("gw-run-stages-it-").toRealPath();
-    Path claude = FakeClaude.install(base.resolve("bin"));
-    Path gh = fakeGh(base.resolve("bin"));
     Path userHome = Files.createDirectories(base.resolve("user"));
     repo = TestRepos.init(Files.createDirectories(userHome.resolve("code/shop")));
     Path hooks = Files.createDirectories(base.resolve("hooks"));
@@ -86,16 +84,22 @@ class RunStagesIT {
     jira.json("GET", "/rest/api/2/issue/PAY-311/comment", 200, "{\"comments\":[]}");
     jira.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Open\"},{\"name\":\"In Progress\"}]");
     jira.json("GET", "/rest/api/2/issue/PAY-311/transitions", 200, "{\"transitions\":[]}");
-    core = TestCore.reopen(TestGateway.newHome("run-stages"), "--gateway.development.user-home=" + userHome,
-        "--gateway.development.restart-window=0s", "--gateway.development.test-program.claude-code=" + claude,
-        "--gateway.development.test-program.gh=" + gh, "--gateway.development.close-poll=0s");
-    api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+    open(TestGateway.newHome("run-stages"));
     connection = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"jira\",\"name\":"
         + "\"work-jira\",\"baseUrl\":\"" + jira.address() + "\",\"fields\":{\"token\":\"jira-pat-0d1e2f3a4b5c\"}}")
         .get("id").asString();
     String token = core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER);
     api.expect(200, HttpMethod.PUT, "/api/development/connections/" + connection + "/scopes",
         "{\"scope\":\"PAY\",\"folderToken\":\"" + token + "\",\"baseBranch\":\"main\"}");
+  }
+
+  private static void open(Path home) throws IOException {
+    Path bin = base.resolve("bin");
+    core = TestCore.reopen(home, "--gateway.development.user-home=" + base.resolve("user"),
+        "--gateway.development.restart-window=0s",
+        "--gateway.development.test-program.claude-code=" + FakeClaude.install(bin),
+        "--gateway.development.test-program.gh=" + fakeGh(bin), "--gateway.development.close-poll=0s");
+    api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
   }
 
   @AfterAll
@@ -441,6 +445,30 @@ class RunStagesIT {
     assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("implementation");
     api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
     gateRooks(id, "Continue the Implementation stage");
+    assertThat(lines(runDir(id).resolve("launches.jsonl")).getLast().get("argv")).extracting(JsonNode::asString)
+        .contains("--resume");
+    api.expect(409, HttpMethod.POST, route + "/resume?continueStage=true", null);
+  }
+
+  @Test
+  void continuingAfterRestartResumesImplementationWhileTheTestPlanCanBeRetriedSeparately() throws Exception {
+    String id = startWorking("wait");
+    awaitItem(id, "text", i -> "waiting".equals(i.at("/payload/text").asString()));
+    awaitTestPlan(id, "ended");
+
+    Path home = core.home();
+    core.close();
+    open(home);
+    assertThat(run(id).get("state").asString()).isEqualTo("interrupted");
+    String route = "/api/development/runs/" + id;
+    api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+    gateRooks(id, "Continue the Implementation stage");
+
+    stageFile("test-plan.json", TEST_PLAN);
+    retry(id, 200);
+    awaitTestPlan(id, "done");
+    awaitRun(id, r -> waits(r, "work"), "the implementation turn to finish");
+    assertThat(sent(runDir(id))).hasSize(2).last().asString().contains("Continue the Implementation stage");
     assertThat(lines(runDir(id).resolve("launches.jsonl")).getLast().get("argv")).extracting(JsonNode::asString)
         .contains("--resume");
     api.expect(409, HttpMethod.POST, route + "/resume?continueStage=true", null);

@@ -120,6 +120,11 @@ export function canStopRun(run: Run): boolean {
   return active(run) || ((run.state === 'ready' || run.state === 'handed-off') && !!run.watchingPullRequest);
 }
 
+/** Continue run picks up the stage after either the person or an application shutdown stopped it. */
+export function canContinueStage(run: Run): boolean {
+  return !!run.pipeline && (run.state === 'stopped' || run.state === 'interrupted');
+}
+
 /** Runs shown under Tasks while the agent works or the result awaits review. */
 export function inProgress(run: Pick<Run, 'state'>): boolean {
   return active(run) || run.state === 'ready';

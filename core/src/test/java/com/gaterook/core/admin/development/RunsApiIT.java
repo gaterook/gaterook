@@ -1516,6 +1516,44 @@ class RunsApiIT {
   }
 
   @Test
+  void aTestPlanSessionEndingDuringShutdownResumesInTheSameRound() throws Exception {
+    Path hold = Files.createFile(base.resolve("bin/test-plan.hold"));
+    Path report = base.resolve("bin/test-plan.json");
+    try {
+      String id = start("wait", "ask", ",\"stagesOff\":[\"brief\",\"plan\",\"checks\"]").at("/run/id").asString();
+      Path dir = runDir(id + "-test-plan");
+      TestCore.await(() -> Files.exists(dir.resolve("stdin.jsonl")), "the test plan session to open");
+      long pid = lines(dir.resolve("launches.jsonl")).getFirst().get("pid").asLong();
+      ProcessHandle writer = ProcessHandle.of(pid).orElseThrow();
+      Path home = core.home();
+      try {
+        // Let the child's end-of-turn callback arrive while shutdown is known but the main session is still alive.
+        core.bean(RunService.class).coreStopping();
+        Files.delete(hold);
+        writer.onExit().get(15, TimeUnit.SECONDS);
+      } finally {
+        core.close();
+        open(home);
+      }
+      assertThat(run(id).get("state").asString()).isEqualTo("interrupted");
+      assertThat(items(id, "stage")).noneMatch(i -> i.at("/payload/text").asString().contains("ended without one"));
+
+      Files.writeString(report, """
+          {"cases":[{"case":"Half a cent rounds up","criteria":[1],"where":"local","kind":"main"}]}
+          """);
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
+      awaitItem(id, "stage", i -> "Test plan written".equals(i.at("/payload/text").asString()));
+      assertThat(lines(dir.resolve("launches.jsonl"))).hasSize(2);
+      JsonNode plan = run(id).at("/pipeline/stages").valueStream()
+          .filter(s -> "test-plan".equals(s.get("id").asString())).findFirst().orElseThrow();
+      assertThat(plan.get("rounds").asInt()).isOne();
+    } finally {
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(report);
+    }
+  }
+
+  @Test
   void aRestartKeepsIdleChatsReadyInterruptsUnfinishedRunsAndLeavesATamperedOneAlone() throws Exception {
     String left = start("wait", "ask", "").at("/run/id").asString();
     awaitItem(left, "text", t -> t.at("/payload/text").asString().equals("waiting"));

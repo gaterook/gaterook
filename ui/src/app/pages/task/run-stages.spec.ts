@@ -596,7 +596,7 @@ describe('GwRunStages', () => {
     expect(host.saved).toEqual([]);
   });
 
-  it('offers run controls for a running or explicitly stopped pipeline', async () => {
+  it('offers run controls for a running, stopped or interrupted pipeline', async () => {
     const { el, host, settle } = await render();
     const control = () => el.querySelector<HTMLButtonElement>('button[aria-controls="tk-stop"]');
     const continues = () => [...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Continue run');
@@ -608,7 +608,7 @@ describe('GwRunStages', () => {
       host.run.set(run({ state, pipeline: stages }));
       await settle();
       expect(!!control(), state).toBe(['starting', 'working', 'idle'].includes(state));
-      expect(continues(), state).toBe(state === 'stopped');
+      expect(continues(), state).toBe(state === 'stopped' || state === 'interrupted');
     }
     host.pipeline.set(waitingApproval());
     host.run.set(run({ state: 'idle', pipeline: waitingApproval() }));
