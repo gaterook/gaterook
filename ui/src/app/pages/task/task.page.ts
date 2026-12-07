@@ -1400,8 +1400,14 @@ export class TaskPage {
   protected async approvePlan(): Promise<void> {
     const r = this.run();
     if (!r || this.busy()) return;
-    // The plan the page shows: one the agent revised since isn't approved without being read.
+    // The plan the page shows: one the agent revised since isn't approved without being read. The list leaves the
+    // stages' rounds out, so until the run's own read comes there is no plan on the page to approve.
     const plan = r.pipeline?.stages.find((s) => s.id === 'plan')?.rounds ?? 0;
+    if (!plan) {
+      void this.readResults(r.id);
+      this.toasts.show({ title: 'The plan is still loading', body: 'Approve it once you’ve read it.' });
+      return;
+    }
     if (await this.act('approve', () => this.api.approvePlan(r.id, plan), 'The plan wasn’t approved')) {
       this.toasts.show({ tone: 'success', title: 'Plan approved', body: `${this.agentName()} starts the work.` });
       this.arrive('tk-reply');
@@ -1746,7 +1752,7 @@ export class TaskPage {
 
   /**
    * Runs `call`, then reads the runs again: the run as the core answered, or null (with a toast) when it refused. A
-   * conflict means the run changed since the page read it, so the page reads it again too.
+   * conflict means the run changed since the page read it, so the page reads it again too, with what its stages left.
    */
   private async act(
     what: Busy,
@@ -1763,7 +1769,11 @@ export class TaskPage {
     } catch (e) {
       const p = problem(e, failed);
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      if (isApiError(e) && e.kind === 'conflict') void this.store.refreshRuns();
+      if (isApiError(e) && e.kind === 'conflict') {
+        void this.store.refreshRuns();
+        const id = this.run()?.id;
+        if (id) void this.readResults(id);
+      }
       return null;
     } finally {
       this.busy.set(null);

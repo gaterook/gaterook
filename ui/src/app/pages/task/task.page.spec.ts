@@ -2855,23 +2855,54 @@ describe('Task: the stages of a run', () => {
     expect(text('#tk-stage-t')).toBe('Implementation');
   });
 
-  it('reads the run again when the agent revised the plan the page showed, so the next approval is of the plan now', async () => {
-    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
-    const approved = run({ state: 'working', mode: 'edit', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }) });
+  /** A run's stages as the core's list has them: where each is, without the rounds, reports and parts it leaves out. */
+  const listed = (p: RunPipeline): RunPipeline => ({
+    ...p,
+    stages: p.stages.map((s) => ({ ...s, rounds: 0, report: null, approvedAt: null, parts: [] })),
+  });
+  const planning = (p: RunPipeline) => run({ state: 'idle', mode: 'plan', pipeline: p });
+  const working = () => run({ state: 'working', mode: 'edit', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }) });
+
+  it('approves the round of the plan the page read, and reads the run again when the agent revised it since', async () => {
+    api['runs'].mockResolvedValue([planning(listed(waitingApproval()))]);
+    api['run'] = vi.fn().mockResolvedValue(planning(waitingApproval()));
     api['approvePlan'] = vi.fn().mockRejectedValueOnce(new ApiError('conflict', 409, {
       title: 'Plan changed', detail: 'The agent revised the plan after you read it. Read the plan as it is now, then approve it.',
-    })).mockResolvedValueOnce(approved);
+    })).mockResolvedValueOnce(working());
     const { el, button, click, lastToast } = await open();
-    const revised = withStage(waitingApproval(), 'plan', { rounds: 2 });
-    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: revised })]);
+    // The agent revises the plan while the page shows its first round.
+    api['run'].mockResolvedValue(planning(withStage(waitingApproval(), 'plan', { rounds: 2 })));
     await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
     expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1', 1);
     expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Plan changed' });
 
-    api['runs'].mockResolvedValue([approved]);
+    // The page read the run again, so the next click approves the plan as it is now.
+    api['runs'].mockResolvedValue([working()]);
+    api['run'].mockResolvedValue(working());
     await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
     expect(api['approvePlan']).toHaveBeenLastCalledWith('run_1', 2);
     expect(lastToast()).toMatchObject({ tone: 'success', title: 'Plan approved' });
+  });
+
+  it('approves no plan before the page has read it, and reads it', async () => {
+    api['runs'].mockResolvedValue([planning(listed(waitingApproval()))]);
+    // The run's own read failed: the stages say where they are, not what they left.
+    api['run'] = vi.fn().mockRejectedValueOnce(new ApiError('server', 503, { title: 'The core is unavailable' }))
+      .mockResolvedValue(planning(waitingApproval()));
+    api['approvePlan'] = vi.fn().mockResolvedValue(working());
+    const { el, text, button, click, lastToast } = await open();
+    expect(text('#tk-asked .gw-alert__body')).toBe('Loading the plan and its review. Nothing changes in a file until you approve.');
+    const reads = api['run'].mock.calls.length;
+    await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
+    expect(api['approvePlan']).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ title: 'The plan is still loading', body: 'Approve it once you’ve read it.' });
+    expect(api['run'].mock.calls.length).toBeGreaterThan(reads);
+    expect(text('#tk-asked .gw-alert__body')).toBe(
+      'Medium risk, so nothing changes in a file until you approve. The review found no blockers and left 1 note.',
+    );
+
+    await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
+    expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1', 1);
   });
 
   it('on Implementation, has the stage’s card with the steps, the changes so far and its own checks, and no other plan', async () => {

@@ -234,6 +234,9 @@ export function stageAsk(
     body = `${risk} The review found no blockers${notes ? ` and left ${count(notes, 'note')}` : ''}.`;
   } else if (review?.outcome === 'ended') {
     body = `The review ended without a verdict. ${hold}`;
+  } else if (review?.outcome === 'done') {
+    // The list says the review ended; what it found comes with the run's own read.
+    body = `Loading the plan and its review. ${hold}`;
   } else {
     body = `The plan couldn’t be reviewed. ${hold}`;
   }
