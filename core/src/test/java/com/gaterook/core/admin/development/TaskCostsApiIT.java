@@ -39,7 +39,9 @@ class TaskCostsApiIT {
       // A stage and main session using the same provider key are independent. A resumed run keeps its own model.
       var estimate = new ModelUsage("gpt-5.4", 1000L, 400L, null, 100L, null);
       meter.record(resumed, 0, "codex", "main", "turn", estimate, false, false);
-      meter.record(resumed, 0, "codex", "main", "turn", estimate, false, false);
+      // A sparse replay of a completed request cannot erase its measured tokens, model or saved price.
+      meter.record(resumed, 0, "codex", "main", "turn", new ModelUsage(null, null, null, null, 100L, null),
+          false, false);
       meter.record(sameKey, 0, "codex", "main", "turn", new ModelUsage(null, 130L, null, null, 2L, null),
           false, false);
       meter.record(run, 1, "codex", "main", "bad", new ModelUsage("model-b", 10L, 12L, null, 3L, 99.0),
@@ -79,6 +81,27 @@ class TaskCostsApiIT {
       var ranged = api.ok(PATH).path("tasks").get(0).path("totals");
       assertThat(ranged.path("reportedUsd").decimalValue()).isEqualByComparingTo("0.125");
       assertThat(ranged.path("inputTokens").asLong()).isEqualTo(1050);
+    }
+  }
+
+  @Test
+  void aGapInCacheReportingPreservesBaseCountersAndReestablishesTheCacheBaseline() {
+    try (TestCore core = TestCore.start("task-cost-cache-gap")) {
+      AdminMvc api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+      TaskUsageLedger ledger = core.bean(TaskUsageLedger.class);
+      String id = run(core, "tracker-a", "issue-2");
+      var first = new ModelUsage("gpt-5.4", 100L, 80L, null, 10L, null);
+      var gap = new ModelUsage("gpt-5.4", 200L, null, null, 20L, null);
+      var restored = new ModelUsage("gpt-5.4", 300L, 210L, null, 30L, null);
+      var last = new ModelUsage("gpt-5.4", 400L, 310L, null, 40L, null);
+      for (var observation : java.util.List.of(first, gap, first, restored, gap, last, last)) {
+        ledger.record(id, 0, "codex", "main", "thread", observation, true, false);
+      }
+      var totals = api.ok(PATH).at("/tasks/0/totals");
+      assertThat(totals.path("inputTokens").asLong()).isEqualTo(400);
+      assertThat(totals.path("outputTokens").asLong()).isEqualTo(40);
+      assertThat(totals.path("cachedInputTokens").asLong()).isEqualTo(180);
+      assertThat(totals.path("unpricedSamples").asLong()).isEqualTo(2);
     }
   }
 

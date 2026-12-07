@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -204,10 +205,31 @@ class RunServiceTest {
   }
 
   private RunService service(RunRows rows) {
+    return service(rows, null);
+  }
+
+  private RunService service(RunRows rows, TaskUsageLedger ledger) {
     // No stage results either: a list of runs reads whether each one's task closed.
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger);
+  }
+
+  @Test
+  void aFailedMeteringTransactionDoesNotDiscardThePaidSummary() {
+    RunRows rows = mock(RunRows.class);
+    TaskUsageLedger ledger = mock(TaskUsageLedger.class);
+    DevelopmentRunEntity owner = row("codex", "edit");
+    when(rows.get(owner.getId())).thenReturn(owner);
+    when(rows.verified(owner)).thenReturn(true);
+    when(rows.memory(owner)).thenReturn(new RunRows.Memory(0, 0, ""));
+    var work = new RunService.ContextWork(owner.getId(), "codex", "aa_1", 0, null, 0, 2, "", List.of("chunk"));
+    var usage = new RunItem.ModelUsage("model-a", 10L, 2L, null, 1L, null);
+    doThrow(new CannotCreateTransactionException("writer unavailable")).when(ledger)
+        .record(owner.getId(), 0, "codex", "memory", "request/model-a", usage, false, false);
+
+    assertThatCode(() -> service(rows, ledger).recordContextUsage(work, "request", usage)).doesNotThrowAnyException();
+    verify(ledger).record(owner.getId(), 0, "codex", "memory", "request/model-a", usage, false, false);
   }
 
   @Test

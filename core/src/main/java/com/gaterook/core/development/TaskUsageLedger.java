@@ -54,12 +54,7 @@ public class TaskUsageLedger {
         INSERT INTO development_usage_sample (run_id, sample_id, agent, model, input_tokens, cached_tokens,
             written_tokens, output_tokens, reported_usd, estimated_usd, measured_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_id, sample_id) DO UPDATE SET model = excluded.model, input_tokens = excluded.input_tokens,
-            cached_tokens = excluded.cached_tokens, written_tokens = excluded.written_tokens,
-            output_tokens = excluded.output_tokens, reported_usd = excluded.reported_usd, estimated_usd = excluded.estimated_usd
-        WHERE model IS NOT excluded.model OR input_tokens IS NOT excluded.input_tokens
-            OR cached_tokens IS NOT excluded.cached_tokens OR written_tokens IS NOT excluded.written_tokens
-            OR output_tokens IS NOT excluded.output_tokens OR reported_usd IS NOT excluded.reported_usd
+        ON CONFLICT(run_id, sample_id) DO NOTHING
         """, runId, key, agent, model, counts.input, counts.cached, counts.written, counts.output,
         decimal(counts.usd), decimal(estimate), clock.millis());
   }
@@ -75,10 +70,17 @@ public class TaskUsageLedger {
         FROM development_usage_counter WHERE run_id = ? AND counter_id = ?
         """, (rs, n) -> Counts.read(rs), runId, key);
     Counts delta = first ? now : now.minus(previous);
-    if (!delta.valid()) return null; // An out-of-order frame cannot move a checkpoint backwards.
+    if (!delta.valid()) {
+      Counts base = delta.withoutCache();
+      if (!base.valid() || base.zero()) return null; // Stale observations cannot roll a checkpoint back.
+      // Inconsistent cache details do not invalidate increasing input, output or cost.
+      delta = base;
+      now = now.withoutCache();
+    }
+    // A subsequent cache difference is meaningful only over consecutive observations of that field.
     jdbc.update("""
         UPDATE development_usage_counter SET input_tokens = coalesce(?, input_tokens),
-            cached_tokens = coalesce(?, cached_tokens), written_tokens = coalesce(?, written_tokens),
+            cached_tokens = ?, written_tokens = ?,
             output_tokens = coalesce(?, output_tokens), reported_usd = coalesce(?, reported_usd)
         WHERE run_id = ? AND counter_id = ?
         """, now.input, now.cached, now.written, now.output, decimal(now.usd), runId, key);
@@ -113,6 +115,10 @@ public class TaskUsageLedger {
     boolean zero() {
       return (input == null || input == 0) && (cached == null || cached == 0) && (written == null || written == 0)
           && (output == null || output == 0) && (usd == null || usd.signum() == 0);
+    }
+
+    Counts withoutCache() {
+      return new Counts(input, null, null, output, usd);
     }
 
     Counts minus(Counts previous) {

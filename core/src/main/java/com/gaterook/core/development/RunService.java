@@ -99,6 +99,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.function.SingletonSupplier;
 import tools.jackson.core.JacksonException;
@@ -3381,11 +3382,22 @@ public class RunService {
   }
 
   void recordContextUsage(ContextWork work, String sampleId, RunItem.ModelUsage usage) {
-    synchronized (lock(work.id())) {
-      if (contextWorkCurrent(work)) {
-        usageLedger.record(work.id(), work.generation(), work.agent(), "memory",
-            sampleId + "/" + Objects.toString(usage.model(), ""), usage, false, false);
+    tryRecordUsage(work.id(), () -> {
+      synchronized (lock(work.id())) {
+        if (contextWorkCurrent(work)) {
+          usageLedger.record(work.id(), work.generation(), work.agent(), "memory",
+              sampleId + "/" + Objects.toString(usage.model(), ""), usage, false, false);
+        }
       }
+    });
+  }
+
+  /** A missing measurement does not interrupt the CLI or repeat a paid summary request. */
+  private static void tryRecordUsage(String runId, Runnable write) {
+    try {
+      write.run();
+    } catch (DataAccessException | TransactionException | ProblemException e) {
+      LOG.warn("Development run {}: could not record model usage ({})", runId, e.getClass().getSimpleName());
     }
   }
 
@@ -6458,15 +6470,12 @@ public class RunService {
       public void usage(ActiveRun run, String source, String id, RunItem.ModelUsage value, boolean cumulative,
           boolean resumed) {
         if (active.get(run.id()) != run) return;
-        try {
+        tryRecordUsage(run.id(), () -> {
           DevelopmentRunEntity owner = verified(run.id());
           if (owner.getAgentGeneration() == run.items().generation()) {
             usageLedger.record(run.id(), run.items().generation(), owner.getAgent(), source, id, value, cumulative, resumed);
           }
-        } catch (DataAccessException | ProblemException e) {
-          // An unavailable measurement must not interrupt the CLI's protocol reader.
-          LOG.warn("Development run {}: could not record model usage ({})", run.id(), e.getClass().getSimpleName());
-        }
+        });
       }
 
       @Override

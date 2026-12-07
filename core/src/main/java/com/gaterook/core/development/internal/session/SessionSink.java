@@ -11,7 +11,7 @@ public interface SessionSink {
   /** Something the agent said or did; an item with the same id updates the earlier one. */
   void item(RunItem item);
 
-  /** A single observation of spend, replaceable by its id if the provider delivers it again. */
+  /** One completed measurement. Re-delivering its ID preserves the first recorded values and price. */
   default void usage(String sampleId, RunItem.ModelUsage usage) {}
 
   /** A running counter. A resumed session's first observation is a baseline if no earlier reading was saved. */
