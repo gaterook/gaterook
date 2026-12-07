@@ -17,6 +17,7 @@ import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -155,6 +156,8 @@ public final class ActiveRun implements SessionSink {
   private boolean anotherOpportunity;
   /** The turn ended during a steering request. Its outcome determines which message can start the next turn. */
   private TurnEnd deferredEnd;
+  /** A person's plan approval is waiting for the provider to finish its read-only turn. */
+  private boolean finishingPlanningTurn;
   private volatile AgentSession session;
   private volatile String state = STARTING;
   private volatile String error;
@@ -237,6 +240,37 @@ public final class ActiveRun implements SessionSink {
     return IDLE.equals(state) || deferredEnd != null;
   }
 
+  public synchronized boolean finishingPlanningTurn() {
+    return finishingPlanningTurn;
+  }
+
+  /** Holds queued messages until the approving caller can recheck the saved plan and start a fresh turn. */
+  public synchronized void finishPlanningTurn() {
+    if (finishingPlanningTurn || session == null || ending() || !WORKING.equals(state)) {
+      throw ProblemException.conflict("Planning turn changed", "Read the current plan before starting implementation.");
+    }
+    finishingPlanningTurn = true;
+    try {
+      if (deferredEnd == null) {
+        endWaits("The person chose to start implementation from the saved plan.");
+        session.cancel();
+      }
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      long left;
+      while (!ending() && WORKING.equals(state) && (left = deadline - System.nanoTime()) > 0) {
+        TimeUnit.NANOSECONDS.timedWait(this, left);
+      }
+      if (ending() || !IDLE.equals(state) || lastTurnFailed) {
+        throw ProblemException.conflict("Planning turn did not finish", "Check the run and try starting implementation again.");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw ProblemException.conflict("Plan approval interrupted", "Check the run and try starting implementation again.");
+    } finally {
+      finishingPlanningTurn = false;
+    }
+  }
+
   /** Whether GateRook is ending the run (stopped by the person, or the core stops). */
   public boolean ending() {
     return endState != null || exited;
@@ -285,7 +319,7 @@ public final class ActiveRun implements SessionSink {
 
   /** The agent's turn in progress takes the person's messages now: it reads them at its next step. */
   public synchronized boolean takesInput() {
-    return !ending() && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
+    return !ending() && !finishingPlanningTurn && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
         && session.supportsSteering();
   }
 
@@ -455,6 +489,8 @@ public final class ActiveRun implements SessionSink {
   /** GateRook ends the run; the program's end then moves it to {@code endState}. */
   public synchronized void end(String endState) {
     this.endState = endState;
+    if (finishingPlanningTurn) notifyAll();
+    if (STOPPED.equals(endState)) items.stopSubagents();
     endWaits(STOPPED.equals(endState) ? "The person stopped the run." : "GateRook stopped.");
   }
 
@@ -473,7 +509,9 @@ public final class ActiveRun implements SessionSink {
   public void item(RunItem item) {
     if (item instanceof RunItem.AgentText || item instanceof RunItem.Thinking || item instanceof RunItem.ToolCall
         || item instanceof RunItem.Plan) answering = true;
-    if (!ending()) items.write(item);
+    synchronized (items) {
+      if (!ending()) items.write(item);
+    }
   }
 
   @Override
@@ -624,6 +662,12 @@ public final class ActiveRun implements SessionSink {
   /** A message asked for now starts the next turn on its own; a turn that ended on its own sends what waited. */
   private void nextTurn(TurnEnd end) {
     if (ending()) return;
+    if (finishingPlanningTurn) {
+      sendNow = null;
+      state(IDLE, null);
+      notifyAll();
+      return;
+    }
     List<Queued> next = sendNow != null && !queue.isEmpty() ? List.of(queue.removeFirst())
         : "end_turn".equals(end.stopReason()) ? takeTurn() : List.of();
     sendNow = null;
@@ -634,6 +678,7 @@ public final class ActiveRun implements SessionSink {
   @Override
   public synchronized void exited(Integer exitCode, List<String> lastLines) {
     exited = true;
+    if (finishingPlanningTurn) notifyAll();
     try {
       if (host.coreStopping()) endForShutdown();
       endWaits("The agent's program ended.");

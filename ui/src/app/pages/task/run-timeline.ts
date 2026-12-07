@@ -14,6 +14,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { TimeService } from '../../core/time/time.service';
 import { GwCodeBlock } from '../../code/code-block';
 import { GwCopy } from '../../kit/copy';
+import { GwDialog, GwDialogClose, GwDialogOpen } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
 import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
 import { GwIcon } from '../../kit/icons';
@@ -24,6 +25,7 @@ import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
 import { ReviewAction } from './run-review';
+import { GwStageReport } from './stage-report';
 import {
   Entry,
   PermissionOption,
@@ -33,7 +35,9 @@ import {
   decisionLabel,
   folded,
   isStep,
+  legacyBriefQuestions,
   lines,
+  planReviewReports,
   questionMeta,
   trackerName,
   trackerWhere,
@@ -53,6 +57,10 @@ import {
     GwIcon,
     GwToggle,
     GwCopy,
+    GwDialog,
+    GwDialogClose,
+    GwDialogOpen,
+    GwStageReport,
     GwCodeBlock,
     GwApprovalRequestCompact,
     GwQuestionPicks,
@@ -121,6 +129,22 @@ import {
       --gw-color-bg-active: transparent;
     }
     .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .review-blockers {
+      margin-block: var(--gw-space-1);
+      padding-inline-start: var(--gw-space-4);
+      list-style: disc;
+    }
+    .review-blockers span {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .brief-questions { margin-block-start: var(--gw-space-2); }
+    .brief-questions li { display: flex; align-items: baseline; gap: var(--gw-space-2); }
+    .brief-questions li > span { overflow-wrap: anywhere; min-inline-size: 0; }
+    .brief-questions button { flex: none; }
   `,
 })
 export class GwRunTimeline {
@@ -137,6 +161,7 @@ export class GwRunTimeline {
   readonly messagesOnly = input(false);
   /** What the agent does now, while it works and nothing waits for the person. */
   readonly working = input<Working | null>(null);
+  readonly reviewingPlan = input(false);
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
@@ -151,6 +176,8 @@ export class GwRunTimeline {
   readonly suggestionsGenerated = input(false);
   readonly suggest = output<ReviewAction>();
   readonly reply = output<string>();
+  readonly canReply = input(false);
+  readonly replyToQuestion = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
   /** The run as the core answered a change made here: a queued message sent or removed, the mode applied. */
@@ -197,6 +224,12 @@ export class GwRunTimeline {
   );
   protected readonly decisionLabel = decisionLabel;
   protected readonly choiceOf = choiceOf;
+  protected readonly earlierBriefQuestions = computed(() => legacyBriefQuestions(
+    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'brief'), this.summaryState() === 'ready',
+  ));
+  protected readonly reviews = computed(() => planReviewReports(
+    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'plan-review'), this.summaryState() === 'ready',
+  ));
   protected readonly shown = computed(() =>
     folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
   );

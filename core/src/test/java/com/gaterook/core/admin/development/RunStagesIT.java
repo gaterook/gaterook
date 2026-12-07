@@ -428,6 +428,51 @@ class RunStagesIT {
     return "idle".equals(run.get("state").asString());
   }
 
+  @Test
+  void stoppingAndContinuingThePrimaryStageResumesTheSameConversation() throws Exception {
+    String id = startWorking("agentwait Check the rounding", "test-plan");
+    String route = "/api/development/runs/" + id;
+    awaitItem(id, "tool", i -> "agent".equals(i.at("/payload/kind").asString()));
+    long pid = lines(runDir(id).resolve("launches.jsonl")).getLast().get("pid").asLong();
+    assertThat(api.expect(200, HttpMethod.POST, route + "/stop", null).get("state").asString()).isEqualTo("stopped");
+    assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
+    assertThat(items(id, "tool").stream().filter(i -> "agent".equals(i.at("/payload/kind").asString())))
+        .extracting(i -> i.at("/payload/status").asString()).containsExactly("stopped");
+    assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("implementation");
+    api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+    gateRooks(id, "Continue the Implementation stage");
+    assertThat(lines(runDir(id).resolve("launches.jsonl")).getLast().get("argv")).extracting(JsonNode::asString)
+        .contains("--resume");
+    api.expect(409, HttpMethod.POST, route + "/resume?continueStage=true", null);
+  }
+
+  @Test
+  void stopEndsEveryCheckProcessAndContinueRunsTheUnfinishedChecksInTheSameRound() throws Exception {
+    List<String> roles = List.of("tests", "code-review", "security");
+    for (String role : roles) stageFile(role + ".hold", "");
+    checksPass();
+    String id = startWorking(WORK, "test-plan");
+    String route = "/api/development/runs/" + id;
+    List<Long> pids = new ArrayList<>();
+    for (String role : roles) {
+      Path folder = runDir(id + "-" + role);
+      awaitRun(id, r -> Files.exists(folder.resolve("stdin.jsonl")), "the " + role + " process");
+      sentAtLeast(folder, 1);
+      pids.add(lines(folder.resolve("launches.jsonl")).getFirst().get("pid").asLong());
+    }
+    Tickets oldTickets = Tickets.of(runDir(id + "-tests"));
+    api.expect(200, HttpMethod.POST, route + "/stop", null);
+    for (long pid : pids) assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
+    assertThat(oldTickets.post("tools/list", null).statusCode()).isEqualTo(401);
+    for (String role : roles) stageFile(role + ".hold", null);
+    assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("checks");
+    api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+    JsonNode done = awaitStage(id, "hand-off");
+    assertThat(done.at("/pipeline/round").asInt()).isOne();
+    for (String role : roles) assertThat(outcome(done, "checks", 1, role)).isEqualTo("done");
+    assertThat(toldAgent(id, "Continue the")).isEmpty();
+  }
+
   /** An idle run whose stages wait for {@code what} from the person. */
   private static boolean waits(JsonNode run, String what) {
     return what.equals(run.at("/pipeline/waiting").asString()) && idle(run);
@@ -516,6 +561,11 @@ class RunStagesIT {
     assertThat(waiting.get("mode").asString()).isEqualTo("plan");
     assertThat(stage(waiting.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
     assertThat(attention()).as("the plan waits for the person").isOne();
+    String route = "/api/development/runs/" + id;
+    api.expect(200, HttpMethod.POST, route + "/stop", null);
+    api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+    awaitRun(id, r -> waits(r, "approval"), "continued at the existing plan approval");
+    assertThat(toldAgent(id, "Continue the")).isEmpty();
 
     // The person picks the mode for the work; the agent goes on in Plan only until the plan is through.
     JsonNode chosen = api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"ask\"}");
@@ -569,6 +619,114 @@ class RunStagesIT {
   }
 
   @Test
+  void skippingTheRunningReviewStartsOnlyTheDisplayedPlanAndRetiresItsReviewer() throws Exception {
+    stageFile("plan-review.hold", "");
+    String question = "Should historical refunds appear in a later report?";
+    String brief = BRIEF.formatted("high").replace("}", ",\"questions\":[\"" + question + "\"]}");
+    String revised = "Should the follow-up include archived invoices too?";
+    String id = start(brief + "\n" + brief.replace(question, revised) + "\n" + PLAN, "ask",
+        ",\"stagesOff\":[\"test-plan\"]").at("/run/id").asString();
+    Path folder = runDir(id + "-plan-review");
+    awaitRun(id, r -> idle(r) && Files.exists(folder.resolve("stdin.jsonl")), "the separate plan reviewer");
+    Tickets tickets = Tickets.of(folder);
+    assertThat(tickets.tools()).contains("report_plan_review");
+    assertThat(items(id, "stage").stream().filter(i -> "Brief written".equals(i.at("/payload/text").asString())))
+        .extracting(i -> i.at("/payload/questions/0").asString()).containsExactly(question, revised);
+    assertThat(stage(run(id).get("pipeline"), "brief").get("parts"))
+        .extracting(part -> part.at("/report/questions/0").asString()).containsExactly(question, revised);
+    String skip = "/api/development/runs/" + id + "/stages/skip-plan-review";
+    api.expect(422, HttpMethod.POST, skip, Map.of("planRound", 1, "mode", "bypass"));
+    api.expect(422, HttpMethod.POST, skip, Map.of("planRound", 1));
+    api.expect(409, HttpMethod.POST, skip, Map.of("planRound", 2, "afterBlockers", false));
+    assertThat(run(id).get("mode").asString()).isEqualTo("plan");
+    JsonNode working = api.expect(200, HttpMethod.POST, skip, Map.of("planRound", 1, "afterBlockers", false));
+    assertThat(working.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(working.get("mode").asString()).isEqualTo("ask");
+    JsonNode review = stage(working.get("pipeline"), "plan-review");
+    assertThat(review.path("outcome").asString()).isEqualTo("skipped");
+    assertThat(review.get("report").isNull()).isTrue();
+    assertThat(tickets.post("tools/list", null).statusCode()).isEqualTo(401);
+    assertThat(stageItems(id)).containsOnlyOnce("You skipped the plan review").doesNotContain("Plan reviewed");
+    api.expect(409, HttpMethod.POST, skip, Map.of("planRound", 1, "afterBlockers", false));
+    gateRooks(id, "The person approved your plan, and this run is now in Ask me. Start the work");
+  }
+
+  @Test
+  void startingImplementationAfterBlockersKeepsTheReportAndSupersedesTheRevision() throws Exception {
+    nextReview("{\"verdict\":\"blockers\",\"blockers\":[\"Refund totals need a rollback\"]}");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"stagesOff\":[\"test-plan\"]").at("/run/id").asString();
+    awaitRun(id, r -> waits(r, "plan"), "the blocker revision");
+    String skip = "/api/development/runs/" + id + "/stages/skip-plan-review";
+    api.expect(409, HttpMethod.POST, skip, Map.of("planRound", 1, "afterBlockers", false));
+    JsonNode working = api.expect(200, HttpMethod.POST, skip, Map.of("planRound", 1, "afterBlockers", true));
+    assertThat(working.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    JsonNode review = stage(working.get("pipeline"), "plan-review");
+    assertThat(review.at("/parts/0/report/blockers/0").asString()).isEqualTo("Refund totals need a rollback");
+    assertThat(review.at("/parts/0/round").asInt()).isOne();
+    assertThat(stageItems(id)).containsSubsequence("Plan reviewed", "You chose to start implementation with blockers");
+    assertThat(review.path("approvedAt").asString()).isNotBlank();
+  }
+
+  private static String revisingSavedPlan() throws Exception {
+    nextReview("{\"verdict\":\"blockers\",\"blockers\":[\"Refund totals need a rollback\"]}");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, "ask", ",\"stagesOff\":[\"test-plan\"]").at("/run/id").asString();
+    awaitRun(id, r -> waits(r, "plan"), "the returned plan");
+    Files.createFile(runDir(id).resolve("interrupt.hold"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", Map.of("text", "wait"));
+    awaitItem(id, "text", i -> "waiting".equals(i.at("/payload/text").asString()));
+    return id;
+  }
+
+  @Test
+  void implementationWaitsForTheActiveRevisionToEndAndStartsWithTheExactSavedPlan() throws Exception {
+    String id = revisingSavedPlan();
+    String route = "/api/development/runs/" + id;
+    String skip = route + "/stages/skip-plan-review";
+    Map<String, Object> choice = Map.of("planRound", 1, "afterBlockers", true);
+    api.expect(200, HttpMethod.POST, route + "/messages", Map.of("text", "say Queued follow-up", "later", true));
+    CompletableFuture<JsonNode> approved = CompletableFuture.supplyAsync(() -> api.expect(200, HttpMethod.POST, skip, choice));
+    try {
+      awaitItem(id, "text", i -> "Finishing the interrupted turn".equals(i.at("/payload/text").asString()));
+      JsonNode stillPlanning = run(id);
+      assertThat(stillPlanning.get("mode").asString()).isEqualTo("plan");
+      assertThat(stillPlanning.at("/pipeline/stage").asString()).isEqualTo("plan");
+      assertThat(Tickets.of(runDir(id)).refusal("report_work", WORK.substring(WORK.indexOf('{'))))
+          .contains("Wait for GateRook's next message");
+      api.expect(409, HttpMethod.POST, skip, choice);
+      assertThat(approved.isDone()).isFalse();
+    } finally {
+      Files.deleteIfExists(runDir(id).resolve("interrupt.hold"));
+    }
+    assertThat(approved.get(15, TimeUnit.SECONDS).at("/pipeline/stage").asString()).isEqualTo("implementation");
+    String start = gateRooks(id, "The person approved your plan").at("/payload/text").asString();
+    assertThat(start).contains("saved plan the person approved (round 1)", "Write the failing test", "Round half up",
+        "Refunds truncate", "Other amounts change", "Revert the commit");
+    awaitItem(id, "text", i -> "Queued follow-up".equals(i.at("/payload/text").asString()));
+    assertThat(stageItems(id)).containsOnlyOnce("You chose to start implementation with blockers");
+  }
+
+  @Test
+  void stoppingDuringPlanApprovalLeavesTheResumedSessionPlanning() throws Exception {
+    String id = revisingSavedPlan();
+    String route = "/api/development/runs/" + id;
+    CompletableFuture<JsonNode> refused = CompletableFuture.supplyAsync(() -> api.expect(409, HttpMethod.POST,
+        route + "/stages/skip-plan-review", Map.of("planRound", 1, "afterBlockers", true)));
+    try {
+      awaitItem(id, "text", i -> "Finishing the interrupted turn".equals(i.at("/payload/text").asString()));
+      api.expect(200, HttpMethod.POST, route + "/stop", null);
+      assertThat(refused.get(15, TimeUnit.SECONDS).get("title").asString()).isEqualTo("Planning turn did not finish");
+    } finally {
+      Files.deleteIfExists(runDir(id).resolve("interrupt.hold"));
+    }
+    api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+    JsonNode resumed = awaitRun(id, RunStagesIT::idle, "the resumed planning session");
+    assertThat(resumed.get("mode").asString()).isEqualTo("plan");
+    assertThat(resumed.at("/pipeline/stage").asString()).isEqualTo("plan");
+    assertThat(stage(resumed.get("pipeline"), "plan-review").get("approvedAt").isNull()).isTrue();
+    assertThat(toldAgent(id, "The person approved your plan")).isEmpty();
+  }
+
+  @Test
   void blockersSendThePlanBackAndAPlanTheAgentDidntReportWaitsForOneClick() throws Exception {
     nextReview("{\"verdict\":\"blockers\",\"blockers\":[\"No rollback for refunds already stored\"]}");
     String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();
@@ -601,6 +759,10 @@ class RunStagesIT {
     assertThat(items(id, "stage").stream().filter(i -> "Plan reviewed".equals(i.at("/payload/text").asString()))
         .map(i -> i.at("/payload/tone").asString()).toList()).as("a review with blockers stands out")
         .containsExactly("warning", "success");
+    assertThat(items(id, "stage").stream().filter(i -> "Plan reviewed".equals(i.at("/payload/text").asString())))
+        .extracting(i -> i.at("/payload/reviewRound").asInt()).containsExactly(1, 2);
+    assertThat(stage(working.get("pipeline"), "plan-review").get("parts"))
+        .extracting(part -> part.at("/report/verdict").asString()).containsExactly("blockers", "no-blockers");
     assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null).get("detail")
         .asString()).contains("has reported");
   }
@@ -1968,6 +2130,21 @@ class RunStagesIT {
       assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "view", "42");
       assertThat(close(listed(id)).get("state").asString()).as("a list tells a task that waits from a closed one")
           .isEqualTo("current");
+      assertThat(open.get("watchingPullRequest").asBoolean()).isTrue();
+      int agents = lines(runDir(id).resolve("launches.jsonl")).size();
+      JsonNode paused = api.expect(200, HttpMethod.POST, route + "/stop", null);
+      assertThat(paused.get("state").asString()).isEqualTo("stopped");
+      assertThat(paused.get("watchingPullRequest").asBoolean()).isFalse();
+      core.jdbc().update("update development_run set waiting = null where id = ?", id);
+      api.expect(409, HttpMethod.POST, route + "/resume?continueStage=true", null);
+      core.jdbc().update("update development_run set waiting = ? where id = ?", open.get("state").asString(), id);
+      Files.delete(base.resolve("bin/gh-args.txt"));
+      follow();
+      assertThat(base.resolve("bin/gh-args.txt")).doesNotExist();
+      JsonNode resumed = api.expect(200, HttpMethod.POST, route + "/resume?continueStage=true", null);
+      assertThat(resumed.get("state").asString()).isEqualTo(open.get("state").asString());
+      assertThat(resumed.get("watchingPullRequest").asBoolean()).isTrue();
+      assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(agents);
 
       // Merged a minute ago, CI on main still running beside a run a newer push cancelled: Close waits for CI.
       pullRequest(branch, "MERGED", "passed", java.time.Instant.now().minusSeconds(60).toString());

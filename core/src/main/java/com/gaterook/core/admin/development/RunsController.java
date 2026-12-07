@@ -216,6 +216,16 @@ class RunsController {
     return runs.approvePlan(id, StrictBody.number(b, "plan"));
   }
 
+  @PostMapping("/api/development/runs/{id}/stages/skip-plan-review")
+  RunService.RunView skipPlanReview(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("planRound", "afterBlockers"));
+    if (!b.path("afterBlockers").isBoolean()) {
+      throw ProblemException.unprocessable("Review decision", "Send whether the plan had blockers when you chose it.",
+          "/afterBlockers");
+    }
+    return runs.skipPlanReview(id, StrictBody.number(b, "planRound"), b.get("afterBlockers").asBoolean());
+  }
+
   /** Asks the agent for the brief, the plan or the report of its work that it ended its turn without. */
   @PostMapping("/api/development/runs/{id}/stages/ask")
   RunService.RunView askForReport(@PathVariable String id) {
@@ -307,8 +317,8 @@ class RunsController {
   }
 
   @PostMapping("/api/development/runs/{id}/resume")
-  RunService.RunView resume(@PathVariable String id) {
-    return runs.resume(id);
+  RunService.RunView resume(@PathVariable String id, @RequestParam(defaultValue = "false") boolean continueStage) {
+    return runs.resume(id, continueStage);
   }
 
   @GetMapping("/api/development/runs/{id}/switch-context")

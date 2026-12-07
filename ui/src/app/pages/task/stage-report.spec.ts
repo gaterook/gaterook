@@ -242,6 +242,20 @@ describe('GwRunTaskFile', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('labels a skipped review and shows the blockers from a previous round under their own heading', async () => {
+    const p = withStage(pipeline('implementation'), 'plan-review', {
+      state: 'done', outcome: 'skipped', rounds: 2, report: null,
+      parts: [{ round: 1, part: 'main', outcome: 'done', report: { verdict: 'blockers', blockers: ['Add a retry limit'] } }],
+    });
+    const { el, host, dialog, fixture } = await render((h) => h.run.set(run({ pipeline: p })));
+    host.file().open('plan-review', el.querySelector<HTMLButtonElement>('#opener')!);
+    await fixture.whenStable();
+    const section = dialog().querySelector('#tk-file-plan-review')!;
+    expect(squash(section.querySelector('.gw-text-caption')?.textContent)).toBe('Skipped by you');
+    expect(squash(section.querySelector('h4')?.textContent)).toBe('Earlier review · Round 1');
+    expect(squash(section.querySelector('gw-stage-report')?.textContent)).toContain('Add a retry limit');
+  });
+
   it('says on which day a stage ended on another day, and that a review ended without a verdict', async () => {
     const p = withStage(
       withStage(waitingApproval(), 'brief', { endedAt: '2026-10-21T16:40:00Z' }),

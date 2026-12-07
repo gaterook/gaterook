@@ -45,7 +45,6 @@ import { GwToggle } from '../../kit/disclosure';
 import { clientName, GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { GwPressed } from '../../kit/pressed';
 import { GwSearchClearButton } from '../../kit/search';
 import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
@@ -77,6 +76,8 @@ import {
   StartChoice,
   Working,
   accountOf,
+  active,
+  canStopRun,
   conversation,
   filesOf,
   folded,
@@ -123,7 +124,7 @@ function handOffOpens(r: Run): boolean {
 }
 
 /** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
-type Busy = 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
+type Busy = 'skip-review' | 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
 
 interface ReplyTarget {
   readonly itemId: string;
@@ -155,7 +156,6 @@ interface ReplyTarget {
     GwIcon,
     GwMenu,
     GwMenuTrigger,
-    GwPressed,
     GwToggle,
     GwCopy,
     GwIssueStatus,
@@ -186,6 +186,14 @@ interface ReplyTarget {
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
+    @media (min-width: 1280px) {
+      .gw-split:not(.tk-split--browser) > .gw-split__list {
+        padding-inline-end: var(--gw-space-3);
+        padding-block-end: var(--gw-space-3);
+      }
+      /* Keep the sticky composer's background inside the conversation so the last sidebar card stays clickable. */
+      .gw-split:not(.tk-split--browser) > .gw-split__detail > .gw-composer--sticky::before { content: none; }
+    }
     /* The run's browser open: beside the conversation at any width, as tall as the window, the cards out of sight. */
     .tk-split--browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
     .tk-split--browser > .gw-split__list {
@@ -272,8 +280,6 @@ export class TaskPage {
   protected readonly apps = signal<readonly OpenInApp[]>([]);
   /** The run's endpoint calls that wait in Approvals. */
   protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
-  /** The conversation opens on what was said; off, it adds the agent's steps. */
-  protected readonly messagesOnly = signal(true);
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
   protected readonly busy = signal<Busy | 'switch' | null>(null);
@@ -333,6 +339,14 @@ export class TaskPage {
     const runs = this.runs();
     const r = runs.find((x) => x.id === this.chosen()) ?? openingRun(runs);
     return r && withResults(r, this.results());
+  });
+  /** A summary can advance before the request for its full plan and verdict returns. */
+  protected readonly planDetailsCurrent = computed(() => {
+    const run = this.run();
+    const read = this.results();
+    if (!read?.pipeline || read.id !== run?.id) return true;
+    return read.seq >= run.seq && read.version >= run.version && read.pipeline.stage === run.pipeline?.stage
+      && read.pipeline.waiting === run.pipeline?.waiting && read.agentGeneration === run.agentGeneration;
   });
   /** Discard removes the worktree but keeps the conversation alongside the next run's setup. */
   protected readonly conversationRun = computed(() => {
@@ -476,6 +490,13 @@ export class TaskPage {
     if (r.state === 'starting') return { starting: true, now: null, agents: [] };
     return { starting: false, ...workingOf(this.agentItems()) };
   });
+  /** The separate reviewer can still be running after the main agent has finished its turn. */
+  protected readonly reviewingPlan = computed(() => {
+    const r = this.run();
+    const p = r?.pipeline;
+    return !!r && active(r) && p?.stage === 'plan-review' && !p.waiting &&
+      p.stages.some(s => s.id === 'plan-review' && s.outcome === 'working');
+  });
   protected readonly planned = computed(() => planOf(this.agentItems()));
   /** Where the read of the conversation stands: the steps, own checks and summary come from it. */
   protected readonly itemsState = computed(() => (this.itemsError() ? 'error' : this.itemsLoaded() ? 'ready' : 'loading'));
@@ -511,11 +532,8 @@ export class TaskPage {
    * the stage's card has their rows with Review.
    */
   protected readonly callsAsk = computed(() => (this.run()?.pipeline && !this.agentAsks() ? this.calls().length : 0));
-  /**
-   * A run with stages folds its conversation to the line of its latest entry (kit task.html), and the person opens it
-   * with the number of its entries; the page remembers it open.
-   */
-  protected readonly chatOpen = signal(false);
+  /** Start expanded. The disclosure restores the person's last choice if they have toggled it. */
+  protected readonly chatOpen = signal(true);
   protected readonly foldsChat = computed(() => !!this.conversationRun()?.pipeline);
   /** "Claude Code asked you a question · 14:27". */
   protected readonly latest = computed(() => {
@@ -524,7 +542,8 @@ export class TaskPage {
   });
   /** "14 entries": the rows of the opened conversation, the one of its waiting calls too. None: nothing to open. */
   protected readonly entryTotal = computed(
-    () => folded(this.entries()).length + (this.conversationRun()?.state === 'working' && this.waitingCalls().length ? 1 : 0),
+    () => folded(this.entries()).length + Number(this.reviewingPlan())
+      + (this.conversationRun()?.state === 'working' && this.waitingCalls().length ? 1 : 0),
   );
   /** When the latest entry was: "14:27" today, "Sep 25 at 17:12" another day. */
   protected latestAt(at: string): string {
@@ -730,6 +749,11 @@ export class TaskPage {
     const r = this.run();
     return !!r && (taskClosed(r) || stageWait(r) === 'rule');
   });
+  protected readonly canCompose = computed(() => {
+    const r = this.run();
+    return !!r && r.id === this.conversationRun()?.id && !this.noMessages()
+      && (this.phase() === 'work' || this.phase() === 'review' || resumable(r));
+  });
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {
     const r = this.switchReview() ?? this.run();
@@ -844,12 +868,12 @@ export class TaskPage {
       this.events.on('development.run', (e) => {
         if (e.runId !== this.conversationRun()?.id) return;
         void this.pull();
-        // The three checks work in sessions of their own: one that starts or ends changes neither the run's state nor
+        // The plan review and checks work in sessions of their own: one that starts or ends changes neither the run's state nor
         // its conversation, so only the run's own read says how far each check is.
         const r = this.run();
         // So do Close's reads of the pull request and CI, which change no more than its line on a handed-off run.
         const stage = r?.pipeline?.stage;
-        if (r?.id === e.runId && (stage === 'checks' || stage === 'hand-off' || stage === 'close')) void this.readResults(r.id);
+        if (r?.id === e.runId && (stage === 'plan-review' || stage === 'checks' || stage === 'hand-off' || stage === 'close')) void this.readResults(r.id);
       }),
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
@@ -1264,7 +1288,7 @@ export class TaskPage {
   }
 
   /** The run's own read, for what its stages left; a read asked for while one runs goes again after it. */
-  private async readResults(id: string): Promise<void> {
+  protected async readResults(id: string): Promise<void> {
     if (this.resultsRead?.id === id) {
       this.resultsRead.again = true;
       return;
@@ -1393,7 +1417,18 @@ export class TaskPage {
   }
 
   protected askStop(opener: HTMLElement): void {
+    const r = this.run();
+    if (!r || !canStopRun(r) || this.busy() || this.savingStages()) return;
     this.stopDialog().open(opener);
+  }
+
+  protected async skipPlanReview(choice: { runId: string; planRound: number; afterBlockers: boolean }): Promise<void> {
+    const run = this.run();
+    if (!run || run.id !== choice.runId || this.busy() || this.savingStages()) return;
+    if (await this.act('skip-review', () => this.api.skipPlanReview(run.id, choice.planRound, choice.afterBlockers), 'Implementation didn’t start')) {
+      this.toasts.show({ tone: 'success', title: 'Plan approved', body: 'Implementation is starting with the selected plan.' });
+      this.arrive('tk-stage-t');
+    }
   }
 
   /** Approve plan, the alert's one action: the work starts in the mode chosen for it. */
@@ -1640,23 +1675,24 @@ export class TaskPage {
 
   protected async stop(): Promise<void> {
     const r = this.run();
-    if (!r || this.busy()) return;
+    if (!r || !canStopRun(r) || this.busy()) return;
     const ok = await this.act('stop', () => this.api.stopRun(r.id), 'The run didn’t stop');
     this.stopDialog().close(ok ? 'stopped' : '');
     if (ok)
       this.toasts.show({
         title: 'Run stopped',
-        body: 'Send a message to continue in the same worktree.',
+        body: r.pipeline ? 'Select Continue run in Stages to pick up where it stopped.' : 'Send a message to continue in the same worktree.',
       });
   }
 
   protected async resume(): Promise<void> {
     const r = this.run();
-    if (!r || this.busy()) return;
-    if (await this.act('resume', () => this.api.resumeRun(r.id), 'The run didn’t continue'))
+    if (!r || !resumable(r) || taskClosed(r) || this.busy() || this.savingStages()) return;
+    const continueStage = r.state === 'stopped' && !!r.pipeline;
+    if (await this.act('resume', () => this.api.resumeRun(r.id, continueStage), 'The run didn’t continue'))
       this.toasts.show({
         title: 'Run continued',
-        body: `${this.agentName()} picks up the same conversation.`,
+        body: this.run()?.watchingPullRequest ? 'GateRook is watching the pull request again.' : `${this.agentName()} picks up the same conversation.`,
       });
   }
 
@@ -1897,6 +1933,10 @@ export class TaskPage {
   /** A waiting message taken back to edit goes to the message box. */
   protected editQueued(text: string): void {
     this.composer()?.restore(text);
+  }
+
+  protected replyToBrief(question: string): void {
+    if (this.canCompose() && !this.replyTarget()) this.composer()?.replyToBrief(question);
   }
 
   /** A suggested next message goes to the message box; one with a pull request target opens Hand off with it. */

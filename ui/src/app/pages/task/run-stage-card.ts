@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import {
   CheckReport, CloseMergeReport, CloseProblem, CloseRetroReport, FindingSource, HandOffDone, HandOffReport, Run, RunPipeline, RunStage,
   RunStageId, RunStagePart, RunStageWait, TestPlanReport,
@@ -8,6 +8,7 @@ import { ApprovalItem } from '../../core/api/approvals.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
 import { GwIcon } from '../../kit/icons';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import {
   closeHeading, closeMerge, closePart, closeRows, environmentCases, mergedSentence, withStop,
 } from './close-stage';
@@ -15,10 +16,30 @@ import { backAt, endedText, stageLabel, today } from './run-stages';
 import { CHECKS, FOUND_BY, GwStageReport, checkCell, count, findingsOf, planOf, reviewOf, workOf } from './stage-report';
 import {
   CloseWait, OwnChecks, PlanStep, closeWait, handOffSteps, mergedHere, mergedHereLine, mergedHereSteps,
-  movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait,
+  modeLabel, movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait,
 } from './task.data';
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
+
+/** The person's choice to implement the stored plan, before its review or revision finishes. */
+function reviewToSkip(run: Run) {
+  const p = run.pipeline;
+  if (!p || (run.state !== 'working' && run.state !== 'idle')) return null;
+  const stage = p.stages.find(s => s.id === 'plan');
+  const reviewStage = p.stages.find(s => s.id === 'plan-review');
+  if (stage?.state === 'skipped' || reviewStage?.state === 'skipped') return null;
+  const review = reviewOf(reviewStage);
+  const revision = p.stage === 'plan' && (p.waiting === null || p.waiting === 'plan') && review?.verdict === 'blockers';
+  if (!revision && !(p.stage === 'plan-review' && (p.waiting === null || p.waiting === 'limit'))) return null;
+  if (revision && stage?.endedAt && reviewStage?.endedAt && Date.parse(reviewStage.endedAt) < Date.parse(stage.endedAt)) return null;
+  const plan = planOf(stage);
+  const round = stage?.rounds ?? 0;
+  const complete = stage && plan?.steps?.length && plan.now && plan.threats && plan.rollback && round > 0;
+  return {
+    runId: run.id, planRound: round, stage: complete ? stage : null, revision,
+    mode: modeLabel(p.workMode ?? run.mode), blockers: revision ? review?.blockers ?? [] : [],
+  };
+}
 
 /**
  * What answers an alert: the approval, a report asked for, another try, a decision after the rounds, the hand-off; on
@@ -157,7 +178,7 @@ export function stageAsk(
     return {
       ...plain, wait, limited: true, icon: 'gauge',
       title: `The plan review stopped at ${agent}’s usage limit`,
-      body: `${back ? `Usage resets ${back}. ` : ''}The work can’t start until the plan is reviewed.`,
+      body: `${back ? `Usage resets ${back}. ` : ''}Try the review again or use the saved plan to start work.`,
       action: 'Try again', actionIcon: 'rotate-cw', answer: 'retry', subject: 'the plan review',
       caption: 'or write what to change below',
     };
@@ -208,7 +229,7 @@ export function stageAsk(
         : 'Its turn ended without one, so the work can’t start.';
     if (revised && r?.verdict === 'blockers') {
       const blockers = count(Math.max(r.blockers?.length ?? 0, 1), 'blocker');
-      body = `The review sent the plan back with ${blockers}, and the work can’t start until a revised one is through.`;
+      body = `The review sent the plan back with ${blockers}. Ask for a revision or use the saved plan to start work.`;
     }
     return {
       ...plain, wait, icon: 'triangle-alert',
@@ -548,7 +569,7 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
  */
 @Component({
   selector: 'section[gwRunStageCard]',
-  imports: [NgTemplateOutlet, GwIcon, GwStageReport, GwApprovalRequestCompact],
+  imports: [NgTemplateOutlet, GwIcon, GwStageReport, GwApprovalRequestCompact, GwDialog, GwDialogClose],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-card', 'aria-labelledby': 'tk-stage-t' },
   template: `
@@ -592,6 +613,18 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
                 <li class="gw-text-small"><span class="gw-fg-muted gw-tabular">{{ $index + 1 }}.</span> {{ x }}</li>
               }
             </ol>
+          }
+        </div>
+      }
+      @if (override(); as o) {
+        <div class="gw-btn-group">
+          <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-skip-review"
+            [attr.aria-disabled]="actionBusy() || !o.stage || !planDetailsCurrent() ? 'true' : null" (click)="openOverride($any($event.currentTarget))">
+            <svg lucideIcon="skip-forward" class="gw-icon gw-icon--sm"></svg> Skip review and start work
+          </button>
+          @if (!o.stage || !planDetailsCurrent()) {
+            <span class="gw-text-caption gw-fg-muted">The saved plan is required.</span>
+            <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="reloadPlan.emit()">Reload plan</button>
           }
         </div>
       }
@@ -741,6 +774,32 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
         }
       }
     </div>
+    <dialog class="gw-dialog gw-dialog--warning" gwDialog #skipDialog="gwDialog" id="tk-skip-review"
+      aria-labelledby="tk-skip-review-t" aria-describedby="tk-skip-review-d" (closed)="selected.set(null)">
+      @if (selected(); as choice) {
+        <header class="gw-dialog__header">
+          <h2 class="gw-dialog__title" id="tk-skip-review-t">Start implementation with this plan?</h2>
+          <p class="gw-dialog__description" id="tk-skip-review-d">@if (choice.revision) {The review found blockers. Starting now uses the plan below and ends its revision.} @else {Starting now skips the remaining plan review.} {{ agent() }} will use {{ choice.mode }} for implementation.</p>
+        </header>
+        <div class="gw-dialog__body gw-stack">
+          @if (choice.blockers.length) {
+            <section class="gw-stack gw-stack--sm" aria-label="Unresolved blockers">
+              <h3 class="gw-text-h3">Unresolved blockers</h3>
+              <ul>@for (blocker of choice.blockers; track $index) {<li>{{ blocker }}</li>}</ul>
+            </section>
+          }
+          <section class="gw-stack gw-stack--sm" aria-label="Saved plan">
+            <h3 class="gw-text-h3">Plan · version {{ choice.planRound }}</h3>
+            <gw-stage-report [stage]="choice.stage!" />
+          </section>
+          @if (!stillCurrent()) {<p class="gw-status gw-status--warning" role="status">The plan or its review changed. Close this dialog to see the latest version.</p>}
+        </div>
+        <footer class="gw-dialog__footer">
+          <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+          <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="actionBusy() || !stillCurrent() ? 'true' : null" (click)="confirmOverride()">Start implementation</button>
+        </footer>
+      }
+    </dialog>
   `,
 })
 export class GwRunStageCard {
@@ -761,6 +820,34 @@ export class GwRunStageCard {
   readonly waitingSince = input<string | null>(null);
   /** The run's calls of its endpoints that wait in Approvals: their rows come first, with Review. */
   readonly calls = input<readonly ApprovalItem[]>([]);
+  readonly actionBusy = input(false);
+  readonly planDetailsCurrent = input(true);
+  readonly skipReview = output<{ runId: string; planRound: number; afterBlockers: boolean }>();
+  readonly reloadPlan = output<void>();
+  protected readonly override = computed(() => reviewToSkip(this.run()));
+  protected readonly selected = signal<ReturnType<typeof reviewToSkip>>(null);
+  private readonly skipDialog = viewChild.required<GwDialog>('skipDialog');
+  protected readonly stillCurrent = computed(() => {
+    const saved = this.selected();
+    const current = this.override();
+    return this.planDetailsCurrent() && !!saved && !!current?.stage && saved.runId === current.runId && saved.planRound === current.planRound
+      && saved.revision === current.revision && saved.mode === current.mode;
+  });
+
+  protected openOverride(opener: HTMLElement): void {
+    const choice = this.override();
+    if (!choice?.stage || !this.planDetailsCurrent() || this.actionBusy()) return;
+    this.selected.set(choice);
+    this.skipDialog().openAfterRender(opener);
+  }
+
+  protected confirmOverride(): void {
+    const saved = this.selected();
+    if (!saved || !this.stillCurrent() || this.actionBusy()) return;
+    this.skipDialog().close();
+    this.skipReview.emit({ runId: saved.runId, planRound: saved.planRound, afterBlockers: saved.revision });
+  }
+
   /** A pull request or compare page of the hand-off: the page asks the desktop to open it. */
   readonly openLink = output<HandOffLink>();
 

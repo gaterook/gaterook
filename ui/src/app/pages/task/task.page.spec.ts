@@ -837,13 +837,11 @@ describe('Task: the agent at work', () => {
     expect(api['runFileDiff']).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps the whole-run diff available from an edit in the timeline', async () => {
+  it('opens the whole-run diff from Changes so far and restores focus after searching', async () => {
     api['runDiff'].mockResolvedValue(DIFF);
     const { el, click, button, searchFiles } = await open();
     expect(el.querySelector('#tk-diff [gwRunDiff]')).toBeNull();
-    await click(button('Messages only'));
-    await click(button('Read 2 files, changed a file and ran a command'));
-    const opener = button('View diff', el.querySelector('[gwRunTimeline]')!)!;
+    const opener = button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!)!;
     await click(opener);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
     expect(dialog.open).toBe(true);
@@ -894,12 +892,12 @@ describe('Task: the agent at work', () => {
   });
 
   it('reads only the items after the last one when the run changes; the conversation opens on the messages and says what the agent does now', async () => {
-    const { el, emit, settle, squash, click, button } = await open();
+    const { el, emit, settle, squash, button } = await open();
     const titles = () =>
       Array.from(
         el.querySelectorAll('ol[gwRunTimeline] > li > .gw-timeline__content > .gw-timeline__title'),
       ).map((t) => squash(t.textContent));
-    expect(button('Messages only')!.getAttribute('aria-pressed')).toBe('true');
+    expect(button('Messages only')).toBeNull();
     // The question waits for the person: nothing says that the agent works.
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
     api['runItems'].mockResolvedValueOnce({
@@ -930,15 +928,6 @@ describe('Task: the agent at work', () => {
     ]);
     expect(squash(el.querySelector('#tk-working .gw-timeline__meta')!.textContent)).toBe('Ran npm test -- refunds');
     expect(el.querySelector('#tk-working .gw-spinner')).not.toBeNull();
-
-    await click(button('Messages only'));
-    expect(titles()).toEqual([
-      'You started the run',
-      'Read 2 files, changed a file and ran a command',
-      'Claude Code',
-      'Claude Code asked you',
-      'Claude Code is working',
-    ]);
   });
 
   it('says the agent works only while its turn goes on and it waits for nobody', async () => {
@@ -1379,12 +1368,6 @@ describe('Task: review and hand-off', () => {
 
     expect(history.closest('[hidden]')).toBeNull();
     expect(history.textContent).toContain('Retries now back off 3 times.');
-    await click(button('Messages only'));
-    expect(history.lastElementChild?.id).toBe('tk-summary');
-    expect(text('#tk-summary gw-chat-markdown', history)).toBe(summary);
-    await click(button('Messages only'));
-    expect(text('#tk-summary gw-chat-markdown', history)).toBe(summary);
-
     const dialog = el.querySelector<HTMLDialogElement>('#tk-handoff')!;
     expect(dialog.open).toBe(false);
     await click(button('Hand off ORD-482', review));
@@ -1950,7 +1933,7 @@ describe('Task: a run that ended', () => {
     expect(el.querySelector('ol.gw-timeline')).not.toBeNull();
     expect(el.querySelector('form.gw-composer textarea')).not.toBeNull();
     await click(button('Continue run'));
-    expect(api['resumeRun']).toHaveBeenCalledWith('run_1');
+    expect(api['resumeRun']).toHaveBeenCalledWith('run_1', false);
     expect(lastToast()).toMatchObject({
       title: 'Run continued',
       body: 'Claude Code picks up the same conversation.',
@@ -2785,6 +2768,44 @@ describe('Task: the stages of a run', () => {
     expect(cards.indexOf('tk-stages-t')).toBe(cards.indexOf('tk-run-t') - 1);
   });
 
+  it('confirms Stop all from Stages and continues the same run from the card', async () => {
+    const working = run({ pipeline: pipeline('brief') });
+    const stopped = { ...working, state: 'stopped' as const, version: working.version + 1 };
+    const resumed = { ...working, version: stopped.version + 1 };
+    api['runs'].mockResolvedValue([working]);
+    let finishStop!: (r: Run) => void;
+    api['stopRun'].mockReturnValueOnce(new Promise<Run>((resolve) => { finishStop = resolve; }));
+    const { el, button, click, settle } = await open();
+    const stopAll = button('Stop all', card(el))!;
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-stop')!;
+    await click(stopAll);
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement).toBe(button('Cancel', dialog));
+    await click(button('Cancel', dialog));
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(stopAll);
+    expect(api['stopRun']).not.toHaveBeenCalled();
+
+    await click(stopAll);
+    const confirm = button('Stop run', dialog)!;
+    await click(confirm);
+    expect(confirm.getAttribute('aria-busy')).toBe('true');
+    await click(confirm);
+    expect(api['stopRun']).toHaveBeenCalledExactlyOnceWith(working.id);
+    api['runs'].mockResolvedValue([stopped]);
+    finishStop(stopped);
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(button('Stop all', card(el))).toBeNull();
+
+    api['resumeRun'].mockResolvedValue(resumed);
+    api['runs'].mockResolvedValue([resumed]);
+    await click(button('Continue run', card(el)));
+    expect(api['resumeRun']).toHaveBeenCalledExactlyOnceWith(working.id, true);
+    expect(button('Stop all', card(el))).not.toBeNull();
+    expect(button('Continue run', card(el))).toBeNull();
+  });
+
   it('saves a stage turned off while the run works, and says so', async () => {
     api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('brief') })]);
     api['setRunStages'] = vi.fn().mockResolvedValue(
@@ -2796,6 +2817,20 @@ describe('Task: the stages of a run', () => {
     expect(lastToast()).toMatchObject({ title: 'Stages saved', body: 'Plan review is off for this run.' });
     expect(text('.gw-card__description', card(el))).toBe('0 of 8 done · 1 skipped');
     expect(text('[data-stage="plan-review"]', card(el))).toBe('Plan review, skipped Skipped by you');
+  });
+
+  it('can stop a handed-off run from Stages while GateRook is watching its pull request', async () => {
+    const watching = run({ state: 'handed-off', pipeline: pipeline('close') });
+    api['runs'].mockResolvedValue([watching]);
+    api['run'] = vi.fn().mockResolvedValue({ ...watching, watchingPullRequest: true });
+    const { el, button, click } = await open();
+    await click(button('Stop all', card(el)));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-stop')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('GateRook stops watching the pull request.');
+    api['stopRun'].mockResolvedValue({ ...watching, state: 'stopped', version: watching.version + 1 });
+    await click(button('Stop run', dialog));
+    expect(api['stopRun']).toHaveBeenCalledExactlyOnceWith(watching.id);
   });
 
   it('says why a change wasn’t saved and leaves the stages as they were', async () => {
@@ -2861,7 +2896,109 @@ describe('Task: the stages of a run', () => {
     stages: p.stages.map((s) => ({ ...s, rounds: 0, report: null, approvedAt: null, parts: [] })),
   });
   const planning = (p: RunPipeline) => run({ state: 'idle', mode: 'plan', pipeline: p });
+  it('quotes the brief question in the editable draft and sends the answer only on submit', async () => {
+    const question = 'Should the next version include archived orders?';
+    const r = planning(pipeline('plan'));
+    api['runs'].mockResolvedValue([r]);
+    api['run'] = vi.fn().mockResolvedValue(r);
+    api['runItems'].mockResolvedValue({ runId: r.id, seq: 2, more: false, items: [
+      ITEMS[0], item(2, 'stage', { stage: 'brief', text: 'Brief written', tone: 'success', questions: [question] }),
+    ] });
+    api['sendMessage'].mockResolvedValue({ run: r, masked: 0, warnings: [] });
+    const { el, click, settle, button } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = 'Keep the current scope.';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    await click(button('Reply', el.querySelector('#tk-chat')!));
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe('Keep the current scope.\n\n> ' + question + '\n\n');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    box.value += 'Yes, in a later version.';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    const answer = box.value;
+    await click(el.querySelector('form[gwRunComposer] button[type="submit"]'));
+    expect(api['sendMessage']).toHaveBeenCalledWith(r.id, answer, [], 0, expect.anything());
+    expect(api['answer']).not.toHaveBeenCalled();
+  });
+
+  it('shows a live conversation row only while the separate session reviews the plan', async () => {
+    const p = pipeline('plan-review');
+    api['runs'].mockResolvedValue([planning(p)]);
+    api['run'] = vi.fn().mockResolvedValue(planning(withStage(p, 'plan-review', { outcome: 'queued' })));
+    const { el, emit, settle } = await open();
+    const status = () => el.querySelector('#tk-chat [role="status"].gw-timeline__title');
+    expect(status()).toBeNull();
+
+    // The main agent stays idle as the queued reviewer gets its slot.
+    api['run'].mockResolvedValue(planning(withStage(p, 'plan-review', { outcome: 'working' })));
+    emit('development.run', { runId: 'run_1', state: 'idle', seq: 9 });
+    await settle();
+    expect(status()?.textContent).toBe('Plan review in progress');
+    expect(status()?.closest('li')?.querySelector('.gw-spinner')?.getAttribute('aria-hidden')).toBe('true');
+
+    api['runs'].mockResolvedValue([planning(waitingApproval())]);
+    api['run'].mockResolvedValue(planning(waitingApproval()));
+    emit('development.run', { runId: 'run_1', state: 'idle', seq: 10 });
+    await settle();
+    expect(status()).toBeNull();
+  });
   const working = () => run({ state: 'working', mode: 'edit', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }) });
+
+  it.each(['working', 'queued'] as const)('confirms the stored plan before skipping a %s review', async outcome => {
+    const review = withStage({ ...waitingApproval(), waiting: null }, 'plan-review', { outcome, rounds: 0, report: null });
+    api['runs'].mockResolvedValue([planning(listed(review))]);
+    api['run'] = vi.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(planning(review));
+    api['skipPlanReview'] = vi.fn().mockResolvedValue(working());
+    const { el, text, button, click } = await open();
+    const trigger = button('Skip review and start work')!;
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    await click(trigger);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-skip-review')!;
+    expect(dialog.open).toBe(false);
+    await click(button('Reload plan'));
+    expect(trigger.getAttribute('aria-disabled')).toBeNull();
+    await click(trigger);
+    expect(dialog.open).toBe(true);
+    expect(text('gw-stage-report', dialog)).toContain('Revert the commit.');
+    expect(text('#tk-skip-review-d', dialog)).toContain('Edit in its worktree');
+    await click(button('Cancel', dialog));
+    expect(api['skipPlanReview']).not.toHaveBeenCalled();
+    await click(trigger);
+    api['runs'].mockResolvedValue([working()]);
+    api['run'].mockResolvedValue(working());
+    await click(button('Start implementation', dialog));
+    expect(api['skipPlanReview']).toHaveBeenCalledExactlyOnceWith('run_1', 1, false);
+    expect(text('#tk-stage-t')).toBe('Implementation');
+  });
+
+  it('requires a new choice for a revised plan and surfaces a rejected override', async () => {
+    const revision = withStage({ ...waitingApproval(), stage: 'plan', waiting: 'plan' }, 'plan-review', {
+      rounds: 1, report: { verdict: 'blockers', blockers: ['The retry has no limit'] },
+    });
+    const next = withStage(revision, 'plan', { rounds: 2 });
+    api['runs'].mockResolvedValue([planning(listed(revision))]);
+    api['run'] = vi.fn().mockResolvedValue(planning(revision));
+    api['skipPlanReview'] = vi.fn().mockRejectedValue(new ApiError('conflict', 409, { title: 'Plan changed', detail: 'Read the updated plan.' }));
+    const { el, text, button, click, emit, settle, lastToast } = await open();
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-skip-review')!;
+    await click(button('Skip review and start work'));
+    expect(text('[aria-label="Unresolved blockers"]', dialog)).toContain('The retry has no limit');
+    api['runs'].mockResolvedValue([{ ...planning(listed(next)), seq: 12 }]);
+    api['run'].mockResolvedValue({ ...planning(next), seq: 12 });
+    emit('development.run', { runId: 'run_1', state: 'idle', seq: 12 });
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(button('Start implementation', dialog)?.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Start implementation', dialog));
+    expect(api['skipPlanReview']).not.toHaveBeenCalled();
+    await click(button('Cancel', dialog));
+    await click(button('Skip review and start work'));
+    await click(button('Start implementation', dialog));
+    expect(api['skipPlanReview']).toHaveBeenCalledExactlyOnceWith('run_1', 2, true);
+    expect(lastToast()).toMatchObject({ title: 'Plan changed' });
+  });
 
   it('approves the round of the plan the page read, and reads the run again when the agent revised it since', async () => {
     api['runs'].mockResolvedValue([planning(listed(waitingApproval()))]);
@@ -2944,20 +3081,23 @@ describe('Task: the stages of a run', () => {
     expect(first.indexOf('tk-waiting')).toBeLessThan(first.indexOf('tk-stage-t'));
     expect(el.querySelector('#tk-asked')).toBeNull();
     expect(el.querySelector('.gw-split__detail .gw-btn--primary')).toBe(el.querySelector('form[gwRunComposer] button[type="submit"]'));
-    // The conversation is folded to the line of its latest entry; open, it says the question waits, with no answers.
+    // The conversation opens by default and the entry count can collapse and reopen it.
     const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
     expect(text('.gw-card__description', chat)).toBe('Latest: Claude Code asked you a question · 12:12');
     const toggle = chat.querySelector<HTMLElement>('.gw-card__actions button')!;
     expect(squash(toggle.textContent)).toBe('4 entries');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-controls')).toBe('tk-chat');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector<HTMLElement>('#tk-chat')!.hidden).toBe(false);
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector<HTMLElement>('#tk-chat')!.hidden).toBe(true);
     await click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(el.querySelector<HTMLElement>('#tk-chat')!.hidden).toBe(false);
     expect(text('[aria-current="step"] .gw-timeline__title', chat)).toBe('Claude Code asks you');
     expect(button('3 times', chat)).toBeNull();
-    expect(button('Messages only', chat)).not.toBeNull();
+    expect(button('Messages only', chat)).toBeNull();
 
     await click(button('5 times', alert));
     expect(api['answer']).toHaveBeenCalledExactlyOnceWith('run_1', 'it_7', '5 times');
@@ -3004,7 +3144,7 @@ describe('Task: the stages of a run', () => {
       id: 'ap_1', tool: 'sql_execute', endpoint: 'default', env: 'dev', connection: 'orders-db',
       summary: 'UPDATE orders SET state = 1', createdAt: '2026-10-22T12:28:00Z', expiresAt: '2026-10-22T12:33:00Z',
     }]);
-    const { el, text, click, emit, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311#tk-waiting');
+    const { el, text, emit, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311#tk-waiting');
     const alert = el.querySelector<HTMLElement>('#tk-waiting')!;
     expect(document.activeElement).toBe(alert);
     expect(text('.gw-alert__title', alert)).toBe('1 call waits for your approval');
@@ -3018,7 +3158,6 @@ describe('Task: the stages of a run', () => {
     // The conversation says that they wait, without a second set of rows.
     const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
     expect(text('.gw-card__description', chat)).toBe('Latest: waiting for your approval · 12:28');
-    await click(chat.querySelector('.gw-card__actions button'));
     expect(text('.gw-timeline__item:last-child .gw-timeline__meta', chat)).toBe(
       '1 request of this run is in Approvals. Claude Code can\'t go on until you decide.',
     );
@@ -3178,7 +3317,7 @@ describe('Task: the stages of a run', () => {
     const { el, text, button, click, lastToast } = await open();
     const alert = el.querySelector<HTMLElement>('#tk-asked')!;
     expect(text('.gw-alert__title', alert)).toBe('The plan review stopped at Claude Code’s usage limit');
-    expect(text('.gw-alert__body', alert)).toBe('Usage resets at 16:00. The work can’t start until the plan is reviewed.');
+    expect(text('.gw-alert__body', alert)).toBe('Usage resets at 16:00. Try the review again or use the saved plan to start work.');
     expect(button('Try again', alert)!.classList).toContain('gw-btn--primary');
     expect(button('Switch agent', alert)!.classList).not.toContain('gw-btn--primary');
     // One alert says it: not the usage limit's own besides.

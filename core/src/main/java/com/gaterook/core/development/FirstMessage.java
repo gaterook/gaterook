@@ -106,8 +106,9 @@ final class FirstMessage {
   // ── Stages ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   private static final String BRIEF_STEP = "call report_brief with the goal, the acceptance criteria, what is out of "
-      + "scope, the risk class with its reason, and the questions for the person that can wait; ask one that can't "
-      + "wait with your question tool instead. Skills: /ecc:intent-driven-development and /ecc:change-impact.";
+      + "scope, the risk class with its reason, and any questions that can wait. GateRook shows these questions "
+      + "in the conversation. If you need an answer to proceed, ask with your question tool and wait for the "
+      + "person's reply before reporting the brief. Skills: /ecc:intent-driven-development and /ecc:change-impact.";
 
   static final String PLAN_STEP = "call report_plan with the steps, how it works now, the alternatives you "
       + "left out, the threats and the rollback, and end your turn. Skills: /ecc:search-first and /ecc:change-impact, "

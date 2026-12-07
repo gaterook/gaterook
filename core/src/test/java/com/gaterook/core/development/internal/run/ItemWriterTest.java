@@ -350,6 +350,29 @@ class ItemWriterTest {
   }
 
   @Test
+  void stoppingTheRunFinishesOnlyItsUnfinishedSubagentCalls() {
+    writer.write(new RunItem.ToolCall("working", RunItem.ToolKind.AGENT, "Review the plan",
+        RunItem.ToolStatus.IN_PROGRESS, null, null, "Partial result"));
+    writer.write(new RunItem.ToolCall("pending", RunItem.ToolKind.AGENT, "Check the tests",
+        RunItem.ToolStatus.PENDING, null, null, null));
+    writer.write(outcome("finished"));
+    writer.write(new RunItem.ToolCall("read", RunItem.ToolKind.READ, "Read the plan",
+        RunItem.ToolStatus.IN_PROGRESS, null, null, null));
+    writer.flush();
+    writer.stopSubagents();
+    assertThat(writer.flush()).isTrue();
+    for (String id : List.of("working", "pending")) {
+      assertThat(stored(id).path("status").asString()).isEqualTo("stopped");
+      assertThat(stored(id).path("done").asBoolean()).isTrue();
+    }
+    assertThat(stored("working").path("output").asString()).isEqualTo("Partial result");
+    assertThat(stored("finished").path("status").asString()).isEqualTo("completed");
+    assertThat(stored("read").path("status").asString()).isEqualTo("in_progress");
+    writer.stopSubagents();
+    assertThat(writer.flush()).isFalse();
+  }
+
+  @Test
   void aSubagentsCallsKeepItsStoredIdAsTheirParentAndAStoppedSubagentIsDone() {
     writer.write(new RunItem.ToolCall("toolu_2", RunItem.ToolKind.AGENT, "Find the tests",
         RunItem.ToolStatus.IN_PROGRESS, null, null, null));

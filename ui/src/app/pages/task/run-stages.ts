@@ -4,7 +4,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { closeLook } from './close-stage';
-import { handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequests } from './task.data';
+import { canStopRun, taskClosed, handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequests } from './task.data';
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
 export const STAGES: readonly { readonly id: RunStageId; readonly label: string; readonly hint: string }[] = [
@@ -186,7 +186,7 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
   if (!run) return going;
   // Close follows the merge after the hand-off, whatever the agent's session does: what it waits for, the decision it
   // needs, or the agent's turn it asked for on the test environment or for the retrospective.
-  if (stage === 'close' && p && run.state !== 'discarded' && run.state !== 'changed') return closeLook(run, p);
+  if (stage === 'close' && p && run.state !== 'stopped' && run.state !== 'discarded' && run.state !== 'changed') return closeLook(run, p);
   if (run.state === 'handed-off') return handedOffNow(stage, run);
   const between = run.state === 'idle' || run.state === 'ready';
   // A hand-off that stopped part way waits for the person to finish it.
@@ -315,6 +315,12 @@ export function stageRows(
     const base = { id, label, state, changeable, link: false, at: null };
     switch (state) {
       case 'done': {
+        if (id === 'plan-review' && stage?.outcome === 'skipped') {
+          return {
+            ...base, tone: '', icon: 'skip-forward', sr: ', review skipped', meta: 'Skipped by you',
+            link: done(stage), at: stage.endedAt ?? null,
+          };
+        }
         // Hand off from the run's record first: it counts the pull requests of every repository.
         const meta = id === 'hand-off'
           ? handedOff(stage, run, agent) ?? stage?.summary ?? null
@@ -482,6 +488,10 @@ export class GwRunStages {
   readonly id = input('tk-stages');
   /** A change is being saved: Change waits. */
   readonly saving = input(false);
+  /** A run action is already in flight. */
+  readonly busy = input(false);
+  readonly stopRequested = output<HTMLElement>();
+  readonly continueRequested = output<void>();
   /** Every stage the person wants off, after Save in Stages of this run. */
   readonly changed = output<readonly RunStageId[]>();
   /** A finished stage's name: the page opens the task file at it. */
@@ -504,6 +514,17 @@ export class GwRunStages {
     if (r && (r.state === 'discarded' || r.state === 'changed')) return false;
     return this.rows().some((row) => row.changeable);
   });
+  protected readonly runControl = computed(() => {
+    const r = this.run();
+    if (!r || taskClosed(r)) return null;
+    if (canStopRun(r)) return 'stop';
+    return r.state === 'stopped' ? 'continue' : null;
+  });
+  protected controlRun(opener: HTMLElement): void {
+    if (this.busy() || this.saving()) return;
+    if (this.runControl() === 'stop') this.stopRequested.emit(opener);
+    else if (this.runControl() === 'continue') this.continueRequested.emit();
+  }
   protected readonly label = computed(() => {
     const r = this.run();
     return r ? `Stages of the run on ${r.key}` : 'Stages the run goes through, in order';
@@ -514,7 +535,7 @@ export class GwRunStages {
   protected readonly boxes = computed(() => stageBoxes(this.rows(), this.checked()));
 
   protected open(opener: HTMLElement): void {
-    if (this.saving()) return;
+    if (this.saving() || this.busy()) return;
     this.checked.set(new Set(this.rows().filter((r) => r.state !== 'skipped').map((r) => r.id)));
     this.dialog().open(opener);
   }

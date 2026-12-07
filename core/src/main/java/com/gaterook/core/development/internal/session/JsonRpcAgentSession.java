@@ -120,7 +120,8 @@ abstract class JsonRpcAgentSession implements AgentSession {
   // ── The program ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Starts the agent's program in the worktree and the conversation with it. */
-  protected final void startProgram() throws SessionException {
+  protected final synchronized void startProgram() throws SessionException {
+    if (closing) throw new SessionException("The run was stopped.");
     Map<String, String> env = new LinkedHashMap<>(spec.launchEnvironment());
     env.putAll(spec.agent().launchEnv());
     spec.agent().dropEnv().forEach(env::remove);
@@ -128,12 +129,6 @@ abstract class JsonRpcAgentSession implements AgentSession {
       process = launcher.startPiped(spec.program(), spec.agent().launchArgs(), spec.worktree(), env);
     } catch (IOException e) {
       throw new SessionException(name() + " couldn't start: " + clean(e.getMessage()), e);
-    }
-    if (closing) {
-      // Closed while it started: close() may not have seen the program.
-      process.stop();
-      events.shutdown();
-      throw new SessionException("The run was stopped.");
     }
     peer = new JsonRpcPeer(process.stdout(), process.stdin(), new JsonRpcPeer.Handler() {
       @Override
@@ -246,10 +241,10 @@ abstract class JsonRpcAgentSession implements AgentSession {
 
   @Override
   public void close() {
-    if (closing) {
-      return;
+    synchronized (this) {
+      if (closing) return;
+      closing = true;
     }
-    closing = true;
     withdrawAsks(key -> true);
     JsonRpcPeer c = peer;
     if (c != null) {

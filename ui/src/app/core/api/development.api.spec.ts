@@ -242,6 +242,11 @@ describe('DevelopmentApi', () => {
     expect(http.delete).toHaveBeenCalledWith('/api/development/skill-sets/ss%2Fa');
   });
 
+  it('skips plan review for the stored plan round selected by the person', async () => {
+    await api.skipPlanReview('run/1', 2, true);
+    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run%2F1/stages/skip-plan-review', { planRound: 2, afterBlockers: true });
+  });
+
   it('reads runs and their items, talks to a run and changes it', async () => {
     await api.runs();
     await api.run('run/1');
@@ -262,6 +267,7 @@ describe('DevelopmentApi', () => {
     await api.interruptRun('run_1');
     await api.stopRun('run_1');
     await api.resumeRun('run_1');
+    await api.resumeRun('run/2', true);
     await api.switchAgent({ id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 }, 'codex', 'b2');
     await api.discardRun('run_1', 'gaterook/pay-311');
     await api.sendQueuedNow('run_1', 'queued/2');
@@ -284,7 +290,8 @@ describe('DevelopmentApi', () => {
       ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
       ['/api/development/runs/run_1/interrupt'],
       ['/api/development/runs/run_1/stop'],
-      ['/api/development/runs/run_1/resume'],
+      ['/api/development/runs/run_1/resume', undefined, undefined],
+      ['/api/development/runs/run%2F2/resume', undefined, { continueStage: true }],
       ['/api/development/runs/run%2F1/switch-agent', {
         fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2',
       }],
