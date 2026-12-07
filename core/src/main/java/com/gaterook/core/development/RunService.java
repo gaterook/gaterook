@@ -5562,14 +5562,20 @@ public class RunService {
     return main != null && "done".equals(main.state());
   }
 
-  /** 409 for a task that closed: its run is over, and another run works on the task again. */
+  /**
+   * 409 for a task that closed: its run is over, and another run works on the task again. On Close, results changed
+   * outside GateRook can't show that the task is open, so they refuse too.
+   */
   private void requireOpen(DevelopmentRunEntity row) {
     PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() != Stage.CLOSE) {
       return;
     }
     StageRows.Found file = stageRows.find(row);
-    if (file.verified() && closed(file, p)) {
+    if (!file.verified()) {
+      throw RunRows.changedOutside();
+    }
+    if (closed(file, p)) {
       throw ProblemException.conflict("Task closed", "This task is closed. Start another run to work on it again.");
     }
   }

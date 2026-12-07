@@ -219,6 +219,27 @@ class RunServiceTest {
   }
 
   @Test
+  void aRunOnCloseWhoseResultsChangedOutsideGateRookDoesntResume() {
+    RunRows rows = mock(RunRows.class);
+    PipelineRows pipelines = mock(PipelineRows.class);
+    StageRows stages = mock(StageRows.class);
+    DevelopmentRunEntity row = row("claude", "edit");
+    row.setState(RunService.HANDED_OFF);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    when(pipelines.find(row)).thenReturn(new PipelineRows.Found(true,
+        new PipelineRows.Pipeline(row.getId(), Set.of(), Stage.CLOSE, "low", 1, 3, null, null)));
+    // Close's results don't verify, so nothing shows that the task is still open: it may have closed.
+    when(stages.find(row)).thenReturn(new StageRows.Found(false, List.of()));
+    RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
+        List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
+        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+
+    assertThatThrownBy(() -> service.resume(row.getId())).isInstanceOfSatisfying(ProblemException.class,
+        e -> assertThat(e.title()).isEqualTo("Changed outside GateRook"));
+  }
+
+  @Test
   void closeReadsATaskThatClosedOrARunThatWasDiscardedOnceUntilGateRookStartsAgain() {
     RunRows rows = mock(RunRows.class);
     PipelineRows pipelines = mock(PipelineRows.class);
