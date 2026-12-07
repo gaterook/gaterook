@@ -5421,7 +5421,8 @@ public class RunService {
   private void endHandedOff(String id, Instant now, String why) {
     ActiveRun run = active.get(id);
     if (run != null) {
-      stopActive(run);
+      // Straight to handed off: a run stopped on its way there would read as stopped by the person for a moment.
+      stopActive(run, HANDED_OFF);
     }
     DevelopmentRunEntity done = rows.update(id, x -> {
       x.setState(HANDED_OFF);
@@ -6274,14 +6275,19 @@ public class RunService {
 
   /** Stops an active run's program and waits for it: the run is stopped and its tokens revoked when this returns. */
   private void stopActive(ActiveRun run) {
-    run.end(ActiveRun.STOPPED);
+    stopActive(run, ActiveRun.STOPPED);
+  }
+
+  /** Ends the run's program, whose end moves the run to {@code state}: nothing reads another state in between. */
+  private void stopActive(ActiveRun run, String state) {
+    run.end(state);
     AgentSession session = run.session();
     if (session != null) {
       session.close();
     }
     if (active.get(run.id()) == run) {
       // The program never started, or ended without saying so.
-      run.state(ActiveRun.STOPPED, null);
+      run.state(state, null);
       ended(run);
     }
   }
