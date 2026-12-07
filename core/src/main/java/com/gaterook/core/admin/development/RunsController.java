@@ -206,10 +206,14 @@ class RunsController {
     return runs.stages(id, texts(b, "stagesOff"));
   }
 
-  /** The person approves the plan that waits for them; the work starts. */
+  /**
+   * {@code {plan}}: the person approves the plan that waits for them, in the round they read; the work starts. 409 when
+   * the agent revised the plan since.
+   */
   @PostMapping("/api/development/runs/{id}/plan/approve")
-  RunService.RunView approvePlan(@PathVariable String id) {
-    return runs.approvePlan(id);
+  RunService.RunView approvePlan(@PathVariable String id, @RequestBody(required = false) JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("plan"));
+    return runs.approvePlan(id, StrictBody.number(b, "plan"));
   }
 
   /** Asks the agent for the brief, the plan or the report of its work that it ended its turn without. */

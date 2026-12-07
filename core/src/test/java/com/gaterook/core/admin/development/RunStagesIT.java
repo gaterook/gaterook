@@ -525,7 +525,12 @@ class RunStagesIT {
         .at("/payload/text").asString()).isEqualTo("Mode for the work: Ask me. The agent plans in Plan only until the "
             + "plan is through, then works this way.");
 
-    JsonNode approved = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null);
+    // The approval names the plan the person read: one the agent revised since isn't theirs to approve unread.
+    String approve = "/api/development/runs/" + id + "/plan/approve";
+    assertThat(api.expect(409, HttpMethod.POST, approve, "{\"plan\":2}").get("title").asString())
+        .isEqualTo("Plan changed");
+    api.expect(422, HttpMethod.POST, approve, null);
+    JsonNode approved = api.expect(200, HttpMethod.POST, approve, "{\"plan\":1}");
     assertThat(approved.at("/pipeline/stage").asString()).isEqualTo("implementation");
     assertThat(approved.at("/pipeline/waiting").isNull()).isTrue();
     // The review keeps when the person let the plan through; the approval is no round of its own.
@@ -536,8 +541,8 @@ class RunStagesIT {
     assertThat(approved.get("mode").asString()).isEqualTo("ask");
     gateRooks(id, "The person approved your plan, and this run is now in Ask me. Start the work");
     assertThat(stageItems(id)).contains("You approved the plan");
-    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null).get("detail")
-        .asString()).contains("doesn't wait for your approval");
+    assertThat(api.expect(409, HttpMethod.POST, approve, "{\"plan\":1}").get("detail").asString())
+        .contains("doesn't wait for your approval");
   }
 
   @Test
@@ -903,8 +908,8 @@ class RunStagesIT {
     assertThat(review.get("outcome").asString()).isEqualTo("limited");
     assertThat(review.get("endedAt").asString()).isEqualTo("2030-03-17T17:46:40Z");
     assertThat(stageItems(id)).contains("Plan review waits: Claude Code reached its usage limit");
-    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null).get("detail")
-        .asString()).contains("doesn't wait for your approval");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", "{\"plan\":1}")
+        .get("detail").asString()).contains("doesn't wait for your approval");
 
     // Tried again once the limit is gone, the review goes on in the round it stopped in.
     stageFile("plan-review.limit", null);

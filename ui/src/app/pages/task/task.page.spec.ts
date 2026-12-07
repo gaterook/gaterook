@@ -2849,10 +2849,29 @@ describe('Task: the stages of a run', () => {
 
     api['runs'].mockResolvedValue([approved]);
     await click(approve);
-    expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1', 1);
     expect(lastToast()).toMatchObject({ tone: 'success', title: 'Plan approved', body: 'Claude Code starts the work.' });
     expect(el.querySelector('#tk-asked')).toBeNull();
     expect(text('#tk-stage-t')).toBe('Implementation');
+  });
+
+  it('reads the run again when the agent revised the plan the page showed, so the next approval is of the plan now', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    const approved = run({ state: 'working', mode: 'edit', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }) });
+    api['approvePlan'] = vi.fn().mockRejectedValueOnce(new ApiError('conflict', 409, {
+      title: 'Plan changed', detail: 'The agent revised the plan after you read it. Read the plan as it is now, then approve it.',
+    })).mockResolvedValueOnce(approved);
+    const { el, button, click, lastToast } = await open();
+    const revised = withStage(waitingApproval(), 'plan', { rounds: 2 });
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: revised })]);
+    await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
+    expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1', 1);
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Plan changed' });
+
+    api['runs'].mockResolvedValue([approved]);
+    await click(button('Approve plan', el.querySelector<HTMLElement>('#tk-asked')!));
+    expect(api['approvePlan']).toHaveBeenLastCalledWith('run_1', 2);
+    expect(lastToast()).toMatchObject({ tone: 'success', title: 'Plan approved' });
   });
 
   it('on Implementation, has the stage’s card with the steps, the changes so far and its own checks, and no other plan', async () => {

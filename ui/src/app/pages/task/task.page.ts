@@ -1400,7 +1400,9 @@ export class TaskPage {
   protected async approvePlan(): Promise<void> {
     const r = this.run();
     if (!r || this.busy()) return;
-    if (await this.act('approve', () => this.api.approvePlan(r.id), 'The plan wasn’t approved')) {
+    // The plan the page shows: one the agent revised since isn't approved without being read.
+    const plan = r.pipeline?.stages.find((s) => s.id === 'plan')?.rounds ?? 0;
+    if (await this.act('approve', () => this.api.approvePlan(r.id, plan), 'The plan wasn’t approved')) {
       this.toasts.show({ tone: 'success', title: 'Plan approved', body: `${this.agentName()} starts the work.` });
       this.arrive('tk-reply');
     }
@@ -1742,7 +1744,10 @@ export class TaskPage {
     });
   }
 
-  /** Runs `call`, then reads the runs again: the run as the core answered, or null (with a toast) when it refused. */
+  /**
+   * Runs `call`, then reads the runs again: the run as the core answered, or null (with a toast) when it refused. A
+   * conflict means the run changed since the page read it, so the page reads it again too.
+   */
   private async act(
     what: Busy,
     call: () => Promise<Run>,
@@ -1758,6 +1763,7 @@ export class TaskPage {
     } catch (e) {
       const p = problem(e, failed);
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (isApiError(e) && e.kind === 'conflict') void this.store.refreshRuns();
       return null;
     } finally {
       this.busy.set(null);

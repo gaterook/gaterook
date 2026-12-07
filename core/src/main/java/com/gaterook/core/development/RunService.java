@@ -2011,8 +2011,12 @@ public class RunService {
     };
   }
 
-  /** The person approves the plan that waits for them, and the work starts. 409 when no plan waits for them. */
-  public RunView approvePlan(String id) {
+  /**
+   * The person approves the plan that waits for them, and the work starts. {@code planRound}: the round of the plan
+   * they read. 409 when no plan waits for them, and when the agent revised the plan since, so a page left open never
+   * approves a plan the person didn't read.
+   */
+  public RunView approvePlan(String id, long planRound) {
     ActiveRun run = active(id);
     synchronized (run) {
       sendable(run);
@@ -2021,10 +2025,18 @@ public class RunService {
       if (!WAIT_APPROVAL.equals(p.waiting())) {
         throw ProblemException.conflict("Nothing to approve", "The plan doesn't wait for your approval now.");
       }
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) {
+        throw RunRows.changedOutside();
+      }
+      if (planRound != StageRows.nextRound(file, Stage.PLAN) - 1) {
+        throw ProblemException.conflict("Plan changed", "The agent revised the plan after you read it. Read the plan "
+            + "as it is now, then approve it.");
+      }
       // The task file says who let the plan through and when: the person, after the review's latest round.
       Instant now = clock.instant();
-      stageRows.put(row.getId(), Stage.PLAN_REVIEW, StageRows.nextRound(stageRows.find(row), Stage.PLAN_REVIEW) - 1,
-          APPROVAL, "done", null, null, now, now);
+      stageRows.put(row.getId(), Stage.PLAN_REVIEW, StageRows.nextRound(file, Stage.PLAN_REVIEW) - 1, APPROVAL, "done",
+          null, null, now, now);
       startWork(run, row, p, true);
       run.items().flush();
       announce(run);

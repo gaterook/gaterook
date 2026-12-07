@@ -1564,9 +1564,12 @@ export class DevelopmentApi {
     return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff });
   }
 
-  /** Approves the plan that waits for the person (`pipeline.waiting` is `approval`): the work starts. */
-  approvePlan(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`);
+  /**
+   * Approves the plan that waits for the person (`pipeline.waiting` is `approval`) in `plan`, the round of the plan
+   * they read: the work starts. 409 when the agent revised the plan since.
+   */
+  approvePlan(id: string, plan: number): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`, { plan });
   }
 
   /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */
