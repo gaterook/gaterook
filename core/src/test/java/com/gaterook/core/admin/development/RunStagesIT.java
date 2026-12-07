@@ -1630,6 +1630,18 @@ class RunStagesIT {
   }
 
   @Test
+  void aFileChangedAfterTheChecksReadTheWorkIsAWarningInTheHandOff() throws Exception {
+    String id = readyToHandOff();
+    String plan = "/api/development/runs/" + id + "/handoff/plan";
+    String warning = "Files changed after the checks read them, so their verdicts don't cover the changes as they are "
+        + "now. Look through the changes before you hand them off.";
+    assertThat(api.ok(plan).get("warnings").valueStream().map(JsonNode::asString)).doesNotContain(warning);
+    // The person edits the checked file on Hand off: the hand-off doesn't stop, and it says what the checks didn't see.
+    Files.writeString(Path.of(run(id).get("worktree").asString()).resolve("fix.txt"), "round half down\n");
+    assertThat(api.ok(plan).get("warnings").valueStream().map(JsonNode::asString)).contains(warning);
+  }
+
+  @Test
   void gateRooksHandOffMovesTheRunOnToCloseAndAMessageAfterItTakesTheWorkBack() throws Exception {
     String id = readyToHandOff();
     Path bare = origin("https://github.com/acme/shop.git");

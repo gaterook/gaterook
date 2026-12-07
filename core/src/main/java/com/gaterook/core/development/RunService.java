@@ -3142,6 +3142,29 @@ public class RunService {
     }
   }
 
+  /**
+   * The hand-off's warning when the changes differ from the ones the latest round of checks read: a file changed or a
+   * branch came in after them, so their verdicts don't cover what would go out. {@code null} when they match, before
+   * Hand off, for a run whose checks never read its changes, and when either can't be read.
+   */
+  private String uncheckedChanges(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.off().contains(Stage.CHECKS) || p.stage() != Stage.HAND_OFF && p.stage() != Stage.CLOSE) {
+      return null;
+    }
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result read = null;
+    for (StageRows.Result r : file.verified() ? file.results() : List.<StageRows.Result>of()) {
+      if (r.stage() == Stage.CHECKS && TREE.equals(r.part()) && (read == null || r.round() > read.round())) {
+        read = r;
+      }
+    }
+    String before = read == null || read.report() == null ? null : read.report().path("tree").asString(null);
+    String now = before == null ? null : tree(row);
+    return now == null || now.equals(before) ? null : "Files changed after the checks read them, so their verdicts "
+        + "don't cover the changes as they are now. Look through the changes before you hand them off.";
+  }
+
   /** What a run changed, for a session that checks the work: the changed files with their counts. */
   public record CheckChanges(List<ChangedFile> files, int insertions, int deletions, int masked, String read) {}
 
@@ -3957,6 +3980,10 @@ public class RunService {
     List<String> guarded = diff.files().stream().filter(ChangedFile::protectedPlace).map(ChangedFile::path).toList();
     if (!guarded.isEmpty()) {
       warnings.add(protectedPlaces(guarded));
+    }
+    String unchecked = uncheckedChanges(row);
+    if (unchecked != null) {
+      warnings.add(unchecked);
     }
     List<HandOffMove> moves = List.of();
     RunSettings settings = null;
