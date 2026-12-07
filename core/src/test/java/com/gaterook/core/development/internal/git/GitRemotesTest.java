@@ -32,8 +32,8 @@ class GitRemotesTest {
   @Test
   void otherAddressesAreNotRepositoriesOfATracker() {
     for (String url : new String[] {null, "", "/srv/git/api.git", "file:///srv/git/acme/api.git", "https://github.com/acme",
-        "https://github.com/acme/api/tree/main", "git@github.com:acme/..", "ftp://github.com/acme/api", "github.com",
-        "https://github.com/a b/api"}) {
+        "https://github.com/acme/api/tree/main", "git@github.com:acme/..", "git@github.com:../api",
+        "https://github.com/./api", "ftp://github.com/acme/api", "github.com", "https://github.com/a b/api"}) {
       assertThat(GitRemotes.parse(url)).as(String.valueOf(url)).isEmpty();
     }
     GitRemotes.Remote api = GitRemotes.parse("git@github.com:acme/api.git").orElseThrow();

@@ -88,11 +88,15 @@ public final class GitRemotes {
       clean = clean.substring(0, clean.length() - 4);
     }
     String[] parts = clean.split("/");
-    if (parts.length != 2 || !PART.matcher(parts[0]).matches() || !PART.matcher(parts[1]).matches()
-        || parts[1].equals(".") || parts[1].equals("..")) {
+    // A part of "." or ".." would name another path in a repository's address on the host's API.
+    if (parts.length != 2 || !part(parts[0]) || !part(parts[1])) {
       return Optional.empty();
     }
     return Optional.of(new Remote(host.toLowerCase(Locale.ROOT), parts[0], parts[1]));
+  }
+
+  private static boolean part(String part) {
+    return PART.matcher(part).matches() && !part.equals(".") && !part.equals("..");
   }
 
   /**
