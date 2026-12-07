@@ -906,6 +906,14 @@ describe('GwRunStageCard', () => {
     expect(starting.body()).toBe('Tests by the test plan, a code review and a security review start now: the tests check its cases.');
     const untested = await render(run({ state: 'idle', pipeline: afterWork('checks', ['test-plan']) }));
     expect(untested.body()).toBe('Tests, a code review and a security review start now.');
+    // Work that asks before a command: the tests check can't ask, so it reads and runs nothing.
+    const asking = await render(run({ state: 'idle', pipeline: afterWork('checks', [], { workMode: 'ask' }) }));
+    expect(asking.body()).toBe(
+      'Tests by the test plan, a code review and a security review start now: the tests check its cases. In this run’s mode no command runs without you, so the tests check reads the tests and runs none.',
+    );
+    // The reviewed plan's mode counts, not the mode the run started in.
+    const planned = await render(run({ state: 'idle', mode: 'ask', pipeline: afterWork('checks') }));
+    expect(planned.body()).toBe('Tests by the test plan, a code review and a security review start now: the tests check its cases.');
 
     const going = { outcome: 'working', report: null, summary: null, endedAt: null } as const;
     const queued = { outcome: 'queued', report: null, summary: null, startedAt: null, endedAt: null } as const;

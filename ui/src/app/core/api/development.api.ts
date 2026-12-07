@@ -559,6 +559,8 @@ export interface CheckReport {
   readonly verdict: 'passed' | 'findings';
   readonly findings?: readonly CheckFinding[];
   readonly evidence: readonly string[];
+  /** The tests check only read the tests: the run's mode let it run no command without the person. */
+  readonly read?: boolean;
 }
 
 /**

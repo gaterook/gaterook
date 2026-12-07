@@ -889,13 +889,20 @@ export class GwRunStageCard {
   /** Whether a separate session still writes the test plan: the checks of the round wait for it. */
   private readonly testPlanWriting = computed(() =>
     this.pipeline().stages.find((s) => s.id === 'test-plan')?.state === 'current');
-  /** What starts before the round's sessions do: the tests check the test plan's cases, when there is one. */
+  /**
+   * What starts before the round's sessions do: the tests check the test plan's cases, when there is one, and only read
+   * them where the run's mode lets no command run without the person.
+   */
   protected readonly checksStart = computed(() => {
+    // The core goes by the mode the work runs in, which a reviewed plan sets.
+    const read = ['ask', 'plan'].includes(this.pipeline().workMode ?? this.run().mode)
+      ? ' In this run’s mode no command runs without you, so the tests check reads the tests and runs none.'
+      : '';
     if (this.testPlanWriting())
-      return 'Tests by the test plan, a code review and a security review start once the test plan is written: the tests check its cases.';
+      return `Tests by the test plan, a code review and a security review start once the test plan is written: the tests check its cases.${read}`;
     return this.pipeline().stages.find((s) => s.id === 'test-plan')?.state === 'skipped'
-      ? 'Tests, a code review and a security review start now.'
-      : 'Tests by the test plan, a code review and a security review start now: the tests check its cases.';
+      ? `Tests, a code review and a security review start now.${read}`
+      : `Tests by the test plan, a code review and a security review start now: the tests check its cases.${read}`;
   });
 
   private readonly going = computed(() => this.run().state === 'starting' || this.run().state === 'working');

@@ -175,6 +175,21 @@ describe('GwStageReport', () => {
     expect(el.querySelector('tbody tr .gw-badge--danger')?.textContent?.trim()).toBe('Failed');
   });
 
+  it('says a tests check that only read the tests ran none', async () => {
+    const read = (verdict: 'passed' | 'findings', more = {}) =>
+      ({ report: { verdict, read: true, evidence: ['3 cases have a test that covers them'], ...more } }) as const;
+    const stage = withStage(afterWork('hand-off', [], { round: 2, workMode: 'ask' }), 'checks', {
+      state: 'done',
+      parts: [
+        ...checks(1, { tests: read('findings', { findings: [{ finding: 'No test covers a timeout', cause: 'implementation' }] }) }),
+        ...checks(2, { tests: read('passed') }),
+      ],
+    }).stages.find((x) => x.id === 'checks')!;
+    expect(cells(await report(stage))[0]).toEqual([
+      'Tests, by the test plan', 'Failed Read, not run: No test covers a timeout', 'Passed Read, not run: 3 cases have a test that covers them',
+    ]);
+  });
+
   it('shows every round’s findings with who found them, their cause and the stage they went back to', async () => {
     const one = { finding: 'Retries never stop', cause: 'implementation', from: 'tests' } as const;
     const two = { finding: 'The case misses a timeout', cause: 'test-plan', from: 'code-review', evidence: 'case 2' } as const;

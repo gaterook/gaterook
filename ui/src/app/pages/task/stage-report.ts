@@ -99,13 +99,15 @@ export function checkCell(part: RunStagePart | undefined, time: TimeService | nu
   const report = part?.report as CheckReport | null | undefined;
   switch (part?.outcome) {
     case 'done': {
+      // In a run that asks before a command, the tests check reads the tests and runs none.
+      const read = report?.read ? 'Read, not run: ' : '';
       if (report?.verdict === 'passed') {
-        return { tone: 'success', icon: 'check', label: 'Passed', spinner: false, text: report.evidence?.[0] ?? '' };
+        return { tone: 'success', icon: 'check', label: 'Passed', spinner: false, text: `${read}${report.evidence?.[0] ?? ''}` };
       }
       const found = report?.findings ?? [];
       // A failing test is a failure; a review's finding is something to change.
       return part.part === 'tests'
-        ? { tone: 'danger', icon: 'x', label: 'Failed', spinner: false, text: found.map((f) => f.finding).join(' ') }
+        ? { tone: 'danger', icon: 'x', label: 'Failed', spinner: false, text: `${read}${found.map((f) => f.finding).join(' ')}` }
         : { tone: 'warning', icon: 'triangle-alert', label: count(Math.max(found.length, 1), 'finding'), spinner: false,
             text: found.map((f) => f.finding).join(' ') };
     }

@@ -364,15 +364,21 @@ final class FirstMessage {
 
   /**
    * The check a separate session makes of a run's work: what it looks for and its skills; {@code planned}: the run has a
-   * plan the work may deviate from.
+   * plan the work may deviate from; {@code runs}: the tests check may run commands, as the run's work does without
+   * asking the person.
    */
-  private static String checkScope(RunTickets.Role role, boolean planned) {
+  private static String checkScope(RunTickets.Role role, boolean planned, boolean runs) {
     return switch (role) {
-      case TESTS -> "You test the work by its test plan. Run the project's own tests, the linters, the type checks and "
-          + "the build, and every case of the test plan that runs locally, by the tests that cover it or by running "
-          + "the code; a case on the test environment waits for the merge, so leave it out. Change no file: add no "
-          + "test to the worktree, and report what fails. Skills: /ecc:verification-loop, /ecc:tdd-workflow and "
-          + "/ecc:e2e-testing.";
+      case TESTS -> runs ? "You test the work by its test plan. Run the project's own tests, the linters, the type "
+          + "checks and the build, and every case of the test plan that runs locally, by the tests that cover it or by "
+          + "running the code; a case on the test environment waits for the merge, so leave it out. Change no file: "
+          + "add no test to the worktree, and report what fails. Skills: /ecc:verification-loop, /ecc:tdd-workflow "
+          + "and /ecc:e2e-testing."
+          : "You test the work by its test plan, by reading only: the run's mode lets no command run without the "
+          + "person, and you can't ask them, so run nothing. Read the project's tests and the code, and check that "
+          + "every case of the test plan that runs locally has a test that covers it and would pass; a case on the "
+          + "test environment waits for the merge, so leave it out. Change no file, and say in your evidence that you "
+          + "ran nothing. Skills: /ecc:tdd-workflow and /ecc:e2e-testing.";
       case CODE_REVIEW -> "You review the code. You work in Plan only: read, and change nothing. Look for bugs, "
           + "acceptance criteria the changes don't meet, missing or weak tests, "
           + (planned ? "a deviation from the plan the report doesn't name, " : "") + "unclear or dead code, and code "
@@ -388,13 +394,14 @@ final class FirstMessage {
   /**
    * The first message of a separate session that checks a run's work in round {@code round}: what to check, how to
    * read the changes in parts, how to report, and the brief, the plan, the test plan ({@code null} when off or
-   * missing) and the agent's report of the work, as the other sessions wrote them.
+   * missing) and the agent's report of the work, as the other sessions wrote them; {@code runs}: the tests check may
+   * run commands.
    */
   static String check(RunTickets.Role role, String issueKey, int round, String brief, String plan, String testPlan,
-      String work) {
+      String work, boolean runs) {
     String server = AgentSession.Endpoint.TICKET_SERVER;
     return "You check the work on " + issueKey + " in a separate session, round " + round + " of its checks; two more "
-        + "sessions make the other checks at the same time. " + checkScope(role, plan != null) + "\n\nRead what the run changed with "
+        + "sessions make the other checks at the same time. " + checkScope(role, plan != null, runs) + "\n\nRead what the run changed with "
         + "the list_changes and get_diff tools of the " + server + " MCP server: list_changes lists the changed files; "
         + "get_diff gives one file's diff in parts, so call it again with the offset it returns as next until it "
         + "returns none. Read the code around the changes as you need, and the ticket with get_ticket. Read each skill "

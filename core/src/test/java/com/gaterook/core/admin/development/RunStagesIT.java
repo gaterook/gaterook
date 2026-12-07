@@ -189,10 +189,16 @@ class RunStagesIT {
   }
 
   private static JsonNode start(String message, String extra) {
+    return start(message, "edit", extra);
+  }
+
+  /** A run started in {@code mode} for the work. */
+  private static JsonNode start(String message, String mode, String extra) {
     JsonNode p = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
         + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\"}");
     return api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
-        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"edit\"" + extra + "}");
+        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + extra
+        + "}");
   }
 
   private static JsonNode run(String id) {
@@ -1111,6 +1117,18 @@ class RunStagesIT {
     assertThat(Files.readString(runDir(id + "-tests").resolve("stdin.jsonl")))
         .contains("The tests check changes no file: report what fails with report_check.");
     assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
+  }
+
+  @Test
+  void inARunThatAsksBeforeACommandTheTestsCheckReadsInPlanOnly() throws Exception {
+    checksPass();
+    String id = start(WORK, "ask", ",\"stagesOff\":[\"brief\",\"plan\",\"test-plan\"]").at("/run/id").asString();
+    awaitStage(id, "hand-off");
+    // It can't ask the person, so it runs no command the run's mode would have them approve.
+    assertThat(lines(runDir(id + "-tests").resolve("launches.jsonl")).getFirst().get("argv"))
+        .extracting(JsonNode::asString).containsSequence("--permission-mode", "plan");
+    assertThat(sent(runDir(id + "-tests")).getFirst()).contains("You test the work by its test plan, by reading only",
+        "say in your evidence that you ran nothing").doesNotContain("Run the project's own tests");
   }
 
   @Test

@@ -1982,6 +1982,10 @@ public class RunService {
       throw ProblemException.conflict("Check not wanted", "GateRook no longer waits for this check: end your turn.");
     }
     check.reported = true;
+    if (role == RunTickets.Role.TESTS && check.broker.mode() == Mode.PLAN) {
+      // The run's mode let it run nothing: the page says its tests were read, not run.
+      report.put("read", true);
+    }
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.CHECKS, check.round, role.part(), "done", report, null, now, now);
     boolean passed = StageReports.passed(report);
@@ -2825,6 +2829,9 @@ public class RunService {
     String plan = reportText(file, p, Stage.PLAN);
     String testPlan = reportText(file, p, Stage.TEST_PLAN);
     String report = work == null ? null : StageReports.text(Stage.IMPLEMENTATION, work.report());
+    // The tests check runs commands only where the person let the work run them without asking: it can't ask.
+    Mode mode = Mode.of(p.workMode() == null ? row.getMode() : p.workMode());
+    boolean runs = mode == Mode.EDIT || mode == Mode.BYPASS;
     List<String> started = new ArrayList<>();
     for (RunTickets.Role role : RunTickets.Role.CHECKS) {
       StageRows.Result last = result(file, Stage.CHECKS, round, role.part());
@@ -2835,7 +2842,7 @@ public class RunService {
       }
       try {
         startStageSession(run, row, role, round, FirstMessage.check(role, row.getIssueKey(), round, brief, plan,
-            testPlan, report), null, role == RunTickets.Role.TESTS ? Mode.EDIT : Mode.PLAN);
+            testPlan, report, runs), null, role == RunTickets.Role.TESTS && runs ? Mode.EDIT : Mode.PLAN);
         started.add(checkName(role));
       } catch (IOException | GitException | RuntimeException e) {
         LOG.warn("Development run {}: {} not started: {}", run.id(), role.folder(), e.getClass().getSimpleName());
