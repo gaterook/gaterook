@@ -54,7 +54,11 @@ class TaskSkillRecommenderTest {
     var last = new TaskSkills.Skill("/team:redis-tuning", "Team", "Redis tuning", "Diagnose Redis latency with slowlog.");
     catalog.add(last);
     var service = service(Duration.ofSeconds(1));
-    var request = JsonMapper.builder().build().readTree(service.prompt("Task", "Investigate slowlog", "", catalog));
+    String prompt = service.prompt("Task", "Investigate slowlog", "", catalog);
+    String other = service.prompt("Bug", "Check timeouts", "", catalog);
+    assertThat(prompt).startsWith("{\"skills\":");
+    assertThat(other.substring(0, other.indexOf("\"issue\":"))).isEqualTo(prompt.substring(0, prompt.indexOf("\"issue\":")));
+    var request = JsonMapper.builder().build().readTree(prompt);
     assertThat(request.get("providers").valueStream().map(n -> n.asString())).containsExactly("ECC", "Team");
     var rows = request.get("skills");
     assertThat(rows.size()).isEqualTo(catalog.size());

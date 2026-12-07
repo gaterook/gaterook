@@ -23,6 +23,7 @@ import { LogRange } from '../../kit/elements/log-explorer/log-view';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { InsightsData } from './insights.data';
+import { TaskCosts } from './task-costs';
 import {
   InsightsRangeKey,
   Segment,
@@ -51,7 +52,7 @@ export const SKELETON_DELAY_MS = 300;
  * Insights (ARCHITECTURE.md §8.4 "insights"): what agents did through the gateway in a
  * range, against the range before it, and a link to the calls behind every number —
  * 1. the filter bar (log-explorer, Insights variant): Activity's query language and a range from the last hour to
- *    the last 30 days; every number below follows both;
+ *    the last 30 days. Coding task costs follow the time range and gateway calls also follow the query;
  * 2. six KPI tiles with their changes, the calls sparkline and the overhead meter against its target;
  * 3. Unusual activity (the core's detectors, compared with the last 7 days), each finding opening its calls;
  * 4. Volume (calls over time by decision, top tools, by client), Decisions (approvals, denied by rule), Latency and
@@ -67,7 +68,7 @@ export const SKELETON_DELAY_MS = 300;
  */
 @Component({
   selector: 'gw-insights-page',
-  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwToggle, GwCodeBlock, GwLogExplorer, GwClientMark],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwToggle, GwCodeBlock, GwLogExplorer, GwClientMark, TaskCosts],
   providers: [InsightsData],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },

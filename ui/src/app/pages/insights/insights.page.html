@@ -2,7 +2,7 @@
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
       <h1 class="gw-page-header__title">Insights</h1>
-      <p class="gw-page-header__description">How agents used the gateway: volume, decisions, approvals, latency and errors, with a link to the calls behind every number.</p>
+      <p class="gw-page-header__description">Compare coding task costs and explore gateway calls, approvals, latency and errors.</p>
     </div>
     <div class="gw-page-header__actions">
       <a class="gw-btn" [routerLink]="openInActivity().route" [queryParams]="openInActivity().query"><svg lucideIcon="activity" class="gw-icon"></svg> Open in Activity<span class="gw-sr-only"> with the same range and filters</span></a>
@@ -10,9 +10,13 @@
   </div>
 </header>
 
-<!-- The filter bar: log-explorer rows 1 and 2 (variant "insights"); the same query, range and tags drive every number below. -->
+<!-- The time range applies to both reports. The query and tags filter gateway calls. -->
 @if (!data.notAvailable()) {
   <section gwLogExplorer variant="insights" [(query)]="query" [(range)]="logRange" [status]="status()"></section>
+}
+
+@if (!data.notAvailable()) {
+  <gw-task-costs [range]="key()" [activityFiltered]="!!query().trim()" />
 }
 
 @if (data.notAvailable()) {

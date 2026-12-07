@@ -66,6 +66,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private record CodexTurn(Turn turn, String id, Settings settings) {}
 
   private volatile String threadId;
+  private volatile String threadModel;
+  private volatile String turnModel;
   private volatile CodexTurn codexTurn;
   private Turn interrupted;
   private volatile boolean steeringSupported = true;
@@ -80,6 +82,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private final Map<String, String> children = new ConcurrentHashMap<>();
   /** The turn each subagent's thread is working on. */
   private final Map<String, String> childTurns = new ConcurrentHashMap<>();
+  private final Map<String, String> childModels = new ConcurrentHashMap<>();
   /** How each subagent's thread ended, for a spawn whose completion comes after. */
   private final Map<String, ToolStatus> childEnds = new ConcurrentHashMap<>();
   private volatile Long inputTokens;
@@ -102,6 +105,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         try {
           JsonNode answer = call("thread/resume", resume, SETUP);
           threadId = id(answer, spec.resumeId());
+          threadModel = text(answer.get("model"));
           bringIn(answer.at("/thread/turns"));
         } catch (SessionException e) {
           if (!alive()) {
@@ -120,7 +124,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }
       }
       if (threadId == null) {
-        threadId = id(call("thread/start", threadParams(), SETUP), null);
+        JsonNode answer = call("thread/start", threadParams(), SETUP);
+        threadId = id(answer, null);
+        threadModel = answer == null ? null : text(answer.get("model"));
       }
       if (threadId == null) {
         throw new SessionException("Codex opened no thread (its answer had no thread id).");
@@ -434,6 +440,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   private synchronized Turn beginCodexTurn(Settings settings) throws SessionException {
     Turn turn = beginTurn();
+    if (settings.model() != null) threadModel = settings.model();
+    turnModel = threadModel;
     codexTurn = new CodexTurn(turn, null, settings);
     return turn;
   }
@@ -582,7 +590,11 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   protected void onNotification(String method, JsonNode params) {
     JsonNode p = params == null ? GppJson.object() : params;
     if ("thread/started".equals(method)) {
-      // Known since it was read (received).
+      String child = text(p.at("/thread/id"));
+      if (child != null && ownedChildren.contains(child)) {
+        String model = SessionUsage.model(text(p.at("/thread/model")), spec.endpoints());
+        if (model != null) childModels.put(child, model);
+      }
       return;
     }
     String thread = text(p.get("threadId"));
@@ -631,11 +643,18 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         emit(new RunItem.Plan("t" + number + "-plan", steps));
       }
       case "thread/tokenUsage/updated" -> {
+        if (!activeUsage(thread, turn, p)) return;
         JsonNode last = p.at("/tokenUsage/last");
         if (last.isObject()) {
-          inputTokens = last.path("inputTokens").asLong();
-          outputTokens = last.path("outputTokens").asLong();
+          inputTokens = SessionUsage.count(last, "inputTokens");
+          outputTokens = SessionUsage.count(last, "outputTokens");
         }
+        var total = codexUsage(p.at("/tokenUsage/total"), turnModel);
+        if (total != null) sink.cumulativeUsage(SessionUsage.key("codex-thread", thread), total,
+            thread.equals(spec.resumeId()));
+      }
+      case "model/rerouted" -> {
+        if (activeUsage(thread, turn, p)) turnModel = text(p.get("toModel"));
       }
       case "account/rateLimits/updated" -> {
         RunItem.Usage update = accountUsage(p.path("rateLimits"), settings.model());
@@ -665,6 +684,19 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         // Other notifications (thread status, MCP startup, diffs) aren't part of the conversation.
       }
     }
+  }
+
+  private boolean activeUsage(String thread, Turn turn, JsonNode params) {
+    CodexTurn active = codexTurn;
+    String turnId = text(params.get("turnId"));
+    return thread != null && thread.equals(threadId) && turnId != null && active != null && active.turn() == turn
+        && (active.id() == null || active.id().equals(turnId));
+  }
+
+  private RunItem.ModelUsage codexUsage(JsonNode values, String model) {
+    return SessionUsage.counts(SessionUsage.model(model, spec.endpoints()), SessionUsage.count(values, "inputTokens"),
+        SessionUsage.count(values, "cachedInputTokens"), SessionUsage.count(values, "cacheWriteInputTokens"),
+        SessionUsage.count(values, "outputTokens"), null, false);
   }
 
   private SessionSink.TurnEnd end(int number, JsonNode turn) {
@@ -701,6 +733,22 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private void child(String thread, String method, JsonNode p) {
     String agent = children.get(thread);
     switch (method) {
+      case "model/rerouted" -> {
+        String turn = text(p.get("turnId"));
+        if (turn == null || !turn.equals(childTurns.get(thread))) return;
+        String model = SessionUsage.model(text(p.get("toModel")), spec.endpoints());
+        if (model != null) childModels.put(thread, model);
+      }
+      case "thread/tokenUsage/updated" -> {
+        String turnId = text(p.get("turnId"));
+        if (turnId == null || !turnId.equals(childTurns.get(thread))) return;
+        // A fork can inherit history. Its last request belongs to this child; the cumulative total distinguishes
+        // new requests from repeated notifications about the same request.
+        Long watermark = SessionUsage.count(p.at("/tokenUsage/total"), "totalTokens");
+        var last = codexUsage(p.at("/tokenUsage/last"), childModels.get(thread));
+        if (watermark != null && last != null) sink.usage(SessionUsage.key("codex-child", thread, watermark.toString()),
+            last);
+      }
       case "turn/started" -> {
         String id = text(p.at("/turn/id"));
         if (id != null) {
@@ -727,7 +775,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         withdrawAsks(key -> String.valueOf(key).equals(id));
       }
       default -> {
-        // Its text, plan and usage are the subagent's own.
+        // Its text and plan are the subagent's own.
       }
     }
   }
@@ -760,6 +808,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         emit(new RunItem.ToolCall(id, ToolKind.AGENT, title, callStatus, null, null, null));
       }
       for (String thread : receivers) {
+        String model = SessionUsage.model(text(item.get("model")), spec.endpoints());
+        if (model != null) childModels.putIfAbsent(thread, model);
         String fallback = receivers.size() == 1 ? id : activityItemId(thread);
         String agent = children.computeIfAbsent(thread, ignored -> fallback);
         ToolStatus status = callStatus == ToolStatus.FAILED || callStatus == ToolStatus.STOPPED ? callStatus

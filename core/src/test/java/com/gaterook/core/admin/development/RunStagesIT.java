@@ -872,7 +872,7 @@ class RunStagesIT {
   void aSeparateSessionWritesTheTestPlanNextToTheWorkFromTheBriefAndThePlan() throws Exception {
     nextReview("{\"verdict\":\"no-blockers\"}");
     stageFile("test-plan.json", TEST_PLAN);
-    String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"model\":\"usage-fixture\"").at("/run/id").asString();
     JsonNode written = awaitTestPlan(id, "done");
     assertThat(written.get("state").asString()).as("done while the work goes on").isEqualTo("done");
     assertThat(written.get("summary").asString()).isEqualTo("3 cases · 1 on the test environment");
@@ -901,6 +901,22 @@ class RunStagesIT {
         "/ecc:tdd-workflow", "/ecc:e2e-testing", "report_test_plan", "Refunds of half a cent round up",
         "Round half up");
     assertThat(said(id)).doesNotContain("test-plan GateRook");
+    // Each session sends its final provider usage after reporting the stage. Only this test uses these model IDs.
+    TestCore.await(() -> {
+      for (JsonNode task : api.ok("/api/development/task-costs").path("tasks")) {
+        if (!id.equals(task.path("runId").asString())) continue;
+        List<String> measured = new ArrayList<>();
+        for (JsonNode m : task.path("models")) {
+          JsonNode totals = m.path("totals");
+          if (totals.path("inputTokens").asLong() == 14 && totals.path("cachedInputTokens").asLong() == 4
+              && totals.path("reportedUsd").decimalValue().compareTo(new java.math.BigDecimal("0.0123")) == 0) {
+            measured.add(m.path("model").asString());
+          }
+        }
+        return measured.containsAll(List.of("fixture-main", "fixture-test-plan"));
+      }
+      return false;
+    }, "Insights to count the main agent and separate test-plan session");
     assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
 
     api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);

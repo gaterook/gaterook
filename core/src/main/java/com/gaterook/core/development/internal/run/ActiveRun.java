@@ -56,6 +56,9 @@ public final class ActiveRun implements SessionSink {
 
     default boolean coreStopping() { return false; }
 
+    default void usage(ActiveRun run, String source, String id, RunItem.ModelUsage usage, boolean cumulative,
+        boolean resumed) {}
+
     /** The state, what the run waits for or its error changed. */
     void changed(ActiveRun run);
 
@@ -512,6 +515,20 @@ public final class ActiveRun implements SessionSink {
     synchronized (items) {
       if (!ending()) items.write(item);
     }
+  }
+
+  @Override
+  public void usage(String id, RunItem.ModelUsage usage) {
+    recordUsage("main", id, usage, false, false);
+  }
+
+  @Override
+  public void cumulativeUsage(String id, RunItem.ModelUsage usage, boolean resumed) {
+    recordUsage("main", id, usage, true, resumed);
+  }
+
+  public void recordUsage(String source, String id, RunItem.ModelUsage usage, boolean cumulative, boolean resumed) {
+    host.usage(this, source, id, usage, cumulative, resumed);
   }
 
   @Override

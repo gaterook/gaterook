@@ -313,6 +313,16 @@ Closing GateRook interrupts an unfinished turn and leaves an idle conversation r
 
 **Signing in at the start of a run.** GateRook never starts an agent's sign-in during a run, with one exception. Cursor refuses to open a conversation as not signed in (`-32000`) until it is asked to take up the sign-in `cursor-agent login` stored in its folder. GateRook then asks it once (`authenticate` with `cursor_login`) and makes the call again, but only when `cursor-agent status` for the run's account says it is signed in: for an account without a sign-in, that request opens Cursor's sign-in page in the browser and is never answered. Another ACP agent that isn't signed in, and Cursor otherwise, stop the run before it starts working, with the account's sign-in command to run from the AI apps page.
 
+#### Token usage in Insights
+
+Open **Insights → Coding task costs** to see which tickets have the highest known USD cost in the selected period. Expand **Models** to see which agents and models contributed to a ticket across its runs. Select **By model** to compare their totals across all tickets. Input includes cache reads and writes. The table shows missing counts with a dash and distinguishes reported USD from estimates.
+
+GateRook records measurements from active task conversations, separate stage sessions and conversation summaries. Claude Code can report costs per model. Codex reports token counts. Cursor, GitHub Copilot and Antigravity use the usage fields their ACP implementation supplies. Some agents report one price for a session and separate token counts for individual turns. A model or price can be unavailable. Pre-run drafting and skill selection fall outside the report. Earlier versions recorded different kinds of usage in chat, so the report starts with measurements taken after the upgrade.
+
+For Codex models with a bundled price, GateRook estimates the text cost from ordinary input, cache reads, cache writes and output. It uses standard short-context API rates and a 30-minute cache write tier, checked on December 7, 2026. Estimates reflect those rates at recording time. Subscription terms, speed and context premiums, cache retention and tool charges can change the actual bill. When a model or a reported usage category has no matching rate, the report retains the counts and leaves the estimate unavailable. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing/) and [Claude Code cost reporting](https://code.claude.com/docs/en/headless).
+
+All five task agents receive shared instructions before ticket-specific paths. The skill classifier puts its reusable catalog before the issue, and the three checks in a round receive the same brief, plan and work report before their role-specific instructions. The planning agent gets detailed implementation instructions when work begins. Providers decide which prefixes they can reuse.
+
 ### 6.7 Messages, stopping and resuming
 
 The conversation stays open on the task page during work and review. Discarding the run keeps its history available to read. Sending a message starts the next turn in the same run, including when GateRook needs to reopen the agent first.
@@ -571,6 +581,7 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | V116 | `development_run.repositories` records the ordered repository paths, worktrees, branches and base commits under the run MAC for multi-repository runs. Existing single-repository rows use their original fields. |
 | V121 | `development_run_pipeline`: a run's place in its stages: the stages turned off, the stage it is on, the risk class, the round of checks and the last one allowed, what it waits for from the person and, while it plans, the mode for the work, with a MAC. `development_run_stage`: what each stage left, once per round and part (the three checks are parts of one round), masked, with its session, start, end and a MAC. A run started before them has no row |
 | V122 | `development_scope.rules`: the project's rules for agents in order, each with the task it came from and when it was added, under the scope MAC; a row without rules keeps the MAC input it had |
+| V123 | `development_usage_sample` stores per-run token and USD measurements by agent and model. `development_usage_counter` tracks the last cumulative provider readings across turns and restarts. |
 
 ## 10. Configuration
 
@@ -594,6 +605,7 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | Route | Use |
 | --- | --- |
 | `GET /api/development/trackers` | The kinds of ticket system, their capabilities and connect forms |
+| `GET /api/development/task-costs?from&to` | Ranks tickets and models by known agent cost and includes a model breakdown for each ticket. UTC instants select the period from its inclusive start to its exclusive end. The default is the last 24 hours and the maximum is 93 days. |
 | `GET` / `POST /api/development/connections` | The connections, each `connected`, `changed` or `needs-sign-in`, by `token` or `oauth`; `POST` `{kind, name, baseUrl, allowPrivate, fields}` connects with a token, tried first |
 | `PATCH /api/development/connections/{id}` | The name and settings, with the `version` read; `baseUrl` answers 422 |
 | `PUT /api/development/connections/{id}/credential` `{token, reason}` | A new token of the same account, tried before it replaces the stored one |

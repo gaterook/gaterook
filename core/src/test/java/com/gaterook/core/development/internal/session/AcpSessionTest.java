@@ -151,8 +151,9 @@ class AcpSessionTest {
         update("{'sessionUpdate':'plan','entries':[{'content':'Fix the bug','priority':'high','status':'completed'},"
             + "{'content':'Add a test','priority':'medium','status':'in_progress'}]}"),
         update("{'sessionUpdate':'available_commands_update','availableCommands':[]}"),
+        update("{'sessionUpdate':'usage_update','size':10000,'used':999,'cost':{'amount':0.25,'currency':'USD'}}"),
         "{'reply':'session/prompt','result':{'stopReason':'end_turn','usage':{'inputTokens':120,'outputTokens':45,"
-            + "'totalTokens':165}}}");
+            + "'cachedReadTokens':90,'totalTokens':165}}}");
     session("cursor", Mode.EDIT, null).open();
 
     session.prompt(new Prompt("Fix PAY-311", List.of(new Attachment(Attachment.Kind.IMAGE, image, "screen.png",
@@ -163,6 +164,10 @@ class AcpSessionTest {
     assertThat(end.stopReason()).isEqualTo("end_turn");
     assertThat(end.usage().inputTokens()).isEqualTo(120L);
     assertThat(end.usage().outputTokens()).isEqualTo(45L);
+    assertThat(sink.samples).extracting(FakeAgents.Sink.Reading::usage)
+        .containsExactly(new RunItem.ModelUsage(null, 120L, 90L, null, 45L, null));
+    assertThat(sink.counters).extracting(FakeAgents.Sink.Reading::usage)
+        .containsExactly(new RunItem.ModelUsage(null, null, null, null, null, 0.25));
     assertThat(sink.text(Thinking.class)).isEqualTo("Looking around.");
     assertThat(sink.text(AgentText.class)).isEqualTo("Running the tests.");
     assertThat(sink.items(AgentText.class)).anyMatch(AgentText::done);
@@ -337,6 +342,30 @@ class AcpSessionTest {
     until("the second mode change", () -> modeIds().size() == 2);
     // Bypass is GateRook's broker allowing everything; the agent itself keeps asking.
     assertThat(modeIds()).containsExactly("plan", "agent");
+  }
+
+  @Test
+  void copilotReportsSessionCountersEvenAfterResumingAndIgnoresOtherSessionsAndNonDollarCosts() throws Exception {
+    String opened = "{'expect':'session/load'},{'reply':'session/load','result':{"
+        + "'models':{'currentModelId':'model-a','availableModels':[]}}}";
+    String result = "{'reply':'session/prompt','result':{'stopReason':'end_turn','usage':{"
+        + "'inputTokens':100,'cachedReadTokens':20,'outputTokens':5}}}";
+    fake.script(INIT, opened, "{'expect':'session/prompt'}",
+        update("{'sessionUpdate':'usage_update','used':99,'size':500,'cost':{'currency':'credits','amount':0.5}}"),
+        "{'send':{'method':'session/update','params':{'sessionId':'somewhere-else','update':{"
+            + "'sessionUpdate':'usage_update','cost':{'currency':'USD','amount':4}}}}}", result,
+        "{'expect':'session/prompt'}", result);
+    session("copilot", Mode.EDIT, "s-1").open();
+    for (int i = 1; i <= 2; i++) {
+      session.prompt(new Prompt("Continue", List.of()));
+      sink.awaitTurnEnd(i);
+    }
+    assertThat(sink.samples).isEmpty();
+    assertThat(sink.counters).hasSize(2);
+    var reading = sink.counters.getFirst();
+    assertThat(reading.resumed()).isTrue();
+    assertThat(reading.usage()).isEqualTo(new RunItem.ModelUsage("model-a", 100L, 20L, null, 5L, null));
+    assertThat(sink.counters.getLast()).isEqualTo(reading);
   }
 
   @Test

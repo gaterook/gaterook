@@ -121,6 +121,9 @@ final class FakeAgents {
   static final class Sink implements SessionSink {
 
     final List<RunItem> items = new CopyOnWriteArrayList<>();
+    record Reading(String id, RunItem.ModelUsage usage, boolean resumed) {}
+    final List<Reading> samples = new CopyOnWriteArrayList<>();
+    final List<Reading> counters = new CopyOnWriteArrayList<>();
     final List<PermissionAsk> asks = new CopyOnWriteArrayList<>();
     final List<Question> questions = new CopyOnWriteArrayList<>();
     final List<TurnEnd> turnEnds = new CopyOnWriteArrayList<>();
@@ -133,6 +136,16 @@ final class FakeAgents {
     volatile Integer exitCode;
     volatile List<String> lastLines;
     volatile boolean exited;
+
+    @Override
+    public void usage(String id, RunItem.ModelUsage usage) {
+      samples.add(new Reading(id, usage, false));
+    }
+
+    @Override
+    public void cumulativeUsage(String id, RunItem.ModelUsage usage, boolean resumed) {
+      counters.add(new Reading(id, usage, resumed));
+    }
 
     @Override
     public void item(RunItem item) {
@@ -206,6 +219,8 @@ final class FakeAgents {
     }
 
     void noTokenAnywhere() {
+      assertThat(samples.toString()).doesNotContain(TOKEN);
+      assertThat(counters.toString()).doesNotContain(TOKEN);
       assertThat(items.toString()).doesNotContain(TOKEN);
       assertThat(turnEnds.toString()).doesNotContain(TOKEN);
       assertThat(asks.toString()).doesNotContain(TOKEN);

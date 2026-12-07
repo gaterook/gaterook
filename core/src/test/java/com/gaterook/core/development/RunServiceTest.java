@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -92,7 +93,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories) {
     return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null, null, null,
-        null, null, null, null, null, null, null, null, null, null, WINDOW);
+        null, null, null, null, null, null, null, null, null, null, WINDOW, null);
   }
 
   @Test
@@ -204,10 +205,31 @@ class RunServiceTest {
   }
 
   private RunService service(RunRows rows) {
+    return service(rows, null);
+  }
+
+  private RunService service(RunRows rows, TaskUsageLedger ledger) {
     // No stage results either: a list of runs reads whether each one's task closed.
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger);
+  }
+
+  @Test
+  void aFailedMeteringTransactionDoesNotDiscardThePaidSummary() {
+    RunRows rows = mock(RunRows.class);
+    TaskUsageLedger ledger = mock(TaskUsageLedger.class);
+    DevelopmentRunEntity owner = row("codex", "edit");
+    when(rows.get(owner.getId())).thenReturn(owner);
+    when(rows.verified(owner)).thenReturn(true);
+    when(rows.memory(owner)).thenReturn(new RunRows.Memory(0, 0, ""));
+    var work = new RunService.ContextWork(owner.getId(), "codex", "aa_1", 0, null, 0, 2, "", List.of("chunk"));
+    var usage = new RunItem.ModelUsage("model-a", 10L, 2L, null, 1L, null);
+    doThrow(new CannotCreateTransactionException("writer unavailable")).when(ledger)
+        .record(owner.getId(), 0, "codex", "memory", "request/model-a", usage, false, false);
+
+    assertThatCode(() -> service(rows, ledger).recordContextUsage(work, "request", usage)).doesNotThrowAnyException();
+    verify(ledger).record(owner.getId(), 0, "codex", "memory", "request/model-a", usage, false, false);
   }
 
   @Test
@@ -224,7 +246,7 @@ class RunServiceTest {
     when(access.verifiedRun()).thenReturn(row);
     RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, pipelines, mock(StageRows.class), null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
 
     for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.mergeForAgent(access, null, "main"),
         () -> service.bringInForAgent(access, null, "main"))) {
@@ -248,7 +270,7 @@ class RunServiceTest {
     when(stages.find(row)).thenReturn(new StageRows.Found(false, List.of()));
     RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
         List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
-        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
 
     assertThatThrownBy(() -> service.resume(row.getId())).isInstanceOfSatisfying(ProblemException.class,
         e -> assertThat(e.title()).isEqualTo("Changed outside GateRook"));
@@ -277,7 +299,7 @@ class RunServiceTest {
     when(stages.find(discarded)).thenReturn(new StageRows.Found(true, List.of()));
     RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
         List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
-        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
 
     service.followClose();
     service.followClose();
@@ -364,7 +386,7 @@ class RunServiceTest {
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), null, null, null, null, mock(RunTickets.class), null,
-        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
+        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
@@ -478,7 +500,7 @@ class RunServiceTest {
             mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), null, items, null, null, mock(RunTickets.class),
         null, null,
-        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
+        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
 
     // Running, its program holds the conversation: nothing to read.
     service.catchUp(row.getId());

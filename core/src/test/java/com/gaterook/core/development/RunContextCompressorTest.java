@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.core.development.internal.agents.AgentCatalog.Launch;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.session.RunItem.ModelUsage;
 import com.gaterook.core.platform.Masker;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,20 @@ class RunContextCompressorTest {
   }
 
   @Test
+  void meteredMemoryReadsTheFinalReplyAndTheCliUsage() throws Exception {
+    String packet = "{\"previousSummary\":\"\",\"conversation\":\"Remember the change.\"}";
+    var samples = new ArrayList<ModelUsage>();
+    Path cli = script("""
+        cat >/dev/null
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"{\\"summary\\":\\"Remember it.\\"}","modelUsage":{"claude-example":{"inputTokens":4,"outputTokens":3,"cacheReadInputTokens":6,"costUSD":0.015}}}'
+        """);
+    var account = new Launch(cli, List.of(), Map.of());
+    assertThat(service(Duration.ofSeconds(5)).compress("claude-code", account, null, packet, samples::add))
+        .isEqualTo("Remember it.");
+    assertThat(samples).containsExactly(new ModelUsage("claude-example", 10L, 6L, null, 3L, 0.015));
+  }
+
+  @Test
   void codexVerifiesTheAccountAndResolvesTheExactModelBeforeReceivingAnyDialogue() throws Exception {
     Path home = Files.createDirectory(dir.resolve("account"));
     Path cli = script("""
@@ -63,7 +79,12 @@ class RunContextCompressorTest {
         else
           printf '%s\\n' "$@" > ../args
           cat > ../input
-          echo '{"summary":"Need to verify the branch."}'
+          case " $* " in
+            *' --json '*)
+              echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"summary\\":\\"Measured memory.\\"}"}}'
+              echo '{"type":"turn.completed","usage":{"input_tokens":9,"cached_input_tokens":6,"cache_write_input_tokens":1,"output_tokens":4}}' ;;
+            *) echo '{"summary":"Need to verify the branch."}' ;;
+          esac
         fi
         """);
     var account = new Launch(cli, List.of("app-server"), Map.of("CODEX_HOME", home.toString()));
@@ -76,6 +97,9 @@ class RunContextCompressorTest {
         "mcp_servers={}", "read-only", "--disable\nshell_tool").doesNotContain("Verify the branch");
     assertThat(compressor.compress("codex", account, null, packet)).isEqualTo("Need to verify the branch.");
     assertThat(Files.readString(dir.resolve("args"))).contains("--model\ngpt-exact\n");
+    var samples = new ArrayList<ModelUsage>();
+    assertThat(compressor.compress("codex", account, null, packet, samples::add)).isEqualTo("Measured memory.");
+    assertThat(samples).containsExactly(new ModelUsage("gpt-exact", 9L, 6L, 1L, 4L, null));
   }
 
   @Test
