@@ -2768,6 +2768,14 @@ describe('Task: the stages of a run', () => {
     expect(cards.indexOf('tk-stages-t')).toBe(cards.indexOf('tk-run-t') - 1);
   });
 
+  it('continues implementation after GateRook closed during the test plan', async () => {
+    const interrupted = run({ state: 'interrupted', pipeline: pipeline('implementation') });
+    api['runs'].mockResolvedValue([interrupted]);
+    const { el, button, click } = await open();
+    await click(button('Continue run', el.querySelector('.gw-page-header__actions')!));
+    expect(api['resumeRun']).toHaveBeenCalledExactlyOnceWith(interrupted.id, true);
+  });
+
   it('confirms Stop all from Stages and continues the same run from the card', async () => {
     const working = run({ pipeline: pipeline('brief') });
     const stopped = { ...working, state: 'stopped' as const, version: working.version + 1 };

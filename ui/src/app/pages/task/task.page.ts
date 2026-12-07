@@ -77,6 +77,7 @@ import {
   Working,
   accountOf,
   active,
+  canContinueStage,
   canStopRun,
   conversation,
   filesOf,
@@ -1700,8 +1701,7 @@ export class TaskPage {
   protected async resume(): Promise<void> {
     const r = this.run();
     if (!r || !resumable(r) || taskClosed(r) || this.busy() || this.savingStages()) return;
-    const continueStage = r.state === 'stopped' && !!r.pipeline;
-    if (await this.act('resume', () => this.api.resumeRun(r.id, continueStage), 'The run didn’t continue'))
+    if (await this.act('resume', () => this.api.resumeRun(r.id, canContinueStage(r)), 'The run didn’t continue'))
       this.toasts.show({
         title: 'Run continued',
         body: this.run()?.watchingPullRequest ? 'GateRook is watching the pull request again.' : `${this.agentName()} picks up the same conversation.`,

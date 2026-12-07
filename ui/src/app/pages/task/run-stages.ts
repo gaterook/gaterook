@@ -4,7 +4,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { closeLook } from './close-stage';
-import { canStopRun, taskClosed, handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequests } from './task.data';
+import { canContinueStage, canStopRun, taskClosed, handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequests } from './task.data';
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
 export const STAGES: readonly { readonly id: RunStageId; readonly label: string; readonly hint: string }[] = [
@@ -518,7 +518,7 @@ export class GwRunStages {
     const r = this.run();
     if (!r || taskClosed(r)) return null;
     if (canStopRun(r)) return 'stop';
-    return r.state === 'stopped' ? 'continue' : null;
+    return canContinueStage(r) ? 'continue' : null;
   });
   protected controlRun(opener: HTMLElement): void {
     if (this.busy() || this.saving()) return;
