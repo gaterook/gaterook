@@ -25,6 +25,7 @@ import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.run.StageRows;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
@@ -182,9 +183,10 @@ class RunServiceTest {
   }
 
   private RunService service(RunRows rows) {
+    // No stage results either: a list of runs reads whether each one's task closed.
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), rows, noStages(), null, null, null, null, null, null, null, null, null,
-        null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
   }
 
   @Test
