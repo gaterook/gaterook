@@ -367,6 +367,10 @@ public final class RunRows {
     f.put("agent", r.getAgent());
     f.put("accountId", r.getAccountId());
     f.put("state", r.getState());
+    // A paused pull-request watch records the inactive state to restore. Older stopped rows have no wait.
+    if (ActiveRun.STOPPED.equals(r.getState()) && r.getWaiting() != null) {
+      f.put("stoppedWaiting", r.getWaiting());
+    }
     f.put("mode", r.getMode());
     f.put("model", r.getModel());
     f.put("effort", r.getEffort());

@@ -387,6 +387,11 @@ public final class FakeClaude {
           while (!interrupt && System.nanoTime() < until) {
             Thread.sleep(20);
           }
+          Path hold = record.resolve("interrupt.hold");
+          if (Files.exists(hold)) {
+            say("Finishing the interrupted turn");
+            while (Files.exists(hold) && System.nanoTime() < until) Thread.sleep(20);
+          }
           cancelled();
           return;
         }

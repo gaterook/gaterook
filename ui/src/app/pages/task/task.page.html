@@ -47,7 +47,7 @@
             @if (ph === 'work' && r.state !== 'ready' && !interruptWhy()) {
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
             } @else if (ph === 'ended' && resumable(r) && r.state !== 'handed-off') {
-              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
+              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
             <div class="gw-menu-host">
               <button class="gw-btn gw-btn--icon" type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
@@ -66,10 +66,10 @@
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [gwCopy]="k"><svg lucideIcon="copy" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Copy ticket key</span></button>
                 <div class="gw-menu__divider" role="separator"></div>
                 @if (ph === 'work' && r.state !== 'ready') {
-                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
                 } @else {
                   @if (r.state === 'handed-off' && resumable(r) && !closed()) {
-                    <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
+                    <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
                   }
                   <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Discard run</span></button>
                 }
@@ -185,7 +185,7 @@
           </div>
         }
         @if (stageCard()) {
-          <section gwRunStageCard [run]="r" [agent]="agentName()" [changes]="changes" [planned]="planned()" [stepping]="working()?.starting === false" [ownChecks]="ownChecks()" [itemsState]="itemsState()" [waitingSince]="waitingSince()" [calls]="calls()" (openLink)="openCompare($event.folderId, $event.kind)"></section>
+          <section gwRunStageCard [run]="r" [actionBusy]="!!busy() || savingStages()" [planDetailsCurrent]="planDetailsCurrent()" (skipReview)="skipPlanReview($event)" (reloadPlan)="readResults(r.id)" [agent]="agentName()" [changes]="changes" [planned]="planned()" [stepping]="working()?.starting === false" [ownChecks]="ownChecks()" [itemsState]="itemsState()" [waitingSince]="waitingSince()" [calls]="calls()" (openLink)="openCompare($event.folderId, $event.kind)"></section>
         }
         @if (ph === 'ended' && r.state !== 'handed-off') {
           @if (endNote(); as n) {
@@ -203,7 +203,7 @@
       }
       @if (conversationRun(); as chatRun) {
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
-        @if (r && !noMessages() && (ph === 'work' || ph === 'review' || resumable(r))) {
+        @if (r && canCompose()) {
           @let target = replyTarget();
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
             [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
@@ -379,7 +379,7 @@
 
         <!-- Where the run is: its stages, then what is read once about it. -->
         @if (r.pipeline; as stages) {
-          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" (changed)="setStages($event)" (openFile)="openTaskFile($event)"></section>
+          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" [busy]="!!busy()" (stopRequested)="askStop($event)" (continueRequested)="resume()" (changed)="setStages($event)" (openFile)="openTaskFile($event)"></section>
         }
 
         <section class="gw-card" aria-labelledby="tk-run-t">
@@ -518,7 +518,7 @@
 </ng-template>
 
 <!-- The conversation while the agent works, and of a run that ended. A run with stages folds it to the line of its
-     latest entry (kit task.html): the number of its entries opens it, with Messages only inside. Folded, it says that
+     latest entry (kit task.html): the entry count toggles the conversation. Folded, it says that
      it loads, that it has nothing yet, or that it didn't load, with Try again in view. -->
 <ng-template #chat let-chatRun>
   @let fold = foldsChat();
@@ -539,30 +539,23 @@
           }
         }
       </div>
-      <div class="gw-card__actions">
-        @if (fold) {
-          @if (n) {
-            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle gwTogglePersist="task-conversation" [(expanded)]="chatOpen" aria-controls="tk-chat">{{ n }} {{ n === 1 ? 'entry' : 'entries' }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-          }
-        } @else {
-          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwPressed [(pressed)]="messagesOnly"><svg lucideIcon="list-collapse" class="gw-icon gw-icon--sm"></svg> Messages only</button>
-        }
-      </div>
+      @if (fold && n) {
+        <div class="gw-card__actions">
+          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle gwTogglePersist="task-conversation" [(expanded)]="chatOpen" aria-controls="tk-chat">{{ n }} {{ n === 1 ? 'entry' : 'entries' }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+        </div>
+      }
     </header>
     @if (fold && itemsError()) {
       <!-- Folded or open, a conversation that didn't load says so in view. -->
       <div class="gw-card__body"><ng-container [ngTemplateOutlet]="chatError" /></div>
     }
     @if (fold ? n > 0 : itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
-      <div class="gw-card__body" [class.gw-stack]="fold" [class.gw-stack--sm]="fold" id="tk-chat" [hidden]="fold && !chatOpen()">
-        @if (fold) {
-          <div class="gw-btn-group">
-            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwPressed [(pressed)]="messagesOnly"><svg lucideIcon="list-collapse" class="gw-icon gw-icon--sm"></svg> Messages only</button>
-          </div>
-        } @else if (itemsError()) {
+      <div class="gw-card__body" id="tk-chat" [hidden]="fold && !chatOpen()">
+        @if (!fold && itemsError()) {
           <ng-container [ngTemplateOutlet]="chatError" />
         }
-        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [reviewingPlan]="reviewingPlan()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="true" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+          [canReply]="canCompose() && !replyTarget()" (replyToQuestion)="replyToBrief($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
@@ -701,11 +694,11 @@
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--warning"><svg lucideIcon="circle-stop" class="gw-icon"></svg></span>
     <h2 class="gw-dialog__title" id="tk-stop-t">Stop this run?</h2>
-    <p class="gw-dialog__description" id="tk-stop-d">The agent stops now. Its worktree, changes and conversation stay on this computer@if (issue(); as i) {, and the ticket stays {{ i.status }} {{ trackerKind() === 'github' ? 'on GitHub' : 'in Jira' }}}.</p>
+    <p class="gw-dialog__description" id="tk-stop-d">@if (run()?.watchingPullRequest) {GateRook stops watching the pull request.} @else if (run()?.pipeline) {The agent and its stage sessions stop now.} @else {The agent stops now.} Its worktree, changes and conversation stay on this computer@if (issue(); as i) {, and the ticket stays {{ i.status }} {{ trackerKind() === 'github' ? 'on GitHub' : 'in Jira' }}}.</p>
     <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
   <div class="gw-dialog__body">
-    <p class="gw-text-small gw-fg-secondary">Continue run picks up the same conversation later. Requests of this run that wait in Approvals are denied.</p>
+    <p class="gw-text-small gw-fg-secondary">@if (run()?.watchingPullRequest) {Continue run resumes pull request monitoring.} @else {Continue run picks up the same conversation later. Requests of this run that wait in Approvals are denied.}</p>
   </div>
   <footer class="gw-dialog__footer">
     <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>

@@ -144,12 +144,13 @@ function mergeRows(p: RunPipeline): CloseRow[] {
 }
 
 /** The test plan's cases on the test environment: whether they run, are under way, passed, failed or didn't finish. */
-function environmentRow(p: RunPipeline, agent: string): CloseRow {
+function environmentRow(p: RunPipeline, agent: string, stopped: boolean): CloseRow {
   const key = 'Test environment';
   const part = closePart(p, 'environment');
   const cases = environmentCases(p);
   switch (part?.outcome) {
     case 'working':
+      if (stopped) return { key, icon: 'circle-stop', tone: 'muted', text: 'Stopped by you' };
       return { key, icon: 'loader-circle', tone: 'brand', text: `${agent} is checking ${cases ? count(cases, 'case') : 'it'}`, sep: ' · started ', at: part.startedAt ?? null };
     case 'done': {
       const failed = ((part.report as CloseEnvironmentReport | null | undefined)?.cases ?? []).filter((c) => c.result === 'failed');
@@ -181,7 +182,7 @@ function ciAfterMerge(p: RunPipeline): ClosePull | undefined {
 }
 
 /** The retrospective: under way, its rule (or none), why it didn't finish, and what the person did with the rule. */
-function retroRow(p: RunPipeline, agent: string): CloseRow {
+function retroRow(p: RunPipeline, agent: string, stopped: boolean): CloseRow {
   const key = 'Retrospective';
   const part = closePart(p, 'retro');
   const retro = part?.outcome === 'done' ? (part.report as CloseRetroReport | null | undefined) ?? null : null;
@@ -194,6 +195,7 @@ function retroRow(p: RunPipeline, agent: string): CloseRow {
   if (close?.outcome === 'skipped' && rule) return { key, icon: null, tone: null, text: `You skipped its rule: “${withStop(rule)}”` };
   switch (part?.outcome) {
     case 'working':
+      if (stopped) return { key, icon: 'circle-stop', tone: 'muted', text: 'Stopped by you' };
       return { key, icon: 'loader-circle', tone: 'brand', text: `${agent} is looking back at the task`, sep: ' · started ', at: part.startedAt ?? null };
     case 'done':
       return retro?.rule
@@ -223,7 +225,8 @@ function lastRow(run: Run, p: RunPipeline): CloseRow {
 export function closeRows(run: Run, agent: string): readonly CloseRow[] {
   const p = run.pipeline;
   if (!p) return [];
-  return [...mergeRows(p), environmentRow(p, agent), retroRow(p, agent), lastRow(run, p)];
+  const stopped = run.state === 'stopped';
+  return [...mergeRows(p), environmentRow(p, agent, stopped), retroRow(p, agent, stopped), lastRow(run, p)];
 }
 
 /** The Close card's description: its text, the time after it (" at 11:42") and what follows the time. */
@@ -250,6 +253,7 @@ export function closeHeading(run: Run, agent: string): CloseHeading {
         return { text: 'Closed', at, after: '' };
     }
   }
+  if (run.state === 'stopped') return { text: 'Stopped by you', at: null, after: '' };
   const wait = closeWait(p.waiting) ? p.waiting : null;
   if (wait === 'failed') return { text: 'Close failed · waits for your decision', at: null, after: '' };
   if (wait === 'merge') return { text: 'GateRook can’t read the pull request · waits for you', at: null, after: '' };

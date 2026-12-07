@@ -4,6 +4,7 @@ import {
   DevelopmentAgent,
   HandOffDone,
   HandOffLocalReport,
+  PlanReviewReport,
   QueuedMessage,
   Run,
   RunDiff,
@@ -12,6 +13,7 @@ import {
   RunPipeline,
   RunStage,
   RunStageId,
+  RunStagePart,
   RunStageWait,
 } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
@@ -111,6 +113,11 @@ const UNFINISHED = new Set(['starting', 'working', 'idle']);
 /** Whether a run still has its agent's program: it can be answered, messaged, interrupted or stopped. */
 export function active(run: Pick<Run, 'state'>): boolean {
   return UNFINISHED.has(run.state);
+}
+
+/** Includes a handed-off or ready run while GateRook is still watching its pull request. */
+export function canStopRun(run: Run): boolean {
+  return active(run) || ((run.state === 'ready' || run.state === 'handed-off') && !!run.watchingPullRequest);
 }
 
 /** Runs shown under Tasks while the agent works or the result awaits review. */
@@ -460,7 +467,9 @@ export function withResults(run: Run, full: Run | null): Run {
       endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt, parts: f.parts,
     };
   });
-  return { ...run, projectRules: full.projectRules ?? null, pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
+  return { ...run, projectRules: full.projectRules ?? null,
+    watchingPullRequest: full.version === run.version ? full.watchingPullRequest : run.watchingPullRequest,
+    pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
 }
 
 /** The run an issue's task page opens with. */
@@ -947,6 +956,10 @@ export type Entry =
       readonly text: string;
       readonly summary: string;
       readonly tone: 'success' | 'warning' | 'info';
+      /** Only on a completed plan review. Older events recorded its summary without the round. */
+      readonly reviewRound?: number | null;
+      /** Only on a reported brief. Older events omitted the questions themselves. */
+      readonly briefQuestions?: readonly string[] | null;
     })
   | (Base & {
       /** GateRook's own message to the agent: what a stage's result means for it and what comes next. */
@@ -956,6 +969,68 @@ export type Entry =
       readonly delivery?: 'later' | 'sending';
     })
   | (Base & { readonly kind: 'finished'; readonly summary?: string });
+
+interface ReviewedPlan {
+  readonly round: number;
+  readonly report: PlanReviewReport;
+}
+
+type StageEvent = Extract<Entry, { kind: 'stage' }>;
+
+function completedParts(stage: RunStage | undefined): RunStagePart[] {
+  const parts = (stage?.parts ?? []).filter(p => p.part === 'main' && p.outcome === 'done').sort((a, b) => a.round - b.round);
+  return parts.every((p, i) => p.round > 0 && (!i || p.round !== parts[i - 1].round)) ? parts : [];
+}
+
+/** Older events have only the summary. Pair them in order after reading the whole history, when every completion
+ * fits its report, precedes the next completed round and agrees with any round explicitly recorded in the event. */
+function matchesReportHistory(events: readonly StageEvent[], parts: readonly RunStagePart[]): boolean {
+  return events.length === parts.length && events.every((event, i) => {
+    const part = parts[i];
+    const at = Date.parse(event.at);
+    return (event.reviewRound == null || event.reviewRound === part.round) && part.summary === event.summary &&
+      at >= Date.parse(part.endedAt ?? '') && (i + 1 === parts.length || at < Date.parse(parts[i + 1].endedAt ?? ''));
+  });
+}
+
+export function legacyBriefQuestions(entries: readonly Entry[], stage: RunStage | undefined, historyLoaded: boolean): ReadonlyMap<string, readonly string[]> {
+  const questions = new Map<string, readonly string[]>();
+  if (!historyLoaded || stage?.id !== 'brief') return questions;
+  const events = entries.filter((e): e is StageEvent => e.kind === 'stage' && e.briefQuestions !== undefined);
+  if (!events.some(e => e.briefQuestions === null)) return questions;
+  const parts = completedParts(stage);
+  // A core without per-round brief parts still identifies the sole report of an unrevised brief.
+  if (!stage.parts?.length && stage.rounds === 1 && stage.outcome === 'done' && stage.report && 'goal' in stage.report) {
+    parts.push({ round: 1, part: 'main', outcome: 'done', summary: stage.summary, endedAt: stage.endedAt, report: stage.report });
+  }
+  if (stage.rounds !== parts.length || !matchesReportHistory(events, parts)) return questions;
+  events.forEach((event, i) => {
+    const report = parts[i].report;
+    if (event.briefQuestions !== null || !report || !('goal' in report)) return;
+    const qs = report.questions;
+    if (Array.isArray(qs) && qs.every(q => typeof q === 'string' && q.trim())) questions.set(event.id, qs);
+  });
+  return questions;
+}
+
+/** Match a conversation event to its own verified report, including older events whose round was not recorded. */
+export function planReviewReports(entries: readonly Entry[], stage: RunStage | undefined, historyLoaded: boolean): ReadonlyMap<string, ReviewedPlan> {
+  const reports = new Map<string, ReviewedPlan>();
+  const parts = completedParts(stage);
+  if (!parts.length) return reports;
+  const reviews = entries.filter((e): e is StageEvent => e.kind === 'stage' && e.reviewRound !== undefined);
+  const aligned = historyLoaded && matchesReportHistory(reviews, parts);
+  reviews.forEach((e, i) => {
+    const part = e.reviewRound === null && aligned ? parts[i] : parts.find(p => p.round === e.reviewRound);
+    const r = part?.report;
+    if (!part || part.round < 1 || part.summary !== e.summary || !r || !('verdict' in r) ||
+        (r.verdict !== 'blockers' && r.verdict !== 'no-blockers')) return;
+    const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(s => typeof s === 'string'));
+    if (!strings(r.blockers) || !strings(r.notes) || (r.verdict === 'blockers') !== !!r.blockers?.length) return;
+    reports.set(e.id, { round: part.round, report: r });
+  });
+  return reports;
+}
 
 export function isStep(e: Entry): boolean {
   return (
@@ -1375,9 +1450,14 @@ export function conversation(
       }
       case 'stage': {
         const tone = str(p, 'tone');
+        const text = str(p, 'text');
         out.push({
-          ...base, kind: 'stage', text: str(p, 'text'), summary: str(p, 'summary'),
+          ...base, kind: 'stage', text, summary: str(p, 'summary'),
           tone: tone === 'warning' || tone === 'info' ? tone : 'success',
+          ...(p['stage'] === 'brief' && text === 'Brief written'
+            ? { briefQuestions: 'questions' in p ? strs(p, 'questions').filter(q => q.trim()) : null } : {}),
+          ...(p['stage'] === 'plan-review' && text === 'Plan reviewed'
+            ? { reviewRound: 'reviewRound' in p ? num(p, 'reviewRound') : null } : {}),
         });
         break;
       }

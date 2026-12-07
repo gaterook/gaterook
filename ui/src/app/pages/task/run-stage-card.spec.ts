@@ -110,7 +110,7 @@ describe('stageAsk', () => {
     expect(stageAsk(idle(back), 'Codex')).toMatchObject({
       wait: 'plan',
       title: 'Codex didn’t report the revised plan',
-      body: 'The review sent the plan back with 1 blocker, and the work can’t start until a revised one is through.',
+      body: 'The review sent the plan back with 1 blocker. Ask for a revision or use the saved plan to start work.',
       action: 'Ask for the revised plan',
     });
     // Sent back by the person's message, not by the review.
@@ -127,7 +127,7 @@ describe('stageAsk', () => {
       limited: true,
       icon: 'gauge',
       title: 'The plan review stopped at Claude Code’s usage limit',
-      body: 'Usage resets at 16:00. The work can’t start until the plan is reviewed.',
+      body: 'Usage resets at 16:00. Try the review again or use the saved plan to start work.',
       action: 'Try again',
       actionIcon: 'rotate-cw',
       answer: 'retry',
@@ -138,10 +138,10 @@ describe('stageAsk', () => {
     });
     const tomorrow = { ...withStage(limitedReview(), 'plan-review', { endedAt: '2026-10-23T09:00:00Z' }), waiting: 'limit' } as const;
     expect(stageAsk(idle(tomorrow), 'Codex', time as TimeService)?.body).toBe(
-      'Usage resets on Oct 21. The work can’t start until the plan is reviewed.',
+      'Usage resets on Oct 21. Try the review again or use the saved plan to start work.',
     );
     // Without the reset time it says only what stands.
-    expect(stageAsk(idle(limitedReview()), 'Codex')?.body).toBe('The work can’t start until the plan is reviewed.');
+    expect(stageAsk(idle(limitedReview()), 'Codex')?.body).toBe('Try the review again or use the saved plan to start work.');
   });
 
   it('asks for the report of the work the agent ended its turn without, which the checks need', () => {
@@ -753,6 +753,22 @@ describe('GwRunStageCard', () => {
     expect(squash(limited.el.querySelector('#tk-stage-plan-t')?.textContent)).toBe('The plan · 3 steps');
   });
 
+  it('only offers a review override while the review or its blocked revision is pending', async () => {
+    const reviewing = { ...waitingApproval(), waiting: null };
+    for (const state of ['stopped', 'starting', 'interrupted', 'handed-off', 'failed', 'ready'] as const) {
+      const { el } = await render(run({ state, pipeline: reviewing }));
+      expect(el.querySelector('[aria-controls="tk-skip-review"]'), state).toBeNull();
+    }
+    const superseded = withStage(
+      { ...waitingApproval({ report: { verdict: 'blockers', blockers: ['Add a retry limit'] } }), stage: 'plan', waiting: 'plan' },
+      'plan', { endedAt: '2026-10-22T12:14:00Z' },
+    );
+    for (const p of [waitingApproval(), superseded, pipeline('plan-review', ['plan-review']), pipeline('plan'), pipeline('implementation')]) {
+      const { el } = await render(run({ state: 'idle', pipeline: p }));
+      expect(el.querySelector('[aria-controls="tk-skip-review"]'), p.stage).toBeNull();
+    }
+  });
+
   it('on Plan again after the review, says what it found and shows the plan being revised', async () => {
     const p = withStage(
       withStage(pipeline('plan', [], { risk: 'medium' }), 'plan', { rounds: 1, report: PLAN_REPORT }),
@@ -1112,6 +1128,9 @@ describe('GwRunStageCard', () => {
     const working = await render(onClose(closing([MERGED, closePartOf('environment', { outcome: 'working', startedAt: '2026-10-22T13:15:00Z' })])));
     expect(working.description()).toBe('Merged at 13:10 · Claude Code is checking it on the test environment');
     expect(working.rows()[2]).toEqual(['Test environment', 'Claude Code is checking 1 case · started 13:15']);
+    const stopped = await render(run({ state: 'stopped', pipeline: closing([MERGED, closePartOf('environment', { outcome: 'working' })]) }));
+    expect(stopped.description()).toBe('Stopped by you');
+    expect(stopped.rows()[2]).toEqual(['Test environment', 'Stopped by you']);
 
     // The kit's state: the rule the retrospective suggests is the last step, and the card says what closes the task.
     const rule = await render(onClose(closing([MERGED, ENV_PASSED, RETRO_RULE], { waiting: 'rule' })));

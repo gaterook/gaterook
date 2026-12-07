@@ -382,6 +382,11 @@ const text = (words: string): Piece => ({ text: words });
                   <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ step }}<span class="gw-sr-only">, done</span></li>
                 }
               </ul>
+            } @else if (s.id === 'plan-review' && !s.report && s.parts?.length) {
+              @for (past of previousReviews(); track past.rounds) {
+                <h4 class="gw-text-small">Earlier review · Round {{ past.rounds }}</h4>
+                <gw-stage-report [stage]="past" />
+              }
             } @else if (s.report || s.parts?.length) {
               <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" [planned]="planned()" />
             } @else {
@@ -403,6 +408,15 @@ export class GwRunTaskFile {
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
   protected readonly parts = computed(() => (this.run().pipeline?.stages ?? []).filter(inFile));
+  protected readonly previousReviews = computed(() => {
+    const review = this.parts().find(s => s.id === 'plan-review');
+    return (review?.parts ?? []).flatMap((part): RunStage[] => {
+      const report = part.report;
+      if (part.part !== 'main' || part.outcome !== 'done' || !report || !('verdict' in report)
+          || (report.verdict !== 'blockers' && report.verdict !== 'no-blockers')) return [];
+      return [{ id: 'plan-review', state: 'done', changeable: false, rounds: part.round, report }];
+    });
+  });
   protected readonly planned = computed(() => !this.run().pipeline?.stages.some((s) => s.id === 'plan' && s.state === 'skipped'));
   protected readonly label = stageLabel;
 
@@ -441,6 +455,7 @@ export class GwRunTaskFile {
         return [text(local ? mergedHereLine(local, agent) : 'Handed off by you'), ...at(s.endedAt)];
       }
     }
+    if (s.id === 'plan-review' && s.outcome === 'skipped') return [text('Skipped by you'), ...at(s.endedAt)];
     if (s.outcome === 'ended') return [text(endedWithout(s.id)), ...at(s.endedAt)];
     const by = s.id === 'plan-review' ? `Checked by a separate session of ${agent}`
       : s.id === 'test-plan' ? `Written by a separate session of ${agent}` : `Written by ${agent}`;

@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import { DevelopmentApi, Run } from '../../core/api/development.api';
+import { DevelopmentApi, Run, RunStagePart } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
@@ -13,7 +13,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
 import { Entry, Working, conversation } from './task.data';
-import { ITEMS, item, run } from './task.fixtures';
+import { BRIEF_REPORT, ITEMS, item, pipeline, run, withStage } from './task.fixtures';
 
 const PERMISSION = item(8, 'permission', {
   kind: 'execute',
@@ -34,6 +34,8 @@ const PERMISSION = item(8, 'permission', {
     agent="Claude Code"
     account="Personal"
     [messagesOnly]="messagesOnly()"
+    [canReply]="canReply()"
+    (replyToQuestion)="replies.push($event)"
     [working]="working()"
     [calls]="calls()"
     [answeredAbove]="answeredAbove()"
@@ -46,6 +48,8 @@ class Host {
   readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
   readonly run = signal(run({ waiting: 'question' }));
   readonly messagesOnly = signal(false);
+  readonly canReply = signal(false);
+  readonly replies: string[] = [];
   readonly working = signal<Working | null>(null);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   readonly answeredAbove = signal(false);
@@ -272,6 +276,121 @@ describe('Conversation', () => {
     host.messagesOnly.set(true);
     await settle();
     expect(titles()).toEqual(['You started the run', 'Brief written', 'Plan reviewed']);
+  });
+
+  it('keeps the questions from each brief in the conversation and replies to the selected question', async () => {
+    const brief = (seq: number, questions: string[]) => item(seq, 'stage', {
+      stage: 'brief', text: 'Brief written', summary: 'Medium risk', questions,
+    });
+    const first = 'Which endpoint should receive the report?';
+    const second = 'Should we keep the <original> file?';
+    const { el, host, settle } = await render(h => {
+      h.messagesOnly.set(true);
+      h.canReply.set(true);
+      h.entries.set(conversation([brief(1, [first, second]), brief(2, [])], 'plan', null));
+    });
+    const lists = el.querySelectorAll('[aria-label="Questions in the brief"]');
+    expect(lists).toHaveLength(1);
+    expect(Array.from(lists[0].querySelectorAll('li > span'), q => q.textContent)).toEqual([first, second]);
+    expect(lists[0].querySelector('original')).toBeNull();
+    const replies = lists[0].querySelectorAll('button');
+    expect(replies[1].getAttribute('aria-label')).toBe(`Reply to: ${second}`);
+    replies[1].click();
+    expect(host.replies).toEqual([second]);
+    host.canReply.set(false);
+    await settle();
+    expect(lists[0].querySelector('button')).toBeNull();
+    expect(lists[0].textContent).toContain(first);
+  });
+
+  it('recovers questions for an older brief only when its report is unambiguous', async () => {
+    const old = item(1, 'stage', { stage: 'brief', text: 'Brief written', summary: '2 criteria · medium risk · 1 question that can wait' });
+    const stage = { rounds: 1, outcome: 'done' as const, endedAt: old.at, summary: String(old.payload['summary']), report: BRIEF_REPORT };
+    const { el, host, settle } = await render(h => {
+      h.entries.set(conversation([old], 'plan', null));
+      h.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', stage) }));
+    });
+    const list = () => el.querySelector('[aria-label="Questions in the brief"]');
+    expect(list()?.textContent).toContain(BRIEF_REPORT.questions![0]);
+    host.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', { ...stage, rounds: 2 }) }));
+    await settle();
+    expect(list()).toBeNull();
+    host.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', stage) }));
+    host.entries.set(conversation([old, item(2, 'stage', old.payload)], 'plan', null));
+    await settle();
+    expect(list()).toBeNull();
+  });
+
+  it('matches questions from older brief revisions to their own events and drops an ambiguous match', async () => {
+    const summary = '2 criteria · medium risk · 1 question that can wait';
+    const old = (seq: number) => item(seq, 'stage', { stage: 'brief', text: 'Brief written', summary, tone: 'success' });
+    const first = old(1);
+    const revised = old(3);
+    const firstQuestion = 'Which service receives the report?';
+    const revisedQuestion = 'When should the webhook retry?';
+    const part = (round: number, endedAt: string, question: string): RunStagePart => ({
+      round, endedAt, part: 'main', outcome: 'done', summary, report: { ...BRIEF_REPORT, questions: [question] },
+    });
+    const p = withStage(pipeline('plan'), 'brief', {
+      rounds: 2, parts: [part(2, revised.at, revisedQuestion), part(1, first.at, firstQuestion)],
+    });
+    const { el, host, settle } = await render(h => {
+      h.entries.set(conversation([first, revised], 'plan', null));
+      h.run.set(run({ pipeline: p }));
+    });
+    const visible = () => Array.from(el.querySelectorAll('[aria-label="Questions in the brief"] li > span'), q => q.textContent);
+    expect(visible()).toEqual([firstQuestion, revisedQuestion]);
+    host.entries.set(conversation([revised], 'plan', null));
+    await settle();
+    expect(visible()).toEqual([]);
+    // Counts and summaries still fit, but the first event is too late to belong to round one.
+    host.entries.set(conversation([{ ...first, at: revised.at }, revised], 'plan', null));
+    await settle();
+    expect(visible()).toEqual([]);
+  });
+
+  it('previews blockers and opens the full report of the selected plan review round', async () => {
+    const completed = (seq: number, round?: number) => item(seq, 'stage', {
+      stage: 'plan-review', text: 'Plan reviewed', tone: 'warning', summary: '4 blockers',
+      ...(round === undefined ? {} : { reviewRound: round }),
+    });
+    const old = completed(1);
+    const recent = completed(2, 2);
+    const part = (round: number, endedAt: string, first: string): RunStagePart => ({
+      round, endedAt, part: 'main', outcome: 'done', summary: '4 blockers',
+      report: { verdict: 'blockers', blockers: [first, 'Missing tests', 'No rollback', 'Unbounded retries'], notes: [`Note for round ${round}`] },
+    });
+    const first = part(1, old.at, '<b>Missing authorization</b>');
+    const second = part(2, recent.at, 'Missing migration');
+    const { el, host, settle } = await render(h => {
+      h.messagesOnly.set(true);
+      h.entries.set(conversation([old, recent], 'plan', null));
+      h.run.set(run({ pipeline: withStage(pipeline('plan-review'), 'plan-review', { parts: [second, first] }) }));
+    });
+    const rows = () => el.querySelectorAll<HTMLElement>('ol[gwRunTimeline] > li');
+    expect(Array.from(rows()[0].querySelectorAll('ul[aria-label="Blockers"] li'), li => li.textContent))
+      .toEqual(['<b>Missing authorization</b>', 'Missing tests', 'No rollback']);
+    expect(rows()[0].querySelector('b')).toBeNull();
+    expect(rows()[1].querySelector('li')?.textContent).toBe('Missing migration');
+    const opener = rows()[0].querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    opener.click();
+    await settle();
+    const drawer = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(drawer.querySelector('h2')?.textContent).toBe('Plan review · Round 1');
+    expect(drawer.textContent).toContain('Unbounded retries');
+    expect(drawer.textContent).toContain('Note for round 1');
+    expect(drawer.textContent).not.toContain('Note for round 2');
+    drawer.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    await settle();
+    expect(drawer.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+
+    // An additional unnumbered event makes ordinal matching ambiguous. The numbered event still owns round 2.
+    host.entries.set(conversation([old, recent, completed(3)], 'plan', null));
+    await settle();
+    expect(rows()[0].querySelector('[aria-haspopup="dialog"]')).toBeNull();
+    expect(rows()[1].querySelector('li')?.textContent).toBe('Missing migration');
+    expect(rows()[2].querySelector('[aria-haspopup="dialog"]')).toBeNull();
   });
 
   it('says last what the agent does now, in Messages only too, with each subagent that still works', async () => {

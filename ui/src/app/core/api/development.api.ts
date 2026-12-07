@@ -684,7 +684,7 @@ export interface ProjectRuleRoom {
 export type CloseReports = CloseMergeReport | CloseEnvironmentReport | CloseRetroReport | CloseProblem | CloseReport;
 
 /** How a stage's round ended, or where it is: see `RunStage`. */
-export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'waiting';
+export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'skipped' | 'waiting';
 
 /**
  * One result of a stage that keeps one per round: the work (`main`), a check (`tests`, `code-review`, `security`) or
@@ -697,7 +697,7 @@ export interface RunStagePart {
   readonly summary?: string | null;
   readonly startedAt?: Iso | null;
   readonly endedAt?: Iso | null;
-  readonly report?: WorkReport | CheckReport | FindingsReport | CloseReports | null;
+  readonly report?: BriefReport | PlanReviewReport | WorkReport | CheckReport | FindingsReport | CloseReports | null;
 }
 
 /**
@@ -706,9 +706,9 @@ export interface RunStagePart {
  * A stage with a session of its own (Plan review, Test plan, each check) is `working`, `queued` for a place (an account
  * runs 3 such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets;
  * `ended` is a round without a report, such as a review without a verdict; `stopped`: checks the person's message
- * stopped; `waiting`: findings that wait for the person after the last round. On Plan review, when the person approved
- * the plan after it. Implementation, Checks and Findings keep every round's results as `parts`; Checks sum up their
- * latest round. The run list leaves all of that out: the run's own read has it.
+ * stopped; `skipped`: the person started work before this review finished; `waiting`: findings that wait for the
+ * person after the last round. Plan review records when the person approved the plan. The run detail includes
+ * completed briefs and plan reviews and each round of Implementation, Checks, Findings and Close in `parts`.
  */
 export interface RunStage {
   readonly id: RunStageId;
@@ -843,6 +843,8 @@ export interface Run {
   readonly queue?: readonly QueuedMessage[];
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
   readonly stopsSubagents?: boolean;
+  /** A run with no active agent whose hand-off is still being monitored for pull request updates. */
+  readonly watchingPullRequest?: boolean;
   /** The turn in progress still runs in the mode the run had before; `applyRunMode` moves it at once. */
   readonly modePending?: boolean;
   /** The turn in progress takes the person's messages now: the agent reads them at its next step. */
@@ -1572,6 +1574,11 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`, { plan });
   }
 
+  /** Skip the remaining review of the exact stored plan the person selected. */
+  skipPlanReview(id: string, planRound: number, afterBlockers: boolean): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-plan-review`, { planRound, afterBlockers });
+  }
+
   /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */
   askForStage(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/ask`);
@@ -1646,8 +1653,8 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stop`);
   }
 
-  resumeRun(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
+  resumeRun(id: string, continueStage = false): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`, undefined, continueStage ? { continueStage } : undefined);
   }
 
   switchContext(id: string): Promise<SwitchContext> {

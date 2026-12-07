@@ -263,22 +263,35 @@ class AcpSessionTest {
     AgentProcessLauncher real = fake.launcher();
     AgentProcessLauncher launcher = mock(AgentProcessLauncher.class);
     CompletableFuture<PipedProcess> started = new CompletableFuture<>();
-    AcpSession[] starting = new AcpSession[1];
+    CountDownLatch publishProcess = new CountDownLatch(1);
     when(launcher.startPiped(any(), any(), any(), any())).thenAnswer(a -> {
-      // The person stops the run while its program starts.
-      starting[0].close();
       PipedProcess p = real.startPiped(a.getArgument(0), a.getArgument(1), a.getArgument(2), a.getArgument(3));
       started.complete(p);
+      publishProcess.await(10, TimeUnit.SECONDS);
       return p;
     });
-    starting[0] = new AcpSession(fake.spec("cursor", Mode.EDIT, null), sink, launcher, this::statusSaysSignedIn);
-    try {
-      assertThatThrownBy(starting[0]::open).isInstanceOf(SessionException.class);
-      assertThat(started.get(5, TimeUnit.SECONDS).exited().get(10, TimeUnit.SECONDS)).isNotNull();
-    } finally {
-      if (started.isDone()) {
-        started.get().stop();
+    AcpSession starting = new AcpSession(fake.spec("cursor", Mode.EDIT, null), sink, launcher, this::statusSaysSignedIn);
+    Thread opening = Thread.ofVirtual().start(() -> {
+      try {
+        starting.open();
+      } catch (SessionException ignored) {
+        // The person stopped it while it started.
       }
+    });
+    PipedProcess child = started.get(5, TimeUnit.SECONDS);
+    try {
+      CompletableFuture<Boolean> gone = new CompletableFuture<>();
+      Thread stopping = Thread.ofVirtual().start(() -> {
+        starting.close();
+        gone.complete(!child.alive());
+      });
+      until("stop to wait for the starting process or return", () -> stopping.getState() == Thread.State.BLOCKED || gone.isDone());
+      publishProcess.countDown();
+      assertThat(gone.get(10, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      publishProcess.countDown();
+      child.stop();
+      opening.join(Duration.ofSeconds(10));
     }
   }
 

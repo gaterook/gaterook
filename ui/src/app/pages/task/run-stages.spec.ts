@@ -50,6 +50,16 @@ describe('stageRows', () => {
     expect(row(later, 'checks').meta).toBe('Three checks at the same time');
   });
 
+  it('marks an explicitly skipped review and links it only when an earlier round has a report', () => {
+    const p = withStage(pipeline('implementation'), 'plan-review', { outcome: 'skipped', report: null });
+    const review = (p: RunPipeline) => row(stageRows(p, []), 'plan-review');
+    expect(review(p)).toMatchObject({ state: 'done', tone: '', icon: 'skip-forward', sr: ', review skipped', meta: 'Skipped by you', link: false });
+    const history = withStage(p, 'plan-review', {
+      parts: [{ round: 1, part: 'main', outcome: 'done', report: REVIEW_REPORT }],
+    });
+    expect(review(history).link).toBe(true);
+  });
+
   it('says why the stage waits for the person: a question, calls in Approvals, a message', () => {
     const question = stageRows(pipeline('plan'), [], run({ state: 'working', waiting: 'question' }), 'Claude Code');
     expect(row(question, 'plan')).toMatchObject({
@@ -157,6 +167,8 @@ describe('stageRows', () => {
     expect(close(closing([MERGED, closePartOf('environment', { outcome: 'working' })]))).toMatchObject({
       tone: 'brand', icon: 'loader-circle', meta: 'Checking on the test environment',
     });
+    const paused = stageRows(closing([MERGED, closePartOf('environment', { outcome: 'working' })]), [], run({ state: 'stopped' }), 'Codex');
+    expect(row(paused, 'close')).toMatchObject({ icon: 'circle-stop', sr: ', stopped', meta: 'Stopped by you' });
     const failed = withStage(closing([MERGED], { waiting: 'failed' }), 'close', { summary: 'CI failed on main after pull request #214 was merged.' });
     expect(close(failed)).toMatchObject({
       tone: 'warning', icon: 'triangle-alert', meta: 'CI failed on main after pull request #214 was merged · waits for you',
@@ -584,6 +596,26 @@ describe('GwRunStages', () => {
     expect(host.saved).toEqual([]);
   });
 
+  it('offers run controls for a running or explicitly stopped pipeline', async () => {
+    const { el, host, settle } = await render();
+    const control = () => el.querySelector<HTMLButtonElement>('button[aria-controls="tk-stop"]');
+    const continues = () => [...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Continue run');
+    expect(control()).toBeNull();
+    expect(continues()).toBe(false);
+    const stages = pipeline('checks');
+    host.pipeline.set(stages);
+    for (const state of ['starting', 'working', 'idle', 'stopped', 'interrupted', 'ready', 'failed', 'handed-off', 'discarded', 'changed'] as const) {
+      host.run.set(run({ state, pipeline: stages }));
+      await settle();
+      expect(!!control(), state).toBe(['starting', 'working', 'idle'].includes(state));
+      expect(continues(), state).toBe(state === 'stopped');
+    }
+    host.pipeline.set(waitingApproval());
+    host.run.set(run({ state: 'idle', pipeline: waitingApproval() }));
+    await settle();
+    expect(control()?.textContent?.trim()).toBe('Stop all');
+  });
+
   it('opens with the stages the run has off, and shows them as skipped', async () => {
     const { el, change, box, click } = await render((h) => h.off.set(['plan-review']));
     expect(squash(el.querySelector('.gw-card__description')?.textContent)).toBe('8 of 9 are on');
@@ -592,6 +624,21 @@ describe('GwRunStages', () => {
     await click(change());
     expect(box('plan-review').checked).toBe(false);
     expect(box('plan').checked).toBe(true);
+  });
+
+  it('shows the spinner on the working stage and removes it when the stage waits for an answer', async () => {
+    const { el, host, settle } = await render((h) => {
+      h.pipeline.set(pipeline('brief'));
+      h.run.set(run({ state: 'working' }));
+    });
+    const brief = el.querySelector('[data-stage="brief"]')!;
+    expect(brief.querySelector('.gw-timeline__marker .gw-spinner')?.getAttribute('aria-hidden')).toBe('true');
+    expect(el.querySelectorAll('.gw-spinner')).toHaveLength(1);
+
+    host.run.set(run({ state: 'working', waiting: 'question' }));
+    await settle();
+    expect(el.querySelector('.gw-spinner')).toBeNull();
+    expect(squash(brief.textContent)).toContain('waits for your answer');
   });
 
   it('on a run, shows where it is and keeps what has started as it is', async () => {

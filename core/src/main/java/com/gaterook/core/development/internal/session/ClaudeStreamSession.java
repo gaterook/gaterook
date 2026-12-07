@@ -118,6 +118,7 @@ public final class ClaudeStreamSession implements AgentSession {
   private final JsonMapper json = ClaudeLaunch.json();
   private final ClaudeFrames frames;
   private final Object writing = new Object();
+  private final Object launching = new Object();
   private final AtomicLong requests = new AtomicLong();
   private final Map<String, CompletableFuture<JsonNode>> controls = new ConcurrentHashMap<>();
   private final Map<String, Thread> asks = new ConcurrentHashMap<>();
@@ -311,8 +312,11 @@ public final class ClaudeStreamSession implements AgentSession {
 
   @Override
   public void close() {
-    closing = true;
-    Program p = program;
+    Program p;
+    synchronized (launching) {
+      closing = true;
+      p = program;
+    }
     if (p == null) {
       return;
     }
@@ -357,33 +361,29 @@ public final class ClaudeStreamSession implements AgentSession {
     } catch (IOException e) {
       throw new SessionException("GateRook could not write the run's settings: " + e.getMessage(), e);
     }
-    PipedProcess process;
-    try {
-      process = launcher.startPiped(spec.program(), args, spec.worktree(), spec.launchEnvironment());
-    } catch (IOException e) {
-      throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
-    }
-    Program p = new Program(process);
-    steering = false;
-    program = p;
-    p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
-    if (closing) {
-      // Closed while starting: the program goes at once.
-      p.replaced = true;
-      process.stop();
-      throw new SessionException("The run was stopped.");
+    Program p;
+    synchronized (launching) {
+      if (closing) throw new SessionException("The run was stopped.");
+      try {
+        p = new Program(launcher.startPiped(spec.program(), args, spec.worktree(), spec.launchEnvironment()));
+      } catch (IOException e) {
+        throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
+      }
+      steering = false;
+      program = p;
+      p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
     }
     try {
       control(object().put("subtype", "initialize"), START);
     } catch (SessionException e) {
       p.replaced = true;
-      process.stop();
-      List<String> lines = process.lastErrorLines();
+      p.process.stop();
+      List<String> lines = p.process.lastErrorLines();
       throw new SessionException("Claude Code did not start" + (lines.isEmpty() ? ": " + e.getMessage()
           : ": " + lines.getLast()), e);
     }
     p.started = true;
-    if (!process.alive()) {
+    if (!p.process.alive()) {
       throw new SessionException("Claude Code ended as it started.");
     }
   }

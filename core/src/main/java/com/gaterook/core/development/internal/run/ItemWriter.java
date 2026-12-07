@@ -230,6 +230,17 @@ public final class ItemWriter {
     changed(e);
   }
 
+  /** End subagent calls from this session when their process is stopped without a final provider update. */
+  synchronized void stopSubagents() {
+    for (Entry e : entries.values()) {
+      if (!e.done && "tool".equals(e.kind) && "agent".equals(e.raw.path("kind").asString(""))) {
+        e.raw.put("status", "stopped");
+        e.done = true;
+        changed(e);
+      }
+    }
+  }
+
   /** The id an item is stored under. */
   public static String storedId(String itemId) {
     if (itemId != null && ID.matcher(itemId).matches()) {

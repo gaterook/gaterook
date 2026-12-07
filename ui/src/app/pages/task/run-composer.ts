@@ -183,6 +183,15 @@ export class GwRunComposer {
   /** A review suggestion is an editable message. Keep anything the person has already drafted. */
   addSuggestion(prompt: string): void {
     if (!this.review() || this.sending()) return;
+    this.appendPrompt(prompt);
+  }
+
+  replyToBrief(question: string): void {
+    if (this.replyItem() || this.sending()) return;
+    this.appendPrompt(question.split('\n').map(line => '> ' + line).join('\n') + '\n\n');
+  }
+
+  private appendPrompt(prompt: string): void {
     const draft = this.text();
     if (!draft.trim()) this.writeDraft(prompt);
     else if (draft !== prompt && !draft.endsWith('\n\n' + prompt)) {
