@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -34,9 +35,11 @@ import tools.jackson.databind.json.JsonMapper;
  * The dev servers of the runs' browsers (docs/coding-agents.md §6.8): an entry of the {@link #FILE} of the worktree, or
  * of each repository of a run that has several, in Claude Desktop's format, started as the agents' own programs are
  * ({@link AgentProcessLauncher}: an argv, an allowlisted environment), its newest output kept to read back, and
- * stopped with the run's browser or the core.
+ * stopped with the run's browser or the core. A server's {@link View} is part of the run browser's view, so its binding
+ * hint is registered here: another module may not name a type of this package.
  */
 @Service
+@RegisterReflectionForBinding(DevServers.View.class)
 public final class DevServers implements DisposableBean {
 
   public static final String FILE = ".claude/launch.json";

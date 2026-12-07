@@ -2,7 +2,6 @@ package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.BrowserHost;
 import com.gaterook.core.development.RunBrowser;
-import com.gaterook.core.development.internal.browser.DevServers;
 import com.gaterook.core.platform.ProblemException;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletResponse;
@@ -29,7 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
  * desktop app's browser host, which reads the commands as a stream of server-sent events and posts each answer back.
  */
 @RestController
-@RegisterReflectionForBinding({RunBrowser.View.class, RunBrowser.Site.class, DevServers.View.class})
+@RegisterReflectionForBinding({RunBrowser.View.class, RunBrowser.Site.class})
 class BrowserHostController {
 
   static final String ANSWERS = "/internal/development/browser/answers";
