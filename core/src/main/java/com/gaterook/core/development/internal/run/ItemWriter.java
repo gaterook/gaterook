@@ -360,11 +360,11 @@ public final class ItemWriter {
     return out;
   }
 
-  /** Masks the text fields; ids, kinds, states and numbers stay as they are. */
+  /** Masks user-visible text, including the names of selected skills. */
   private JsonNode masked(String field, JsonNode value) {
     boolean text = switch (field) {
-      case "text", "requestText", "title", "command", "output", "limit", "answer", "reason", "label", "header", "detail",
-          "message" -> true;
+      case "text", "requestText", "selectedSkills", "title", "command", "output", "limit", "answer", "reason",
+          "label", "header", "detail", "message" -> true;
       default -> false;
     };
     if (value.isString()) {

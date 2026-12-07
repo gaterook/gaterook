@@ -177,6 +177,28 @@ class RunContextIT {
   }
 
   @Test
+  void onlyVerifiedStartFormSkillIdsSurviveCompactionForTheReviewedSwitch() {
+    String id = newRun();
+    var repository = core.bean(DevelopmentRunItemRepository.class);
+    String payload = """
+        {"text":"Start the task","selectedSkills":["/ecc:python-testing"]}
+        """;
+    var first = new DevelopmentRunItemEntity(id, "user-first", 1, "user", payload, true, Instant.now());
+    repository.saveAndFlush(first);
+    assertThat(runs().switchContext(id).text()).doesNotContain("/ecc:python-testing");
+    rows().signContextItem(first, 0);
+    repository.saveAndFlush(first);
+    threshold(id, 2, 0);
+    assertThat(runs().saveContext(runs().contextWork(id), "Checked refunds.")).isTrue();
+    assertThat(runs().switchContext(id).text()).contains("/ecc:python-testing", "Checked refunds.");
+    core.jdbc().update("update development_run_item set payload = ? where run_id = ? and seq = 1",
+        payload.replace("python-testing", "angular-developer"), id);
+    assertThatThrownBy(() -> runs().switchContext(id)).isInstanceOf(ProblemException.class);
+    rows().restart(id, "[]", "cursor", "another-account", null);
+    assertThat(runs().switchContext(id).text()).doesNotContain("/ecc:", "Checked refunds.");
+  }
+
+  @Test
   void rejectsTamperedDialogueAndTamperedSavedMemory() {
     String source = newRun();
     threshold(source, 1, 0);

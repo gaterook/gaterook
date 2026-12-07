@@ -96,6 +96,21 @@ class RunServiceTest {
   }
 
   @Test
+  void aLargeSkillSelectionLeavesRoomForHistoryAndListsOnlyCompleteIds() {
+    List<String> ids = IntStream.range(0, 100).mapToObj(i -> "/ecc:" + "s".repeat(60) + i).toList();
+    String memory = "Original request\n" + "x".repeat(5_980);
+    String tail = "Latest decision\n" + "y".repeat(4_000);
+    String summary = RunService.summaryWithSkills(ids, memory, tail);
+    String line = summary.lines().skip(1).findFirst().orElseThrow();
+    int omitted = line.indexOf(" (");
+    List<String> shown = List.of(line.substring(0, omitted).split(", "));
+    assertThat(shown).containsExactlyElementsOf(ids.subList(0, shown.size()));
+    assertThat(line.substring(omitted)).isEqualTo(" (" + (ids.size() - shown.size()) + " more)");
+    assertThat(summary).contains("Original request", "Latest decision").hasSize(RunContextCompressor.MAX_MEMORY_CHARS);
+    assertThat(RunService.summaryWithSkills(List.of(), "Earlier request", "")).isEqualTo("Earlier request");
+  }
+
+  @Test
   void everyAgentGateRookKnowsHasASessionOfItsProtocol() {
     // Without one the core doesn't start: no run can meet an agent it can't talk to ("not supported yet").
     assertThatThrownBy(() -> service(List.of(factory("claude-stream"), factory("acp"))))

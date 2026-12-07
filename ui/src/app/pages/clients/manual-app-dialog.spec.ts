@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ClientCard, ManualAppRequest, ManualAppResult } from '../../core/api/clients.api';
+import type { EndpointSummary } from '../../core/api/endpoints.api';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -42,19 +43,25 @@ describe('Manual AI app setup', () => {
   let saved: ClientCard[];
   let add: ReturnType<typeof vi.fn<(request: ManualAppRequest) => Promise<ManualAppResult>>>;
   let renew: ReturnType<typeof vi.fn<(id: string, ttlDays?: number | null) => Promise<ManualAppResult>>>;
+  let refresh: ReturnType<typeof vi.fn<() => Promise<void>>>;
+
+  function endpoints(value: readonly EndpointSummary[] | null, error: unknown = null): void {
+    fixture.componentRef.setInput('endpoints', { value, error, unavailable: false });
+  }
 
   beforeEach(async () => {
     add = vi.fn(() => Promise.resolve(issued()));
     renew = vi.fn(() => Promise.resolve(issued()));
+    refresh = vi.fn(async () => undefined);
     saved = [];
     TestBed.configureTestingModule({ providers: [
       provideRouter([]), provideKitIcons(),
-      { provide: ClientsData, useValue: { addManual: add, renewManual: renew } },
+      { provide: ClientsData, useValue: { addManual: add, renewManual: renew, retryEndpoints: refresh } },
       { provide: TimeService, useValue: { date: () => 'Apr 24, 2027' } },
     ] });
     TestBed.inject(AriaDisabledGuard).install();
     fixture = TestBed.createComponent(ManualAppDialog);
-    fixture.componentRef.setInput('endpoints', kitEndpoints());
+    endpoints(kitEndpoints());
     fixture.componentRef.setInput('defaultTtlDays', 90);
     fixture.componentInstance.saved.subscribe((card) => saved.push(card));
     el = fixture.nativeElement;
@@ -105,16 +112,76 @@ describe('Manual AI app setup', () => {
   });
 
   it('selects an endpoint when its options load after the dialog is opened', async () => {
-    fixture.componentRef.setInput('endpoints', []);
+    endpoints(null);
     await open();
     await enter('#manual-app-name', 'Local assistant');
     expect(button('Add app').getAttribute('aria-disabled')).toBe('true');
-    fixture.componentRef.setInput('endpoints', kitEndpoints());
+    expect(text(el.querySelector('#manual-app-unavailable'))).toBe('Loading endpoints…');
+    endpoints(kitEndpoints());
     await settle();
     expect(el.querySelector<HTMLSelectElement>('#manual-app-endpoint')!.value).toBe('dev');
     expect(button('Add app').getAttribute('aria-disabled')).toBeNull();
     await click('Add app');
     expect(add).toHaveBeenCalledExactlyOnceWith({ name: 'Local assistant', endpoint: 'dev', ttlDays: 90 });
+  });
+
+  it('keeps the draft while retrying an endpoint read and issues no token from a stale list', async () => {
+    await open();
+    await enter('#manual-app-name', 'Test assistant');
+    await enter('#manual-app-lifetime', '7');
+    endpoints(kitEndpoints(), new Error('Endpoint lookup failed'));
+    await settle();
+    expect(text(el.querySelector('#manual-app-unavailable'))).toContain("Endpoints couldn't be loaded.");
+    expect(el.querySelector<HTMLSelectElement>('#manual-app-endpoint')!.disabled).toBe(true);
+    dialog().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(add).not.toHaveBeenCalled();
+    let finish!: () => void;
+    refresh.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await click('Try again');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(text(el.querySelector('#manual-app-unavailable'))).toBe('Loading endpoints…');
+    endpoints(kitEndpoints());
+    finish();
+    await settle();
+    await click('Add app');
+    expect(add).toHaveBeenCalledExactlyOnceWith({ name: 'Test assistant', endpoint: 'dev', ttlDays: 7 });
+  });
+
+  it('offers to create the first endpoint only after a successful empty answer', async () => {
+    endpoints([]);
+    await open();
+    expect(el.querySelector('#manual-app-unavailable a')?.getAttribute('href')).toBe('/endpoints#create');
+    expect(button('Add app').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('offers existing endpoint settings when all endpoints are off', async () => {
+    endpoints(kitEndpoints().map(ep => ({ ...ep, status: 'disabled' })));
+    await open();
+    expect(text(el.querySelector('#manual-app-unavailable'))).toContain('Turn on an endpoint');
+    expect(el.querySelector('#manual-app-unavailable a')?.getAttribute('href')).toBe('/endpoints');
+    expect(button('Add app').getAttribute('aria-disabled')).toBe('true');
+    await enter('#manual-app-name', 'Local assistant');
+    dialog().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit new endpoint when the selected one disappears and never retargets renewal', async () => {
+    await open();
+    await enter('#manual-app-name', 'Local assistant');
+    endpoints(kitEndpoints().filter(ep => ep.slug !== 'dev'));
+    await settle();
+    expect(button('Add app').getAttribute('aria-disabled')).toBe('true');
+    expect(text(el.querySelector('#manual-app-unavailable'))).toContain('Choose an available endpoint');
+    dialog().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(add).not.toHaveBeenCalled();
+    await enter('#manual-app-endpoint', 'stage-readonly');
+    expect(button('Add app').getAttribute('aria-disabled')).toBeNull();
+    await click('Cancel');
+    await open(manualApp());
+    expect(button('Replace token').getAttribute('aria-disabled')).toBe('true');
+    expect(text(el.querySelector('#manual-app-unavailable'))).toContain('The endpoint for this app is unavailable.');
+    dialog().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(renew).not.toHaveBeenCalled();
   });
 
   it('submits a trimmed display name, selected endpoint and token lifetime before showing MCP settings', async () => {
@@ -163,7 +230,7 @@ describe('Manual AI app setup', () => {
   });
 
   it('rejects a blank name without creating access and keeps unavailable endpoints disabled', async () => {
-    fixture.componentRef.setInput('endpoints', kitEndpoints().map((e) => e.slug === 'dev' ? { ...e, status: 'disabled' } : e));
+    endpoints(kitEndpoints().map((e) => e.slug === 'dev' ? { ...e, status: 'disabled' } : e));
     await open();
     expect(el.querySelector<HTMLOptionElement>('#manual-app-endpoint option[value="dev"]')!.disabled).toBe(true);
     expect(el.querySelector<HTMLSelectElement>('#manual-app-endpoint')!.value).toBe('stage-readonly');

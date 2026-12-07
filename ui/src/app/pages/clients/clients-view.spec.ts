@@ -267,19 +267,19 @@ describe('Clients: first run and setup (kit ?state=first-run | setup)', () => {
 
   it('says in the header what comes first: an endpoint or AI setup; in setup the connection they will read', () => {
     const found = foundClients().clients;
-    expect(stageDescription('first-run', found, null).text).toBe(
+    expect(stageDescription('first-run', found, null, 'Create an endpoint first, then connect your AI app.').text).toBe(
       'Claude Desktop, Codex and Cursor are already on this computer. Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
-    expect(stageDescription('first-run', [found[1], found[3]], null).text).toBe(
+    expect(stageDescription('first-run', [found[1], found[3]], null, 'Create an endpoint first, then connect your AI app.').text).toBe(
       'Codex is already on this computer. Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
-    expect(stageDescription('first-run', noneFound().clients, null).text).toBe(
+    expect(stageDescription('first-run', noneFound().clients, null, 'Create an endpoint first, then connect your AI app.').text).toBe(
       'Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
-    expect(stageDescription('first-run', found, null, true).text).toBe(
+    expect(stageDescription('first-run', found, null, null).text).toBe(
       'Claude Desktop, Codex and Cursor are already on this computer. Connect your AI app to an endpoint to import connections with AI, or add connections later. Connect shows the exact change before anything is written.',
     );
-    expect(stageDescription('setup', found, firstConnection(setupOverview()))).toEqual({
+    expect(stageDescription('setup', found, firstConnection(setupOverview()), null)).toEqual({
       text: 'Connect the AI app you use, and it can start reading dev-db. You see the exact change before anything is written, and Disconnect takes it back.',
       literals: ['dev-db'],
     });

@@ -1,4 +1,5 @@
 @let st = stage();
+@let needsEndpoint = st === 'first-run' && !canConnect();
 <!--
   Three states, as on Overview, from the core's own facts (kit clients.html ?state=): in use (below, the default);
   setup — a connection, no AI app yet: the apps are quiet rows, Overview's Connect (#cl-<app>-t) opens that app's
@@ -20,11 +21,13 @@
       }
     </div>
     <div class="gw-page-header__actions">
-      <button class="gw-btn" [class.gw-btn--primary]="st !== 'first-run'" type="button" aria-haspopup="dialog" (click)="manualApp.open($any($event.currentTarget))"><svg lucideIcon="plus" class="gw-icon"></svg> Add app manually</button>
-      <button class="gw-btn" type="button" [attr.aria-busy]="data.scanning() === 'page' ? 'true' : null" [attr.aria-disabled]="data.scanning() ? 'true' : null" (click)="scan('page')">@if (data.scanning() === 'page') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Scan again</button>
-      @if (st === 'first-run') {
-        <!-- Connections can be added before or after connecting an AI app. -->
-        <a class="gw-btn gw-btn--primary" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon"></svg> Add connection</a>
+      @if (needsEndpoint) {
+        <a class="gw-btn gw-btn--primary" routerLink="/endpoints"><svg lucideIcon="waypoints" class="gw-icon"></svg> Open endpoints</a>
+      }
+      <button class="gw-btn" [class.gw-btn--primary]="!needsEndpoint" type="button" aria-haspopup="dialog" (click)="manualApp.open($any($event.currentTarget))"><svg lucideIcon="plus" class="gw-icon"></svg> Add app manually</button>
+      <button class="gw-btn" type="button" [attr.aria-busy]="scanning() === 'page' ? 'true' : null" [attr.aria-disabled]="scanning() || retryingAgents() || retryingClients() ? 'true' : null" (click)="scan('page')">@if (scanning() === 'page') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Scan again</button>
+      @if (st === 'first-run' && canConnect()) {
+        <a class="gw-btn" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon"></svg> Add connection</a>
       }
     </div>
   </div>
@@ -61,18 +64,36 @@
 
   @if (requestedClient()) {
     @if (requestedSetupError(); as reason) {
-      <div class="gw-alert gw-alert--neutral" role="status"><div class="gw-alert__content"><p class="gw-alert__title">Connect AI app</p><p class="gw-alert__body">{{ reason }}</p></div></div>
+      <div class="gw-alert gw-alert--neutral" role="status"><div class="gw-alert__content"><p class="gw-alert__title">Connect AI app</p><p class="gw-alert__body">{{ reason.message }} @if (reason.chooseEndpoint) {<a class="gw-link" routerLink="/connections/map">Choose an endpoint on the connection map</a>.}</p></div></div>
     } @else if (requestedSetup(); as c) {
       @let s = data.connectState(c.client);
-      <article gwInlineConnectCard review [anchor]="anchorBase(c.client) + '-requested'" [attr.data-requested-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="requestedEndpoints()" [preview]="s.preview" [loading]="s.loading" [failure]="s.failure" [connecting]="connecting() === c.client" [canOpenConfig]="desktopApp" (previewRequest)="onPreview(c, $event)" (connect)="onConnect(c, $event.previewId, $event.request)" (openConfig)="onOpenConfig(c.client)"></article>
+      <article gwInlineConnectCard review [anchor]="anchorBase(c.client) + '-requested'" [attr.data-requested-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="requestedEndpoints()" [preview]="s.preview" [loading]="s.loading" [failure]="s.failure" [connecting]="connecting() === c.client" [canOpenConfig]="desktopApp" (back)="closeReview()" (previewRequest)="onPreview(c, $event)" (connect)="onConnect(c, $event.previewId, $event.request)" (openConfig)="onOpenConfig(c.client)"></article>
     }
   }
 
-  @if (data.clients().value && !stageKnown()) {
-    <p class="gw-sr-only" role="status">Loading the clients of this computer</p>
-  } @else if (data.clients().value && st !== 'in-use' && !none()) {
+  @if (data.setupError(); as e) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+      <div class="gw-alert__content"><p class="gw-alert__title">Setup status couldn't be loaded</p><p class="gw-alert__body">{{ errorText(e) }}</p></div>
+      <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="data.loadOverview()" [attr.aria-busy]="data.readingOverview() ? 'true' : null" [attr.aria-disabled]="data.readingOverview() ? 'true' : null">Retry setup status</button></div>
+    </div>
+  } @else if (slow() && !stageKnown() && (data.clients().value || agents().length)) {
+    <p class="gw-text-small gw-fg-secondary" role="status">Loading setup status…</p>
+  }
+  @if (agentsError(); as e) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">@if (agentsRead()) {Coding agents and accounts may be out of date} @else {Coding agents and accounts couldn't be loaded}</p>
+        <p class="gw-alert__body">{{ errorText(e) }}</p>
+      </div>
+      <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retryAgents()" [attr.aria-busy]="retryingAgents() || scanningAgents() ? 'true' : null" [attr.aria-disabled]="retryingAgents() || scanningAgents() ? 'true' : null">Retry coding agents</button></div>
+    </div>
+  } @else if (slow() && !agentsRead() && data.loaded()) {
+    <p class="gw-text-small gw-fg-secondary" role="status">Loading coding agents and accounts…</p>
+  }
+
+  @if (data.clients().value && st !== 'in-use' && !none()) {
     <ng-container [ngTemplateOutlet]="quietApps" />
-  } @else if (data.clients().value) {
+  } @else if (data.clients().value || agents().length) {
     @if (none()) {
       @if (selectedCard(); as c) {
         <ng-container [ngTemplateOutlet]="card" [ngTemplateOutletContext]="{ $implicit: c }" />
@@ -82,10 +103,12 @@
         <div class="gw-empty">
           <span class="gw-empty__icon"><svg lucideIcon="app-window" class="gw-icon gw-icon--lg"></svg></span>
           <h3 class="gw-empty__title" id="cl-empty-t">No AI apps found</h3>
-          <p class="gw-empty__text">The scan looks for Claude Desktop, Codex, Cursor and Antigravity by the config files they keep on this computer. Install one and scan again, or point any other app at an endpoint URL by hand.</p>
+          <p class="gw-empty__text">The scan looks for Claude Desktop, Codex, Cursor and Antigravity by the config files they keep on this computer. Install one and scan again.@if (showManualSetup()) { You can also set up another app manually.}</p>
           <div class="gw-empty__actions">
-            <button class="gw-btn" type="button" [attr.aria-busy]="data.scanning() === 'page' ? 'true' : null" [attr.aria-disabled]="data.scanning() ? 'true' : null" (click)="scan('page')">@if (data.scanning() === 'page') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Scan again</button>
-            <a class="gw-btn gw-btn--link" routerLink="/clients" fragment="cl-manual-t" (click)="jump($event, 'cl-manual-t')">Manual setup</a>
+            <button class="gw-btn" type="button" [attr.aria-busy]="scanning() === 'page' ? 'true' : null" [attr.aria-disabled]="scanning() || retryingAgents() || retryingClients() ? 'true' : null" (click)="scan('page')">@if (scanning() === 'page') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Scan again</button>
+            @if (showManualSetup()) {
+              <a class="gw-btn gw-btn--link" routerLink="/clients" fragment="cl-manual-t" (click)="jump($event, 'cl-manual-t')">Manual setup</a>
+            }
           </div>
         </div>
       </section>
@@ -102,14 +125,15 @@
         }
       </ul>
     }
-  } @else if (data.clients().error; as e) {
+  }
+  @if (clientScanError() || data.clients().error; as e) {
     <div class="gw-alert gw-alert--danger" role="alert">
       <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
       <div class="gw-alert__content">
-        <p class="gw-alert__title">The clients of this computer didn't load</p>
+        <p class="gw-alert__title">@if (clientScanError()) {The app scan didn't finish} @else {The clients of this computer didn't load}</p>
         <p class="gw-alert__body">{{ errorText(e) }}</p>
         <div class="gw-alert__actions">
-          <button class="gw-btn gw-btn--sm" type="button" (click)="retry()" [attr.aria-busy]="data.refreshing() ? 'true' : null" [attr.aria-disabled]="data.refreshing() ? 'true' : null">Try again</button>
+          <button class="gw-btn gw-btn--sm" type="button" (click)="retryClients()" [attr.aria-busy]="retryingClients() || data.scanning() ? 'true' : null" [attr.aria-disabled]="retryingClients() || data.scanning() ? 'true' : null">Try again</button>
           <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle aria-controls="cl-error-details"><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>Details<span class="gw-sr-only"> of the error</span></button>
         </div>
       </div>
@@ -119,7 +143,9 @@
     </div>
   } @else if (data.clients().unavailable) {
     <p class="gw-text-small gw-fg-secondary">Connecting apps in one click isn't available in this version of the core yet. Point an app at an endpoint URL by hand below.</p>
-  } @else if (slow()) {
+  } @else if (!data.clients().value && slow() && agents().length) {
+    <p class="gw-text-small gw-fg-secondary" role="status">Loading apps that connect to endpoints…</p>
+  } @else if (!data.clients().value && slow()) {
     <!-- The first answer is slow: the cards' shape, busy, and one status line for screen readers. -->
     <p class="gw-sr-only" role="status">Loading the clients of this computer</p>
     <div class="gw-stack" aria-hidden="true">
@@ -128,7 +154,7 @@
       <span class="gw-skeleton gw-skeleton--block"></span>
     </div>
   }
-  @if (data.clients().value && stageKnown() && !none()) {
+  @if ((data.clients().value || agents().length) && !none()) {
     <!-- The trust boundary is the OS account, said once for every sign-in and token here (kit). -->
     <p class="gw-text-caption gw-fg-muted"><svg lucideIcon="shield" class="gw-icon gw-icon--xs"></svg> Sign-ins and tokens stay on this computer, readable by your OS account only: protected from other users and copied files, not from programs you run, including agents with a terminal.</p>
   }
@@ -173,7 +199,7 @@
     </article>
   } @else {
   @let s = data.connectState(c.client);
-  <article gwClientCard page [collapsible]="fold || st === 'in-use' || none()" [caption]="caption(c, a)" [attention]="attention(c, a)" [accounts]="a ? accountsTpl : null" [actions]="a && canAdd(a) ? addTpl : null" [expanded]="expandedApps().has(c.client)" (expandedChange)="expandApp(c.client, $event)" [id]="clientAnchor(c.client)" [attr.data-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="endpoints()" [entry]="entryOf(c)" [scanning]="data.scanning() === c.client" [canOpenConfig]="desktopApp"
+  <article gwClientCard page [collapsible]="fold || st === 'in-use' || none()" [caption]="caption(c, a)" [attention]="attention(c, a)" [accounts]="a ? accountsTpl : null" [actions]="a && canAdd(a) ? addTpl : null" [expanded]="expandedApps().has(c.client)" (expandedChange)="expandApp(c.client, $event)" [id]="clientAnchor(c.client)" [attr.data-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="endpoints()" [entry]="entryOf(c)" [scanning]="scanning() === c.client" [canOpenConfig]="desktopApp"
     [connectPreview]="s.preview" [connectLoading]="s.loading" [connectFailure]="s.written ? null : s.failure" [failure]="s.written ? s.failure : null" [disconnectPreview]="data.disconnectPreviewOf(c.client)" [reinstalling]="reinstalling()"
     (connectStart)="data.resetConnect($event)" (previewRequest)="onPreviewRequest($event)" (connect)="onConnect(c, $event.previewId, $event.request)"
     (addEndpoint)="onAddEndpoint(c, $event.endpoint)" (disconnectStart)="onDisconnectStart($event)" (disconnect)="onDisconnect(c, $event.link, $event.previewId)"
@@ -231,7 +257,7 @@
 
 <gw-add-account />
 <gw-install-agent (addAccount)="openAdd($event, null)" />
-<gw-manual-app-dialog #manualApp [endpoints]="endpoints()" [defaultTtlDays]="data.defaultTokenTtlDays()" (saved)="manualSaved($event)" />
+<gw-manual-app-dialog #manualApp [endpoints]="manualEndpoints()" [defaultTtlDays]="data.defaultTokenTtlDays()" (saved)="manualSaved($event)" />
 <dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #removeManualDialog="gwDialog" gwDialogStatic aria-labelledby="cl-remove-manual-title" aria-describedby="cl-remove-manual-description" (cancel)="removeBusy() && $event.preventDefault()">
   <header class="gw-dialog__header"><div><h2 class="gw-dialog__title" id="cl-remove-manual-title">Remove {{ removingManual()?.name }}?</h2><p class="gw-dialog__description" id="cl-remove-manual-description">Its token will be revoked and the app removed from this list. The MCP settings in the app stay in place.</p></div></header>
   @if (removeError(); as message) {<div class="gw-dialog__body"><div class="gw-alert gw-alert--danger" role="alert"><div class="gw-alert__content"><p class="gw-alert__body">{{ message }}</p></div></div></div>}
@@ -253,7 +279,7 @@
   <div class="gw-stack">
     @if (sl.review; as c) {
       @let s = data.connectState(c.client);
-      <article gwInlineConnectCard review [anchor]="anchorBase(c.client) + '-s'" [uses]="data.first() && endpoints().length === 1 ? usesTpl : null" [attr.data-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="endpoints()" [preview]="s.preview" [loading]="s.loading" [failure]="s.failure" [connecting]="connecting() === c.client" [canOpenConfig]="desktopApp" (previewRequest)="onPreview(c, $event)" (connect)="onConnect(c, $event.previewId, $event.request)" (openConfig)="onOpenConfig(c.client)"></article>
+      <article gwInlineConnectCard review [anchor]="anchorBase(c.client) + '-s'" [uses]="data.first() && endpoints().length === 1 ? usesTpl : null" [attr.data-client]="c.client" [card]="c" [defaultTtlDays]="data.defaultTokenTtlDays()" [endpoints]="endpoints()" [preview]="s.preview" [loading]="s.loading" [failure]="s.failure" [connecting]="connecting() === c.client" [canOpenConfig]="desktopApp" (back)="closeReview()" (previewRequest)="onPreview(c, $event)" (connect)="onConnect(c, $event.previewId, $event.request)" (openConfig)="onOpenConfig(c.client)"></article>
     }
     @for (c of sl.kept; track c.client) {
       <ng-container [ngTemplateOutlet]="card" [ngTemplateOutletContext]="{ $implicit: c }" />
@@ -272,7 +298,7 @@
                 </button>
               </div>
             </div>
-            <p class="gw-text-caption gw-fg-muted">Its first request shows up on Overview and in Activity. Reads run at once@if (approvalTool(); as t) {; if it tries <span class="gw-mono">{{ t }}</span>, the request waits for you in Approvals}.</p>
+            <p class="gw-text-caption gw-fg-muted">Look for its first request in <a class="gw-link" routerLink="/activity">Activity</a>. Reads run at once@if (approvalTool(); as t) {; if it tries <span class="gw-mono">{{ t }}</span>, the request waits for you in Approvals}.</p>
           </div>
         </section>
       }
@@ -301,13 +327,13 @@
                   <div class="gw-client-card__actions">
                     @if (c.status === 'not-installed') {
                       <a class="gw-btn gw-btn--link gw-btn--sm" [href]="installUrl(c)" target="_blank" rel="noopener noreferrer">How to install<span class="gw-sr-only"> {{ c.name }} (opens in your browser)</span><svg lucideIcon="external-link" class="gw-icon gw-icon--sm"></svg></a>
-                      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-busy]="data.scanning() === c.client ? 'true' : null" [attr.aria-disabled]="data.scanning() ? 'true' : null" (click)="scan(c)">@if (data.scanning() === c.client) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}Check again<span class="gw-sr-only"> for {{ c.name }}</span></button>
+                      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-busy]="scanning() === c.client ? 'true' : null" [attr.aria-disabled]="scanning() || retryingAgents() || retryingClients() ? 'true' : null" (click)="scan(c)">@if (scanning() === c.client) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}Check again<span class="gw-sr-only"> for {{ c.name }}</span></button>
                     } @else if (!c.methods.length) {
                       <span class="gw-text-small gw-fg-secondary">{{ c.warnings[0] ?? 'Integration unavailable' }}</span>
                     } @else if (!canConnect()) {
                       <button class="gw-btn gw-btn--sm" type="button" aria-disabled="true" aria-describedby="cl-first-why"><svg lucideIcon="plug-zap" class="gw-icon gw-icon--sm"></svg>Connect<span class="gw-sr-only"> {{ c.name }}</span></button>
                     } @else {
-                      <a class="gw-btn gw-btn--sm" routerLink="/clients" [fragment]="base + '-t'" (click)="openReview(c, $event)"><svg lucideIcon="plug-zap" class="gw-icon gw-icon--sm"></svg>Connect<span class="gw-sr-only"> {{ c.name }}</span></a>
+                      <a class="gw-btn gw-btn--sm" routerLink="/clients" [fragment]="base + '-t'" [id]="base + '-connect'" [queryParams]="{ connect: null }" [state]="reviewLinkState()" queryParamsHandling="merge"><svg lucideIcon="plug-zap" class="gw-icon gw-icon--sm"></svg>Connect<span class="gw-sr-only"> {{ c.name }}</span></a>
                     }
                   </div>
                 </div>
@@ -350,7 +376,7 @@
 </ng-template>
 
 <!-- ─────────────── Manual setup: Inspector and anything else (requires an endpoint; collapsed initially) ─────────────── -->
-@if (st !== 'first-run' || canConnect()) {
+@if (showManualSetup()) {
 <section class="gw-section" aria-labelledby="cl-manual-t">
   <header class="gw-section__header">
     <h2 class="gw-section__title" id="cl-manual-t">Manual setup</h2>

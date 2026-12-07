@@ -87,7 +87,7 @@ class AgentCatalogTest {
 
     AgentCatalog.Launch agy = AgentCatalog.launch(AgentCatalog.find("antigravity").orElseThrow(), program, null,
         Map.of());
-    assertThat(agy.args()).containsExactly("acp");
+    assertThat(agy.args()).containsExactly("acp", "--process-per-session");
     assertThat(agy.env()).containsExactly(Map.entry("AGY_CLI_DISABLE_AUTO_UPDATE", "true"));
 
     AgentCatalog.Launch claude = AgentCatalog.launch(AgentCatalog.find("claude-code").orElseThrow(), program,

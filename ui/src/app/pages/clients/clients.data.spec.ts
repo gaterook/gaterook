@@ -270,6 +270,32 @@ describe('ClientsData: loading', () => {
     expect((data.stale() as ApiError).detail).toBe('The core is busy.');
   });
 
+  it('refreshes failed endpoint availability while Overview is pending and coalesces endpoint reads', async () => {
+    const data = setup();
+    await data.start();
+    const failure = problem(503, { status: 503, detail: 'Endpoint service unavailable.' });
+    let finishOverview!: (reason: Error) => void;
+    answers.overview = () => new Promise((_, reject) => { finishOverview = reject; });
+    answers.endpoints = async () => { throw failure; };
+    const pending = data.refresh();
+    await flush();
+    expect(data.endpoints()).toEqual({ value: kitEndpoints(), error: failure, unavailable: false });
+    expect(data.stale()).toBe(failure);
+    calls = [];
+    let finishEndpoints!: (value: ReturnType<typeof kitEndpoints>) => void;
+    answers.endpoints = () => new Promise(resolve => { finishEndpoints = resolve; });
+    const retries = [data.retryEndpoints(), data.retryEndpoints()];
+    expect(calls).toEqual(['endpoints']);
+    finishEndpoints(kitEndpoints());
+    await Promise.all(retries);
+    expect(data.endpoints().error).toBeNull();
+    expect(data.stale()).toBeNull();
+    expect(data.refreshing()).toBe(true);
+    finishOverview(new Error('Disconnected'));
+    await pending;
+    data.stop();
+  });
+
   it('coalesces reloads: one in flight and one more after it', async () => {
     const data = setup();
     await data.start();

@@ -394,6 +394,8 @@ class AcpSessionTest {
 
     assertThat(session("antigravity", Mode.EDIT, "s-old").open()).isEqualTo("s-old");
     assertThat(fake.sent("session/resume").at("/params/sessionId").asString()).isEqualTo("s-old");
+    assertThat(fake.sent("session/resume").at("/params/mcpServers/0/headers/0/value").asString())
+        .isEqualTo("Bearer " + TOKEN);
   }
 
   @Test
@@ -416,6 +418,17 @@ class AcpSessionTest {
     assertThat(fake.sent("session/new").at("/params/mcpServers").size()).isZero();
     assertThat(sink.awaitItem(Notice.class, n -> n.text().contains("dev-db")).level())
         .isEqualTo(Notice.Level.WARNING);
+    assertThat(fake.transcriptText()).doesNotContain(TOKEN);
+  }
+
+  @Test
+  void antigravityWithoutHttpMcpStopsBeforeOpeningAConversationWithoutTheRunsTools() throws Exception {
+    fake.script("{'expect':'initialize'},{'reply':'initialize','result':{'protocolVersion':1,"
+        + "'agentCapabilities':{'loadSession':true}}}");
+
+    assertThatThrownBy(() -> session("antigravity", Mode.EDIT, null).open()).isInstanceOf(SessionException.class)
+        .hasMessageContaining("Update Antigravity CLI");
+    assertThat(methodsSent()).containsExactly("initialize");
     assertThat(fake.transcriptText()).doesNotContain(TOKEN);
   }
 

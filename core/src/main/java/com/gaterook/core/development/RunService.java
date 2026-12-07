@@ -1071,6 +1071,7 @@ public class RunService {
     ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
     if (!skillInstructions.isEmpty()) {
       user.put("requestText", task.text());
+      user.set("selectedSkills", JSON.valueToTree(requested.stream().distinct().toList()));
     }
     String userItem = run.nextId("user");
     ActiveRun.recordAttachments(user, firstAttachments);
@@ -3291,16 +3292,40 @@ public class RunService {
     RunRows.Memory memory = rows.memory(row);
     RunHandoffSummary history = new RunHandoffSummary(s -> mask(s).text());
     rows.readHistory(row.getId(), row.getAgentGeneration(), RunHandoffSummary.KINDS, memory, history::accept);
-    String text = mask(summaryWithTail(memory.text(), history.text())).text();
+    // Later generations can share only their own history and the summary approved for them.
+    List<String> selected = row.getAgentGeneration() == 0 ? connectedSelectedSkills(row.getId()) : List.of();
+    String text = mask(summaryWithSkills(selected, memory.text(), history.text())).text();
     String digest = CanonicalJson.sha256Hex(JSON.createArrayNode().add("switch-context-v1")
         .add(row.getId()).add(row.getAgentGeneration()).add(row.getVersion()).add(text));
     return new SwitchContext(text, digest);
   }
 
-  private static String summaryWithTail(String memory, String tail) {
-    int max = RunContextCompressor.MAX_MEMORY_CHARS;
+  private List<String> connectedSelectedSkills(String id) {
+    List<String> selected = rows.initialSkills(id);
+    if (selected.isEmpty()) return List.of();
+    Set<String> connected = skills.snapshot().catalog().stream().map(TaskSkills.Skill::id).collect(Collectors.toSet());
+    return selected.stream().filter(connected::contains).toList();
+  }
+
+  static String summaryWithSkills(List<String> ids, String memory, String tail) {
+    int limit = RunContextCompressor.MAX_MEMORY_CHARS;
+    if (ids.isEmpty()) return summaryWithTail(memory, tail, limit);
+    StringBuilder header = new StringBuilder("Selected task skills (read with get_skill)");
+    for (int i = 0; i < ids.size(); i++) {
+      String id = ids.get(i);
+      if (header.length() + 2 + id.length() > limit / 2) {
+        header.append(" (").append(ids.size() - i).append(" more)");
+        break;
+      }
+      header.append(i == 0 ? "\n" : ", ").append(id);
+    }
+    String history = summaryWithTail(memory, tail, limit - header.length() - 2);
+    return history.isEmpty() ? header.toString() : header + "\n\n" + history;
+  }
+
+  private static String summaryWithTail(String memory, String tail, int max) {
     if (memory.isEmpty()) return cut(tail, max);
-    if (tail.isEmpty()) return memory;
+    if (tail.isEmpty()) return cut(memory, max);
     String boundary = "\n\nConversation excerpts\n";
     int room = max - boundary.length();
     int tailRoom = Math.min(tail.length(), Math.max(room / 2, room - memory.length()));

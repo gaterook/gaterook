@@ -1,5 +1,5 @@
-import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DOCUMENT, Injector, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { Location, NgTemplateOutlet } from '@angular/common';
+import { ChangeDetectionStrategy, Component, DOCUMENT, DestroyRef, Injector, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
@@ -37,6 +37,7 @@ import {
   bridgeRemovedToast,
   checkSummary,
   connectToast,
+  endpointIssue,
   disconnectToast,
   endpointAddedToast,
   errorSentence,
@@ -114,6 +115,7 @@ export class ClientsPage {
   private readonly route = inject(ActivatedRoute);
   private readonly injector = inject(Injector);
   private readonly router = inject(Router);
+  private readonly location = inject(Location);
   private readonly dev = inject(DevelopmentStore);
   private readonly devApi = inject(DevelopmentApi);
   private readonly add = viewChild.required(GwAddAccount);
@@ -124,7 +126,13 @@ export class ClientsPage {
 
   /** Placeholders only when the first answer is slow. */
   protected readonly slow = signal(false);
-  protected readonly loading = computed(() => !this.data.loaded() || !this.stageKnown());
+  protected readonly loading = computed(() => !this.data.loaded() && !this.agents().length && !this.agentsError());
+  protected readonly retryingClients = signal(false);
+  protected readonly retryingAgents = signal(false);
+  protected readonly clientScanError = signal<unknown>(null);
+  private readonly agentScanError = signal<unknown>(null);
+  protected readonly scanningAgents = signal(false);
+  protected readonly scanning = computed(() => this.data.scanning() ?? (this.scanningAgents() ? 'page' : null));
   /** Open config and opening the bridge extension need the desktop app. */
   protected readonly desktopApp = this.desktop.available;
   /** The client whose Connect is writing. */
@@ -139,22 +147,23 @@ export class ClientsPage {
   protected readonly cards = this.data.cards;
   /** An explicit Overview Connect action keeps its exact endpoint, even when the app already has other links. */
   protected readonly requestedClient = computed(() => this.queryParams().get('connect'));
+  protected readonly reviewLinkState = computed(() => ({ fromAiAppsList: !this.fragment() && !this.requestedClient() }));
   protected readonly requestedEndpoint = computed(() => this.data.endpointList().find((endpoint) => endpoint.slug === this.queryParams().get('endpoint')) ?? null);
-  protected readonly requestedSetupError = computed(() => {
+  protected readonly requestedSetupError = computed<{ message: string; chooseEndpoint?: boolean } | null>(() => {
     const client = this.requestedClient();
     if (!client) return null;
     const endpoints = this.data.endpoints();
-    if (endpoints.error || endpoints.unavailable) return 'Endpoints could not be loaded. Try again before connecting this app.';
-    if (!this.data.loaded() || endpoints.value === null) return 'Loading the requested connection…';
+    if (endpoints.error || endpoints.unavailable) return { message: 'Endpoints could not be loaded. Try again before connecting this app.' };
+    if (!this.data.loaded() || endpoints.value === null) return { message: 'Loading the requested connection…' };
     const endpoint = this.requestedEndpoint();
-    if (!endpoint) return 'The requested endpoint is unavailable. Choose an endpoint in Overview and try again.';
-    if (endpoint.blockedReason) return endpoint.blockedReason;
-    if (endpoint.status === 'disabled') return `Turn on ${endpoint.slug} before connecting an AI app.`;
+    if (!endpoint) return { message: 'The requested endpoint is unavailable.', chooseEndpoint: true };
+    if (endpoint.blockedReason) return { message: endpoint.blockedReason };
+    if (endpoint.status === 'disabled') return { message: `Turn on ${endpoint.slug} before connecting an AI app.` };
     const card = this.cards().find((card) => card.client === client);
-    if (!card) return 'This AI app is unavailable. Scan this computer again.';
-    if (card.status === 'not-installed') return `Install ${card.name}, then scan this computer again.`;
-    if (!card.methods.length) return card.warnings[0] ?? 'Automatic setup is unavailable for this app.';
-    if (card.links.some((link) => link.endpoint === endpoint.slug && link.status !== 'revoked')) return `${card.name} is already connected to ${endpoint.slug}.`;
+    if (!card) return { message: 'This AI app is unavailable. Scan this computer again.' };
+    if (card.status === 'not-installed') return { message: `Install ${card.name}, then scan this computer again.` };
+    if (!card.methods.length) return { message: card.warnings[0] ?? 'Automatic setup is unavailable for this app.' };
+    if (card.links.some((link) => link.endpoint === endpoint.slug && link.status !== 'revoked')) return { message: `${card.name} is already connected to ${endpoint.slug}.` };
     return null;
   });
   protected readonly requestedSetup = computed(() => this.requestedClient() && !this.requestedSetupError() ? this.cards().find((card) => card.client === this.requestedClient()) ?? null : null);
@@ -163,13 +172,17 @@ export class ClientsPage {
   protected readonly selectedCard = computed(() => this.cards().find((c) => this.clientAnchor(c.client) === this.fragment()) ?? null);
   protected readonly expandedApps = signal<ReadonlySet<string>>(new Set());
   /** The coding agents of this computer; an app's accounts sit in its row. */
-  private readonly agents = computed(() => this.dev.agents() ?? []);
-  private readonly agentsRead = computed(() => this.dev.agents() !== null);
+  protected readonly agents = computed(() => this.dev.agents() ?? []);
+  protected readonly agentsRead = computed(() => this.dev.agents() !== null);
+  protected readonly agentsError = computed(() => this.agentScanError() ?? this.dev.agentsError());
   /** Agents no client card stands for: the ready ones lead the list, the others end it. */
   protected readonly readyAgents = computed(() => agentsWithoutCard(this.cards(), this.agents()).filter((a) => a.state === 'ready'));
   protected readonly otherAgents = computed(() => agentsWithoutCard(this.cards(), this.agents()).filter((a) => a.state !== 'ready'));
   /** No app at all: no client found, and no agent's program either. */
-  protected readonly none = computed(() => this.cards().length > 0 && noClients(this.cards()) && this.agents().every((a) => a.state === 'missing'));
+  protected readonly none = computed(() =>
+    !!this.data.clients().value && !this.clientScanError() && noClients(this.cards()) && this.agentsRead() && !this.agentsError() &&
+    this.agents().every((a) => a.state === 'missing'),
+  );
   /** A link from an endpoint keeps that endpoint first in each Connect review. */
   protected readonly endpoints = computed(() => {
     const endpoints = this.data.endpointList();
@@ -177,12 +190,12 @@ export class ClientsPage {
     const selected = endpoints.find((endpoint) => endpoint.slug === requested);
     return selected ? [selected, ...endpoints.filter((endpoint) => endpoint !== selected)] : endpoints;
   });
-  protected readonly canConnect = computed(() => this.endpoints().length > 0);
-  protected readonly connectUnavailable = computed(() => {
-    const endpoints = this.data.endpoints();
-    if (endpoints.error || endpoints.unavailable) return "Endpoints couldn't be loaded.";
-    return endpoints.value === null ? 'Loading endpoints…' : 'Create an endpoint first to connect your AI app.';
+  protected readonly manualEndpoints = computed(() => {
+    const state = this.data.endpoints();
+    return state.value === null ? state : { ...state, value: this.endpoints() };
   });
+  protected readonly connectUnavailable = computed(() => endpointIssue(this.data.endpoints())?.message ?? null);
+  protected readonly canConnect = computed(() => this.connectUnavailable() === null);
   protected readonly hand = computed(() => handTokens(this.data.tokens(), this.cards()));
   protected readonly scannedAt = computed(() => this.data.clients().value?.scannedAt ?? null);
 
@@ -194,11 +207,13 @@ export class ClientsPage {
   /** The header's description outside "in use". */
   protected readonly description = computed(() => {
     const st = this.stage();
-    return st === 'in-use' ? null : stageDescription(st, this.cards(), this.data.first(), this.canConnect());
+    return st === 'in-use' ? null : stageDescription(st, this.cards(), this.data.first(), this.connectUnavailable());
   });
-  /** Setup: the app whose Connect review is open on top (one at a time). */
-  readonly review = signal<string | null>(null);
-  protected readonly setup = computed(() => setupLayout(this.listedCards(), this.review()));
+  protected readonly setup = computed(() => {
+    const selected = this.selectedCard();
+    const review = !this.requestedClient() && this.stage() !== 'in-use' && this.canConnect() && selected?.methods.length ? selected.client : null;
+    return setupLayout(this.listedCards(), review);
+  });
   /** Setup: apps connected here in this session: their cards say "Check that it works". */
   protected readonly fresh = signal<ReadonlySet<string>>(new Set());
   /** Setup: the first connection's endpoint. */
@@ -224,6 +239,7 @@ export class ClientsPage {
     return f ? checkPrompt(f.type, f.name) : 'List the connections available through GateRook';
   });
   /** Manual setup remains available behind its disclosure. */
+  protected readonly showManualSetup = computed(() => this.stage() !== 'first-run' || this.canConnect());
   protected readonly manualOpen = signal(false);
   protected readonly anchorBase = anchorBase;
   protected readonly literalParts = literalParts;
@@ -262,24 +278,25 @@ export class ClientsPage {
     });
     void this.data.start();
     const timer = setTimeout(() => this.slow.set(true), SKELETON_DELAY_MS);
-    effect((onCleanup) => {
-      if (!this.loading()) clearTimeout(timer);
-      onCleanup(() => clearTimeout(timer));
-    });
+    inject(DestroyRef).onDestroy(() => clearTimeout(timer));
     // The core came back (it was away, or another instance answers): everything may be stale.
     // Arriving with an app's anchor (Overview's tiles and guide: `#cl-cu-t`): its review, row or card, once loaded.
+    const reviewClient = computed(() => this.requestedSetup()?.client ?? this.setup().review?.client ?? null);
+    let previousReview: ClientId | null = null;
     effect(() => {
       const f = this.fragment();
+      const previous = previousReview;
+      previousReview = reviewClient();
       this.canConnect();
       // An agent's own row is there once the agents are read (not on every later change of them).
       this.agentsRead();
       if (this.requestedClient()) {
-        const card = this.requestedSetup();
-        if (card) this.focus(`${anchorBase(card.client)}-requested-t`);
+        if (previousReview) this.focus(`${anchorBase(previousReview)}-requested-t`);
         return;
       }
-      if (!f || !this.data.loaded() || !this.stageKnown()) return;
-      untracked(() => this.arrive(f));
+      if (!this.data.loaded() || !this.stageKnown()) return;
+      if (f) untracked(() => this.arrive(f));
+      else if (previous) this.focus(`${anchorBase(previous)}-connect`, previous, 'button.gw-client-card__row');
     });
     let wasRunning = this.core.running();
     let instance = this.core.instanceChanges();
@@ -377,13 +394,14 @@ export class ClientsPage {
     }
     const base = anchorBase(client);
     const st = this.stage();
+    if (this.setup().review?.client === client) {
+      this.focus(`${base}-s-t`);
+      return;
+    }
     this.expandApp(client, true);
     if (this.none()) {
       // With no detected apps, a selected missing app keeps its installation card above the empty state.
       this.focus(null, client);
-    } else if (st !== 'in-use' && this.canConnect() && card.methods.length && !card.links.length && card.status !== 'not-installed') {
-      this.review.set(client);
-      this.focus(`${base}-s-t`);
     } else if (st !== 'in-use' && !card.links.length) {
       this.focus(`${base}-row-t`);
     } else {
@@ -432,20 +450,26 @@ export class ClientsPage {
     }
   }
 
-  /** A row's Connect (setup): the same anchor again doesn't navigate, so the review opens here too. */
-  protected openReview(card: ClientCard, e: MouseEvent): void {
-    if (!this.canConnect() || !card.methods.length || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    this.review.set(card.client);
-    this.focus(`${anchorBase(card.client)}-s-t`);
+  protected closeReview(): void {
+    if ((this.location.getState() as { fromAiAppsList?: boolean } | null)?.fromAiAppsList) {
+      this.location.back();
+      return;
+    }
+    void this.router.navigate(['/clients'], {
+      queryParams: this.requestedClient() ? { connect: null, endpoint: null } : {},
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   /** Moves the view and the keyboard to a heading (by id, or a client card's title) once it is rendered. */
-  private focus(id: string | null, client?: string): void {
+  private focus(id: string | null, client?: string, control?: string): void {
     afterNextRender(
       () => {
-        const target = id ? this.doc.getElementById(id) : this.doc.querySelector<HTMLElement>(`[data-client="${client}"] .gw-card__title`);
+        const app = client ? this.doc.getElementById(`${anchorBase(client)}-t`) : null;
+        const target = (id && this.doc.getElementById(id)) || (control && app?.querySelector<HTMLElement>(control)) || app?.querySelector<HTMLElement>('.gw-card__title');
         if (!target) return;
-        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+        if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.tabIndex = -1;
         (target.closest('article, li') ?? target).scrollIntoView?.({ block: 'nearest' });
         target.focus({ preventScroll: true });
       },
@@ -457,12 +481,35 @@ export class ClientsPage {
     void this.data.refresh();
   }
 
+  protected async retryClients(): Promise<void> {
+    if (this.retryingClients() || this.data.scanning()) return;
+    this.retryingClients.set(true);
+    try {
+      if (this.clientScanError()) await this.scanClients('page');
+      else await this.data.reloadClients();
+    } finally {
+      this.retryingClients.set(false);
+    }
+  }
+
+  protected async retryAgents(): Promise<void> {
+    if (this.retryingAgents() || this.scanningAgents()) return;
+    this.retryingAgents.set(true);
+    try {
+      if (this.agentScanError()) await this.scanAgents();
+      else await this.dev.refreshAgents();
+    } finally {
+      this.retryingAgents.set(false);
+    }
+  }
+
   protected errorText(e: unknown): string {
     return isApiError(e) ? e.detail : "The core didn't answer. Try again.";
   }
 
   protected errorDetails(e: unknown): string {
-    if (isApiError(e)) return `GET /api/clients → ${e.status || 'no answer'}\n${e.title}: ${e.detail}`;
+    const request = this.clientScanError() ? 'POST /api/clients/scan' : 'GET /api/clients';
+    if (isApiError(e)) return `${request} → ${e.status || 'no answer'}\n${e.title}: ${e.detail}`;
     return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   }
 
@@ -470,17 +517,42 @@ export class ClientsPage {
 
   /** Scan again (header, empty state) or Check again (a card): busy on the pressed button, the result announced. */
   protected async scan(origin: 'page' | ClientCard): Promise<void> {
-    if (this.data.scanning()) return;
+    if (this.scanning() || this.retryingAgents() || this.retryingClients()) return;
     const before = this.cards();
     const agentsBefore = this.dev.agents();
     this.announcer.announce(origin === 'page' ? 'Scanning this computer for AI apps' : `Looking for ${origin.name}`);
+    if (origin === 'page') {
+      const [view, agents] = await Promise.all([this.scanClients('page'), this.scanAgents()]);
+      if (view && agents) this.announcer.announce([scanSummary(before, view.clients, agents), agentScanSummary(agents, agentsBefore)].join(' ').trim());
+    } else {
+      const view = await this.scanClients(origin.client);
+      if (view) this.announcer.announce(checkSummary(view.clients, origin.client, origin.name));
+    }
+  }
+
+  private async scanClients(origin: 'page' | ClientId) {
     try {
-      // Scan again looks for the apps' config files and for the agents' programs.
-      const [view, agents] = await Promise.all([this.data.scan(origin === 'page' ? 'page' : origin.client), origin === 'page' ? this.devApi.scan() : null]);
-      if (agents) this.dev.setAgents(agents);
-      this.announcer.announce(origin === 'page' ? [scanSummary(before, view.clients), agents ? agentScanSummary(agents, agentsBefore) : ''].join(' ').trim() : checkSummary(view.clients, origin.client, origin.name));
+      const view = await this.data.scan(origin);
+      this.clientScanError.set(null);
+      return view;
     } catch (e) {
-      this.toasts.show({ tone: 'danger', title: "The scan didn't finish", body: errorSentence(e) });
+      this.clientScanError.set(e);
+      return null;
+    }
+  }
+
+  private async scanAgents(): Promise<DevelopmentAgent[] | null> {
+    this.scanningAgents.set(true);
+    try {
+      const agents = await this.devApi.scan();
+      this.dev.setAgents(agents);
+      this.agentScanError.set(null);
+      return agents;
+    } catch (e) {
+      this.agentScanError.set(e);
+      return null;
+    } finally {
+      this.scanningAgents.set(false);
     }
   }
 
