@@ -2916,11 +2916,18 @@ public class RunService {
         findings.add(((ObjectNode) f.deepCopy()).put("from", RunTickets.Role.CHECKS.get(i).part()));
       }
     }
-    // The verdicts hold for the changes the checks started on, not for files changed while they ran.
+    // The verdicts hold for the changes the checks started on, not for files changed while they ran; changes GateRook
+    // couldn't read can't show that nothing changed, so they don't pass either.
     StageRows.Result tree = result(file, Stage.CHECKS, round, TREE);
     String before = tree == null || tree.report() == null ? null : tree.report().path("tree").asString(null);
-    String now = before == null ? null : tree(row);
-    if (now != null && !now.equals(before)) {
+    String now = tree(row);
+    if (before == null || now == null) {
+      findings.add(JsonNodeFactory.instance.objectNode().put("finding", "GateRook couldn't read the changes "
+          + (before == null ? "when the checks started" : "once they ended") + ", so it can't tell whether files changed "
+          + "while the checks ran.").put("cause", Stage.IMPLEMENTATION.id())
+          .put("evidence", "Reading the run's changes with git failed. Check that git status works in the worktree; "
+              + "the next round reads them again.").put("from", "gaterook"));
+    } else if (!now.equals(before)) {
       findings.add(JsonNodeFactory.instance.objectNode().put("finding", "Files changed while the checks ran, so their "
           + "verdicts may not hold for the changes as they are now.").put("cause", Stage.IMPLEMENTATION.id())
           .put("evidence", "The changes GateRook recorded when the checks started differ from the changes now. "

@@ -1480,6 +1480,33 @@ class RunStagesIT {
   }
 
   @Test
+  void changesGateRookCantReadWhenTheChecksEndAreAFindingToo() throws Exception {
+    stageFile("tests.hold", "");
+    checksPass();
+    String id = startWorking(WORK, "test-plan");
+    JsonNode checking = awaitRun(id, r -> "working".equals(outcome(r, "checks", 1, "tests")), "the tests check");
+    // git can't read the worktree when the last check reports, so nothing shows that the changes stayed as checked.
+    Path git = Path.of(checking.get("worktree").asString()).resolve(".git");
+    Path away = git.resolveSibling(".git-away");
+    Files.move(git, away);
+    try {
+      stageFile("tests.hold", null);
+      // The finding goes back to Implementation. GateRook's message to the agent can't go while git can't read the
+      // worktree either, so the test reads the findings rather than the agent's next turn.
+      JsonNode back = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString())
+          && r.at("/pipeline/round").asInt() == 2, "the findings back on Implementation");
+      JsonNode findings = stage(back.get("pipeline"), "findings");
+      assertThat(findings.at("/report/findings/0/finding").asString())
+          .startsWith("GateRook couldn't read the changes once they ended");
+      assertThat(findings.at("/report/findings/0/from").asString()).isEqualTo("gaterook");
+      assertThat(stage(back.get("pipeline"), "checks").get("summary").asString()).as("each check passed")
+          .isEqualTo("All 3 passed");
+    } finally {
+      Files.move(away, git);
+    }
+  }
+
+  @Test
   void aCheckReadsTheChangesInPartsThroughToolsNoOtherSessionHas() throws Exception {
     stageFile("code-review.hold", "");
     checksPass();
