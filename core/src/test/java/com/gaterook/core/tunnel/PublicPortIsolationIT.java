@@ -148,8 +148,45 @@ class PublicPortIsolationIT {
 
   /** The concrete paths a pattern stands for here: its variables as the published slug and as anything else. */
   private static List<String> concrete(String pattern) {
-    String other = pattern.replaceAll("\\{\\*?[^}]+}", "x1").replace("**", "x1").replace("*", "x1");
-    String published = pattern.replaceAll("\\{\\*?[^}]+}", "stage-readonly").replace("**", "x1").replace("*", "x1");
+    String other = filled(pattern, "x1");
+    String published = filled(pattern, "stage-readonly");
     return published.equals(other) ? List.of(other) : List.of(other, published);
+  }
+
+  /**
+   * {@code pattern} with its variables as {@code value} and its wildcards as {@code x1}. A variable with an expression,
+   * braces and all ({@code {id:[a-f0-9]{64}}}), takes a value its expression matches, so that the request is one the
+   * mapping serves.
+   */
+  private static String filled(String pattern, String value) {
+    StringBuilder out = new StringBuilder();
+    int i = 0;
+    while (i < pattern.length()) {
+      if (pattern.charAt(i) != '{') {
+        out.append(pattern.charAt(i++));
+        continue;
+      }
+      int end = i;
+      int depth = 0;
+      do {
+        assertThat(end).as("a closed variable in %s", pattern).isLessThan(pattern.length());
+        char c = pattern.charAt(end++);
+        depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+      } while (depth > 0);
+      String variable = pattern.substring(i + 1, end - 1);
+      int colon = variable.indexOf(':');
+      out.append(colon < 0 ? value : sample(variable.substring(colon + 1), value));
+      i = end;
+    }
+    return out.toString().replace("**", "x1").replace("*", "x1");
+  }
+
+  private static String sample(String expression, String value) {
+    for (String candidate : List.of(value, "x1", "a".repeat(64))) {
+      if (candidate.matches(expression)) {
+        return candidate;
+      }
+    }
+    throw new AssertionError("No value here matches the path variable's expression " + expression + ": add one");
   }
 }
