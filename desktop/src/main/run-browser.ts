@@ -2,8 +2,8 @@
 // `gaterook_browser`, decides what a call may do and sends main one command per call over a stream of its own
 // (`GET /internal/development/browser/commands`); main answers each (`POST /internal/development/browser/answers`).
 //
-// - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts empty, holds nothing of the
-//   person's browser or of another run, and is cleared when the run's browser closes.
+// - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts empty, can receive the
+//   shared site's theme and language with the person's consent, and is cleared when the run's browser closes.
 // - A tab is a WebContentsView in a hidden window, so it keeps painting. The task page asks for a run's current tab
 //   in its pane, a column beside the conversation (`showRunBrowser`); main then places the view over the pane, scaled
 //   to fit, and takes it back when the column folds, when another screen comes, or when the window shows a decision.
@@ -17,11 +17,14 @@
 //   the agent goes on in tabs of its own and never waits for the person, and the person's tab may go to any site. The
 //   agent uses no page on a site it may not open: it asks for the site first.
 import {
-  app, BrowserWindow, nativeImage, session, View, WebContentsView,
+  app, BrowserWindow, clipboard, dialog, nativeImage, powerMonitor, session, shell, View, WebContentsView,
   type BrowserWindowConstructorOptions, type Session, type WebContents, type WebPreferences, type WindowOpenHandlerResponse,
 } from 'electron';
 import { request as httpRequest, type ClientRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { copyTabPreferences, UserTabShare, type Preferences } from './run-user-tab.ts';
+import { manageRunWindow } from './run-window.ts';
 import { signRequest } from '@gaterook/broker';
 import type { PaneRect, RunBrowserPick, RunBrowserState } from '../shared/contract.ts';
 import { callCore } from './core-client.ts';
@@ -151,6 +154,8 @@ export class RunBrowserHost {
   private readonly runs = new Map<string, Run>();
   /** Tab by its contents' id: the app-wide handlers decide by it. */
   private readonly byContents = new Map<number, { run: string; tab: string }>();
+  private readonly sharedTabs = new Map<string, { lease: string; share: UserTabShare }>();
+  private readonly windowRequests = new Map<string, { lease: string; abort: AbortController }>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly prepared = new WeakSet<Session>();
   private host: BrowserWindow | null = null;
@@ -170,6 +175,8 @@ export class RunBrowserHost {
 
   constructor(options: RunBrowserOptions) {
     this.options = options;
+    powerMonitor.on('lock-screen', this.stopPersonalControl);
+    powerMonitor.on('suspend', this.stopPersonalControl);
     this.idle = setInterval(() => this.closeIdle(), 60_000);
     this.idle.unref();
     app.on('select-client-certificate', (event, contents, _url, _list, callback) => {
@@ -200,6 +207,7 @@ export class RunBrowserHost {
 
   /** The core went away. The runs' pages stay; the next commands bring their sites again. */
   disconnect(): void {
+    this.stopPersonalControl();
     this.generation++;
     this.core = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -213,6 +221,8 @@ export class RunBrowserHost {
     this.disconnect();
     this.closeAll();
     clearInterval(this.idle);
+    powerMonitor.off('lock-screen', this.stopPersonalControl);
+    powerMonitor.off('suspend', this.stopPersonalControl);
     if (this.host && !this.host.isDestroyed()) this.host.destroy();
     this.host = null;
   }
@@ -224,6 +234,7 @@ export class RunBrowserHost {
     const end = (why: string): void => {
       if (ended || generation !== this.generation) return;
       ended = true;
+      this.stopPersonalControl();
       if (this.failures === 0) this.options.log(`run browser: ${why}`);
       this.request?.destroy();
       this.request = null;
@@ -277,7 +288,17 @@ export class RunBrowserHost {
     if (typeof c !== 'object' || c === null) return;
     const id = typeof c['id'] === 'string' && c['id'].length <= 64 ? c['id'] : null;
     const key = typeof c['runId'] === 'string' ? c['runId'] : '*';
+    const generation = this.generation;
+    const runId = developmentRunId(c['runId']);
+    const op = c['op'];
+    if (op === 'close-all') this.stopPersonalControl();
+    if (runId && (op === 'close' || op === 'policy')) this.cancelPersonalControl(runId);
+    if (op === 'cancel-personal-control') {
+      if (runId && typeof c['lease'] === 'string') this.cancelPersonalControl(runId, c['lease']);
+      return;
+    }
     const work = async (): Promise<void> => {
+      if (generation !== this.generation) return;
       let answer: Record<string, unknown>;
       try {
         answer = { ok: true, ...(await this.handle(c)) };
@@ -287,11 +308,16 @@ export class RunBrowserHost {
           : { ok: false, code: 'unavailable', message: 'The browser couldn\'t do that.' };
       }
       const core = this.core;
-      if (id && core) {
+      if (id && core && generation === this.generation) {
         await callCore(core, 'POST', ANSWERS, { id, ...answer }, 15_000)
           .catch((e: Error) => this.options.log(`run browser: an answer didn't reach the core: ${e.message}`));
       }
     };
+    // A grant or chooser starts on receipt so that a later cancellation can always reach it.
+    if (op === 'user_tab' || op === 'desktop_window') {
+      void work();
+      return;
+    }
     const next = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
     this.queues.set(key, next);
     void next.finally(() => {
@@ -317,10 +343,13 @@ export class RunBrowserHost {
       if (known && op === 'control') this.giveBack(known);
       return {};
     }
+    const a = (typeof c['args'] === 'object' && c['args'] !== null ? c['args'] : {}) as Record<string, unknown>;
+    if (op === 'user_tab' || op === 'desktop_window') {
+      return { text: await this.personalControl(runId, op, c, a) };
+    }
     const run = known ?? this.newRun(runId);
     this.apply(run, c['policy']);
     run.lastUse = Date.now();
-    const a = (typeof c['args'] === 'object' && c['args'] !== null ? c['args'] : {}) as Record<string, unknown>;
     if (op === 'tabs') return this.tabs(run, a);
     if (op === 'navigate') return this.navigate(run, a);
     // describe tells the person what an act in Ask me would do: the same tab and the same check as the act.
@@ -367,6 +396,121 @@ export class RunBrowserHost {
       default:
         throw new ToolError('unavailable', 'This version of GateRook\'s browser doesn\'t know that tool.');
     }
+  }
+
+  private readonly stopPersonalControl = (): void => {
+    for (const id of [...this.sharedTabs.keys(), ...this.windowRequests.keys()]) this.cancelPersonalControl(id);
+  };
+
+  private cancelPersonalControl(id: string, lease?: string): void {
+    const tab = this.sharedTabs.get(id);
+    if (tab && (!lease || tab.lease === lease)) {
+      this.sharedTabs.delete(id);
+      tab.share.close();
+    }
+    const window = this.windowRequests.get(id);
+    if (window && (!lease || window.lease === lease)) {
+      this.windowRequests.delete(id);
+      window.abort.abort();
+    }
+  }
+
+  private async personalControl(runId: string, op: string, command: Record<string, unknown>, args: Record<string, unknown>): Promise<string> {
+    const lease = command['lease'];
+    if (typeof lease !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(lease)) {
+      throw new ToolError('not_granted', 'A current task grant is required.');
+    }
+    const action = args['action'];
+    const grant = this.sharedTabs.get(runId);
+    if (op === 'user_tab' && action === 'release') {
+      this.cancelPersonalControl(runId, lease);
+      return 'Tab sharing ended.';
+    }
+    if (!this.options.window() || this.options.decisionScreen() || powerMonitor.getSystemIdleState(1) === 'locked') {
+      this.cancelPersonalControl(runId);
+      throw new ToolError('unavailable', 'Return to the task in the unlocked GateRook window and try again.');
+    }
+    const expiresAt = command['expiresAt'];
+    if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+      this.cancelPersonalControl(runId, lease);
+      throw new ToolError('not_granted', 'The authorization for this task has expired.');
+    }
+    const policy = policyOf(command['policy'], NO_SITES);
+    if (!policy) throw new ToolError('not_granted', 'The current task policy is missing.');
+    const rawLabel = command['taskLabel'];
+    const label = typeof rawLabel === 'string' ? rawLabel.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 100) : '';
+    if (op === 'desktop_window') {
+      if (this.windowRequests.has(runId)) throw new ToolError('busy', 'Finish the previous window request first.');
+      const abort = new AbortController();
+      this.windowRequests.set(runId, { lease, abort });
+      const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist');
+      const remaining = Math.max(1, Math.min(115_000, expiresAt - Date.now()));
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]);
+      try {
+        return await manageRunWindow(join(base, 'native', 'gaterook-window'), runId, action, signal, label, args['button'], expiresAt);
+      }
+      finally { if (this.windowRequests.get(runId)?.lease === lease) this.windowRequests.delete(runId); }
+    }
+    if (action === 'connect') {
+      if (!policy.any && !policy.sites.some(s => s.startsWith('https://'))) {
+        throw new ToolError('not_granted', 'Ask for the HTTPS site with browser_request_access before connecting a tab.');
+      }
+      if (grant) this.cancelPersonalControl(runId, grant.lease);
+      const share = new UserTabShare(origin => judge(policy, origin, true).allow,
+        (origin, values, _signal, authorized) => this.importPreferences(runId, origin, values, authorized), expiresAt);
+      this.sharedTabs.set(runId, { lease, share });
+      share.stopped.signal.addEventListener('abort', () => {
+        if (this.sharedTabs.get(runId)?.share === share) this.sharedTabs.delete(runId);
+      }, { once: true });
+      let copied: string | null = null;
+      try {
+        await share.pair(async (link, signal) => {
+          await this.promptForTab(runId, label, link, signal);
+          copied = link;
+        });
+      } finally {
+        if (copied && clipboard.readText() === copied) clipboard.clear();
+      }
+      return 'The person connected a browser tab for this task.';
+    }
+    if (!grant || grant.lease !== lease || !grant.share.origin || !judge(policy, grant.share.origin, true).allow) {
+      this.cancelPersonalControl(runId, lease);
+      throw new ToolError('not_granted', 'Ask the person to connect the tab again.');
+    }
+    return grant.share.act(action, args['ref']);
+  }
+
+  private async promptForTab(id: string, label: string, link: string, signal: AbortSignal): Promise<void> {
+    const win = this.options.window();
+    if (!win) throw new ToolError('unavailable', 'Open the GateRook task window first.');
+    while (!signal.aborted && !win.isDestroyed()) {
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question', title: 'GateRook', message: 'Share a browser tab with this task?',
+        detail: (label && label !== id ? label + ' (' + id + ')' : id) + '\n\nCopy the one-time pairing link, then open GateRook Task Browser '
+          + 'on the HTTPS tab you want to share. The task can scroll and read visible same-site link labels. '
+          + 'Opening a link needs your approval in the extension. Closing its popup ends sharing.\n\n'
+          + 'For first-time setup, load the bundled extension from the extension folder in your browser.',
+        buttons: ['Cancel', 'Copy pairing link', 'Show extension folder'], defaultId: 0, cancelId: 0, signal,
+      });
+      if (signal.aborted || answer.response === 0) break;
+      if (answer.response === 1) {
+        clipboard.writeText(link);
+        return;
+      }
+      const root = app.isPackaged ? process.resourcesPath : app.getAppPath();
+      const error = await shell.openPath(join(root, 'browser-extension'));
+      if (error) throw new ToolError('unavailable', 'The bundled browser extension folder could not be opened.');
+    }
+    throw new ToolError('declined', 'Tab sharing was cancelled.');
+  }
+
+  private async importPreferences(id: string, origin: string, values: Preferences, authorized: () => boolean): Promise<void> {
+    const run = this.runs.get(id);
+    const tab = run && [...run.tabs.values()].find(t => !t.person && !t.crashed && siteOf(t.cdp.url()) === origin);
+    if (!run || !tab) throw new Error('Open the same site in the task browser first.');
+    const permitted = (): boolean => authorized() && this.runs.get(id) === run && run.tabs.get(tab.id) === tab
+      && !tab.person && !tab.crashed && judge(run.policy, origin, true).allow && siteOf(tab.cdp.url()) === origin;
+    await copyTabPreferences(tab.cdp.contents, origin, values, permitted);
   }
 
   /**
@@ -641,6 +785,7 @@ export class RunBrowserHost {
 
   /** Closes the run's browser: its tabs, its sign-ins and its sites. */
   closeRun(id: string): void {
+    this.cancelPersonalControl(id);
     const run = this.runs.get(id);
     if (!run) return;
     for (const tabId of [...run.tabs.keys()]) this.closeTab(run, tabId);
@@ -652,6 +797,7 @@ export class RunBrowserHost {
   }
 
   closeAll(): void {
+    this.stopPersonalControl();
     for (const id of [...this.runs.keys()]) this.closeRun(id);
   }
 

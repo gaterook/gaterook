@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -69,10 +70,42 @@ class RunBrowserControllerTest {
     verify(access, times(0)).batch(any(), anyString());
   }
 
+  @Test
+  void personalControlsAcceptOnlySelectedActionsAndNeverAcceptModelSuppliedTargets() throws Exception {
+    String tab = "browser_user_tab";
+    for (String invalid : List.of("{\"action\":\"open_link\"}", "{\"action\":\"open_link\",\"ref\":\"l0\"}",
+        "{\"action\":\"connect\",\"origin\":\"https://example.com\"}", "{\"action\":\"scroll_up\",\"ref\":\"l1\"}",
+        "{\"action\":\"evaluate\"}")) {
+      assertThat(post(call(tab, invalid)).at("/error/code").asInt()).as(invalid).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    assertThat(post(call("desktop_window", "{\"action\":\"focus\",\"windowId\":123}"))
+        .at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    for (String invalid : List.of("{\"action\":\"press_button\"}", "{\"action\":\"focus\",\"button\":\"Save\"}",
+        "{\"action\":\"press_button\",\"button\":\" \"}", "{\"action\":\"press_button\",\"button\":\"OK\\nCancel\"}",
+        "{\"action\":\"press_button\",\"button\":\"Save\\r\"}", "{\"action\":\"press_button\",\"button\":\"A\\u202eB\"}")) {
+      assertThat(post(call("desktop_window", invalid)).at("/error/code").asInt()).as(invalid)
+          .isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    assertThat(post(batch("[{\"name\":\"browser_user_tab\",\"input\":{\"action\":\"connect\"}}]"))
+        .at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    verify(access, never()).call(anyString(), any(), anyString());
+    when(access.call(eq(tab), any(), anyString())).thenReturn(new RunBrowser.Result("Done.", null, null));
+    assertThat(post(call(tab, "{\"action\":\"open_link\",\"ref\":\"l167\"}"))
+        .at("/result/content/0/text").asString()).isEqualTo("Done.");
+    when(access.call(eq("desktop_window"), any(), anyString())).thenReturn(new RunBrowser.Result("Done.", null, null));
+    assertThat(post(call("desktop_window", "{\"action\":\"press_button\",\"button\":\"Save\"}"))
+        .at("/result/content/0/text").asString()).isEqualTo("Done.");
+  }
+
   private ObjectNode batch(String actions) {
+    ObjectNode request = call("browser_batch", "{}");
+    ((ObjectNode) request.at("/params/arguments")).set("actions", json.readTree(actions));
+    return request;
+  }
+
+  private ObjectNode call(String name, String args) {
     ObjectNode request = json.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
-    request.putObject("params").put("name", "browser_batch").putObject("arguments")
-        .set("actions", json.readTree(actions));
+    request.putObject("params").put("name", name).set("arguments", json.readTree(args));
     return request;
   }
 

@@ -27,6 +27,8 @@ files:
     filter: ['**/*']
   - "!node_modules/**/*"              # main is one bundle: nothing from node_modules ships
 extraResources:
+  - from: browser-extension           # loaded by the person's browser from outside the application archive
+    to: browser-extension
   - from: dist/native                 # signed OS authentication helper; executable outside the asar
     to: native
   - from: stage/core                  # the native core and libsqlitejdbc (signed with the app)

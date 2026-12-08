@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "GateRook Task Browser",
+  "version": "1.1.0",
+  "description": "Share scrolling and visible link labels from one selected tab with a local GateRook task.",
+  "minimum_chrome_version": "106",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6Ro5hQkvkFRDzpGkpzxLxl85wT4JrACek0p9V3ybBt4BIBL7o4gIGR5wwiLJV8AiitGMBLFVOSHpItM5zyfpiOWo324yYS6N+p43u/rHwpY/rVY4nFwXAKQ2TjvhkdDntwWNctQq5T5mcd3BKDLk/95xb+uHtYs2x4a2d3Y0V4M5Jhe9y2g4o7M9ofW5KeokJJCUSfFBZFZwXCPdhJ2gujYgMoCRz17sWwFLFKUmuVLEA90oP5qBSdgJglYBcJujg25xgqMzXJx+x/481sXFxdXTZHBl3hypJCnidEUV2OnkFRIZEiQoyV3oTsKEHfzk0dxqntidU7igUljvzyUJjwIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "task-browser@gaterook.com",
+      "strict_min_version": "153.0"
+    }
+  },
+  "action": {
+    "default_title": "Share this tab with GateRook",
+    "default_popup": "popup.html"
+  },
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+  }
+}

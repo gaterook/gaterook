@@ -96,23 +96,41 @@ public final class BrowserHost {
    *                 {@code cancelled} when the waiting thread is interrupted
    */
   public JsonNode call(ObjectNode command, Duration timeout) {
+    return begin(command).await(timeout);
+  }
+
+  /** Queue the command while its run still owns the grant, then release the run lock before waiting for a person. */
+  synchronized Pending begin(ObjectNode command) {
     String id = "c" + ids.incrementAndGet();
     command.put("id", id);
     CompletableFuture<JsonNode> answer = new CompletableFuture<>();
+    offer(command);
     waiting.put(id, answer);
-    try {
-      offer(command);
-      return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
-      throw new Failure("timeout", "The browser did not answer in time. Try again, or read the page with "
-          + "browser_snapshot.");
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new Failure("cancelled", "The call was cancelled.");
-    } catch (ExecutionException e) {
-      throw e.getCause() instanceof Failure f ? f : new Failure("unavailable", "The browser is unavailable.");
-    } finally {
-      waiting.remove(id);
+    return new Pending(id, answer);
+  }
+
+  final class Pending {
+    private final String id;
+    private final CompletableFuture<JsonNode> answer;
+
+    Pending(String id, CompletableFuture<JsonNode> answer) {
+      this.id = id;
+      this.answer = answer;
+    }
+
+    JsonNode await(Duration timeout) {
+      try {
+        return answer.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+      } catch (TimeoutException e) {
+        throw new Failure("timeout", "The desktop did not answer in time.");
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new Failure("cancelled", "The call was cancelled.");
+      } catch (ExecutionException e) {
+        throw e.getCause() instanceof Failure f ? f : new Failure("unavailable", "The browser is unavailable.");
+      } finally {
+        waiting.remove(id);
+      }
     }
   }
 
@@ -127,7 +145,7 @@ public final class BrowserHost {
   }
 
   /** The answer to command {@code id}; one nobody waits for any more is dropped. */
-  public void answer(String id, JsonNode body) {
+  public synchronized void answer(String id, JsonNode body) {
     CompletableFuture<JsonNode> f = id == null ? null : waiting.remove(id);
     if (f != null) {
       f.complete(body);
@@ -141,6 +159,13 @@ public final class BrowserHost {
     if (!queue.offer(command)) {
       throw new Failure("rate_limited", "The browser is busy. Wait a moment and try again.");
     }
+  }
+
+  /** A full queue must not discard a revocation. End the host stream so the desktop drops every personal grant. */
+  synchronized void revoke(ObjectNode command) {
+    if (reader == null) return;
+    command.put("id", "c" + ids.incrementAndGet());
+    if (!queue.offer(command)) detach(reader);
   }
 
   private void failAll(String why) {

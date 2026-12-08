@@ -198,7 +198,7 @@ public interface AgentSession extends AutoCloseable {
         "browser_press_key", "browser_scroll", "browser_drag", "browser_wait_for", "browser_handle_dialog",
         "browser_file_upload", "browser_evaluate", "browser_console_messages", "browser_network_requests",
         "browser_resize", "browser_server_start", "browser_server_stop", "browser_server_list",
-        "browser_server_logs", "browser_batch");
+        "browser_server_logs", "browser_user_tab", "desktop_window", "browser_batch");
 
     public static Endpoint browser(String url, String token) {
       return new Endpoint(BROWSER_SERVER, url, token);

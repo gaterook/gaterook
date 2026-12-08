@@ -15,6 +15,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNativeUnlock } from './build-native-unlock.mjs';
+import { buildNativeWindow } from './build-native-window.mjs';
 import { syncVersions } from '../../scripts/sync-version.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,6 +46,7 @@ await build({ ...common, entryPoints: ['src/preload/transport-preload.ts'], outf
 await build({ ...common, platform: 'browser', format: 'iife', target: 'chrome140', external: [],
   entryPoints: ['src/transport/renderer.ts'], outfile: join(dist, 'transport.js') });
 buildNativeUnlock({ root, dist });
+buildNativeWindow({ root, dist, release });
 
 // Runtime and installer icons consume the versioned application assets without redrawing the artwork.
 mkdirSync(join(dist, 'icons'), { recursive: true });

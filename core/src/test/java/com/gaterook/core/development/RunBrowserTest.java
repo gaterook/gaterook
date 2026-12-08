@@ -142,6 +142,8 @@ class RunBrowserTest {
     when(rows.verified(row)).thenReturn(true);
     when(row.getState()).thenReturn("working");
     when(row.getMode()).thenReturn(mode.name().toLowerCase());
+    when(row.getTurboConcurrency()).thenReturn(null);
+    when(row.getIssueKey()).thenReturn("PROJECT-7");
     List<Endpoint> endpoints = browser.endpoints(run, List.of());
     assertThat(endpoints).extracting(Endpoint::name).containsExactly(Endpoint.BROWSER_SERVER);
     assertThat(endpoints.getFirst().url()).isEqualTo("http://127.0.0.1:7465/mcp/run/browser");
@@ -489,6 +491,180 @@ class RunBrowserTest {
     }
     assertThat(r.broker.anyWaiting()).isFalse();
     assertThat(commands).isEmpty();
+  }
+
+  @Test
+  void personalControlsRequireAWorkingTurnAndASeparateGrantFromThePerson() throws Exception {
+    Run r = run(Mode.EDIT);
+    ObjectNode connect = args("{\"action\":\"connect\"}");
+    ObjectNode focus = args("{\"action\":\"focus\"}");
+    assertThat(code(() -> r.access.call("desktop_window", focus, "1"))).isEqualTo("unavailable");
+    r.run.working(clock.instant());
+    assertThat(code(() -> r.access.call("browser_user_tab", connect, "2"))).isEqualTo("not_granted");
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "3")))
+        .isEqualTo("not_granted");
+    var row = rows.get(r.run.id());
+    when(row.getTurboConcurrency()).thenReturn(2);
+    assertThat(code(() -> r.access.call("desktop_window", focus, "4"))).isEqualTo("unavailable");
+    when(row.getTurboConcurrency()).thenReturn(null);
+    when(row.getMode()).thenReturn("plan");
+    assertThat(code(() -> r.access.call("desktop_window", focus, "5"))).isEqualTo("unavailable");
+    when(row.getMode()).thenReturn("edit");
+    when(rows.verified(row)).thenReturn(false);
+    assertThatThrownBy(() -> r.access.call("desktop_window", focus, "6")).isInstanceOf(ProblemException.class);
+    assertThat(commands).isEmpty();
+  }
+
+  @Test
+  void bypassStillRequestsPersonalConsentAndTheLeaseBelongsOnlyToThisRun() throws Exception {
+    Run run = run(Mode.BYPASS);
+    run.run.working(clock.instant());
+    ObjectNode connect = args("{\"action\":\"connect\"}");
+    ObjectNode scroll = args("{\"action\":\"scroll_down\"}");
+    run.access.call("browser_user_tab", connect, "1");
+    var grant = commands.getFirst();
+    assertThat(grant.path("op").asString()).isEqualTo("user_tab");
+    assertThat(grant.at("/args/action").asString()).isEqualTo("connect");
+    assertThat(grant.path("taskLabel").asString()).isEqualTo("PROJECT-7");
+    assertThat(grant.path("runId").asString()).isEqualTo(run.run.id());
+    assertThat(grant.at("/policy/any").asBoolean()).isTrue();
+    assertThat(grant.path("lease").asString()).isNotBlank();
+    Run other = run(Mode.ASK);
+    other.run.working(clock.instant());
+    assertThat(code(() -> other.access.call("browser_user_tab", scroll, "2"))).isEqualTo("not_granted");
+    run.access.call("browser_user_tab", scroll, "2");
+    assertThat(commands.getLast().get("lease")).isEqualTo(grant.get("lease"));
+    browser.releasePersonalControls(run.run);
+    assertThat(code(() -> run.access.call("browser_user_tab", scroll, "3"))).isEqualTo("not_granted");
+    run.access.call("desktop_window", args("{\"action\":\"left\"}"), "4");
+    assertThat(ops()).containsExactly("user_tab", "user_tab", "cancel-personal-control", "desktop_window");
+    assertThat(commands.get(2).get("lease")).isEqualTo(grant.get("lease"));
+    assertThat(commands.getLast().get("lease")).isNotEqualTo(grant.get("lease"));
+    assertThat(commands.getLast().path("taskLabel").asString()).isEqualTo("PROJECT-7");
+    run.access.call("desktop_window", args("{\"action\":\"maximize\"}"), "5");
+    assertThat(commands.getLast().get("lease")).isNotEqualTo(commands.get(3).get("lease"));
+  }
+
+  @Test
+  void cancellingAPendingPersonalGrantWithdrawsItEvenIfTheDesktopAnswersLater() throws Exception {
+    Run r = run(Mode.BYPASS);
+    r.run.working(clock.instant());
+    var arrived = new CompletableFuture<ObjectNode>();
+    var resume = new CompletableFuture<Void>();
+    var revoked = new CompletableFuture<ObjectNode>();
+    answers = c -> {
+      if ("user_tab".equals(c.path("op").asString())) {
+        arrived.complete(c);
+        resume.join();
+      } else {
+        revoked.complete(c);
+      }
+      return ok("Done.");
+    };
+    var result = CompletableFuture.supplyAsync(() -> code(() -> r.access.call("browser_user_tab",
+        args("{\"action\":\"connect\"}"), "1")));
+    try {
+      var command = arrived.get(5, TimeUnit.SECONDS);
+      r.access.cancel("1");
+      assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo("cancelled");
+      resume.complete(null);
+      var cancel = revoked.get(5, TimeUnit.SECONDS);
+      assertThat(cancel.path("op").asString()).isEqualTo("cancel-personal-control");
+      assertThat(cancel.get("lease")).isEqualTo(command.get("lease"));
+      assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "2")))
+          .isEqualTo("not_granted");
+    } finally {
+      resume.complete(null);
+    }
+  }
+
+  @Test
+  void aChangedRecipientRevokesAnExistingPersonalTabGrant() throws Exception {
+    Run r = run(Mode.BYPASS);
+    r.run.working(clock.instant());
+    r.access.call("browser_user_tab", args("{\"action\":\"connect\"}"), "1");
+    when(rows.get(r.run.id()).getAgentGeneration()).thenReturn(1L);
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "2")))
+        .isEqualTo("unavailable");
+    when(rows.get(r.run.id()).getAgentGeneration()).thenReturn(0L);
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "3")))
+        .isEqualTo("not_granted");
+    r.access.call("desktop_window", args("{\"action\":\"focus\"}"), "4");
+    assertThat(ops()).containsExactly("user_tab", "cancel-personal-control", "desktop_window");
+    assertThat(commands.get(1).get("lease")).isEqualTo(commands.getFirst().get("lease"));
+  }
+
+  @Test
+  void aBrowserClosedDuringSelectionCannotSendTheEarlierOriginPolicy() throws Exception {
+    Run r = run(Mode.BYPASS);
+    r.run.working(clock.instant());
+    var row = rows.get(r.run.id());
+    // Close after the call has picked a lease and read its grants, before the desktop command is queued.
+    when(row.getIssueKey()).thenAnswer(invocation -> {
+      browser.closeBrowser(r.run.id());
+      return "PROJECT-7";
+    });
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"connect\"}"), "1")))
+        .isEqualTo("not_granted");
+    Mockito.doReturn("PROJECT-7").when(row).getIssueKey();
+    // A round trip ensures preceding notifications were consumed by the desktop reader.
+    r.access.call("desktop_window", args("{\"action\":\"list_buttons\"}"), "2");
+    assertThat(ops()).contains("close", "desktop_window").doesNotContain("user_tab");
+  }
+
+  @Test
+  void theDesktopDeadlineAndTheCoreWaitEndWithTheRunToken() throws Exception {
+    Run r = run(Mode.BYPASS);
+    r.run.working(clock.instant());
+    Instant expires = clock.instant().plus(Duration.ofDays(7));
+    when(clock.instant()).thenReturn(expires.minusMillis(100));
+    var pending = new CompletableFuture<ObjectNode>();
+    var withdrawn = new CompletableFuture<ObjectNode>();
+    var finish = new CompletableFuture<Void>();
+    answers = c -> {
+      if ("desktop_window".equals(c.path("op").asString())) {
+        pending.complete(c);
+        finish.join();
+      } else {
+        withdrawn.complete(c);
+      }
+      return ok("Done.");
+    };
+    try {
+      assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"press_button\",\"button\":\"Save\"}"),
+          "1"))).isEqualTo("timeout");
+      var command = pending.get(5, TimeUnit.SECONDS);
+      assertThat(command.get("expiresAt").asLong()).isEqualTo(expires.toEpochMilli());
+      assertThat(command.at("/args/button").asString()).isEqualTo("Save");
+      finish.complete(null);
+      assertThat(withdrawn.get(5, TimeUnit.SECONDS).get("lease")).isEqualTo(command.get("lease"));
+      when(clock.instant()).thenReturn(expires);
+      assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"focus\"}"), "2")))
+          .isEqualTo("unavailable");
+    } finally {
+      finish.complete(null);
+    }
+  }
+
+  @Test
+  void aSiteRevocationDiscardsAnInFlightPersonalTabResult() throws Exception {
+    Run r = run(Mode.EDIT);
+    r.run.working(clock.instant());
+    var access = CompletableFuture.supplyAsync(() -> r.access.call("browser_request_access",
+        args("{\"sites\":[\"https://example.com\"],\"reason\":\"Review the page\"}"), "1"));
+    r.broker.answer(r.waiting("permission"), "allow");
+    access.get(5, TimeUnit.SECONDS);
+    r.access.call("browser_user_tab", args("{\"action\":\"connect\"}"), "2");
+    answers = c -> {
+      if ("links".equals(c.at("/args/action").asString(""))) {
+        browser.revoke(r.run.id(), "https://example.com");
+      }
+      return ok("Page link text.");
+    };
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "3")))
+        .isEqualTo("not_granted");
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "4")))
+        .isEqualTo("not_granted");
   }
 
   @Test

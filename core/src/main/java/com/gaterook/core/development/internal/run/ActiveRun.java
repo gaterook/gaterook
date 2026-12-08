@@ -191,6 +191,7 @@ public final class ActiveRun implements SessionSink {
   private volatile boolean answering;
   private volatile long workerEpoch;
   private volatile boolean workerGrantsRevoked;
+  private volatile boolean turnInProgress;
 
   public synchronized void revokeWorkerGrants() {
     workerEpoch++;
@@ -201,6 +202,11 @@ public final class ActiveRun implements SessionSink {
 
   public boolean acceptsWorkerGrant(long epoch) {
     return workerEpoch == epoch && !workerGrantsRevoked && !ending();
+  }
+
+  /** An interrupted turn may still be unwinding its calls when its authority has already been withdrawn. */
+  public boolean allowsPersonalControl() {
+    return turnInProgress && !workerGrantsRevoked && !ending();
   }
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
@@ -282,6 +288,7 @@ public final class ActiveRun implements SessionSink {
   /** A turn begins at {@code at}: the agent hasn't answered in it yet. */
   public synchronized void working(Instant at) {
     workerGrantsRevoked = false;
+    turnInProgress = true;
     turnStart = at;
     answering = false;
     state(WORKING, null);
@@ -723,6 +730,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void turnEnded(TurnEnd end) {
+    turnInProgress = false;
     if (host.coreStopping()) return;
     if (endState == null && ("max_tokens".equals(end.stopReason()) || "usage_limit".equals(end.stopReason()))) {
       RunItem.Limit reported = end.usage() == null ? null : end.usage().status();
