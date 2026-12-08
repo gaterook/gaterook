@@ -1,6 +1,7 @@
 package com.gaterook.core.development.internal.broker;
 
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.RunItem.ToolKind;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
@@ -27,7 +28,7 @@ public final class PermissionBroker {
    */
   public record Answer(PermissionDecision decision, boolean byPerson, String optionLabel, String note) {}
 
-  private record Pending(PermissionAsk ask, CompletableFuture<Answer> answer) {}
+  private record Pending(PermissionAsk ask, long generation, boolean allowByMode, CompletableFuture<Answer> answer) {}
 
   private final PathPolicy paths;
   private volatile Mode mode;
@@ -44,9 +45,22 @@ public final class PermissionBroker {
     return mode;
   }
 
-  /** The person changed the run's mode: requests from now on are decided by it. */
-  public void mode(Mode mode) {
+  /** Confirmed Bypass also releases shell commands still waiting for a one-time decision. */
+  public synchronized void mode(Mode mode) {
     this.mode = mode;
+    if (mode == Mode.BYPASS) pending.forEach(this::bypassCommand);
+  }
+
+  /** Called while holding the broker monitor, along with registration, cancellation and other decisions. */
+  private void bypassCommand(String id, Pending p) {
+    if (mode != Mode.BYPASS || !p.allowByMode() || p.ask().kind() != ToolKind.EXECUTE || p.ask().command() == null
+        || p.ask().command().isBlank() || p.generation() != waitGeneration()) return;
+    option(p.ask(), PermissionOption.Kind.ALLOW_ONCE).ifPresent(allow -> {
+      if (pending.remove(id, p)) {
+        ended.add(id);
+        p.answer().complete(new Answer(PermissionDecision.allow(allow.id()), false, allow.label(), null));
+      }
+    });
   }
 
   /**
@@ -88,16 +102,24 @@ public final class PermissionBroker {
 
   /** Registers before announcing the prompt, and refuses a request whose turn ended during registration. */
   public Answer await(String id, PermissionAsk ask, long generation, Runnable registered) {
-    Pending p = new Pending(ask, new CompletableFuture<>());
-    if (ended.contains(id) || pending.putIfAbsent(id, p) != null) {
-      throw new IllegalStateException("A request " + id + " exists already");
-    }
-    try {
+    return await(id, ask, generation, true, registered);
+  }
+
+  public Answer await(String id, PermissionAsk ask, long generation, boolean allowByMode, Runnable registered) {
+    Pending p = new Pending(ask, generation, allowByMode, new CompletableFuture<>());
+    synchronized (this) {
+      if (ended.contains(id) || pending.putIfAbsent(id, p) != null) {
+        throw new IllegalStateException("A request " + id + " exists already");
+      }
       if (waitGeneration() != generation) {
         end(id, "The turn ended before this request was ready.");
       } else {
-        registered.run();
+        // The confirmation may have arrived after the caller evaluated the mode and before registration.
+        bypassCommand(id, p);
       }
+    }
+    try {
+      if (!p.answer().isDone()) registered.run();
       return p.answer().get();
     } catch (InterruptedException e) {
       end(id, "The request was withdrawn.");
@@ -135,7 +157,7 @@ public final class PermissionBroker {
    * The person's answer, with {@code note} for the agent when they refuse (Claude Desktop's "tell Claude what to do
    * instead"). A note is valid only for a refusal.
    */
-  public Answer answer(String id, String optionId, String note) {
+  public synchronized Answer answer(String id, String optionId, String note) {
     Pending p = pending.get(id);
     if (p == null) {
       if (ended.contains(id)) {
@@ -164,14 +186,14 @@ public final class PermissionBroker {
   }
 
   /** Ends every waiting request refused: the turn was cancelled or the run stopped. */
-  public void endAll(String reason) {
+  public synchronized void endAll(String reason) {
     waitGeneration.incrementAndGet();
     for (String id : Set.copyOf(pending.keySet())) {
       end(id, reason);
     }
   }
 
-  private void end(String id, String reason) {
+  private synchronized void end(String id, String reason) {
     Pending p = pending.remove(id);
     ended.add(id);
     if (p != null) {

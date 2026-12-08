@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -49,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -114,6 +117,30 @@ class RunServiceTest {
         .isInstanceOf(IllegalStateException.class).hasMessageContaining("acp");
     assertThatCode(() -> service(List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server"))))
         .doesNotThrowAnyException();
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+  void reviewedGitMatchesOnlyTheExactCommandForTheSelectedCheckoutAndLocalTarget() {
+    var repos = List.of(new RunRepository("one", "/repos/app", "/task/app", "task-app", "main", "abc"),
+        new RunRepository("two", "/repos/web", "/task/web", "task-web", "main", "def"));
+    var selected = new AgentPublication.Repository("app", "task-app", "abc", "head", "tree", "develop", "tip", null);
+    String merge = "git -C /task/app merge --ff-only refs/heads/develop";
+    String base = "git -C /task/app symbolic-ref refs/worktree/gaterook-base refs/heads/develop";
+    for (String command : List.of(merge, "/bin/bash -lc '" + base + "'")) {
+      var ask = new SessionSink.PermissionAsk("git", RunItem.ToolKind.EXECUTE, "Run Git", command, List.of("/task"), List.of());
+      assertThat(RunService.reviewedGit(repos, List.of(selected), ask).target()).isEqualTo("develop");
+      var remote = new AgentPublication.Repository("app", "task-app", "abc", "head", "tree", "develop", "tip",
+          new AgentPublication.PullRequestRemote("git.example", "example/app", "digest"));
+      assertThat(RunService.reviewedGit(repos, List.of(remote), ask)).isNull();
+    }
+    for (String command : List.of(merge + " && make", merge.replace("/task/app", "/task/web"),
+        merge.replace("develop", "main"), "/bin/bash -lc '" + merge + "' extra")) {
+      var ask = new SessionSink.PermissionAsk("git", RunItem.ToolKind.EXECUTE, "Run Git", command, List.of("/task/app"), List.of());
+      assertThat(RunService.reviewedGit(repos, List.of(selected), ask)).isNull();
+    }
+    var outside = new SessionSink.PermissionAsk("git", RunItem.ToolKind.EXECUTE, "Run Git", merge, List.of("/other"), List.of());
+    assertThat(RunService.reviewedGit(repos, List.of(selected), outside)).isNull();
   }
 
   @Test
@@ -196,8 +223,87 @@ class RunServiceTest {
 
   private RunService service(RunRows rows, TaskUsageLedger ledger) {
     return new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), rows, null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
+        factory("acp"), factory("codex-app-server")), rows, null, null, null, mock(RunTickets.class),
+        null, null, null, mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
+  }
+
+  @Test
+  void aFailedSignedWriteCannotExposeBypassToTheProviderOrPendingRequests() {
+    DevelopmentRunEntity row = row("codex", "edit");
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    when(rows.update(eq(row.getId()), any())).thenThrow(new CannotCreateTransactionException("writer unavailable"));
+    RunService service = service(rows);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.EDIT, new PathPolicy(dir, List.of())), service.host());
+    AgentSession session = mock(AgentSession.class);
+    run.session(session);
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+
+    assertThatThrownBy(() -> service.configure(row.getId(), "bypass", null, null, "bypass-permissions", 0))
+        .isInstanceOf(CannotCreateTransactionException.class);
+    verify(session, never()).configure(any());
+    assertThat(run.broker().mode()).isEqualTo(AgentSession.Mode.EDIT);
+    assertThat(run.ending()).isFalse();
+  }
+
+  @Test
+  void aRejectedModeSwitchStopsTheProviderAndKeepsTheNarrowerGrant() {
+    for (AgentSession.Mode initial : List.of(AgentSession.Mode.EDIT, AgentSession.Mode.BYPASS)) {
+      boolean widening = initial == AgentSession.Mode.EDIT;
+      AgentSession.Mode requested = widening ? AgentSession.Mode.BYPASS : AgentSession.Mode.EDIT;
+      DevelopmentRunEntity row = row("codex", initial.id());
+      RunRows rows = mock(RunRows.class);
+      when(rows.get(row.getId())).thenReturn(row);
+      when(rows.verified(row)).thenReturn(true);
+      when(rows.update(eq(row.getId()), any())).thenAnswer(call -> {
+        call.<Consumer<DevelopmentRunEntity>>getArgument(1).accept(row);
+        return row;
+      });
+      RunService service = service(rows);
+      ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+          new PermissionBroker(initial, new PathPolicy(dir, List.of())), service.host());
+      AgentSession session = mock(AgentSession.class);
+      run.session(session);
+      service.adopt(run, row.getId(), row.getAccountId(), List.of());
+      when(session.configure(any())).thenAnswer(call -> {
+        if (widening) assertThat(row.getMode()).isEqualTo("bypass");
+        assertThat(run.broker().mode()).isEqualTo(AgentSession.Mode.EDIT);
+        return false;
+      });
+
+      assertThatThrownBy(() -> service.configure(row.getId(), requested.id(), null, null, "bypass-permissions", 0))
+          .hasMessageContaining("can't take that change");
+      verify(session).close();
+      assertThat(run.ending()).isTrue();
+      assertThat(row.getMode()).isEqualTo("edit");
+      assertThat(run.broker().mode()).isEqualTo(AgentSession.Mode.EDIT);
+    }
+  }
+
+  @Test
+  void aFailedDowngradeWriteStopsTheBypassTurnWithoutRestoringItsGrant() {
+    DevelopmentRunEntity row = row("codex", "bypass");
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    when(rows.update(eq(row.getId()), any())).thenThrow(new CannotCreateTransactionException("writer unavailable"));
+    RunService service = service(rows);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.BYPASS, new PathPolicy(dir, List.of())), service.host());
+    AgentSession session = mock(AgentSession.class);
+    when(session.configure(any())).thenReturn(true);
+    run.session(session);
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+
+    assertThatThrownBy(() -> service.configure(row.getId(), "ask", null, null, null, 0))
+        .isInstanceOf(CannotCreateTransactionException.class);
+    verify(session).configure(new AgentSession.Settings(AgentSession.Mode.ASK, null, null));
+    verify(session, never()).configure(new AgentSession.Settings(AgentSession.Mode.BYPASS, null, null));
+    verify(session).close();
+    assertThat(run.broker().mode()).isEqualTo(AgentSession.Mode.ASK);
+    assertThat(run.ending()).isTrue();
   }
 
   @Test

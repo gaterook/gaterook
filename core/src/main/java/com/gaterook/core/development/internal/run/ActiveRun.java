@@ -62,6 +62,9 @@ public final class ActiveRun implements SessionSink {
     /** Check the trusted branch-action snapshot at the point an external command asks and again before release. */
     default boolean reviewedTargetsCurrent(ActiveRun run) { return false; }
 
+    /** A literal command for this action's selected task repository and branch, if one matches. */
+    default WorktreeGit reviewedGit(ActiveRun run, PermissionAsk ask) { return null; }
+
     /** An empty revision means that the operation cannot be authorized. */
     default String gitRevision(ActiveRun run, WorktreeGit invocation) { return ""; }
 
@@ -566,18 +569,23 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public PermissionDecision gitPermission(WorktreeGit git, PermissionAsk ask) {
-    if (!git.command().equals(ask.command()) || ending() || broker.mode() != AgentSession.Mode.EDIT) {
+    if (!git.command().equals(ask.command()) || ending() || !allowsWorktreeGit()) {
       return PermissionDecision.deny(null, "The Git request no longer belongs to the active worktree session.");
     }
     String before = host.gitRevision(this, git);
     if (before.isEmpty()) return PermissionDecision.deny(null, "The task checkout or Git target could not be verified.");
-    return permission(ask, () -> !ending() && broker.mode() == AgentSession.Mode.EDIT && before.equals(host.gitRevision(this, git))
+    return permission(ask, true, () -> !ending() && allowsWorktreeGit() && before.equals(host.gitRevision(this, git))
         ? null : "The task checkout or Git target changed while the request was waiting. Inspect it and ask again.");
+  }
+
+  private boolean allowsWorktreeGit() {
+    AgentSession.Mode mode = broker.mode();
+    return mode == AgentSession.Mode.EDIT || mode == AgentSession.Mode.BYPASS;
   }
 
   @Override
   public PermissionDecision permission(PermissionAsk offered) {
-    return permission(offered, null);
+    return permission(offered, true, null);
   }
 
   @Override
@@ -588,11 +596,16 @@ public final class ActiveRun implements SessionSink {
         || !host.reviewedTargetsCurrent(this)) {
       return PermissionDecision.deny(null, "Refresh the branch review before running this command.");
     }
-    return permission(ask, () -> !ending() && broker.mode() == mode && host.reviewedTargetsCurrent(this)
+    WorktreeGit git = host.reviewedGit(this, ask);
+    String before = git == null ? null : host.gitRevision(this, git);
+    if (git != null && before.isEmpty()) return PermissionDecision.deny(null, "The task checkout or Git target could not be verified.");
+    return permission(ask, git != null, () -> !ending() && (broker.mode() == mode || broker.mode() == AgentSession.Mode.BYPASS)
+        && host.reviewedTargetsCurrent(this) && (git == null || git.equals(host.reviewedGit(this, ask))
+            && before.equals(host.gitRevision(this, git)))
         ? null : "The run or its selected target changed while the command was waiting.");
   }
 
-  private PermissionDecision permission(PermissionAsk offered, Supplier<String> staleReason) {
+  private PermissionDecision permission(PermissionAsk offered, boolean allowByMode, Supplier<String> staleReason) {
     answering = true;
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
@@ -614,13 +627,14 @@ public final class ActiveRun implements SessionSink {
     Optional<PermissionDecision> auto = ending() ? Optional.of(PermissionDecision.deny(rejectOnce(ask),
         "The run is ending.")) : ask.options().isEmpty() ? Optional.of(PermissionDecision.deny(null, "GateRook "
             + "answers a request once, and this one offered no one-time answer.")) : broker.auto(ask);
-    if (auto.isPresent() && (staleReason == null || !auto.get().allowed())) {
-      if (!auto.get().allowed()) {
+    if (auto.isPresent() && (allowByMode || !auto.get().allowed())) {
+      PermissionDecision decision = checkGrant(auto.get(), staleReason, ask.kind() == RunItem.ToolKind.EXECUTE, generation);
+      if (!decision.allowed()) {
         // What the mode refused shows in the conversation; what it allowed shows as the tool call itself.
         items.put(itemId, "permission", fields.put("state", "denied").put("by", "mode")
-            .put("reason", auto.get().message()), true);
+            .put("reason", decision.message()), true);
       }
-      return auto.get();
+      return decision;
     }
     String reason = broker.reason(ask);
     if (reason != null) {
@@ -628,30 +642,38 @@ public final class ActiveRun implements SessionSink {
       fields.put("reason", reason);
     }
     items.put(itemId, "permission", fields.put("state", "waiting"), false);
-    PermissionBroker.Answer answer = broker.await(itemId, ask, generation, () -> {
+    PermissionBroker.Answer answer = broker.await(itemId, ask, generation, allowByMode, () -> {
       items.flush();
       host.changed(this);
     });
-    ObjectNode end = JsonNodeFactory.instance.objectNode().put("state", !answer.byPerson() ? "ended"
-        : answer.decision().allowed() ? "allowed" : "denied").put("by", answer.byPerson() ? "person" : "run")
+    boolean bypassed = !answer.byPerson() && answer.decision().allowed();
+    ObjectNode end = JsonNodeFactory.instance.objectNode().put("state", answer.decision().allowed() ? "allowed"
+        : answer.byPerson() ? "denied" : "ended").put("by", answer.byPerson() ? "person" : bypassed ? "mode" : "run")
         .put("answer", answer.optionLabel());
-    if (!answer.byPerson()) {
+    if (!answer.byPerson() && !bypassed) {
       end.put("reason", answer.decision().message());
     }
     if (answer.note() != null) {
       end.put("message", answer.note());
     }
-    PermissionDecision decision = answer.decision();
-    if (decision.allowed() && staleReason != null) {
-      String stale = staleReason.get();
-      if (stale != null) {
-        decision = PermissionDecision.deny(null, stale);
-        end.put("state", "denied").put("by", "run").put("reason", stale);
-      }
+    PermissionDecision decision = checkGrant(answer.decision(), staleReason, bypassed, generation);
+    if (answer.decision().allowed() && !decision.allowed()) {
+      end.put("state", "denied").put("by", "run").put("reason", decision.message());
     }
     items.put(itemId, "permission", end, true);
     items.flush();
     host.changed(this);
+    return decision;
+  }
+
+  private PermissionDecision checkGrant(PermissionDecision decision, Supplier<String> staleReason, boolean bypassed,
+      long generation) {
+    if (!decision.allowed()) return decision;
+    String stale = staleReason == null ? null : staleReason.get();
+    if (stale != null) return PermissionDecision.deny(null, stale);
+    if (bypassed && (broker.mode() != AgentSession.Mode.BYPASS || ending() || generation != broker.waitGeneration())) {
+      return PermissionDecision.deny(null, "The command is no longer authorized by Bypass permissions.");
+    }
     return decision;
   }
 

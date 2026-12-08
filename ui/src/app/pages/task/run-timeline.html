@@ -211,8 +211,12 @@
             }
             @if (e.state === 'ended') {
               <p class="gw-timeline__meta">Not answered{{ e.reason ? ': ' + e.reason : '' }}</p>
+            } @else if (e.by === 'mode' && e.state === 'allowed') {
+              <p class="gw-timeline__meta"><span class="gw-badge gw-badge--sm gw-badge--success"><svg lucideIcon="check" class="gw-icon gw-badge__icon"></svg>Allowed by the mode</span></p>
             } @else if (e.by === 'mode') {
               <p class="gw-timeline__meta"><span class="gw-badge gw-badge--sm gw-badge--neutral"><svg lucideIcon="ban" class="gw-icon gw-badge__icon"></svg>Denied by the mode</span></p>
+            } @else if (e.by === 'run' && e.state === 'denied') {
+              <p class="gw-timeline__meta"><span class="gw-badge gw-badge--sm gw-badge--neutral"><svg lucideIcon="ban" class="gw-icon gw-badge__icon"></svg>Denied by GateRook</span> {{ e.reason }}</p>
             } @else if (e.state === 'allowed') {
               <p class="gw-timeline__meta"><span class="gw-badge gw-badge--sm gw-badge--success"><svg lucideIcon="user-check" class="gw-icon gw-badge__icon"></svg>{{ decisionLabel(e) }}</span> by you</p>
             } @else {

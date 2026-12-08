@@ -74,7 +74,8 @@ class TaskSkillsTest {
     assertThat(message).contains("Selected GateRook task skills", String.join("\n", ids))
         .doesNotContain("# Orchestrator Pipeline").endsWith(task);
     assertThat(skills.taskMessage(task, List.of(FIX, FIX), true)).containsOnlyOnce(FIX);
-    assertThat(skills.taskMessage(task, List.of(FIX), false)).contains("# Orchestrator Pipeline", "regression test")
+    assertThat(skills.taskMessage(task, List.of(FIX), false)).contains("# Orchestrator Pipeline", "regression test",
+            "Run Git in the selected task worktree", "A request to merge authorizes a local merge")
         .doesNotContain(ADD).endsWith(task);
     assertThat(skills.taskMessage(task, List.of(), false)).isEqualTo(task);
     assertThatThrownBy(() -> skills.taskMessage(task, List.of("/unknown:skill"), true))

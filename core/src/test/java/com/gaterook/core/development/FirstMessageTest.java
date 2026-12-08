@@ -34,6 +34,20 @@ class FirstMessageTest {
       + "{acceptance criteria}\n{comments}\n{linked issues}\nWork in {repository} on {branch}.";
 
   @Test
+  void taskChatGuidanceReachesNewResumedAndSwitchedSessions() {
+    var repositories = List.of(new RunRepository("one", "/repos/shop", "/workspace/shop", "pay-311", "main", "abc"));
+    var next = new AgentSession.Prompt("Verify the change.", List.of(), "next");
+    for (String prompt : List.of(FirstMessage.instructions("PAY-311", repositories, null),
+        FirstMessage.afterSwitch("PAY-311", repositories, null, null, next).text(),
+        FirstMessage.continuation(next, null).text())) {
+      assertThat(prompt).containsOnlyOnce("GateRook task chat")
+          .contains("[Design](docs/design.md)", "path and line number", "fenced code blocks",
+              "interactive question tool if available", "checks you actually ran",
+              "run authorized Git commands without asking again in chat");
+    }
+  }
+
+  @Test
   void aNewAgentGetsTheExistingWorktreesAndTheNewMessageWithItsChosenAttachments() {
     var repositories = List.of(
         new RunRepository("one", "/repos/shop", "/workspace/1-shop", "pay-311", "main", "abc"),

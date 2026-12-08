@@ -856,7 +856,7 @@ describe('Conversation', () => {
     ).toBe(true);
   });
 
-  it('shows how a request ended: decided by you, denied by the mode, or not answered', async () => {
+  it('shows who allowed or denied a request and whether it ended without an answer', async () => {
     const options = [
       { id: 'allow_always', label: 'Always allow', kind: 'allow_always' },
       { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
@@ -870,6 +870,8 @@ describe('Conversation', () => {
             decided(1, { state: 'allowed', answer: 'Always allow' }),
             decided(2, { state: 'denied', by: 'mode' }),
             decided(3, { state: 'ended', reason: 'the run stopped' }),
+            decided(4, { kind: 'execute', state: 'allowed', by: 'mode' }),
+            decided(5, { kind: 'execute', state: 'denied', by: 'run', reason: 'The target changed.' }),
           ],
           'ask',
           '2026-10-22T12:30:00Z',
@@ -883,6 +885,8 @@ describe('Conversation', () => {
       'Asked to change files Always allowed by you 12:06',
       'Asked to change files Denied by the mode 12:07',
       'Asked to change files Not answered: the run stopped 12:08',
+      'Asked to run a command Allowed by the mode 12:09',
+      'Asked to run a command Denied by GateRook The target changed. 12:10',
       'Claude Code finished This turn ended without a final summary. 12:30',
     ]);
   });

@@ -294,6 +294,29 @@ class PermissionBrokerTest {
     assertThat(broker.auto(ask(ToolKind.EDIT, "app.js"))).isPresent();
   }
 
+  @Test
+  void bypassDuringRegistrationReleasesOnlyTheOfferedOneTimeCommandGrant() throws Exception {
+    PermissionBroker broker = new PermissionBroker(Mode.ASK, paths);
+    long generation = broker.waitGeneration();
+    broker.mode(Mode.BYPASS);
+    var answer = broker.await("cmd", ask(ToolKind.EXECUTE), generation,
+        () -> { throw new AssertionError("A command in Bypass requested a decision."); });
+    assertThat(answer.decision()).isEqualTo(PermissionDecision.allow("allow"));
+    assertThat(answer.byPerson()).isFalse();
+    PermissionAsk onlyAlways = new PermissionAsk("always-only", ToolKind.EXECUTE, "Run Git", "git status", List.of(),
+        List.of(new PermissionOption("always", "Always", Kind.ALLOW_ALWAYS),
+            new PermissionOption("deny", "Deny", Kind.REJECT_ONCE)));
+    for (PermissionAsk ask : List.of(onlyAlways, ask(ToolKind.MCP))) {
+      broker.mode(Mode.ASK);
+      var result = CompletableFuture.supplyAsync(() -> broker.await(ask.itemId(), ask));
+      awaitWaiting(broker, ask.itemId());
+      broker.mode(Mode.BYPASS);
+      assertThat(broker.waiting(ask.itemId())).isTrue();
+      broker.endAll("Run stopped.");
+      assertThat(result.get(2, TimeUnit.SECONDS).decision().allowed()).isFalse();
+    }
+  }
+
   // ── The person's answers ────────────────────────────────────────────────────────────────────────────────────
 
   @Test

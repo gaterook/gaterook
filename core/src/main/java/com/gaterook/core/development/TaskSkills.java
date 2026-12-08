@@ -39,9 +39,9 @@ public final class TaskSkills {
       The selected work profile controls the checks. Coverage targets apply when required by the repository.
       Use available tools or perform phases directly. Examples of helpers, paths, services, commands or scripts
       describe the upstream environment. The GateRook bundle provides Markdown instructions and references.
-      Read other bundled skills through get_skill using /ecc:<skill-name>. GateRook handles commits, pushes and
-      pull requests in manual hand-off. A request to merge authorizes a local merge. Push only when the person
-      explicitly asks for a push or a pull request that requires one.
+      Read other bundled skills through get_skill using /ecc:<skill-name>. Run Git in the selected task worktree.
+      A request to merge authorizes a local merge. Push only when the person explicitly asks for a push or a
+      pull request that requires one.
       """;
   private static final Set<String> ORCHESTRATED = Set.of("orch-add-feature", "orch-build-mvp", "orch-change-feature",
       "orch-fix-defect", "orch-refine-code");

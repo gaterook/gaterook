@@ -2427,7 +2427,7 @@ describe('Task: not started', () => {
     await pick('bypass');
     expect(dialog.open).toBe(true);
     expect(text('#tk-bypass-d')).toBe(
-      'Claude Code stops asking before it acts outside its worktree: in other folders, on the network, in containers. Your services keep their approvals, policies and limits.',
+      'Claude Code can run commands in other folders, on the network and in containers without asking. Your services keep their approvals, policies and limits.',
     );
     await click(button('Cancel', dialog));
     expect(dialog.open).toBe(false);

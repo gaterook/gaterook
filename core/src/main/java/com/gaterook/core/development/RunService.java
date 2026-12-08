@@ -1478,6 +1478,7 @@ public class RunService {
     ActiveRun run = active(id);
     Mode was;
     Mode mode;
+    RuntimeException failure = null;
     synchronized (run) {
       DevelopmentRunEntity row = verified(id);
       requireRecipient(run, row, agentGeneration);
@@ -1490,22 +1491,57 @@ public class RunService {
             + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
       }
       AgentSession session = run.session();
-      if (session == null || !session.configure(new AgentSession.Settings(mode, nextModel,
-          nextEffort))) {
+      if (session == null) {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
-      if (mode != was) {
-        run.revokeWorkerGrants();
-        turbo.cancel(run);
-        turboReturns.remove(run);
+      var previous = new AgentSession.Settings(was, row.getModel(), row.getEffort());
+      boolean wider = mode.compareTo(was) > 0;
+      // An already-dispatched turn can read the provider's settings without this monitor.
+      // Commit a wider grant before exposing it there. A failed write leaves the old session intact.
+      if (wider) rows.update(id, r -> r.setMode(mode.id()));
+      if (mode.compareTo(was) < 0) run.broker().mode(mode);
+      try {
+        if (!session.configure(new AgentSession.Settings(mode, nextModel, nextEffort))) {
+          throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
+        }
+        if (!wider || model != null || effort != null) {
+          rows.update(id, r -> {
+            if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
+            r.setMode(mode.id());
+            r.setModel(nextModel);
+            r.setEffort(nextEffort);
+          });
+        }
+        if (mode != was) {
+          run.revokeWorkerGrants();
+          turbo.cancel(run);
+          turboReturns.remove(run);
+        }
+        run.broker().mode(mode);
+      } catch (RuntimeException e) {
+        // Never restore wider permissions after a downgrade, or keep a dispatched turn that
+        // might have captured a wider mode before a failed configuration completed.
+        if (mode != was) run.end(ActiveRun.STOPPED);
+        boolean restored = false;
+        try {
+          if (mode == was) restored = session.configure(previous);
+          else rows.update(id, r -> r.setMode(wider ? was.id() : mode.id()));
+        } catch (RuntimeException rollback) {
+          if (rollback != e) e.addSuppressed(rollback);
+        }
+        if (restored) throw e;
+        if (mode == was) run.end(ActiveRun.STOPPED);
+        failure = e;
       }
-      run.broker().mode(mode);
-      rows.update(id, r -> {
-        if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
-        r.setMode(mode.id());
-        r.setModel(nextModel);
-        r.setEffort(nextEffort);
-      });
+    }
+    if (failure != null) {
+      // The provider's exit callback needs the run monitor.
+      try {
+        closeEndedRun(run, ActiveRun.STOPPED);
+      } catch (RuntimeException cleanup) {
+        if (cleanup != failure) failure.addSuppressed(cleanup);
+      }
+      throw failure;
     }
     if (mode != was) {
       run.items().put(run.nextId("notice"), "notice", JsonNodeFactory.instance.objectNode().put("level", "info")
@@ -3025,7 +3061,8 @@ public class RunService {
         List<RunRepository> repos = repositories(row);
         RunRepository repo = repos.stream().filter(r -> Path.of(r.worktree()).equals(invocation.tree()))
             .findFirst().orElse(null);
-        if (repo == null || Mode.of(row.getMode()) != Mode.EDIT
+        Mode mode = Mode.of(row.getMode());
+        if (repo == null || mode == null || mode != run.broker().mode()
             || !mask(invocation.command()).text().equals(invocation.command())) return "";
         checkedGitWorktree(run, repos, repo);
         String target = invocation.target();
@@ -3091,6 +3128,27 @@ public class RunService {
     }
   }
 
+  /** Restrict automatic local Git grants to the repositories and local targets selected in this review. */
+  static WorktreeGit reviewedGit(List<RunRepository> repos, List<AgentPublication.Repository> selections,
+      SessionSink.PermissionAsk ask) {
+    if (ask.kind() != RunItem.ToolKind.EXECUTE) return null;
+    String cwd = RunWorkspace.workingDirectory(repos).toString();
+    for (RunRepository repo : repos) {
+      Path tree = Path.of(repo.worktree());
+      if (!ask.paths().stream().allMatch(p -> cwd.equals(p) || repo.worktree().equals(p))) continue;
+      String folder = repos.size() == 1 ? "." : tree.getFileName().toString();
+      for (AgentPublication.Repository selected : selections) {
+        if (!folder.equals(selected.worktree()) || !repo.branch().equals(selected.branch())) continue;
+        // A PR target identifies a remote ref. It grants no local branch of the same name.
+        List<String> branches = selected.prRemote() == null ? List.of(selected.target()) : List.of();
+        for (WorktreeGit git : WorktreeGit.commands(tree, branches)) {
+          if (git.matches(ask.command())) return git;
+        }
+      }
+    }
+    return null;
+  }
+
   private boolean parentsMatch(Path tree, String commit, String expected) throws GitException {
     var parents = git.run(tree, "--no-replace-objects", "show", "--no-patch", "--format=%P", commit, "--");
     return parents.ok() && !parents.cut() && parents.line().equals(expected);
@@ -3107,6 +3165,15 @@ public class RunService {
       @Override
       public boolean reviewedTargetsCurrent(ActiveRun run) {
         return RunService.this.reviewedTargetsCurrent(run);
+      }
+
+      @Override
+      public WorktreeGit reviewedGit(ActiveRun run, SessionSink.PermissionAsk ask) {
+        RequestedPublication request = requestedPublications.get(run.id());
+        if (request == null) return null;
+        DevelopmentRunEntity row = verified(run.id());
+        if (row.getAgentGeneration() != request.generation() || run.items().generation() != request.generation()) return null;
+        return RunService.reviewedGit(repositories(row), request.selections(), ask);
       }
 
       @Override

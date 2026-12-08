@@ -18,14 +18,14 @@ export const MODES: readonly {
   {
     id: 'edit',
     label: 'Edit in its worktree',
-    hint: 'Recommended. Edits files and runs commands in its worktree without asking.',
+    hint: 'Edits files in its worktree. Git writes to protected metadata can ask for approval.',
     sentence: 'Edit in its worktree. The agent can also post ticket comments.',
   },
   {
     id: 'bypass',
     label: 'Bypass permissions',
-    hint: 'Never asks, outside its worktree too. Your services keep their approvals.',
-    sentence: 'Bypass permissions; it never asks',
+    hint: 'Runs ordinary commands without asking, including outside its worktree.',
+    sentence: 'Bypass permissions. The agent can run commands outside its worktree.',
   },
 ];
 

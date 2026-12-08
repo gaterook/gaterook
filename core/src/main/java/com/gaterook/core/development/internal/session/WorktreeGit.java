@@ -16,6 +16,11 @@ public record WorktreeGit(Path tree, String command, String target) {
     return command.contains(" branch --set-upstream-to=") || command.contains(" symbolic-ref refs/worktree/gaterook-base ");
   }
 
+  /** Match only the registered invocation or its literal rendering by the Codex login shell. */
+  public boolean matches(String offered) {
+    return command.equals(offered) || command.indexOf('\'') < 0 && ("/bin/bash -lc '" + command + "'").equals(offered);
+  }
+
   public static List<WorktreeGit> commands(Path tree, Collection<String> branches) {
     String path = tree.toString();
     if (!tree.isAbsolute() || !PATH.matcher(path).matches()) return List.of();

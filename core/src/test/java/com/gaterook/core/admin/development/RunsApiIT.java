@@ -54,6 +54,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -587,7 +589,8 @@ class RunsApiIT {
       String firstMessage = lines(runDir(teamId).resolve("stdin.jsonl")).stream()
           .filter(f -> "user".equals(f.path("type").asString())).findFirst().orElseThrow()
           .at("/message/content/0/text").asString();
-      assertThat(firstMessage).contains("gaterook_tickets", "1-shop", "2-web", branch).doesNotContain(taken);
+      assertThat(firstMessage).containsOnlyOnce("GateRook task chat")
+          .contains("gaterook_tickets", "1-shop", "2-web", branch).doesNotContain(taken);
       assertThat(initialize(mcpUrl(teamId, "gaterook_tickets"), token(teamId, "gaterook_tickets"))).isEqualTo(200);
       assertThat(workspace.resolve("1-shop/server.txt")).hasContent("changed");
       assertThat(workspace.resolve("2-web/client.txt")).hasContent("changed");
@@ -2775,8 +2778,9 @@ class RunsApiIT {
     }
   }
 
-  @Test
-  void aCompletedShellCommandUpdatesTheDisplayedBaseWhileItsTurnIsStillWorking() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCompletedShellCommandUpdatesTheDisplayedBaseWhileItsTurnIsStillWorking(boolean confirmBypass) throws Exception {
     String baseName = "release/live-base";
     TestRepos.git(repo, "branch", baseName, "main");
     String id = start("git-base " + baseName + "\nhold", "ask", "").at("/run/id").asString();
@@ -2785,11 +2789,20 @@ class RunsApiIT {
       awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the Git permission prompt");
       JsonNode ask = awaitItem(id, "permission", item -> "waiting".equals(item.at("/payload/state").asString()));
       assertThat(run(id).get("baseBranch").asString()).isEqualTo("main");
-      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(), "{\"optionId\":\"allow\"}");
+      if (confirmBypass) {
+        api.expect(422, HttpMethod.PATCH, route, Map.of("mode", "bypass"));
+        assertThat(run(id).path("waiting").asString()).isEqualTo("permission");
+        api.expect(200, HttpMethod.PATCH, route, Map.of("mode", "bypass", "confirm", "bypass-permissions"));
+      } else {
+        api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(), "{\"optionId\":\"allow\"}");
+      }
       JsonNode live = awaitRun(id, r -> "working".equals(r.get("state").asString())
           && baseName.equals(r.get("baseBranch").asString()), "the applied base before the turn ends");
       assertThat(live.at("/repositories/0/baseBranch").asString()).isEqualTo(baseName);
       assertThat(live.get("baseSha").asString()).isEqualTo(TestRepos.git(repo, "rev-parse", baseName));
+      JsonNode decision = awaitItem(id, "permission", item -> ask.path("itemId").equals(item.path("itemId"))
+          && "allowed".equals(item.at("/payload/state").asString()));
+      assertThat(decision.at("/payload/by").asString()).isEqualTo(confirmBypass ? "mode" : "person");
     } finally {
       api.send(HttpMethod.POST, route + "/stop", null);
       TestRepos.GIT.run(repo, "branch", "-D", baseName);
