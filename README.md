@@ -160,6 +160,8 @@ Inspect calls, approval decisions, execution outcomes, and configuration changes
 
 The agent reports its plan and progress in the task chat. Use the task’s status menu to move the issue directly in GateRook. Once the agent finishes, quick actions let you request a local merge or a pull request. Jira uses the project’s own workflow. [Task runs and quick actions](docs/coding-agents.md#7-quick-actions).
 
+During an interactive task, you can share a signed-in browser tab with the agent for scrolling and reviewed link navigation. On macOS, you can also choose an application window, share its button labels, and approve a specific button press or window layout. [Share a tab or work inside an app window](docs/coding-agents.md#sharing-a-personal-browser-tab).
+
 **TurboCode** lets the task agent delegate small coding and compilation assignments to Luna or Haiku workers in separate Git worktrees. The coordinator reviews their results, integrates changes and runs the combined tests. The coordinator chooses the parallelism for each batch within the limit set at launch (up to 25). [TurboCode](docs/coding-agents.md#turbocode).
 
 Each run uses **Ask me**, **Edit in its worktree** (the default) or **Bypass permissions**. Git commands run directly in the agent’s workspace. The branch action identifies the selected source and target, and the agent reports the resulting commit or pull request in the chat. [Coding agents](docs/coding-agents.md).

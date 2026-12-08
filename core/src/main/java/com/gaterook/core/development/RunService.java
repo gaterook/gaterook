@@ -1387,6 +1387,7 @@ public class RunService {
     announce(run);
     // Under the run's lock: the turn in progress can't end and the message's own turn start before the interrupt.
     synchronized (run) {
+      if (browser != null) browser.releasePersonalControls(run);
       run.revokeWorkerGrants();
       turbo.cancel(run);
       turboReturns.remove(run);
@@ -1495,6 +1496,7 @@ public class RunService {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
       if (mode != was) {
+        if (browser != null) browser.releasePersonalControls(run);
         run.revokeWorkerGrants();
         turbo.cancel(run);
         turboReturns.remove(run);
@@ -1528,6 +1530,7 @@ public class RunService {
       throw ProblemException.conflict("Nothing to interrupt", "The agent isn't working on a turn now.");
     }
     synchronized (run) {
+      if (browser != null) browser.releasePersonalControls(run);
       run.revokeWorkerGrants();
       turbo.cancel(run);
       turboReturns.remove(run);
@@ -2974,6 +2977,7 @@ public class RunService {
   }
 
   private void closeEndedRun(ActiveRun run, String state) {
+    if (browser != null) browser.releasePersonalControls(run);
     turbo.cancel(run);
     turboReturns.remove(run);
     // Closing the program may wait for a callback that takes the run lock.
@@ -3143,6 +3147,7 @@ public class RunService {
 
       @Override
       public void turnEnded(ActiveRun run, String stopReason) {
+        if (browser != null) browser.releasePersonalControls(run);
         if (!"end_turn".equals(stopReason)) {
           synchronized (run) {
             run.revokeWorkerGrants();

@@ -1,0 +1,13 @@
+body {
+  font: menu;
+  line-height: 1.45;
+  margin: 1rem;
+  width: 21rem;
+  overflow-wrap: anywhere;
+}
+
+h1, h2 { font-size: 1.15rem; }
+label { display: block; margin-block: 0.6rem; }
+input[type="password"] { width: 100%; box-sizing: border-box; }
+button, input { font: inherit; }
+#site, #destination { user-select: text; }

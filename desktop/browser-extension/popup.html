@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>GateRook tab sharing</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>Share this tab with GateRook</h1>
+  <p id="site"></p>
+  <form id="pair">
+    <p>The task can scroll this page and read the labels of its visible links. You approve each link before it opens. Closing this popup ends sharing.</p>
+    <label for="code">Pairing link from GateRook</label>
+    <input id="code" type="password" maxlength="160" autocomplete="off" spellcheck="false" required>
+    <label><input id="preferences" type="checkbox"> Copy theme and language cookies to this task browser</label>
+    <button id="share" type="submit" disabled>Share tab</button>
+  </form>
+  <section id="review" aria-labelledby="review-title" hidden>
+    <h2 id="review-title">Open this link and end sharing?</h2>
+    <p id="destination" dir="ltr"></p>
+    <button id="decline" type="button">Decline</button>
+    <button id="open" type="button">Open link</button>
+  </section>
+  <p id="status" role="status"></p>
+  <button id="stop" type="button" hidden>Stop sharing</button>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
