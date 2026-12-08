@@ -1,3 +1,4 @@
+import {excludedDomains, excludingDomain, normalizeDomain, readExclusions, removeInvalidExclusions, setDomainExcluded} from './import-exclusions.js';
 import {activeToken, parsePairingLink, post, validCommand} from './pairing.js';
 import {actOnDocument, identifyDocument, readPreferences} from './tab.js';
 
@@ -5,6 +6,7 @@ const api = globalThis.browser ?? chrome;
 const el = (id) => document.getElementById(id);
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 let selected, session, decision;
+let exclusionSaveFailed = false;
 
 async function selectTab() {
   const [tab] = await api.tabs.query({currentWindow: true, active: true});
@@ -21,11 +23,12 @@ function checkActive(s) {
 }
 
 // The browser targets a specific document even if navigation races the active-tab check.
-async function run(s, func, args = []) {
+async function run(s, func, args = [], mayRun) {
   const [tab] = await api.tabs.query({windowId: selected.windowId, active: true});
   const win = await api.windows.get(selected.windowId);
   checkActive(s);
   if (!win.focused || tab?.id !== selected.tabId) throw new Error('The selected tab is no longer active.');
+  if (mayRun && !mayRun()) return undefined;
   const [result] = await api.scripting.executeScript({
     target: {tabId: selected.tabId, documentIds: [selected.documentId]}, func, args,
   });
@@ -107,6 +110,67 @@ async function serve(s) {
   }
 }
 
+function importAllowed() {
+  if (exclusionSaveFailed || !el('preferences').checked || el('preferences').disabled) return false;
+  try { return !excludingDomain(selected.origin, excludedDomains(localStorage)); }
+  catch { return false; }
+}
+
+function updateExclusions() {
+  let reason = 'Cookie import is unavailable because the exclusions could not be read.';
+  el('exclude-current').disabled = true;
+  el('repair-exclusions').hidden = true;
+  el('exclusion-list').replaceChildren();
+  try {
+    const {domains, invalidKeys} = readExclusions(localStorage);
+    for (const domain of domains) {
+      const row = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + domain);
+      remove.addEventListener('click', () => {
+        if (editExclusion(domain, false)) el('excluded-domain').focus();
+      });
+      row.append(domain, remove);
+      el('exclusion-list').append(row);
+    }
+    const blocked = selected && excludingDomain(selected.origin, domains);
+    reason = blocked ? 'Cookie import is excluded for ' + blocked + ' and its subdomains.' : '';
+    el('exclude-current').disabled = !selected || !!blocked;
+    if (invalidKeys.length) {
+      reason = 'Remove the invalid entries in Cookie import exclusions to enable import.';
+      el('repair-exclusions').hidden = false;
+    }
+  } catch { /* Tab sharing is still available if the profile's exclusion list cannot be read. */ }
+  if (exclusionSaveFailed) reason = 'Cookie import is paused until your change to the exclusions can be saved.';
+  el('import-policy').textContent = reason;
+  el('import-policy').hidden = !reason;
+  el('preferences').disabled = !selected || !!reason;
+  if (el('preferences').disabled) el('preferences').checked = false;
+}
+
+function editExclusion(value, exclude) {
+  let domain;
+  try { domain = normalizeDomain(value); }
+  catch (error) {
+    el('exclusion-status').textContent = error.message;
+    return false;
+  }
+  try {
+    setDomainExcluded(localStorage, domain, exclude);
+    exclusionSaveFailed = false;
+    updateExclusions();
+    el('exclusion-status').textContent = (exclude ? 'Excluded ' : 'Removed ') + domain + '.';
+    return true;
+  } catch {
+    exclusionSaveFailed = true;
+    el('exclusion-status').textContent = 'The exclusion could not be saved in this browser profile.';
+    updateExclusions();
+    return false;
+  }
+}
+
 async function start(event) {
   event.preventDefault();
   if (!selected || session) return;
@@ -114,7 +178,7 @@ async function start(event) {
   try { connection = parsePairingLink(el('code').value); }
   catch (error) { el('status').textContent = error.message; return; }
   el('code').value = '';
-  const copy = el('preferences').checked;
+  const copy = el('preferences').checked && !el('preferences').disabled;
   el('pair').hidden = true;
   el('stop').hidden = false;
   el('stop').focus();
@@ -126,16 +190,25 @@ async function start(event) {
     if (await run(s, identifyDocument) !== selected.origin) throw new Error('Reopen the popup on the page to share.');
     const body = {origin: selected.origin};
     if (copy) {
-      body.preferences = await run(s, readPreferences, [selected.origin]);
-      if (!body.preferences || !Object.keys(body.preferences).length) {
-        throw new Error('No supported theme or language cookie is available. You can share with the checkbox cleared.');
+      const values = await run(s, readPreferences, [selected.origin], importAllowed);
+      // A person may exclude this domain in another popup while the browser is reading the preferences.
+      if (values !== undefined && importAllowed()) {
+        if (!values || !Object.keys(values).length) {
+          throw new Error('No supported theme or language cookie is available. You can share with the checkbox cleared.');
+        }
+        body.preferences = values;
       }
     }
     const reply = await req(s, 'attach', body);
     s.token = activeToken(reply, s.token);
     s.attached = true;
     checkActive(s);
-    el('status').textContent = copy ? 'Sharing this page. Preferences copied.' : 'Sharing this page.';
+    if (body.preferences) {
+      el('status').textContent = 'Sharing this page. The selected site preferences were sent to GateRook.';
+    } else {
+      el('status').textContent = copy || el('preferences').disabled
+        ? 'Sharing this page. Cookie import was skipped.' : 'Sharing this page.';
+    }
     await serve(s);
   } catch (error) {
     if (s === session) {
@@ -145,6 +218,29 @@ async function start(event) {
   }
 }
 
+el('repair-exclusions').addEventListener('click', () => {
+  try {
+    removeInvalidExclusions(localStorage);
+    exclusionSaveFailed = false;
+    el('exclusion-status').textContent = 'Removed invalid exclusions.';
+    el('excluded-domain').focus();
+  } catch {
+    exclusionSaveFailed = true;
+    el('exclusion-status').textContent = 'The exclusions could not be updated in this browser profile.';
+  }
+  updateExclusions();
+});
+el('exclude-current').addEventListener('click', () => {
+  if (selected) editExclusion(new URL(selected.origin).hostname, true);
+});
+function addDomain() {
+  if (editExclusion(el('excluded-domain').value, true)) el('excluded-domain').value = '';
+}
+el('exclude-domain').addEventListener('click', addDomain);
+el('excluded-domain').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); addDomain(); }
+});
+addEventListener('storage', updateExclusions);
 el('pair').addEventListener('submit', start);
 el('decline').addEventListener('click', () => { decision = false; });
 el('open').addEventListener('click', () => { decision = true; });
@@ -164,3 +260,4 @@ try {
 } catch {
   el('status').textContent = 'Open this popup on a shareable HTTPS page in Chromium 106+ or Firefox 153+.';
 }
+updateExclusions();

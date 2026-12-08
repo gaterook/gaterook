@@ -487,6 +487,8 @@ Ask the task agent to use an HTTPS page that is already open in your browser. Th
 
 The extension uses the browser's current sign-in on that tab. To copy display preferences into the embedded task browser as well, first open the same HTTPS origin there in an agent-controlled tab. Select **Copy theme and language cookies to this task browser** before sharing. GateRook accepts `theme` values `light`, `dark` and `system`, and `language` values `en`, `es`, `fr`, `de`, `ru`, `it` and `pt`. Supported values fill missing preferences in the task's temporary cookie jar. Sign-in cookies remain in the personal browser.
 
+To skip future preference imports for a site, open **Cookie import exclusions** in the extension popup and select **Exclude this domain**. You can also enter a parent domain. For example, excluding `example.com` covers both `example.com` and `portal.example.com` on any port. You can still share those tabs. Remove the matching exclusion to make the copy option available again. Each browser profile keeps its own list. If the popup still shows the older controls after updating GateRook, reload the bundled extension in the browser’s extensions manager.
+
 Select **Stop sharing** or close the popup to reclaim the tab. A grant covers one document for up to two minutes and expires when the turn ends. The extension talks to a loopback listener on the same computer. Pairing exchanges the one-time link for an in-memory token bound to the extension and the selected site. The run can release the tab and request a new connection.
 
 #### Working inside a macOS window

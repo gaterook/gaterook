@@ -13,7 +13,19 @@
     <p>The task can scroll this page and read the labels of its visible links. You approve each link before it opens. Closing this popup ends sharing.</p>
     <label for="code">Pairing link from GateRook</label>
     <input id="code" type="password" maxlength="160" autocomplete="off" spellcheck="false" required>
-    <label><input id="preferences" type="checkbox"> Copy theme and language cookies to this task browser</label>
+    <label><input id="preferences" type="checkbox" aria-describedby="import-policy" disabled> Copy theme and language cookies to this task browser</label>
+    <p id="import-policy" role="status" hidden></p>
+    <details id="exclusions">
+      <summary>Cookie import exclusions</summary>
+      <p>Excluded domains and their subdomains skip cookie import in this browser profile.</p>
+      <button id="exclude-current" type="button" disabled>Exclude this domain</button>
+      <label for="excluded-domain">Domain to exclude</label>
+      <input id="excluded-domain" type="text" placeholder="example.com" autocomplete="off" spellcheck="false">
+      <button id="exclude-domain" type="button">Add domain</button>
+      <ul id="exclusion-list"></ul>
+      <button id="repair-exclusions" type="button" hidden>Remove invalid exclusions</button>
+      <p id="exclusion-status" role="status"></p>
+    </details>
     <button id="share" type="submit" disabled>Share tab</button>
   </form>
   <section id="review" aria-labelledby="review-title" hidden>
