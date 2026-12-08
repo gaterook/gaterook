@@ -103,7 +103,12 @@ public final class ItemWriter {
   /** Merge an agent item. Returns true when a shell command finishes, including a partial or failed command. */
   public synchronized boolean write(RunItem item) {
     switch (item) {
-      case RunItem.AgentText t -> text(agentId(t.itemId()), "text", t.delta(), t.done());
+      case RunItem.AgentText t -> {
+        Entry e = text(agentId(t.itemId()), "text", t.delta(), t.done());
+        if (!t.questions().isEmpty()) {
+          e.raw.set("questions", JSON.valueToTree(t.questions()));
+        }
+      }
       case RunItem.UserText u -> {
         Entry e = entry(agentId(u.itemId()), "user");
         putText(e.raw, "text", u.text());
@@ -274,7 +279,8 @@ public final class ItemWriter {
         continue;
       }
       ObjectNode r = render(e);
-      if (!e.stored && (e.kind.equals("text") || e.kind.equals("thinking")) && r.get("text").asString().isEmpty()) {
+      if (!e.stored && (e.kind.equals("text") || e.kind.equals("thinking"))
+          && r.get("text").asString().isEmpty() && !r.has("questions")) {
         // Nothing to show yet: an empty thinking block, or a first word still streaming.
         e.dirty = false;
         continue;
@@ -319,7 +325,7 @@ public final class ItemWriter {
     return true;
   }
 
-  private void text(String itemId, String kind, String delta, boolean done) {
+  private Entry text(String itemId, String kind, String delta, boolean done) {
     Entry e = entry(itemId, kind);
     if (delta != null) {
       int length = Math.min(delta.length(), MAX_TEXT - e.text.length());
@@ -328,6 +334,7 @@ public final class ItemWriter {
     }
     e.done |= done;
     changed(e);
+    return e;
   }
 
   /** The caller supplies a GateRook item id or one normalized by agentId. */
@@ -363,7 +370,7 @@ public final class ItemWriter {
   /** Masks user-visible text, including the names of selected skills. */
   private JsonNode masked(String field, JsonNode value) {
     boolean text = switch (field) {
-      case "text", "requestText", "selectedSkills", "title", "command", "output", "limit", "answer", "reason",
+      case "text", "requestText", "selectedSkills", "title", "options", "command", "output", "limit", "answer", "reason",
           "label", "header", "detail", "message" -> true;
       default -> false;
     };

@@ -682,6 +682,57 @@ describe('Task: the agent at work', () => {
     expect(el.querySelector('#tk-reply-text')).not.toBeNull();
   });
 
+  it('drafts the saved Codex async choices after loading a working conversation with later tools', async () => {
+    const title = 'Do you approve implementing shared memory through the managed task agents’ MCP server, with access scoped to the run’s project and selected repositories?';
+    const choices = ['Approve the plan', 'Revise the plan or access scope'];
+    const question = { ...item(1, 'text', { text: [title, ...choices.map(s => '- ' + s)].join('\n') }), itemId: 'call_test' };
+    const items = [question, item(2, 'tool', { kind: 'execute', command: 'npm test' }), item(3, 'text', { text: 'Checking the tests.' })];
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 3 });
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockImplementation(async (id: string, after: number) =>
+      ({ runId: id, seq: items.at(-1)!.seq, items: items.filter(i => i.seq > after), more: false }));
+    api['sendMessage'].mockImplementation(async (_id: string, text: string) => {
+      items.push(item(4, 'user', { text }));
+      return { run: { ...current, seq: 4 }, queued: false };
+    });
+    const { el, button, click, settle } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = 'Keep the existing tests.';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    await click(button(choices[0]));
+    expect(box.value).toBe('Keep the existing tests.\n\nApprove the plan');
+    await click(button(choices[1]));
+    expect(box.value).toBe('Keep the existing tests.\n\nRevise the plan or access scope');
+    expect(document.activeElement).toBe(box);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    const draft = box.value;
+    await click(el.querySelector('#tk-reply button[type=submit]'));
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, draft, [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
+    expect(api['answer']).not.toHaveBeenCalled();
+    expect(api['decide']).not.toHaveBeenCalled();
+    expect(button(choices[0])).toBeNull();
+  });
+
+  it.each(['idle', 'ready'] as const)('drafts several structured Codex questions from the %s summary', async state => {
+    const first = { title: 'Which scope?', options: ['Project', 'Repository'] };
+    const second = { title: 'Which checks?', options: [] };
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 1, state });
+    const question = item(1, 'text', { text: 'Which scope?\n- Project\n- Repository\n\nWhich checks?', questions: [first, second] });
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [question], more: false });
+    const { el, click, button } = await open();
+    const summary = el.querySelector('#tk-summary')!;
+    expect(summary.textContent?.match(/Which scope\?/g)).toHaveLength(1);
+    await click(button('Repository', summary));
+    await click(button('Write your own answer', summary.querySelector('[aria-label="Which checks?"]')!));
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    expect(box.value).toBe('> Which scope?\n\nRepository\n\n> Which checks?\n\n');
+    expect(document.activeElement).toBe(box);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
     const permission = item(8, 'permission', {
       kind: 'execute', command: 'npm test', state: 'waiting',

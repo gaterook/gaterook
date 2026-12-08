@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { byUrgency, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, othersStay, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
+import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, othersStay, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -23,6 +23,36 @@ const item = (seq: number, kind: string, payload: Record<string, unknown>): RunI
   payload,
   done: true,
   at: `2026-10-22T12:${String(seq).padStart(2, '0')}:00Z`,
+});
+
+describe('nonblocking chat questions', () => {
+  const current = run({ agent: 'codex', agentGeneration: 2 });
+  const text = 'Which scope?\n- Project\n- Repository';
+  const question = { ...item(1, 'text', { text }), itemId: '2@call_test' };
+
+  it('only offers completed questions from the current Codex generation', () => {
+    expect(chatQuestions([question], [], current)?.questions[0].options).toEqual(['Project', 'Repository']);
+    for (const candidate of [
+      { ...question, done: false },
+      { ...question, itemId: 'call_test' },
+      { ...question, itemId: '2@ordinary_message' },
+      { ...question, payload: { text: '> ' + text } },
+      { ...question, payload: { text: 'Example:\n' + text } },
+      { ...question, payload: { text: 'Code:\n\x60\x60\x60\n' + text + '\n\x60\x60\x60' } },
+      { ...question, payload: { text, questions: [{ title: 'Invalid', options: [5] }] } },
+    ]) expect(chatQuestions([candidate], [], current)).toBeNull();
+    for (const kind of ['user', 'permission', 'question', 'agent-switch']) {
+      expect(chatQuestions([question, item(2, kind, {})], [], current)).toBeNull();
+    }
+    expect(chatQuestions([question], [], { ...current, agent: 'claude-code' })).toBeNull();
+  });
+
+  it('clears options at a person’s queued reply while allowing background coordinator updates', () => {
+    const queued = { id: 'queued', text: 'Use the project.', at: question.at, attachments: [], afterSeq: 1 };
+    expect(chatQuestions([question], [queued], current)).toBeNull();
+    expect(chatQuestions([question], [{ ...queued, gateRook: true }], current)?.itemId).toBe(question.itemId);
+    expect(chatQuestions([question], [{ ...queued, afterSeq: 0 }], current)?.itemId).toBe(question.itemId);
+  });
 });
 
 describe('a run’s status', () => {

@@ -487,7 +487,9 @@ abstract class JsonRpcAgentSession implements AgentSession {
 
   private RunItem cleanItem(RunItem item) {
     return switch (item) {
-      case RunItem.AgentText t -> new RunItem.AgentText(t.itemId(), unTainted(t.delta()), t.done());
+      case RunItem.AgentText t -> new RunItem.AgentText(t.itemId(), unTainted(t.delta()), t.done(),
+          t.questions().stream().map(q -> new RunItem.AsyncQuestion(clean(q.title()), q.options().stream()
+              .map(this::clean).toList())).toList());
       case RunItem.UserText u -> new RunItem.UserText(u.itemId(), unTainted(u.text()));
       case RunItem.Thinking t -> new RunItem.Thinking(t.itemId(), unTainted(t.delta()), t.done());
       case RunItem.ToolCall t -> new RunItem.ToolCall(t.itemId(), t.kind(), unTainted(t.title()), t.status(),

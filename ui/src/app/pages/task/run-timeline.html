@@ -60,7 +60,11 @@
         <span class="gw-timeline__marker"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
           <p class="gw-timeline__title message-author">{{ name }}</p>
-          <gw-chat-markdown [text]="e.text" [run]="run()" />
+          @if (chatQuestions()?.itemId === e.id) {
+            <ng-container [ngTemplateOutlet]="chatAnswers" />
+          } @else {
+            <gw-chat-markdown [text]="e.text" [run]="run()" />
+          }
         </div>
         <div class="message-controls">
           <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.text, label: 'Copy the message of ' + name }" />
@@ -375,7 +379,11 @@
           <h3 class="gw-timeline__title message-author">{{ name }} finished</h3>
           @if (e.summary) {
             <p class="gw-timeline__meta">Its summary, unverified</p>
-            <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
+            @if (chatQuestions() && chatQuestions()?.itemId === summaryItemId()) {
+              <ng-container [ngTemplateOutlet]="chatAnswers" />
+            } @else {
+              <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
+            }
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>
           } @else if (summaryState() === 'ready') {
@@ -395,6 +403,24 @@
     }
   }
 }
+<ng-template #chatAnswers>
+  @if (chatQuestions(); as from) {
+    <div class="gw-stack gw-stack--sm">
+      @if (from.body) { <gw-chat-markdown [text]="from.body" [run]="run()" /> }
+      @for (q of from.questions; track $index; let index = $index) {
+        <div class="gw-stack gw-stack--sm">
+          <p class="gw-wrap-anywhere">{{ q.title }}</p>
+          <div class="chat-answer-options" role="group" [attr.aria-label]="q.title">
+            @for (option of q.options; track $index) {
+              <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm" (click)="draftAnswer.emit({ from, index, option })">{{ option }}</button>
+            }
+            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="draftAnswer.emit({ from, index })">Write your own answer</button>
+          </div>
+        </div>
+      }
+    </div>
+  }
+</ng-template>
 @if (working(); as w) {
   <li class="gw-timeline__item" id="tk-working">
     <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>

@@ -77,6 +77,39 @@ class ItemWriterTest {
   }
 
   @Test
+  void asyncChoicesStayWithTheirMessageAcrossFlushesAndMaskBothTitlesAndOptions() {
+    writer.write(new RunItem.AgentText("call_choices", "Choose a scope. ", false));
+    writer.flush();
+    assertThat(stored("call_choices").has("questions")).isFalse();
+
+    var questions = List.of(new RunItem.AsyncQuestion("Scope for " + LEAKED + "?",
+        List.of("This project", "Other " + LEAKED)), new RunItem.AsyncQuestion("Any notes?", List.of()));
+    writer.write(new RunItem.AgentText("call_choices", "", true, questions));
+    writer.flush();
+    writer.write(new RunItem.AgentText("call_choices", "", true));
+    writer.flush();
+
+    JsonNode saved = stored("call_choices");
+    assertThat(saved.get("type").asString()).isEqualTo("text");
+    assertThat(saved.get("text").asString()).isEqualTo("Choose a scope. ");
+    assertThat(saved.at("/questions/0/title").asString()).startsWith("Scope for ");
+    assertThat(saved.at("/questions/0/options/0").asString()).isEqualTo("This project");
+    assertThat(saved.at("/questions/0/options/1").asString()).startsWith("Other ");
+    assertThat(saved.at("/questions/1/title").asString()).isEqualTo("Any notes?");
+    assertThat(saved.at("/questions/1/options")).isEmpty();
+    assertThat(saved.toString()).doesNotContain(LEAKED);
+    assertThat(inserts).hasValue(1);
+  }
+
+  @Test
+  void anAsyncQuestionCanConsistEntirelyOfStructuredContent() {
+    writer.write(new RunItem.AgentText("call_question", "", true,
+        List.of(new RunItem.AsyncQuestion("Which option?", List.of("First", "Second")))));
+    assertThat(writer.flush()).isTrue();
+    assertThat(stored("call_question").at("/questions/0/options/1").asString()).isEqualTo("Second");
+  }
+
+  @Test
   void aMessageWrittenInAnotherAppIsStoredAsThePersonsMaskedAndKnownToTheRunsNextStart() {
     when(repository.existsById(any())).thenAnswer(a -> rows.containsKey(a.getArgument(0)));
     writer.write(new RunItem.UserText("01a23c10-ide", "Deploy with " + LEAKED));

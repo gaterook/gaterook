@@ -152,10 +152,21 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
-  /** A review suggestion is an editable message. Keep anything the person has already drafted. */
-  addSuggestion(prompt: string): void {
-    if (!this.review() || this.sending()) return;
-    this.appendPrompt(prompt);
+  private suggestion?: { recipient: string; itemId: string; base: string; answers: Map<number, string>; draft: string };
+
+  /** Picking another option replaces our own insertion only while the draft still matches it. */
+  draftAnswer(itemId: string, index: number, answer: string): void {
+    if (this.replyItem() || this.sending()) return;
+    const draft = this.text();
+    const recipient = this.recipient();
+    let group = this.suggestion;
+    if (!group || group.recipient !== recipient || group.itemId !== itemId || group.draft !== draft) {
+      this.suggestion = group = { recipient, itemId, base: draft, answers: new Map(), draft };
+    }
+    group.answers.set(index, answer);
+    group.draft = [group.base, ...group.answers.values()].filter(Boolean).join('\n\n');
+    this.writeDraft(group.draft);
+    this.focus();
   }
 
   replyToBrief(question: string): void {

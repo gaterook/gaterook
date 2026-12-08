@@ -763,7 +763,62 @@ export function decisionLabel(e: {
   return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
 }
 
-type ConversationItem = Pick<RunItem, 'itemId' | 'kind' | 'at' | 'payload'>;
+type ConversationItem = Pick<RunItem, 'itemId' | 'kind' | 'at' | 'payload'> & { readonly done?: boolean };
+
+export interface ChatQuestion {
+  readonly title: string;
+  readonly options: readonly string[];
+}
+
+export interface ChatQuestions {
+  readonly itemId: string;
+  readonly questions: readonly ChatQuestion[];
+  readonly body: string;
+}
+
+/** A nonblocking question is answered by an ordinary message. Stop offering it once the person replies. */
+export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedMessage[], run: Run): ChatQuestions | null {
+  if (run.agent !== 'codex') return null;
+  const ordered = conversationItems(items, queue);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const item = ordered[i];
+    const p = item.payload;
+    if (item.kind === 'user' || item.kind === 'followup') {
+      if (p['by'] === 'gaterook' || p['gateRook'] === true) continue;
+      return null;
+    }
+    if (item.kind === 'question' || item.kind === 'permission' || item.kind === 'agent-switch') return null;
+    if (item.kind !== 'text') continue;
+    const generation = Number(/^(\d+)@/.exec(item.itemId)?.[1] ?? 0);
+    if (generation !== (run.agentGeneration ?? 0)) return null;
+    const text = str(p, 'text').trim();
+    if ('questions' in p) {
+      const raw = p['questions'];
+      if (!item.done || !Array.isArray(raw) || !raw.length || raw.length > 8) return null;
+      const questions: ChatQuestion[] = [];
+      let length = 0;
+      for (const q of raw) {
+        if (!q || typeof q.title !== 'string' || !q.title.trim() || !Array.isArray(q.options) || q.options.length > 16 ||
+            !q.options.every((s: unknown) => typeof s === 'string' && s.trim())) return null;
+        length += q.title.length + q.options.join('').length;
+        if (length > 10_000) return null;
+        questions.push({ title: q.title, options: q.options });
+      }
+      const formatted = questions.map(q => [q.title, ...q.options.map(s => '- ' + s)].join('\n'));
+      return { itemId: item.itemId, questions, body: [formatted.join('\n'), formatted.join('\n\n')].includes(text) ? '' : text };
+    }
+    // Earlier Codex app-servers stored async input as a call-ID text item with one title and plain bullet labels.
+    if (item.done && text.length <= 10_000 && /^(?:\d+@)?call_[\w-]+$/.test(item.itemId)) {
+      const [title, ...lines] = text.split(/\r?\n/);
+      if (/^[\p{L}\p{N}].*[?？]$/u.test(title) && lines.length >= 2 && lines.length <= 16 &&
+          lines.every(line => /^- [\p{L}\p{N}][^\r\n]*$/u.test(line))) {
+        const options = lines.map(line => line.slice(2).trim());
+        return { itemId: item.itemId, questions: [{ title, options }], body: '' };
+      }
+    }
+  }
+  return null;
+}
 
 /** Keep a follow-up where it was submitted, including when its delivery overlaps the next history refresh. */
 function conversationItems(items: readonly RunItem[], queue: readonly QueuedMessage[]): readonly ConversationItem[] {

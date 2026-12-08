@@ -23,7 +23,7 @@ import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
-import { Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, trackerName, trackerWhere } from './task.data';
+import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, trackerName, trackerWhere } from './task.data';
 
 @Component({
   selector: 'ol[gwRunTimeline]',
@@ -53,6 +53,11 @@ import { Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLab
     }
     .agent-message > .gw-timeline__content { padding-block-start: 0; }
     .agent-message .message-author { min-block-size: var(--gw-timeline-marker); }
+    .chat-answer-options { display: flex; flex-wrap: wrap; gap: var(--gw-space-2); }
+    .chat-answer-options button {
+      height: auto; min-height: var(--gw-size-control-sm); max-width: 100%;
+      white-space: normal; overflow-wrap: anywhere; text-align: start;
+    }
     .message-controls { display: grid; justify-items: end; align-self: start; }
     .copy-action { position: relative; display: flex; }
     .copy-action .gw-tooltip__bubble {
@@ -120,6 +125,9 @@ export class GwRunTimeline {
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
   readonly replyChoices = input<readonly string[]>([]);
+  readonly chatQuestions = input<ChatQuestions | null>(null);
+  readonly summaryItemId = input<string>();
+  readonly draftAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly reply = output<string>();
   /** View diff of a step that changed files. */

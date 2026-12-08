@@ -494,6 +494,43 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void asyncQuestionsKeepTheirChoicesOnTheCompletedMessageAndDoNotBlockTheTurn() throws Exception {
+    String question = "'questions':[{'title':'Choose a base','options':['develop','main']},"
+        + "{'title':'Explain " + TOKEN + "'}]";
+    String async = "'type':'agentMessage','delivery':'async','phase':'final_answer'," + question;
+    fake.script(INIT, START, TURN, note("turn/started", "'turn':{'id':'tu-1'}"),
+        note("item/agentMessage/delta", "'turnId':'tu-1','itemId':'a1','delta':'Choose a base'"),
+        note("item/completed", "'turnId':'tu-1','item':{'id':'a1','text':'Choose a base'," + async + "}"),
+        note("item/completed", "'turnId':'old','item':{'id':'stale'," + async + "}"),
+        child("item/completed", "'turnId':'other','item':{'id':'foreign'," + async + "}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a2','text':'Checking.',"
+            + question + "}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a3','text':'Malformed',"
+            + "'delivery':'async','questions':[{'title':'Base?','options':[{}]}]}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a4','text':'Long list',"
+            + "'delivery':'async','questions':[{'title':'Base?','options':['" + "a".repeat(10_000) + "']}]}"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+
+    assertThat(sink.text(AgentText.class)).isEqualTo("Choose a baseChecking.MalformedLong list");
+    assertThat(sink.items(AgentText.class)).filteredOn(AgentText::done).extracting(AgentText::itemId)
+        .containsExactly("a1", "a2", "a3", "a4");
+    assertThat(sink.items(AgentText.class)).filteredOn(t -> !t.questions().isEmpty()).singleElement()
+        .satisfies(item -> {
+          assertThat(item.itemId()).isEqualTo("a1");
+          assertThat(item.delta()).isEmpty();
+          assertThat(item.questions()).hasSize(2);
+          assertThat(item.questions().getFirst()).isEqualTo(
+              new RunItem.AsyncQuestion("Choose a base", List.of("develop", "main")));
+          assertThat(item.questions().get(1).title()).startsWith("Explain ").doesNotContain(TOKEN);
+          assertThat(item.questions().get(1).options()).isEmpty();
+        });
+    assertThat(sink.questions).isEmpty();
+  }
+
+  @Test
   void nativeQuestionsShowChoicesAndFreeTextAndReturnAnswersUnderTheirProviderIds() throws Exception {
     fake.script(INIT, START, TURN, note("turn/started", "'turn':{'id':'tu-1'}"),
         input("q1", "th-1", "tu-1", "{'id':'base','header':'Branch','question':'Choose a base',"

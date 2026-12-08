@@ -20,8 +20,23 @@ public sealed interface RunItem {
   /** {@code STOPPED}: a subagent that was stopped before it finished. */
   enum ToolStatus { PENDING, IN_PROGRESS, COMPLETED, FAILED, STOPPED }
 
-  /** The agent's answer text: {@code delta} is appended; {@code done} closes the item. */
-  record AgentText(String itemId, String delta, boolean done) implements RunItem {}
+  /** An agent message can ask for a reply in the conversation while the current turn keeps working. */
+  record AsyncQuestion(String title, List<String> options) {
+    public AsyncQuestion {
+      options = List.copyOf(options);
+    }
+  }
+
+  /** Text arrives as deltas. The completed item carries any questions the provider attached to the message. */
+  record AgentText(String itemId, String delta, boolean done, List<AsyncQuestion> questions) implements RunItem {
+    public AgentText {
+      questions = List.copyOf(questions);
+    }
+
+    public AgentText(String itemId, String delta, boolean done) {
+      this(itemId, delta, done, List.of());
+    }
+  }
 
   /** A message the person wrote to the agent in another app, brought into the run with the turn it started. */
   record UserText(String itemId, String text) implements RunItem {}

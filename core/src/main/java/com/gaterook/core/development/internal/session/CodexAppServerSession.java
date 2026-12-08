@@ -62,6 +62,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private static final Logger log = LoggerFactory.getLogger(CodexAppServerSession.class);
   /** How Codex refuses to resume a thread that another program has open. */
   private static final String HELD = "already has an active writer";
+  private static final int MAX_ASYNC_QUESTIONS = 8;
+  private static final int MAX_ASYNC_OPTIONS = 16;
+  private static final int MAX_ASYNC_QUESTION_TEXT = 10_000;
 
   private record CodexTurn(Turn turn, String id, Settings settings) {}
   private record InputRequest(Object rpcId, String thread, String turnId, Turn owner) {}
@@ -626,10 +629,13 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       case "item/started", "item/completed" -> {
         if (thread == null || !thread.equals(threadId)) return;
         boolean completed = "item/completed".equals(method);
-        item(p.path("item"), completed, null);
         CodexTurn active = codexTurn;
-        if (completed && active != null && active.turn() == turn && active.id() != null
-            && active.id().equals(text(p.get("turnId"))) && !"userMessage".equals(text(p.at("/item/type")))) {
+        boolean current = active != null && active.turn() == turn && active.id() != null
+            && active.id().equals(text(p.get("turnId")));
+        JsonNode reported = p.path("item");
+        if (!current && "async".equals(text(reported.get("delivery"))) && reported.path("questions").isArray()) return;
+        item(reported, completed, null);
+        if (completed && current && !"userMessage".equals(text(reported.get("type")))) {
           sink.steerable();
         }
       }
@@ -902,7 +908,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     switch (type) {
       case "agentMessage", "plan" -> {
         if (completed) {
-          emit(new RunItem.AgentText(id, streamed.remove(id) ? "" : item.path("text").asString(""), true));
+          String delta = streamed.remove(id) ? "" : item.path("text").asString("");
+          emit(new RunItem.AgentText(id, delta, true,
+              "agentMessage".equals(type) ? asyncQuestions(item) : List.of()));
         }
       }
       case "reasoning" -> {
@@ -957,6 +965,32 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   private void emitUnder(String parent, RunItem.ToolCall call) {
     emit(call.under(parent));
+  }
+
+  /** Codex also sends the formatted text of an asynchronous question. Keep both on the same conversation item. */
+  private static List<RunItem.AsyncQuestion> asyncQuestions(JsonNode item) {
+    JsonNode questions = item.path("questions");
+    if (!"async".equals(text(item.get("delivery"))) || !questions.isArray()
+        || questions.size() > MAX_ASYNC_QUESTIONS) return List.of();
+    List<RunItem.AsyncQuestion> result = new ArrayList<>();
+    int remaining = MAX_ASYNC_QUESTION_TEXT;
+    for (JsonNode question : questions) {
+      String title = text(question.get("title"));
+      JsonNode options = question.get("options");
+      if (title == null || title.length() > remaining) return List.of();
+      remaining -= title.length();
+      Set<String> labels = new LinkedHashSet<>();
+      if (options != null && !options.isNull()) {
+        if (!options.isArray() || options.size() > MAX_ASYNC_OPTIONS) return List.of();
+        for (JsonNode option : options) {
+          String label = text(option);
+          if (label == null || label.length() > remaining || !labels.add(label)) return List.of();
+          remaining -= label.length();
+        }
+      }
+      result.add(new RunItem.AsyncQuestion(title, List.copyOf(labels)));
+    }
+    return result;
   }
 
   private static ToolStatus status(JsonNode item) {

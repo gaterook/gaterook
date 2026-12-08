@@ -53,7 +53,7 @@ import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTicketDescription } from './ticket-description';
-import { MODES, StartChoice, Working, accountOf, active, canStopRun, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -523,6 +523,22 @@ export class TaskPage {
     }
     return this.phase() === 'work' || this.phase() === 'review' || resumable(r);
   });
+  protected readonly chatQuestions = computed(() => {
+    const run = this.run();
+    if (!run || !['working', 'idle', 'ready'].includes(run.state) || !this.canCompose() ||
+        this.itemsState() !== 'ready' || run.waiting || run.approvals || this.approvals() || this.waitingQuestion()) return null;
+    return chatQuestions(this.agentItems(), this.queue(), run);
+  });
+
+  protected draftAnswer(pick: { from: ChatQuestions; index: number; option?: string }): void {
+    const current = this.chatQuestions();
+    if (!current || pick.from !== current) return;
+    const question = current.questions[pick.index];
+    if (!question || (pick.option !== undefined && !question.options.includes(pick.option))) return;
+    const quote = question.title.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
+    const answer = pick.option === undefined ? quote : current.questions.length > 1 ? quote + pick.option : pick.option;
+    this.composer()?.draftAnswer(current.itemId, pick.index, answer);
+  }
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {
     const r = this.switchReview() ?? this.run();
