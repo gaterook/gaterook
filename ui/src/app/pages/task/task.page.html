@@ -415,7 +415,7 @@
         <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
 
 
-          (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
+          (runChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
   </section>

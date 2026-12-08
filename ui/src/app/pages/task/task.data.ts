@@ -1,4 +1,4 @@
-import { AgentAccount, ChangedFile, DevelopmentAgent, QueuedMessage, Run, RunDiff, RunItem, RunMode } from '../../core/api/development.api';
+import { AgentAccount, ChangedFile, DevelopmentAgent, QueuedMessage, Run, RunDiff, RunItem, RunMode, RunPlan } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
 import { clientName } from '../../kit/elements/shared/client-mark';
 
@@ -130,7 +130,7 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan'> & { readonly approvals?: number };
 
 export function needsYou(run: RunState): boolean {
   return run.state === 'idle' || run.state === 'ready' || (active(run) && (run.waiting !== null || !!run.approvals));
@@ -188,6 +188,8 @@ export function runStatus(run: RunState): RunStatus {
   switch (run.state) {
     case 'idle':
     case 'ready':
+      if (phaseOf(run) === 'work')
+        return { label: 'Plan incomplete', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
       return {
         label: 'Ready for review',
         tone: 'success',
@@ -357,11 +359,12 @@ export const pullNumber = (url: string | null | undefined): string | null =>
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
 
-export function phaseOf(run: Pick<Run, 'state' | 'needsContext'> | null): Phase {
+export function phaseOf(run: Pick<Run, 'state' | 'needsContext' | 'plan'> | null,
+  progress: Pick<RunPlan, 'done' | 'total'> | null | undefined = run?.plan): Phase {
   if (!run) return 'start';
-  if (run.state === 'starting' || run.state === 'working' || run.state === 'idle' && run.needsContext) return 'work';
+  if (run.state === 'starting' || run.state === 'working') return 'work';
   if (run.state !== 'idle' && run.state !== 'ready') return 'ended';
-  return 'review';
+  return run.needsContext || (progress && progress.done < progress.total) ? 'work' : 'review';
 }
 
 // ── The conversation ─────────────────────────────────────────────────────────────────────────────────────────
@@ -606,6 +609,8 @@ export type Entry =
       readonly text: string;
       /** The agent's short label for the question, or ''. */
       readonly header: string;
+      /** Whether the provider accepts a written alternative to its choices. Older questions omit the flag. */
+      readonly allowOther?: boolean;
       readonly options: readonly QuestionOption[];
       /** Several options may go together: the answer names one per line. */
       readonly multiple: boolean;
@@ -954,6 +959,7 @@ export function conversation(
               ? [{ label, description: typeof descriptions[i] === 'string' ? descriptions[i] : '' }]
               : [],
           ),
+          ...(choices.length && typeof p['allowOther'] === 'boolean' ? { allowOther: p['allowOther'] } : {}),
           multiple,
           position: num(p, 'position'),
           count: num(p, 'count'),

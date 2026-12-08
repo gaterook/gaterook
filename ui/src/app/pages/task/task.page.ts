@@ -295,7 +295,7 @@ export class TaskPage {
   });
   /** Null until the runs are read. */
   protected readonly phase = computed(() =>
-    this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run()),
+    this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run(), this.progress()),
   );
   private readonly connectionInfo = computed(
     () => this.store.connections()?.find((c) => c.id === this.connection()) ?? null,
@@ -355,7 +355,7 @@ export class TaskPage {
     for (const e of this.entries()) {
       if (e.kind === 'agent-switch') {
         targets.length = 0;
-      } else if (e.kind === 'question' && e.state === 'waiting') {
+      } else if (e.kind === 'question' && e.state === 'waiting' && e.allowOther !== false) {
         targets.push({ itemId: e.itemId, label: `Answering “${e.text}”` });
       } else if (e.kind === 'permission' && e.state === 'waiting') {
         const deny = e.options.find(o => o.kind === 'reject_once');
@@ -375,6 +375,8 @@ export class TaskPage {
     const targets = this.replyTargets();
     return targets.find(t => t.itemId === this.selectedReply()) ?? targets.find(t => !t.refusal) ?? targets[0];
   });
+  private readonly waitingQuestion = computed(() =>
+    this.agentItems().some(i => i.kind === 'question' && i.payload['state'] === 'waiting'));
   protected readonly replyChoices = computed(() => {
     const targets = this.replyTargets();
     return targets.length > 1 ? targets.map(t => t.itemId) : [];
@@ -389,7 +391,7 @@ export class TaskPage {
   protected readonly working = computed<Working | null>(() => {
     const r = this.run();
     if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
-    if (r.waiting || r.approvals || this.approvals() || this.replyTarget()) return null;
+    if (r.waiting || r.approvals || this.approvals() || this.waitingQuestion()) return null;
     if (r.state === 'starting') return { starting: true, now: null, agents: [] };
     return { starting: false, ...workingOf(this.agentItems()) };
   });
@@ -404,9 +406,7 @@ export class TaskPage {
   protected readonly review = computed(() => finalReply(this.agentItems()));
   protected readonly showActions = computed(() => {
     if (this.phase() !== 'review') return false;
-    if (this.run()?.turboCode && workersOf(this.agentItems()).some(w => w.status !== 'processed')) return false;
-    const progress = this.progress();
-    return !progress || progress.done >= progress.total || !!this.review();
+    return !this.run()?.turboCode || workersOf(this.agentItems()).every(w => w.status === 'processed');
   });
   protected readonly files = computed(() => filesOf(this.diff()));
   protected readonly diffQuery = signal('');
@@ -517,8 +517,11 @@ export class TaskPage {
   });
   protected readonly canCompose = computed(() => {
     const r = this.run();
-    return !!r && r.id === this.conversationRun()?.id
-      && (this.phase() === 'work' || this.phase() === 'review' || resumable(r));
+    if (!r || r.id !== this.conversationRun()?.id) return false;
+    if (r.state === 'working' && !this.replyTarget() && (r.waiting === 'question' || this.waitingQuestion())) {
+      return false;
+    }
+    return this.phase() === 'work' || this.phase() === 'review' || resumable(r);
   });
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -230,6 +231,41 @@ class ActiveRunTest {
     JsonNode ended = stored("perm:toolu_5");
     assertThat(ended.get("message").asString()).isEqualTo("Keep a");
     assertThat(ended.get("state").asString()).isEqualTo("denied");
+  }
+
+  @Test
+  void answersAreDurableBeforeTheProviderResumesAndUnofferedChoicesKeepTheQuestionOpen() throws Exception {
+    ActiveRun.Host host = mock(ActiveRun.Host.class);
+    var live = new ActiveRun("dr_1", run.items(), broker, host);
+    var visible = new CompletableFuture<Void>();
+    var resumeProvider = new CompletableFuture<Void>();
+    doAnswer(call -> {
+      if ("question".equals(live.waiting())) {
+        visible.complete(null);
+        resumeProvider.get(5, TimeUnit.SECONDS);
+      }
+      return null;
+    }).when(host).changed(live);
+    Question question = new Question("native-q", "Choose a branch", List.of("develop", "main"), false, "Branch",
+        List.of(), 1, 1, false);
+    var answered = CompletableFuture.supplyAsync(() -> live.question(question));
+    String id = ItemWriter.storedId("question:native-q");
+    try {
+      visible.get(5, TimeUnit.SECONDS);
+      assertThat(stored(id).get("allowOther").asBoolean()).isFalse();
+      assertThatThrownBy(() -> live.answer(id, "another-branch")).isInstanceOf(ProblemException.class);
+      assertThat(live.waiting()).isEqualTo("question");
+      live.answer(id, "develop");
+      assertThat(live.waiting()).isNull();
+      assertThat(stored(id).get("state").asString()).isEqualTo("answered");
+      assertThat(stored(id).get("answer").asString()).isEqualTo("develop");
+      assertThatThrownBy(() -> live.answer(id, "main")).isInstanceOfSatisfying(ProblemException.class,
+          e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.CONFLICT));
+      assertThat(answered).isNotDone();
+    } finally {
+      resumeProvider.complete(null);
+    }
+    assertThat(answered.get(5, TimeUnit.SECONDS)).isEqualTo("develop");
   }
 
   @Test

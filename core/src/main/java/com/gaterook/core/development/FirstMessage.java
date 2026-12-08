@@ -46,7 +46,10 @@ final class FirstMessage {
       + "operations that need it. In Codex, if the sandbox refuses a Git write, request one-time escalation for the exact command and working directory. Keep the run's mode. Push only when the person explicitly "
       + "requests a push or a pull request. Use the reviewed target when asked to merge or publish.";
 
-  private static final String FINAL_REPLY = "When you finish, summarize the result, checks you actually ran and any remaining gaps in the task chat.";
+  private static final String FINAL_REPLY = "When a decision requires the person's input, ask with your interactive "
+      + "question tool if available. Put the question and choices in the tool and wait for the answer before "
+      + "starting work that depends on it. If your agent has no question tool, ask in chat and end the turn there. "
+      + "When you finish, summarize the result, checks you actually ran and any remaining gaps in the task chat.";
 
   private static final String SKILL_TOOLS = "When connected to the " + AgentSession.Endpoint.TICKET_SERVER
       + " MCP server, read each selected GateRook skill by its exact ID with get_skill when its instructions are "

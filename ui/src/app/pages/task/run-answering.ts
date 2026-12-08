@@ -1,5 +1,5 @@
 import { Directive, signal } from '@angular/core';
-import { DevelopmentApi } from '../../core/api/development.api';
+import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { PermissionOption, QuestionOption } from './task.data';
@@ -29,13 +29,14 @@ export class RunAnswering {
   constructor(
     private readonly api: DevelopmentApi,
     private readonly toasts: ToastService,
+    private readonly changed: (run: Run) => void,
   ) {}
 
   async decide(runId: string, itemId: string, option: PermissionOption): Promise<void> {
     if (this.busy()) return;
     this.busy.set(itemId);
     try {
-      await this.api.decide(runId, itemId, option.id);
+      this.changed(await this.api.decide(runId, itemId, option.id));
     } catch (e) {
       const p = problem(e, 'The answer wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
@@ -48,7 +49,7 @@ export class RunAnswering {
     if (this.busy()) return;
     this.busy.set(itemId);
     try {
-      await this.api.answer(runId, itemId, choice);
+      this.changed(await this.api.answer(runId, itemId, choice));
       this.toasts.show({ title: 'Answer sent', body: `${agent} goes on with your answer.` });
     } catch (e) {
       const p = problem(e, 'The answer wasn’t sent');

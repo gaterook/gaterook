@@ -158,7 +158,8 @@ public final class ActiveRun implements SessionSink {
   private final ItemWriter items;
   private final PermissionBroker broker;
   private final Host host;
-  private final Map<String, CompletableFuture<String>> questions = new ConcurrentHashMap<>();
+  private record WaitingQuestion(Question question, CompletableFuture<String> answer) {}
+  private final Map<String, WaitingQuestion> questions = new ConcurrentHashMap<>();
   private final Set<String> endedQuestions = ConcurrentHashMap.newKeySet();
   private final Map<String, Integer> permissionIds = new ConcurrentHashMap<>();
   private final AtomicInteger ids = new AtomicInteger();
@@ -466,7 +467,7 @@ public final class ActiveRun implements SessionSink {
 
   /** The person's answer to a question; 404 for one this run never asked, 409 for one already answered or ended. */
   public void answer(String itemId, String text) {
-    CompletableFuture<String> q = questions.get(itemId);
+    WaitingQuestion q = questions.get(itemId);
     if (q == null) {
       if (endedQuestions.contains(itemId)) {
         throw ProblemException.conflict("Already answered", "This question was already answered or is no longer "
@@ -474,16 +475,35 @@ public final class ActiveRun implements SessionSink {
       }
       throw ProblemException.notFound("No such question", "This run has no question " + itemId + ".");
     }
-    if (!q.complete(text)) {
-      throw ProblemException.conflict("Already answered", "This question was already answered or is no longer "
-          + "waiting.");
+    synchronized (q) {
+      if (q.answer().isDone()) {
+        throw ProblemException.conflict("Already answered", "This question was already answered or is no longer waiting.");
+      }
+      if (Boolean.FALSE.equals(q.question().allowOther()) && !q.question().choices().contains(text)) {
+        throw ProblemException.unprocessable("Question answer", "Choose one of the offered answers.", "/text");
+      }
+      finishQuestion(itemId, q, text);
     }
+    host.changed(this);
+  }
+
+  /** Commit the transcript before releasing the agent or returning the answer through the API. Called under q's lock. */
+  private void finishQuestion(String itemId, WaitingQuestion q, String text) {
+    ObjectNode end = JsonNodeFactory.instance.objectNode().put("state", text == null ? "ended" : "answered");
+    if (text != null) end.put("answer", text);
+    items.put(itemId, "question", end, true);
+    items.flush();
+    endedQuestions.add(itemId);
+    questions.remove(itemId, q);
+    q.answer().complete(text);
   }
 
   /** Ends whatever waits for the person: the turn was interrupted or the run ends. */
   public void endWaits(String reason) {
     broker.endAll(reason);
-    questions.values().forEach(q -> q.complete(null));
+    questions.values().forEach(q -> {
+      synchronized (q) { q.answer().complete(null); }
+    });
   }
 
   /** GateRook ends the run; the program's end then moves it to {@code endState}. */
@@ -643,6 +663,7 @@ public final class ActiveRun implements SessionSink {
         .put("multiple", question.multiple()).put("state", "waiting");
     ArrayNode choices = fields.putArray("choices");
     question.choices().forEach(choices::add);
+    if (question.allowOther() != null) fields.put("allowOther", question.allowOther().booleanValue());
     if (question.header() != null) {
       fields.put("header", question.header());
     }
@@ -653,33 +674,29 @@ public final class ActiveRun implements SessionSink {
     if (question.count() > 1) {
       fields.put("position", question.position()).put("count", question.count());
     }
-    CompletableFuture<String> answer = new CompletableFuture<>();
-    if (endState != null || questions.putIfAbsent(itemId, answer) != null) {
-      return null;
+    var q = new WaitingQuestion(question, new CompletableFuture<>());
+    synchronized (q) {
+      if (endState != null || endedQuestions.contains(itemId) || questions.putIfAbsent(itemId, q) != null) return null;
+      items.put(itemId, "question", fields, false);
+      items.flush();
+      if (endState != null) q.answer().complete(null);
     }
-    items.put(itemId, "question", fields, false);
-    items.flush();
     host.changed(this);
-    String text;
     try {
-      text = answer.get();
+      String answer = q.answer().get();
+      if (answer != null) return answer;
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      text = null;
     } catch (ExecutionException e) {
-      text = null;
-    } finally {
-      endedQuestions.add(itemId);
-      questions.remove(itemId);
+      // End the question if the provider lost the request.
     }
-    ObjectNode end = JsonNodeFactory.instance.objectNode().put("state", text == null ? "ended" : "answered");
-    if (text != null) {
-      end.put("answer", text);
+    synchronized (q) {
+      // An answer may already have committed while this request was being withdrawn.
+      if (questions.get(itemId) != q) return q.answer().getNow(null);
+      finishQuestion(itemId, q, null);
     }
-    items.put(itemId, "question", end, true);
-    items.flush();
     host.changed(this);
-    return text;
+    return null;
   }
 
   @Override

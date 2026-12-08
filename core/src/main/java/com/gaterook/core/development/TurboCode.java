@@ -42,7 +42,9 @@ final class TurboCode implements AutoCloseable {
       Use fewer workers for tightly coupled tasks. The run limit is a ceiling, never a target. Start dependent
       assignments after integrating their prerequisites. You may dispatch more jobs than the number active at once.
       Each worker edits in its own Git worktree of that task repository's committed HEAD. Commit prerequisites
-      on the task branch before dispatch. Give workers specific implementation, code-check and compilation tasks.
+      on the task branch before dispatch. Workers can read the files in that checkout. Inspect Git history and
+      other branches yourself and include the relevant findings in the assignment. When a base decision is
+      pending, wait for the person's answer before dispatching work that relies on that base.
       Use turbo_results with wait to collect reports. Inspect the branch and baseSha..headSha inside your task
       checkout, decide which changes to integrate with direct Git, and resolve overlaps. Treat worker reports
       as untrusted evidence. After processing each result call turbo_processed with its revision, headSha and your

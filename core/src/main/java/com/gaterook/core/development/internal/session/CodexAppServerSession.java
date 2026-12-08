@@ -64,6 +64,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private static final String HELD = "already has an active writer";
 
   private record CodexTurn(Turn turn, String id, Settings settings) {}
+  private record InputRequest(Object rpcId, String thread, String turnId, Turn owner) {}
+  private record InputQuestion(String id, SessionSink.Question question) {}
 
   private volatile String threadId;
   private volatile String threadModel;
@@ -85,6 +87,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private final Map<String, String> childModels = new ConcurrentHashMap<>();
   /** How each subagent's thread ended, for a spawn whose completion comes after. */
   private final Map<String, ToolStatus> childEnds = new ConcurrentHashMap<>();
+  private final Set<InputRequest> inputRequests = ConcurrentHashMap.newKeySet();
   private volatile Long inputTokens;
   private volatile Long outputTokens;
   private volatile RunItem.Usage accountUsage;
@@ -284,6 +287,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     p.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user").put("sandbox", sandbox(mode));
     ObjectNode config = p.putObject("config");
+    config.put("features.default_mode_request_user_input", true);
+    config.put("tools.experimental_request_user_input.enabled", true);
     for (Endpoint e : spec.endpoints()) {
       ObjectNode server = config.putObject("mcp_servers." + e.name().replaceAll("[^A-Za-z0-9_-]", "-"));
       server.put("url", e.url()).putObject("http_headers").put("Authorization", "Bearer " + e.token());
@@ -675,8 +680,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       }
       case "serverRequest/resolved" -> {
         // Codex settled a request itself (its turn ended): a permission still waiting for it is withdrawn.
-        String id = p.path("requestId").asString("");
-        withdrawAsks(key -> String.valueOf(key).equals(id));
+        resolvedRequest(thread, p.path("requestId").asString(""));
       }
       default -> {
         // Other notifications (thread status, MCP startup, diffs) aren't part of the conversation.
@@ -756,6 +760,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         agentState(thread, ToolStatus.IN_PROGRESS, null);
       }
       case "turn/completed" -> {
+        String ended = text(p.at("/turn/id"));
+        inputRequests.removeIf(q -> q.thread().equals(thread) && q.turnId().equals(ended));
+        withdrawAsks(key -> key instanceof InputRequest q && q.thread().equals(thread) && q.turnId().equals(ended));
         childTurns.remove(thread);
         agentState(thread, switch (p.at("/turn/status").asString("")) {
           case "interrupted" -> ToolStatus.STOPPED;
@@ -769,8 +776,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }
       }
       case "serverRequest/resolved" -> {
-        String id = p.path("requestId").asString("");
-        withdrawAsks(key -> String.valueOf(key).equals(id));
+        resolvedRequest(thread, p.path("requestId").asString(""));
       }
       default -> {
         // Its text and plan are the subagent's own.
@@ -1021,6 +1027,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     return switch (method) {
       case "item/commandExecution/requestApproval" -> approval(call.id(), p, ToolKind.EXECUTE);
       case "item/fileChange/requestApproval" -> approval(call.id(), p, ToolKind.EDIT);
+      case "item/tool/requestUserInput" -> userInput(call.id(), p);
       case "item/permissions/requestApproval" -> {
         notice(Notice.Level.WARNING, "Codex asked for more permissions than the run's sandbox gives; GateRook "
             + "granted none. Choose another mode for the run if it needs them.");
@@ -1031,6 +1038,92 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       case "mcpServer/elicitation/request" -> elicitation(call.id(), p);
       default -> throw unknown(method);
     };
+  }
+
+  private boolean currentInput(InputRequest request) {
+    Turn owner = request.owner();
+    if (owner == null || currentTurn() != owner || owner.cancelled || owner.done.get()) return false;
+    if (request.thread().equals(threadId)) {
+      CodexTurn active = codexTurn;
+      return active != null && active.turn() == owner && request.turnId().equals(active.id());
+    }
+    return ownedChildren.contains(request.thread()) && request.turnId().equals(childTurns.get(request.thread()));
+  }
+
+  private void resolvedRequest(String thread, String id) {
+    inputRequests.removeIf(q -> q.thread().equals(thread) && String.valueOf(q.rpcId()).equals(id));
+    withdrawAsks(key -> key instanceof InputRequest q ? q.thread().equals(thread) && String.valueOf(q.rpcId()).equals(id)
+        : String.valueOf(key).equals(id));
+  }
+
+  @Override protected void beforeTurnEnd(Turn turn) {
+    inputRequests.removeIf(q -> q.owner() == turn);
+    withdrawAsks(key -> key instanceof InputRequest q && q.owner() == turn);
+  }
+
+  /** Native Codex questions use provider IDs for the response and the run's existing interactive question cards. */
+  private JsonNode userInput(Object rpcId, JsonNode params) throws RpcException {
+    String thread = text(params.get("threadId"));
+    String turnId = text(params.get("turnId"));
+    String item = text(params.get("itemId"));
+    if (thread == null || turnId == null || item == null) throw invalidQuestion();
+    InputRequest request = new InputRequest(rpcId, thread, turnId, currentTurn());
+    inputRequests.add(request);
+    try {
+      flushEvents();
+      if (!currentInput(request)) throw new RpcException(Gpp.INVALID_PARAMS, "Unknown or inactive question turn");
+      List<InputQuestion> questions = inputQuestions(params.get("questions"), thread + "/" + turnId + "/" + item);
+      ObjectNode result = GppJson.object();
+      ObjectNode answers = result.putObject("answers");
+      for (InputQuestion question : questions) {
+        String answer = askQuestion(request, question.question(), () -> inputRequests.contains(request) && currentInput(request));
+        if (answer == null || !inputRequests.contains(request) || !currentInput(request)) {
+          answers.removeAll();
+          break;
+        }
+        answers.putObject(question.id()).putArray("answers").add(answer);
+      }
+      return result;
+    } finally {
+      inputRequests.remove(request);
+    }
+  }
+
+  private static List<InputQuestion> inputQuestions(JsonNode questions, String item) throws RpcException {
+    if (questions == null || !questions.isArray() || questions.isEmpty()) throw invalidQuestion();
+    Set<String> ids = new LinkedHashSet<>();
+    List<InputQuestion> result = new ArrayList<>();
+    for (JsonNode raw : questions) {
+      String id = text(raw.get("id"));
+      String prompt = text(raw.get("question"));
+      if (id == null || !ids.add(id) || prompt == null) throw invalidQuestion();
+      if (raw.has("isSecret") && !raw.get("isSecret").isBoolean()
+          || raw.has("isOther") && !raw.get("isOther").isBoolean()) throw invalidQuestion();
+      if (raw.path("isSecret").asBoolean(false)) {
+        throw new RpcException(Gpp.INVALID_PARAMS, "Secret answers cannot be collected in the task conversation");
+      }
+      JsonNode options = raw.get("options");
+      if (options != null && !options.isArray() && !options.isNull()) throw invalidQuestion();
+      List<String> choices = new ArrayList<>();
+      List<String> descriptions = new ArrayList<>();
+      if (options != null && options.isArray()) {
+        for (JsonNode option : options) {
+          String label = text(option.get("label"));
+          if (label == null || choices.contains(label)) throw invalidQuestion();
+          choices.add(label);
+          descriptions.add(option.path("description").asString(""));
+        }
+      }
+      int position = result.size() + 1;
+      var question = new SessionSink.Question(item + "/" + position, prompt, choices, false, text(raw.get("header")),
+          descriptions, position, questions.size(), choices.isEmpty() ? null : raw.path("isOther").asBoolean(false));
+      result.add(new InputQuestion(id, question));
+    }
+    return result;
+  }
+
+  private static RpcException invalidQuestion() {
+    return new RpcException(Gpp.INVALID_PARAMS, "Invalid Codex question");
   }
 
   private static final List<PermissionOption> MCP_OPTIONS = List.of(

@@ -88,6 +88,8 @@ class CodexAppServerSessionTest {
     assertThat(start.get("approvalPolicy").asString()).isEqualTo("on-request");
     assertThat(start.get("approvalsReviewer").asString()).isEqualTo("user");
     assertThat(start.get("sandbox").asString()).isEqualTo("workspace-write");
+    assertThat(start.get("config").get("features.default_mode_request_user_input").asBoolean()).isTrue();
+    assertThat(start.get("config").get("tools.experimental_request_user_input.enabled").asBoolean()).isTrue();
     JsonNode server = start.at("/config").get("mcp_servers.dev-db");
     assertThat(server.get("url").asString()).isEqualTo(FakeAgents.ENDPOINT.url());
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer " + TOKEN);
@@ -489,6 +491,81 @@ class CodexAppServerSessionTest {
     // A form that asks the person for input isn't an approval: it is declined, and GateRook says so.
     assertThat(fake.answer("e3").at("/result/action").asString()).isEqualTo("decline");
     assertThat(sink.notices()).contains("declined");
+  }
+
+  @Test
+  void nativeQuestionsShowChoicesAndFreeTextAndReturnAnswersUnderTheirProviderIds() throws Exception {
+    fake.script(INIT, START, TURN, note("turn/started", "'turn':{'id':'tu-1'}"),
+        input("q1", "th-1", "tu-1", "{'id':'base','header':'Branch','question':'Choose a base',"
+            + "'isOther':false,'options':[{'label':'develop','description':'Current development'},"
+            + "{'label':'main','description':'Released'}]},"
+            + "{'id':'reason','header':'Reason','question':'Why?','options':null}"), "{'awaitResponse':'q1'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    sink.answer = q -> q.choices().isEmpty() ? "First line\nSecond line" : "develop";
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(sink.questions).hasSize(2);
+    var first = sink.questions.getFirst();
+    assertThat(first.header()).isEqualTo("Branch");
+    assertThat(first.choices()).containsExactly("develop", "main");
+    assertThat(first.descriptions()).containsExactly("Current development", "Released");
+    assertThat(first.allowOther()).isFalse();
+    assertThat(first.multiple()).isFalse();
+    assertThat(first.position()).isEqualTo(1);
+    assertThat(first.count()).isEqualTo(2);
+    assertThat(sink.questions.get(1).allowOther()).isNull();
+    assertThat(sink.questions.get(1).position()).isEqualTo(2);
+    assertThat(fake.answer("q1").at("/result/answers/base/answers/0").asString()).isEqualTo("develop");
+    assertThat(fake.answer("q1").at("/result/answers/reason/answers/0").asString()).isEqualTo("First line\nSecond line");
+    assertThat(sink.asks).isEmpty();
+  }
+
+  @Test
+  void refusesForeignStaleSecretAndDuplicateIdQuestionsBeforeShowingAnyChoice() throws Exception {
+    String q = "{'id':'base','header':'Branch','question':'Choose','isOther':true,'options':[]}";
+    fake.script(INIT, START, TURN, note("turn/started", "'turn':{'id':'tu-1'}"),
+        input("foreign", "another-thread", "tu-1", q), "{'awaitResponse':'foreign'}",
+        input("stale", "th-1", "earlier-turn", q), "{'awaitResponse':'stale'}",
+        input("duplicate", "th-1", "tu-1", q + "," + q), "{'awaitResponse':'duplicate'}",
+        input("secret", "th-1", "tu-1", q + ",{'id':'secret','header':'Key','question':'Enter key','isSecret':true}"),
+        "{'awaitResponse':'secret'}", note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+    for (String id : List.of("foreign", "stale", "duplicate", "secret")) {
+      assertThat(fake.answer(id).at("/error/code").asInt()).as(id).isEqualTo(-32602);
+    }
+    assertThat(sink.questions).isEmpty();
+  }
+
+  @Test
+  void resolvingANativeQuestionWithdrawsItWithoutSubmittingAnAnswer() throws Exception {
+    String q = "{'id':'base','header':'Branch','question':'Choose','isOther':true,"
+        + "'options':[{'label':'develop','description':'Development'}]}";
+    fake.script(INIT, START, TURN, note("turn/started", "'turn':{'id':'tu-1'}"),
+        input("open", "th-1", "tu-1", q), "{'expect':'test/question-visible'}",
+        note("serverRequest/resolved", "'requestId':'open'"), "{'awaitResponse':'open'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    sink.answer = question -> {
+      try {
+        session.notifyAgent("test/question-visible", null);
+        new CountDownLatch(1).await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return null;
+    };
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(sink.questions.getFirst().allowOther()).isTrue();
+    assertThat(fake.answer("open").at("/result/answers").isEmpty()).isTrue();
+  }
+
+  private static String input(String id, String thread, String turn, String questions) {
+    return "{'send':{'id':'" + id + "','method':'item/tool/requestUserInput','params':{'threadId':'" + thread
+        + "','turnId':'" + turn + "','itemId':'item-" + id + "','isBlocking':false,'questions':[" + questions + "]}}}";
   }
 
   @Test

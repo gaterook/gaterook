@@ -275,9 +275,11 @@
                   @if (e.browser && browserView) {
                     <div><button class="gw-btn gw-btn--sm" type="button" (click)="viewBrowser.emit({ tabId: '' })"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> Open the browser</button></div>
                   }
-                  @if (replyChoices().includes(e.itemId)) {
+                  @if (e.allowOther === true) {
+                    <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Other (write your own answer)</button></div>
+                  } @else if (replyChoices().includes(e.itemId)) {
                     <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write your own answer</button></div>
-                  } @else {
+                  } @else if (e.allowOther !== false) {
                     <p class="gw-text-caption gw-fg-muted">{{ e.options.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
                   }
                 </div>

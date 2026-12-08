@@ -37,7 +37,7 @@ const PERMISSION = item(8, 'permission', {
     [working]="working()"
     [calls]="calls()"
     (diff)="diffs = diffs + 1"
-    (queueChanged)="changed = $event"
+    (runChanged)="changed = $event"
     (viewBrowser)="browsed.push($event)"
   ></ol>`,
 })

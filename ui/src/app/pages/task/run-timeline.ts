@@ -124,8 +124,8 @@ export class GwRunTimeline {
   readonly reply = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
-  /** The run as the core answered a change made here: a queued message sent or removed, the mode applied. */
-  readonly queueChanged = output<Run>();
+  /** The current server state after a timeline action or an answer to a waiting item. */
+  readonly runChanged = output<Run>();
   /** The text of a waiting message taken back to edit in the message box. */
   readonly edit = output<string>();
   readonly refresh = output<void>();
@@ -176,7 +176,7 @@ export class GwRunTimeline {
     (this.entries().find((e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting')
           ?.id ?? null),
   );
-  private readonly answering = new RunAnswering(this.api, this.toasts);
+  private readonly answering = new RunAnswering(this.api, this.toasts, updated => this.runChanged.emit(updated));
   /** The request or question being answered: its buttons wait. */
   protected readonly busy = this.answering.busy;
   protected readonly questionMeta = questionMeta;
@@ -194,7 +194,7 @@ export class GwRunTimeline {
       const updated = action === 'send'
         ? await this.api.sendQueuedNow(run.id, id)
         : await this.api.removeQueued(run.id, id);
-      this.queueChanged.emit(updated);
+      this.runChanged.emit(updated);
       if (action === 'edit') this.edit.emit(text);
     } catch (e) {
       const p = problem(e, action === 'send' ? 'The message wasn’t sent'
@@ -210,7 +210,7 @@ export class GwRunTimeline {
     if (this.applyingMode()) return;
     this.applyingMode.set(true);
     try {
-      this.queueChanged.emit(await this.api.applyRunMode(this.run().id));
+      this.runChanged.emit(await this.api.applyRunMode(this.run().id));
     } catch (e) {
       const p = problem(e, 'The mode wasn’t applied');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });

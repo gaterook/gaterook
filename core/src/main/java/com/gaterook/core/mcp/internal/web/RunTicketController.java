@@ -100,7 +100,8 @@ class RunTicketController {
     tools = List.copyOf(main);
 
     ObjectNode delegate = tool("turbo_delegate", "Queue small independent coding and compilation assignments. "
-        + "Reuse the same keys when retrying a batch. Workers start from the selected task checkout's committed HEAD.", false);
+        + "Reuse the same keys when retrying a batch. Workers read files at the selected task checkout's committed "
+        + "HEAD. The coordinator handles Git history and cross-branch inspection.", false);
     ((ObjectNode) delegate.at("/inputSchema/properties")).putObject("parallelism").put("type", "integer")
         .put("minimum", 1).put("maximum", 25).put("description", "Maximum simultaneous workers for this batch. "
             + "Choose according to independence, resource needs and the run limit.");

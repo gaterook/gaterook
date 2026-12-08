@@ -66,6 +66,9 @@ const ONE_FILE: RunDiff = {
   diff: RETRY_PATCH,
 };
 
+const completedRetryItems = ITEMS.slice(0, 6).map(i => i.kind === 'plan'
+  ? item(i.seq, 'plan', { steps: [{ text: 'Implement and verify retries', status: 'completed' }] }) : i);
+
 const waiting = (id: string, text: string): QueuedMessage => ({
   id,
   text,
@@ -542,20 +545,25 @@ describe('Task: the agent at work', () => {
     expect(rows()).toHaveLength(2);
     expect(rows()[0]).toContain('Running');
     expect(rows()[0]).toContain('worker-model');
-    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 7, items: [
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 8, items: [
       job(4, 'app', 'completed', 'Compilation succeeded'),
       job(5, 'app', 'processed', 'Compilation succeeded', 'integrated'),
       job(6, 'api', 'failed', 'Build error <unsafe-element>'),
       job(7, 'other', 'cancelled'),
+      job(8, 'review', 'processed', 'Review was interrupted', 'discarded'),
     ], more: false });
     emit('development.run', { runId: 'run_1' });
     await settle();
-    expect(rows()).toHaveLength(3);
-    expect(rows()[0]).toMatch(/Processed.*Integrated.*Compilation succeeded/);
+    expect(rows()).toHaveLength(4);
+    expect(rows()[0]).toMatch(/Integrated.*Compilation succeeded/);
     expect(rows()[1]).toMatch(/Failed.*Build error <unsafe-element>/);
     expect(rows()[2]).toContain('Cancelled');
+    const badges = [...panel.querySelectorAll('.gw-badge')];
+    expect(badges[0].classList.contains('gw-badge--success')).toBe(true);
+    expect(badges[3].textContent?.trim()).toBe('Discarded');
+    expect(badges[3].classList.contains('gw-badge--neutral')).toBe(true);
     expect(panel.querySelector('unsafe-element')).toBeNull();
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('3 of 3 finished');
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('4 of 4 finished');
   });
 
   it('updates the base branch of the selected repository in the open Run card', async () => {
@@ -576,6 +584,59 @@ describe('Task: the agent at work', () => {
 
     await vi.waitFor(() => expect(kv('tk-run-t')['1-app task branch']).toBe('gaterook/pay-311 from develop'));
     expect(kv('tk-run-t')['2-docs task branch']).toBe('gaterook/pay-311 from main');
+  });
+
+  it.each([
+    { live: false, allowOther: true },
+    { live: true, allowOther: false },
+  ])('answers a coordinator question with workers running (live=$live, Other=$allowOther)', async ({ live, allowOther }) => {
+    let current = run({ agent: 'codex', accountId: 'ac_cx_1', turboCode: true, turboConcurrency: 2,
+      waiting: live ? null : 'question', seq: live ? 1 : 2 });
+    const worker = item(1, 'turbo_worker', { jobId: 'active', title: 'Compile source', status: 'running' });
+    const question = { ...item(2, 'question', { text: 'Which checks should I run?', state: 'waiting',
+      header: 'Checks', choices: ['Compile', 'Lint'], descriptions: ['Check types', 'Check style'], allowOther }),
+      itemId: '1@question:checks' };
+    const items = live ? [worker] : [worker, question];
+    api['runs'].mockImplementation(async () => [current]);
+    api['runItems'].mockImplementation(async (id: string, after: number) =>
+      ({ runId: id, seq: current.seq, items: items.filter(i => i.seq > after), more: false }));
+    api['answer'].mockImplementation(async (_runId: string, _itemId: string, answer: string) => {
+      current = { ...current, seq: 3, version: current.version + 1, waiting: null };
+      items.push({ ...question, seq: 3, payload: { ...question.payload, answer, state: 'answered' } });
+      return current;
+    });
+
+    const { el, click, button, emit, settle } = await open();
+    if (live) {
+      expect(button('Compile')).toBeNull();
+      items.push(question);
+      current = { ...current, seq: 2, version: current.version + 1, waiting: 'question' };
+      emit('development.run', { runId: current.id, state: current.state, waiting: current.waiting, seq: current.seq });
+      await settle();
+    }
+    const callout = el.querySelector('#tk-waiting')!;
+    expect(callout.textContent).toContain('Which checks should I run?');
+    expect(button('Compile', callout)).not.toBeNull();
+    if (allowOther) {
+      await click(button('Other (write your own answer)', callout));
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      expect(document.activeElement).toBe(box);
+      box.value = 'Run both checks';
+      box.dispatchEvent(new Event('input'));
+      await settle();
+      await click(el.querySelector('#tk-reply button[type=submit]'));
+    } else {
+      expect(el.querySelector('#tk-reply-text')).toBeNull();
+      expect(button('Other (write your own answer)', callout)).toBeNull();
+      await click(button('Compile', callout));
+    }
+    const answer = allowOther ? 'Run both checks' : 'Compile';
+    expect(api['answer']).toHaveBeenCalledExactlyOnceWith(current.id, question.itemId, answer);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    expect(el.querySelector('.gw-timeline')?.textContent).toContain('Your answer');
+    expect(el.querySelector('.gw-timeline blockquote')?.textContent).toContain(answer);
+    expect(el.querySelector('#tk-reply-text')).not.toBeNull();
   });
 
   it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
@@ -1163,7 +1224,7 @@ describe('Task: scrolling', () => {
     api['runs'].mockResolvedValue([run({ state: 'idle' })]);
     let finish!: (value: unknown) => void;
     api['runItems']
-      .mockResolvedValueOnce({ items: ITEMS, seq: 9, more: true })
+      .mockResolvedValueOnce({ items: completedRetryItems, seq: 9, more: true })
       .mockReturnValueOnce(new Promise(resolve => (finish = resolve)));
     const { el, harness, settle, emit } = await open();
     const main = el.closest('main')!;
@@ -1250,7 +1311,7 @@ describe('Task: completed agent turn', () => {
       ...more,
     });
   const finished = [
-    ...ITEMS.slice(0, 6),
+    ...completedRetryItems,
     item(7, 'text', { text: 'Retries now back off 3 times.\n\nTests pass.' }),
   ];
 
@@ -1316,14 +1377,19 @@ describe('Task: completed agent turn', () => {
     expect(el.textContent).toContain('TurboCode workers');
   });
 
-  it('keeps quick actions out of an unfinished plan between agent turns', async () => {
-    api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 3, more: false, items: [
+  it('keeps an unanswered message visible with its incomplete plan between agent turns', async () => {
+    api['runs'].mockResolvedValue([idle({ plan: { done: 0, total: 1, current: 'Update the branch' } })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 4, more: false, items: [
       item(1, 'user', { text: 'Update the branch.' }),
       item(3, 'plan', { steps: [{ text: 'Update the branch', status: 'in_progress' }] }),
+      item(4, 'text', { text: 'Which base should I use?' }),
     ] });
     const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     expect(el.querySelector('#tk-plan-t')).not.toBeNull();
     expect(el.querySelector('#tk-review')).toBeNull();
+    expect(el.textContent).toContain('Which base should I use?');
+    expect(el.textContent).toContain('Plan incomplete');
+    expect(el.textContent).not.toContain('Codex finished');
   });
 
   it('refreshes the selected ticket after the agent applies a tracker transition', async () => {
@@ -1569,7 +1635,7 @@ describe('Task: a run that ended', () => {
     'keeps the draft and sends a follow-up directly to the same %s run', async state => {
       const source = run({ agentGeneration: 2 });
       api['runs'].mockResolvedValue([source]);
-      api['runItems'].mockResolvedValue({ runId: source.id, items: ITEMS.filter(i => i.kind !== 'question'), seq: 9, more: false });
+      api['runItems'].mockResolvedValue({ runId: source.id, items: completedRetryItems, seq: 9, more: false });
       const { el, text, settle, lastToast } = await open();
       const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
       box.value = 'Test the follow-up.';
