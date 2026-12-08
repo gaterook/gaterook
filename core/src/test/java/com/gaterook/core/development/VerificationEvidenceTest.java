@@ -133,12 +133,14 @@ class VerificationEvidenceTest {
 
   @Test void explicitConfirmationCannotExecuteAfterRevocationPermissionOrSnapshotChange() throws Exception {
     var check = prepare("baseline");
+    assertThat(prepare("baseline").id()).isEqualTo(check.id());
     assertThat(evidence.revoke(RUN, check.id()).outcome()).isEqualTo("revoked");
     assertThat(evidence.execute(RUN, check.id(), tree).outcome()).isEqualTo("revoked");
     when(target.mode()).thenReturn("plan");
     assertThatThrownBy(() -> prepare("baseline")).isInstanceOf(ProblemException.class);
     when(target.mode()).thenReturn("ask");
     var approved = prepare("baseline");
+    assertThat(approved.id()).isNotEqualTo(check.id());
     when(target.mode()).thenReturn("edit");
     assertThatThrownBy(() -> evidence.execute(RUN, approved.id(), tree)).isInstanceOf(ProblemException.class);
     when(target.mode()).thenReturn("ask");

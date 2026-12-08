@@ -176,6 +176,10 @@ public final class VerificationEvidence {
           expected, test, target.tree(), repo.tree(), target.workProfile(), target.round(), target.mode(), target.state(),
           environment, policy, VerificationRecipe.VERSION, command, base, baseRepo, slice, blob, expectedCase, reconstructed,
           session, attempt, clock.instant().toString(), null, null, "awaiting-approval", info, null, 0, 0, 0, 0);
+      Check previous = latest(history, check.repository(), check.criterion(), check.phase());
+      if (previous != null && previous.outcome().equals("awaiting-approval") && sameApproval(previous, check)) {
+        return previous;
+      }
       ledger.update(id, entries -> entries.add(check));
       return check;
     }
@@ -407,6 +411,18 @@ public final class VerificationEvidence {
 
   private void update(String id, Check replacement) {
     ledger.update(id, checks -> checks.replaceAll(c -> c.id().equals(replacement.id()) ? replacement : c));
+  }
+
+  private static boolean sameApproval(Check a, Check b) {
+    return a.tree().equals(b.tree()) && a.repositoryTree().equals(b.repositoryTree())
+        && a.round() == b.round() && a.mode().equals(b.mode()) && a.runState().equals(b.runState())
+        && a.workProfile().equals(b.workProfile()) && a.policyVersion().equals(b.policyVersion())
+        && a.recipeVersion().equals(b.recipeVersion()) && a.environment().equals(b.environment())
+        && a.recipe().equals(b.recipe()) && a.selector().equals(b.selector()) && a.testFile().equals(b.testFile())
+        && a.expectedFailure().equals(b.expectedFailure()) && a.testBlob().equals(b.testBlob())
+        && a.assertionCase().equals(b.assertionCase()) && a.baselineTree().equals(b.baselineTree())
+        && a.baselineRepositoryTree().equals(b.baselineRepositoryTree())
+        && (a.phase().equals("baseline") || a.slice().equals(b.slice()));
   }
 
   private static boolean sameRecipe(Check c, Request r, String file, String expected) {
