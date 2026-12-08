@@ -119,6 +119,7 @@ export class GwRunStart {
   protected readonly efforts = EFFORTS;
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
+  readonly profileCards = viewChild.required<TemplateRef<unknown>>('profileCards');
   /** The Run card and its options drawer, for the page's side column. */
   readonly aside = viewChild.required<TemplateRef<unknown>>('aside');
 

@@ -2225,6 +2225,8 @@ describe('Task: several runs', () => {
     expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-new', 'true']]);
     expect(document.activeElement?.id).toBe('tk-run-new');
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-new');
+    const issueCard = el.querySelector('#tk-issue-desc-t')!.closest('.gw-card')!;
+    expect(issueCard.nextElementSibling?.id).toBe('tk-work-profile');
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     expect(api['previewRun']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311', undefined, undefined, undefined, undefined);
     expect(kv('tk-setup-t')['On start']).toBe(
@@ -2348,9 +2350,9 @@ describe('Task: not started', () => {
     // No stepper: the Stages card beside the box says what the run goes through.
     expect(steps()).toEqual([]);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
-    // One layout: the issue and the box that starts the run first, the run as it will start last.
+    // Reading and keyboard order before a run starts.
     const detail = el.querySelector('.gw-split__detail')!;
-    expect([...detail.children].map((c) => c.getAttribute('aria-labelledby'))).toEqual(['tk-issue-t', 'tk-start-t']);
+    expect([...detail.children].map(c => c.id || c.getAttribute('aria-labelledby'))).toEqual(['tk-issue-t', 'tk-work-profile', 'tk-start']);
     expect(text('aside #tk-setup-t')).toBe('Run');
     expect(button('Change', el.querySelector('aside')!)!.getAttribute('aria-controls')).toBe('tk-options');
     expect(text('#tk-issue-t')).toBe('From Jira');

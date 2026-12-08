@@ -96,18 +96,6 @@
     </div>
   </div>
   <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="profileMenu" [disabled]="starting()">
-      Work profile · {{ profileLabel(workProfile()) }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-    </button>
-    <div class="gw-menu gw-menu--wide" gwMenu #profileMenu="gwMenu" id="tk-work-profile" role="listbox" aria-label="Work profile" hidden (picked)="chooseProfile.emit($any($event.value))">
-      @for (p of profiles; track p.id) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="workProfile() === p.id" [attr.data-value]="p.id">
-          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ p.label }}<span class="gw-menu__hint">{{ p.hint }}</span></span>
-        </button>
-      }
-    </div>
-  </div>
-  <div class="gw-menu-host">
     <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Permissions: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
     <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-mode" role="listbox" aria-label="Permissions" hidden (picked)="pickMode($any($event.value))">
       <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
@@ -396,4 +384,21 @@
       <button class="gw-btn gw-btn--primary" type="button" gwDialogClose>Done</button>
     </footer>
   </dialog>
+</ng-template>
+
+<ng-template #profileCards>
+  <fieldset id="tk-work-profile" class="gw-field" [disabled]="starting()">
+    <legend class="gw-field__label">Work profile</legend>
+    <div class="gw-grid gw-grid--3">
+      @for (profile of profiles; track profile.id) {
+        <label class="gw-choice-card gw-choice-card--compact">
+          <input class="gw-choice-card__input" type="radio" name="tk-work-profile" [value]="profile.id"
+            [checked]="workProfile() === profile.id" (change)="chooseProfile.emit(profile.id)"
+            [attr.aria-labelledby]="'tk-profile-title-' + profile.id" [attr.aria-describedby]="'tk-profile-hint-' + profile.id">
+          <span class="gw-choice-card__title" [id]="'tk-profile-title-' + profile.id">{{ profile.label }}</span>
+          <span class="gw-choice-card__description" [id]="'tk-profile-hint-' + profile.id">{{ profile.hint }}</span>
+        </label>
+      }
+    </div>
+  </fieldset>
 </ng-template>

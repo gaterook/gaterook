@@ -46,7 +46,8 @@ const CHOICES: StartChoice[] = [
 // The page shows the start box's Run card and options beside it, as here.
 @Component({
   imports: [GwRunStart, NgTemplateOutlet],
-  template: `<form
+  template: `@if (start(); as s) {<ng-container [ngTemplateOutlet]="s.profileCards()" />}
+  <form
     gwRunStart
     [preview]="preview()"
     [choices]="choices"
@@ -385,10 +386,14 @@ describe('Start review', () => {
 
   it('chooses the work profile independently and waits for its resolved policy before starting', async () => {
     const { el, fixture, host, submit } = await render();
-    expect(selected(el, 'tk-work-profile')).toBe('standard');
+    const cards = el.querySelectorAll<HTMLInputElement>('#tk-work-profile input[type="radio"]');
+    expect(Array.from(cards, c => c.value)).toEqual(['quick', 'standard', 'tdd']);
+    expect(Array.from(cards).filter(c => c.checked).map(c => c.value)).toEqual(['standard']);
     expect(el.querySelector('#tk-start-stages .gw-card__description')?.textContent).toContain('6 of 9');
     expect(el.querySelector('#tk-policy-title')?.textContent).toBe('Standard requirements');
-    await pick(el, 'tk-work-profile', 'tdd');
+    cards[2].closest('label')!.click();
+    await fixture.whenStable();
+    expect(cards[2].checked).toBe(true);
     await submit();
     expect(api.startRun).not.toHaveBeenCalled();
     expect(selected(el, 'tk-mode')).toBe('edit');
