@@ -179,7 +179,7 @@ public interface AgentSession extends AutoCloseable {
     public static final String TICKET_SERVER = "gaterook_tickets";
     /** The run's authenticated ticket server enforces the permission for each task tool. */
     static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-        "apply_issue_status", "update_plan");
+        "apply_issue_status", "update_plan", "store_memory", "search_memories");
 
     java.util.stream.Stream<String> ticketTools() {
       return turboCode ? java.util.stream.Stream.concat(TICKET_TOOLS.stream(),

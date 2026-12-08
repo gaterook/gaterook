@@ -1712,6 +1712,27 @@ class RunsApiIT {
   }
 
   @Test
+  void anotherRunCanRecallRepositoryMemoryAfterItsAuthorIsDiscarded() throws Exception {
+    JsonNode author = start("say ready", "edit", "").get("run");
+    String id = author.get("id").asString();
+    awaitRun(id, RunsApiIT::idle, "the author to finish its turn");
+    String server = "gaterook_tickets";
+    String note = "Refund fixtures use the offline gateway";
+    JsonNode stored = ticketCall(mcpUrl(id, server), token(id, server), "store_memory", Map.of("content", note))
+        .required("structuredContent");
+    assertThat(stored.path("runId").asString()).isEqualTo(id);
+    assertThat(stored.path("issueKey").asString()).isEqualTo("PAY-311");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard",
+        Map.of("confirm", author.get("branch").asString()));
+
+    String reader = start("say ready", "ask", "").at("/run/id").asString();
+    awaitRun(reader, RunsApiIT::idle, "the reader to finish its turn");
+    JsonNode recalled = ticketCall(mcpUrl(reader, server), token(reader, server), "search_memories",
+        Map.of("query", note, "issueKey", "PAY-311")).at("/structuredContent/memories");
+    assertThat(recalled).singleElement().isEqualTo(stored);
+  }
+
+  @Test
   void anAgentCanReportAndCompleteItsOwnPlanDuringATurn() throws Exception {
     String id = start("hold", "edit", "").at("/run/id").asString();
     awaitRun(id, r -> "working".equals(r.path("state").asString()), "the agent to start its turn");

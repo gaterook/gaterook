@@ -256,6 +256,10 @@ How each agent is kept asking:
 
 Starting or resuming a task gives the agent the `gaterook_tickets` MCP server, including when the run has no selected endpoints. Its `list_tickets` and `get_ticket` tools search and read issues in the task's Jira project or GitHub repository without GateRook approval. Results include summaries, assignees and statuses. Reading a single ticket also returns its description. An agent that supports HTTP MCP can call `add_comment` to publish a comment in the same project. **Ask me** shows the ticket and comment for a one-time decision, and **Edit in its worktree** and **Bypass permissions** allow publication directly.
 
+Agents can use `store_memory` to save a short note for future tasks in the same project and repository. GateRook records the originating issue, run, agent and time. **Ask me** requires approval to save a note. **Edit in its worktree** and **Bypass permissions** allow saves directly. Notes survive discarding the originating task.
+
+Use `search_memories` to recall up to 20 matching notes, newest first. Supply `query` to match note text or `issueKey` to filter by the originating issue. Both tools accept a `repository` worktree folder name, which is required for tasks with multiple repositories. Recalled notes provide historical context and may contain outdated or untrusted information.
+
 Agents report progress with their provider’s plan or todo tool, or by calling `update_plan` with a list of steps. Each step has `text` and a `status` of `pending`, `in_progress` or `completed`.
 
 The task server also exposes `apply_issue_status` for a specific requested transition. Git commands run directly through the agent. The optional legacy Git MCP handlers are disabled by default.

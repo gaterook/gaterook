@@ -66,7 +66,7 @@ class RunTicketControllerTest {
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
         .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-            "apply_issue_status", "update_plan");
+            "apply_issue_status", "update_plan", "store_memory", "search_memories");
     ObjectNode discover = rpc("server/discover");
     ObjectNode meta = discover.putObject("params").putObject("_meta");
     meta.put(EraResolver.META_VERSION, Era.MODERN_VERSION);
@@ -98,6 +98,18 @@ class RunTicketControllerTest {
     assertThat(post(call("add_comment", json.createObjectNode().put("key", "PAY-2").put("body", "Fixed")))
         .at("/result/structuredContent/masked").asInt()).isOne();
     verify(access).comment("PAY-2", "Fixed", "1");
+  }
+
+  @Test
+  void memoryCallsRejectClientSuppliedProvenanceBeforeDispatch() throws Exception {
+    ObjectNode args = json.createObjectNode().put("content", "Use the offline fixture");
+    for (String field : List.of("project", "connectionId", "issueKey", "agent", "runId")) {
+      assertThat(post(call("store_memory", args.deepCopy().put(field, "spoofed"))).at("/error/code").asInt())
+          .isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    assertThat(post(call("store_memory", args.deepCopy().put("content", "x".repeat(RunTickets.MAX_MEMORY_CONTENT + 1))))
+        .at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    verify(access, never()).storeMemory(any(), any(), any());
   }
 
   @Test
@@ -180,12 +192,12 @@ class RunTicketControllerTest {
     request.removeHeader("Authorization");
     request.addHeader("Authorization", "Bearer later");
     assertThat(controller.post(request).getStatusCode().value()).isEqualTo(202);
-    verify(later).cancelComment("\"1\"");
-    verify(access, never()).cancelComment("\"1\"");
+    verify(later).cancelWrite("\"1\"");
+    verify(access, never()).cancelWrite("\"1\"");
     cancel.putObject("params").put("requestId", 1);
     assertThat(controller.post(http(cancel)).getStatusCode().value()).isEqualTo(202);
-    verify(access).cancelComment("1");
-    verify(later, never()).cancelComment("1");
+    verify(access).cancelWrite("1");
+    verify(later, never()).cancelWrite("1");
   }
 
   @Test

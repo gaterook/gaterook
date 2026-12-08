@@ -46,7 +46,7 @@ class FirstMessageTest {
         null, message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
-        "Use Git directly", "symbolic-ref refs/worktree/gaterook-base refs/heads/<local-base>", "branch --set-upstream-to=", "preserve the work already done",
+        "store_memory", "search_memories", "Use Git directly", "symbolic-ref refs/worktree/gaterook-base refs/heads/<local-base>", "branch --set-upstream-to=", "preserve the work already done",
         "Your scratchpad for this task is /private/tmp/gaterook-501/dr_1,", "nothing in it is committed",
         "![What it shows](/private/tmp/gaterook-501/dr_1/picture.png)")
         .doesNotContain(FirstMessage.PICTURES)
@@ -61,7 +61,7 @@ class FirstMessageTest {
     var message = new AgentSession.Prompt("Check the refunds in the demo.", List.of(), "user-2", true);
     var turn = FirstMessage.continuation(message, null);
     assertThat(turn.text()).contains("Use Git directly", FirstMessage.PICTURES, "checks you actually ran",
-        "gaterook_tickets", "list_skills", "get_skill", "Push only when the person explicitly requests a push or a pull request").endsWith(message.text());
+        "gaterook_tickets", "store_memory", "search_memories", "list_skills", "get_skill", "Push only when the person explicitly requests a push or a pull request").endsWith(message.text());
     assertThat(turn.reviewedBranchAction()).isTrue();
     assertThat(turn.itemId()).isEqualTo(message.itemId());
     var command = new AgentSession.Prompt("  /logout", List.of(), "user-3");
