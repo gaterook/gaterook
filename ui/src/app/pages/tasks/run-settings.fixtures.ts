@@ -6,7 +6,7 @@ import { RunSettings } from '../../core/api/development.api';
  */
 
 const AFTER =
-  '\n\nWork in the repository {repository}. The hand-off branch is {branch}. Run the tests before you finish, then summarize ' +
+  '\n\nWork in the repository {repository}. The task branch is {branch}. Run the tests before you finish, then summarize ' +
   'what you changed and why.';
 
 export const JIRA_SETTINGS: RunSettings = {
@@ -33,12 +33,8 @@ export const JIRA_SETTINGS: RunSettings = {
     'comments',
     'linked issues',
   ],
-  offers: { statuses: true, worklog: true, fixes: false },
+  offers: { statuses: true },
   startStatus: 'In Progress',
-  handOffComment: true,
-  handOffStatus: 'In Review',
-  worklog: false,
-  fixes: false,
   statuses: ['To Do', 'In Progress', 'In Review', 'Done'],
 };
 
@@ -58,11 +54,7 @@ export const GITHUB_SETTINGS: RunSettings = {
   template: `You are working on GitHub issue {key}: {title}.\n\n{description}\n\n{labels}\n\n{comments}${AFTER}`,
   defaultTemplate: `You are working on GitHub issue {key}: {title}.\n\n{description}\n\n{labels}\n\n{comments}${AFTER}`,
   placeholders: ['key', 'title', 'description', 'labels', 'comments', 'linked issues'],
-  offers: { statuses: false, worklog: false, fixes: true },
-  startStatus: null,
-  handOffComment: true,
-  handOffStatus: null,
-  worklog: false,
-  fixes: true,
-  statuses: [],
+  offers: { statuses: true },
+  startStatus: 'In progress',
+  statuses: ['Open', 'In progress', 'In Review', 'Done'],
 };

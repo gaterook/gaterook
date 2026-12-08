@@ -21,7 +21,6 @@ import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.development.internal.tracker.TrackerException;
 import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
@@ -690,24 +689,6 @@ class JiraTrackerTest {
 
   // ── Comment and transitions ─────────────────────────────────────────────────────────────────────────────────
 
-  @Test
-  void transitionsAreTheMovesAndApplyingOneSendsItsId() throws Exception {
-    cloudSite();
-    server.on("GET", "/rest/api/2/issue/PAY-1/transitions", r -> asCloud(r,
-        "{\"transitions\":[{\"id\":\"21\",\"name\":\"Start\",\"to\":{\"name\":\"In Review\"}},{\"id\":\"x\","
-            + "\"name\":\"Odd\",\"to\":{\"name\":\"Odd\"}}]}"));
-    server.on("POST", "/rest/api/2/issue/PAY-1/transitions", r -> TrackerServer.empty(204));
-
-    var moves = jira.handOffMoves(cloud(EMAIL), "PAY-1");
-    jira.applyMove(cloud(EMAIL), "PAY-1", "21");
-
-    assertThat(moves).extracting(m -> m.id() + "=" + m.label() + "=" + m.preferred() + "=" + m.status())
-        .containsExactly("leave=Leave it in its current status=true=null", "21=Move to In Review=false=In Review");
-    assertThat(JSON.readTree(server.to("POST", "/rest/api/2/issue/PAY-1/transitions").getFirst().getBody().utf8())
-        .at("/transition/id").asString()).isEqualTo("21");
-    assertThatThrownBy(() -> jira.applyMove(cloud(EMAIL), "PAY-1", "21\"}")).isInstanceOf(TrackerException.class);
-  }
-
   // ── Runs: what an agent gets, statuses, work ────────────────────────────────────────────────────────────────
 
   @Test
@@ -840,39 +821,17 @@ class JiraTrackerTest {
   }
 
   @Test
-  void workIsLoggedInWholeMinutesFromTheStartAtLeastOne() throws Exception {
-    cloudSite();
-    server.on("POST", "/rest/api/2/issue/PAY-1/worklog", r -> TrackerServer.json(201, "{}"));
-
-    jira.logWork(cloud(EMAIL), "PAY-1", Instant.parse("2026-12-01T10:00:00Z"), Duration.ofSeconds(61),
-        "Run of Claude Code in GateRook");
-    jira.logWork(cloud(EMAIL), "PAY-1", Instant.parse("2026-12-01T10:00:00Z"), Duration.ofSeconds(5), null);
-
-    List<RecordedRequest> posts = server.to("POST", "/rest/api/2/issue/PAY-1/worklog");
-    JsonNode first = JSON.readTree(posts.get(0).getBody().utf8());
-    assertThat(first.path("timeSpentSeconds").asLong()).isEqualTo(120);
-    assertThat(first.path("started").asString()).isEqualTo("2026-12-01T10:00:00.000+0000");
-    assertThat(first.path("comment").asString()).isEqualTo("Run of Claude Code in GateRook");
-    JsonNode second = JSON.readTree(posts.get(1).getBody().utf8());
-    assertThat(second.path("timeSpentSeconds").asLong()).isEqualTo(60);
-    assertThat(second.has("comment")).isFalse();
-    assertThatThrownBy(() -> jira.logWork(cloud(EMAIL), "../PAY-1", Instant.EPOCH, Duration.ofMinutes(1), null))
-        .isInstanceOf(TrackerException.class);
-  }
-
-  @Test
-  void runsMayMoveTheIssueAndLogWorkButJiraOpensNoPullRequest() {
+  void runsCanRequestTheConfiguredStartingStatus() {
     RunOptions options = jira.runOptions();
 
     assertThat(options.parts()).extracting(p -> p.id() + "=" + p.on()).containsExactly("acceptanceCriteria=true",
         "comments=true", "images=true", "linked=false");
     assertThat(options.parts()).filteredOn(p -> p.id().equals(RunOptions.IMAGES))
         .extracting(RunSettings.Part::placeholder).containsExactly((String) null);
-    assertThat(options.offers()).isEqualTo(new RunSettings.Offers(true, true, false));
+    assertThat(options.offers()).isEqualTo(new RunSettings.Offers(true));
     assertThat(options.startStatus()).isEqualTo("In Progress");
-    assertThat(options.handOffStatus()).isEqualTo("In Review");
     assertThat(options.template()).startsWith("You are working on Jira issue {key}: {summary}.\n{description}\n")
-        .endsWith("The hand-off branch is {branch}. Run the tests before you finish, then summarize what you changed and why.");
+        .endsWith("The task branch is {branch}. Run the tests before you finish, then summarize what you changed and why.");
   }
 
   // ── Errors ──────────────────────────────────────────────────────────────────────────────────────────────────

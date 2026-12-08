@@ -57,18 +57,14 @@
         <svg lucideIcon="eye-off" class="gw-icon gw-alert__icon"></svg>
         <div class="gw-alert__content"><p class="gw-alert__body">Before an agent gets any of this, GateRook replaces values that look like passwords, keys or tokens with <code class="gw-code gw-code--secret">‹masked›</code>, and says how many.</p></div>
       </div>
-      <p class="gw-text-caption gw-fg-muted"><svg lucideIcon="lock-keyhole" class="gw-icon gw-icon--xs gw-fg-success"></svg> Never the {{ oauth() ? 'sign-in' : 'token' }}: agents get no access to {{ tracker }} through GateRook{{ jira() ? '' : ', and git never gets it either' }}.</p>
+      <p class="gw-text-caption gw-fg-muted"><svg lucideIcon="lock-keyhole" class="gw-icon gw-icon--xs gw-fg-success"></svg> GateRook keeps your {{ oauth() ? 'sign-in' : 'token' }} private when the agent updates a task.</p>
     </div>
   </section>
 
   <section class="gw-form__section" [id]="uid + '-updates'" [attr.aria-labelledby]="uid + '-updates-t'">
     <header class="gw-form__section-header">
       <h3 class="gw-form__legend" [id]="uid + '-updates-t'">Updates to {{ tracker }}</h3>
-      @if (jira()) {
-        <p class="gw-form__description">Choose which updates GateRook sends to Jira when you start or hand off a run.</p>
-      } @else {
-        <p class="gw-form__description">Choose which updates GateRook sends to GitHub when you hand off a run.</p>
-      }
+      <p class="gw-form__description">Choose which status the agent requests when a run starts.</p>
     </header>
     <div class="gw-form__rows">
       @if (s.offers.statuses) {
@@ -82,30 +78,6 @@
           </select>
         </div>
       }
-      @if (s.offers.fixes) {
-        <div class="gw-checkbox">
-          <input class="gw-checkbox__input" type="checkbox" [id]="uid + '-fixes'" [checked]="fixes()" [attr.aria-describedby]="uid + '-fixes-hint'" (change)="fixes.set($any($event.target).checked)">
-          <span class="gw-checkbox__control" aria-hidden="true"></span>
-          <label class="gw-checkbox__label" [for]="uid + '-fixes'">On hand off, write “Fixes #&lt;number&gt;” in the pull request's description</label>
-          <p class="gw-checkbox__hint" [id]="uid + '-fixes-hint'">When the pull request is merged into the repository's default branch, GitHub closes the ticket.</p>
-        </div>
-      }
-      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, comment with the agent's summary and the link to the pull request</span></label>
-      @if (s.offers.statuses) {
-        <div class="gw-form__row">
-          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="handOffOn()" (change)="handOffOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, move the ticket to</span></label>
-          <label class="gw-sr-only" [for]="uid + '-handoff-status'">Status on hand off</label>
-          <select class="gw-select gw-select--sm" [id]="uid + '-handoff-status'" [disabled]="!handOffOn()" (change)="handOffStatus.set($any($event.target).value)">
-            @for (st of statuses(); track st) {
-              <option [value]="st" [selected]="st === handOffStatus()">{{ st }}</option>
-            }
-          </select>
-        </div>
-      }
-      @if (s.offers.worklog) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="worklog()" (change)="worklog.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, log the run's time as work on the ticket</span></label>
-      }
-      <p class="gw-text-caption gw-fg-muted">@if (s.offers.statuses) {The hand off shows these as its defaults; you can change the status there. }A comment says it came from GateRook and names the agent and account; the agent's summary in it is marked unverified.</p>
     </div>
   </section>
 

@@ -63,7 +63,7 @@ class FakeTrackerContractTest extends TrackerProviderContract {
     TrackerRegistry registry = new TrackerRegistry(List.of(
         new com.gaterook.core.development.internal.tracker.jira.JiraTracker(harness.http, harness.cursors, JSON),
         new com.gaterook.core.development.internal.tracker.github.GitHubTracker(harness.http, harness.cursors,
-            JSON),
+            JSON, org.mockito.Mockito.mock(com.gaterook.core.development.internal.tracker.github.GitHubIssueWorkflow.class)),
         tracker));
 
     assertThat(registry.all()).extracting(IssueTracker::kind).containsExactly("jira", "github", "fake");

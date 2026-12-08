@@ -7,7 +7,6 @@ import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
@@ -29,10 +28,8 @@ import com.gaterook.core.development.internal.tracker.TrackerUrls;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -102,8 +99,7 @@ public class JiraTracker implements IssueTracker {
       new RunSettings.Part(RunOptions.IMAGES, "Images, such as pasted screenshots", null, true),
       new RunSettings.Part(RunOptions.LINKED, "Titles of linked issues", "linked issues", false)),
       "You are working on Jira issue {key}: {summary}.\n{description}\n{acceptance criteria}\n{comments}\n"
-          + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true, true, false), "In Progress",
-      "In Review");
+          + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true), "In Progress");
 
   private final TrackerHttp http;
   private final TrackerCursors cursors;
@@ -613,7 +609,7 @@ public class JiraTracker implements IssueTracker {
     return Optional.empty();
   }
 
-  // ── Create, comment, hand-off ───────────────────────────────────────────────────────────────────────────────
+  // ── Create and comment ───────────────────────────────────────────────────────────────────────────────
 
   @Override
   public CreateResult create(Link link, CreateRequest request) {
@@ -818,12 +814,12 @@ public class JiraTracker implements IssueTracker {
     if (status.isBlank() || status.length() > 64) {
       throw new TrackerException(Kind.INVALID, "Jira did not return a current status GateRook can verify.");
     }
-    return new StatusChoices(id, status, transitions(link, id));
+    return new StatusChoices(new StatusTarget(id, id), status, transitions(link, id));
   }
 
   @Override
-  public void applyStatus(Link link, String target, IssueTransition transition) {
-    postTransition(link, target, transition.id());
+  public void applyStatus(Link link, StatusTarget target, IssueTransition transition) {
+    postTransition(link, target.address(), transition.id());
   }
 
   private List<IssueTransition> transitions(Link link, String target) {
@@ -843,28 +839,6 @@ public class JiraTracker implements IssueTracker {
     return choices;
   }
 
-  @Override
-  public List<HandOffMove> handOffMoves(Link link, String key) {
-    List<HandOffMove> moves = new ArrayList<>();
-    moves.add(new HandOffMove("leave", "Leave it in its current status", true));
-    for (IssueTransition t : transitions(link, key(key))) {
-      moves.add(new HandOffMove(t.id(), "Move to " + t.status(), false, t.status()));
-    }
-    return moves;
-  }
-
-  @Override
-  public void applyMove(Link link, String key, String moveId) {
-    String checked = key(key);
-    if ("leave".equals(moveId)) {
-      return;
-    }
-    if (moveId == null || !DIGITS.matcher(moveId).matches()) {
-      throw new TrackerException(Kind.INVALID, "That is not a move of this issue.");
-    }
-    postTransition(link, checked, moveId);
-  }
-
   private void postTransition(Link link, String target, String moveId) {
     ObjectNode body = json.createObjectNode();
     body.putObject("transition").put("id", moveId);
@@ -872,7 +846,7 @@ public class JiraTracker implements IssueTracker {
         true), "move the issue");
   }
 
-  // ── Runs: what an agent gets, statuses, work ────────────────────────────────────────────────────────────────
+  // ── Runs: what an agent gets and statuses ────────────────────────────────────────────────────────────────
 
   @Override
   public RunOptions runOptions() {
@@ -1043,20 +1017,6 @@ public class JiraTracker implements IssueTracker {
       }
     }
     return List.copyOf(names);
-  }
-
-  /** A work log of whole minutes, at least one: Jira refuses less. */
-  @Override
-  public void logWork(Link link, String key, Instant started, Duration spent, String comment) {
-    String checked = key(key);
-    long seconds = Math.max(60, (spent.toSeconds() + 59) / 60 * 60);
-    ObjectNode body = json.createObjectNode().put("started", JIRA_TIME.format(started.atOffset(ZoneOffset.UTC)))
-        .put("timeSpentSeconds", seconds);
-    if (comment != null && !comment.isBlank()) {
-      body.put("comment", cut(comment, 1_000));
-    }
-    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/worklog", bytes(body), "application/json",
-        true), "log the work");
   }
 
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────

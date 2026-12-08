@@ -220,7 +220,6 @@ export const IPC = {
   openDevelopmentSignIn: 'gw:open-development-sign-in',
   listOpenInApps: 'gw:list-open-in-apps',
   openWorktree: 'gw:open-worktree',
-  openCompareUrl: 'gw:open-compare-url',
   openTrackerLink: 'gw:open-tracker-link',
   openChatLink: 'gw:open-chat-link',
   showRunBrowser: 'gw:show-run-browser',

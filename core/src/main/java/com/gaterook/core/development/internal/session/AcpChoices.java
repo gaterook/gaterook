@@ -1,6 +1,5 @@
 package com.gaterook.core.development.internal.session;
 
-import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,8 +13,7 @@ import tools.jackson.databind.JsonNode;
  * {@code session/load} or {@code session/resume}) and which of them fits a run.
  *
  * <p>Modes only ever select how the agent works, never whether it asks: GateRook's broker decides every permission,
- * so a run always keeps the agent in a mode that asks before it acts. Plan uses the agent's own plan mode when it has
- * one. Known offers: Cursor {@code agent} (asks), {@code plan}, {@code ask} (read-only answers); Antigravity
+ * so a run always keeps the agent in a mode that asks before it acts. Known offers: Cursor {@code agent} (asks), {@code plan}, {@code ask} (read-only answers); Antigravity
  * {@code default} (asks), {@code auto_edit}, {@code yolo}, newer versions {@code accept-edits}; GitHub Copilot
  * documents none.
  */
@@ -156,15 +154,6 @@ final class AcpChoices {
   /** The mode a run asks in: the agent's starting mode when it asks, else one of its asking modes, else null. */
   String asking() {
     return asking;
-  }
-
-  boolean hasPlanMode() {
-    return modes.contains("plan");
-  }
-
-  /** The agent's mode for a run's mode; {@code null} when it has none that asks. */
-  String modeFor(Mode runMode) {
-    return runMode == Mode.PLAN && hasPlanMode() ? "plan" : asking;
   }
 
   Select model() {

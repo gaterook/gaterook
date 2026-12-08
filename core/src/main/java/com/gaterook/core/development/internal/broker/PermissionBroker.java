@@ -1,7 +1,6 @@
 package com.gaterook.core.development.internal.broker;
 
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
-import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
@@ -13,7 +12,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 
 /**
  * Decides a run's permission requests: what the mode answers alone ({@link ModeProfile} over the run's
@@ -31,14 +29,8 @@ public final class PermissionBroker {
 
   private record Pending(PermissionAsk ask, CompletableFuture<Answer> answer) {}
 
-  /** What an agent hears when it leaves Plan only on its own while its run's plan goes through GateRook. */
-  public static final String STAGED_PLAN = "In this run GateRook takes your plan through the report_plan tool of the "
-      + "gaterook_tickets MCP server: call it with the plan, then end your turn. GateRook tells you when to start the "
-      + "work.";
-
   private final PathPolicy paths;
   private volatile Mode mode;
-  private volatile boolean stagedPlanning;
   private final AtomicLong waitGeneration = new AtomicLong();
   private final Map<String, Pending> pending = new ConcurrentHashMap<>();
   private final Set<String> ended = ConcurrentHashMap.newKeySet();
@@ -58,21 +50,10 @@ public final class PermissionBroker {
   }
 
   /**
-   * Whether the run plans through its stages: its plan goes to GateRook, which starts the work once the plan is
-   * through, so the agent's own way out of Plan only is refused.
-   */
-  public void stagedPlanning(boolean planning) {
-    this.stagedPlanning = planning;
-  }
-
-  /**
    * What the mode answers without the person: an allowed or refused decision, or empty when the person must answer
    * (also when the agent offers no one-time option to pick).
    */
   public Optional<PermissionDecision> auto(PermissionAsk ask) {
-    if (stagedPlanning && ask.kind() == RunItem.ToolKind.SWITCH_MODE) {
-      return option(ask, PermissionOption.Kind.REJECT_ONCE).map(o -> PermissionDecision.deny(o.id(), STAGED_PLAN));
-    }
     ModeProfile.Decision d = new ModeProfile(mode).decide(ask, paths);
     return switch (d.verdict()) {
       case ALLOW -> option(ask, PermissionOption.Kind.ALLOW_ONCE).map(o -> PermissionDecision.allow(o.id()));
@@ -147,16 +128,14 @@ public final class PermissionBroker {
    *                          option the request did not offer
    */
   public Answer answer(String id, String optionId) {
-    return answer(id, optionId, null, chosen -> {});
+    return answer(id, optionId, null);
   }
 
   /**
    * The person's answer, with {@code note} for the agent when they refuse (Claude Desktop's "tell Claude what to do
-   * instead"); 422 for a note with an answer that allows. {@code chosen} runs with the option of the answer that ends
-   * the request, before the agent hears it (an approved plan switches the run's mode); when it fails, the agent is
-   * refused and the failure is thrown.
+   * instead"). A note is valid only for a refusal.
    */
-  public Answer answer(String id, String optionId, String note, Consumer<PermissionOption> chosen) {
+  public Answer answer(String id, String optionId, String note) {
     Pending p = pending.get(id);
     if (p == null) {
       if (ended.contains(id)) {
@@ -180,12 +159,6 @@ public final class PermissionBroker {
       throw ProblemException.conflict("Already decided", "This request was already decided or is no longer waiting.");
     }
     ended.add(id);
-    try {
-      chosen.accept(option);
-    } catch (RuntimeException e) {
-      p.answer().complete(refused(p.ask(), "GateRook could not carry out the person's answer."));
-      throw e;
-    }
     p.answer().complete(answer);
     return answer;
   }

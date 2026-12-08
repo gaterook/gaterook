@@ -145,7 +145,7 @@
         <div class="gw-kv__row"><dt class="gw-kv__key">You follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Can use</dt><dd class="gw-kv__value">{{ canUse() }}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (files.items().length) {, {{ files.items().length === 1 ? '1 local file' : files.items().length + ' local files' }}}@if (instructions()?.trim()) {, your instructions}@if (pv.rules && edited() === null) { · {{ pv.rules === 1 ? '1 rule for agents' : pv.rules + ' rules for agents' }}}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
-        <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {Starting changes nothing on GitHub. The hand-off opens the pull request and comments on {{ pv.key }}.} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {@if (pv.startStatus) {The agent moves {{ pv.key }} to {{ pv.startStatus }} in GateRook.} @else {Starting keeps the current status.}} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
       </dl>
       @if (missingFolder()) {
         <p class="gw-field__error" role="status">Select at least one folder to start the agent.</p>
@@ -164,22 +164,6 @@
       }
     </div>
   </section>
-
-  @if (pv.workPolicy; as policy) {
-    <section class="gw-card" aria-labelledby="tk-policy-title">
-      <header class="gw-card__header"><h2 id="tk-policy-title" class="gw-card__title">{{ profileLabel(policy.workProfile) }} requirements</h2></header>
-      <div class="gw-card__body gw-stack gw-stack--sm">
-        <ul>@for (requirement of policy.requirements; track requirement) {<li>{{ requirement }}</li>}</ul>
-        @if (policy.reviewers.length) {
-          <p>Independent review · @for (role of policy.reviewers; track role; let last = $last) {<span>{{ reviewerLabel(role) }}{{ last ? '' : ', ' }}</span>}</p>
-        }
-        <p class="gw-text-caption gw-fg-muted">Policy version {{ policy.version }}</p>
-      </div>
-    </section>
-    <section gwRunStages id="tk-start-stages" [off]="effectiveOff()" [policy]="policy" (changed)="setStages($event)"></section>
-  } @else {
-    <p class="gw-field__error" role="alert">The work profile is unavailable. Refresh the run preview.</p>
-  }
 
   <dialog class="gw-drawer gw-drawer--lg" gwDialog #optionsDlg="gwDialog" id="tk-options" aria-labelledby="tk-options-t" aria-describedby="tk-options-d"
     (opened)="optionsOpen.set(true)" (closed)="optionsOpen.set(false)">
@@ -284,7 +268,6 @@
         }
         @if (pv.scope; as scope) {
           <p class="gw-field__hint" id="tk-ticket-access" aria-live="polite">The agent can search and read tickets in <span class="gw-mono">{{ scope }}</span> without asking. @switch (mode()) {
-            @case ('plan') {Ticket access is read-only in this mode.}
             @case ('ask') {You review each comment before it is posted.}
             @default {The agent can post comments on those tickets without asking.}
           }</p>
@@ -363,7 +346,7 @@
           <div class="gw-field">
             <label class="gw-field__label" for="tk-prompt">First message</label>
             <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" id="tk-prompt" rows="16" spellcheck="false" maxlength="100000" [attr.aria-describedby]="pv.masked ? 'tk-prompt-hint tk-prompt-masked' : 'tk-prompt-hint'" [value]="message()" (input)="edited.set($any($event.target).value)"></textarea>
-            <p class="gw-field__hint" id="tk-prompt-hint">The first message names your selected skills and asks the agent to plan its steps before editing files. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+            <p class="gw-field__hint" id="tk-prompt-hint">The first message names your selected skills. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
           </div>
           @if (pv.masked) {
             <div class="gw-alert gw-alert--info gw-alert--compact" id="tk-prompt-masked">
@@ -384,21 +367,4 @@
       <button class="gw-btn gw-btn--primary" type="button" gwDialogClose>Done</button>
     </footer>
   </dialog>
-</ng-template>
-
-<ng-template #profileCards>
-  <fieldset id="tk-work-profile" class="gw-field" [disabled]="starting()">
-    <legend class="gw-field__label">Work profile</legend>
-    <div class="gw-grid gw-grid--3">
-      @for (profile of profiles; track profile.id) {
-        <label class="gw-choice-card gw-choice-card--compact">
-          <input class="gw-choice-card__input" type="radio" name="tk-work-profile" [value]="profile.id"
-            [checked]="workProfile() === profile.id" (change)="chooseProfile.emit(profile.id)"
-            [attr.aria-labelledby]="'tk-profile-title-' + profile.id" [attr.aria-describedby]="'tk-profile-hint-' + profile.id">
-          <span class="gw-choice-card__title" [id]="'tk-profile-title-' + profile.id">{{ profile.label }}</span>
-          <span class="gw-choice-card__description" [id]="'tk-profile-hint-' + profile.id">{{ profile.hint }}</span>
-        </label>
-      }
-    </div>
-  </fieldset>
 </ng-template>

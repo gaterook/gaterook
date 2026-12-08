@@ -236,17 +236,6 @@ class RunBrowserTest {
   }
 
   @Test
-  void planOnlyLooksButNeverActs() throws IOException {
-    Run r = run(Mode.PLAN);
-    assertThat(code(() -> r.access.call("browser_click", args("{\"ref\":\"e1\"}"), "1"))).isEqualTo("plan_only");
-    assertThat(code(() -> r.access.call("browser_evaluate", args("{\"function\":\"() => 1\"}"), "2")))
-        .isEqualTo("plan_only");
-    assertThat(commands).isEmpty();
-    assertThat(r.access.call("browser_snapshot", args("{}"), "3").text()).isEqualTo("Done.");
-    assertThat(ops()).containsExactly("snapshot");
-  }
-
-  @Test
   void bypassOpensAnySiteWithoutAsking() throws IOException {
     Run r = run(Mode.BYPASS);
     assertThat(r.access.call("browser_navigate", args("{\"url\":\"https://example.com/\"}"), "1").text())
@@ -339,10 +328,10 @@ class RunBrowserTest {
     ObjectNode shot = picture();
     answers = c -> shot;
     byte[] jpeg = Base64.getDecoder().decode(shot.get("image").asString());
-    for (Mode mode : List.of(Mode.PLAN, Mode.ASK)) {
+    for (Mode mode : List.of(Mode.EDIT, Mode.ASK)) {
       Run r = run(mode, List.of(worktree.toRealPath()), scratch);
       String first = r.access.call("browser_take_screenshot", args("{}"), "1").text();
-      Path kept = scratch.resolve(mode == Mode.PLAN ? "screenshot-1.jpg" : "screenshot-2.jpg");
+      Path kept = scratch.resolve(mode == Mode.EDIT ? "screenshot-1.jpg" : "screenshot-2.jpg");
       String shown = kept.toString().replace('\\', '/');
       assertThat(first).isEqualTo("A picture of the viewport, 4x3 pixels.\nSaved as " + shown + ". To show it to the "
           + "person, put ![What it shows](" + shown + ") in your message.");
@@ -385,21 +374,18 @@ class RunBrowserTest {
     Path elsewhere = Files.createDirectory(temp.toRealPath().resolve("elsewhere"));
     Files.createSymbolicLink(scratch.resolve("linked"), elsewhere);
     answers = c -> picture();
-    Run plan = run(Mode.PLAN, List.of(worktree.toRealPath()), scratch);
+    Run plan = run(Mode.ASK, List.of(worktree.toRealPath()), scratch);
     assertThat(plan.access.call("browser_take_screenshot", args("{\"filename\":\"shots/home.png\"}"), "1").text())
         .contains("Saved as " + scratch.resolve("shots/home.png").toString().replace('\\', '/') + ".");
     assertThat(Files.readAllBytes(scratch.resolve("shots/home.png"))).startsWith(0x89, 'P', 'N', 'G');
     String absolute = scratch.resolve("page.jpg").toString().replace('\\', '/');
     assertThat(plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + absolute + "\"}"), "2").text())
         .contains("Saved as " + absolute + ".");
-    for (String name : List.of("../x.png", "linked/x.png", "~/x.png")) {
+    for (String name : List.of("../x.png", "linked/x.png")) {
       assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + name + "\"}"),
-          name))).as(name).isEqualTo(name.startsWith("~") ? "plan_only" : "outside_scratchpad");
+          name))).as(name).isEqualTo("outside_scratchpad");
     }
-    // An absolute path in the worktree keeps the worktree's rules: Plan only saves nothing there.
     String inWorktree = worktree.toRealPath().resolve("page.png").toString();
-    assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + inWorktree
-        + "\"}"), "3"))).isEqualTo("plan_only");
     Run edit = run(Mode.EDIT, List.of(worktree.toRealPath()), scratch);
     assertThat(edit.access.call("browser_take_screenshot", args("{\"filename\":\"" + inWorktree + "\"}"), "4")
         .text()).contains("Saved as page.png.");
@@ -456,14 +442,8 @@ class RunBrowserTest {
   }
 
   @Test
-  void planOnlySavesNoPictureAndAskMeAsksFirst() throws Exception {
+  void askMeAsksBeforeSavingAPicture() throws Exception {
     answers = c -> picture();
-    Run plan = run(Mode.PLAN);
-    assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"home.png\"}"), "1")))
-        .isEqualTo("plan_only");
-    assertThat(commands).isEmpty();
-    assertThat(plan.access.call("browser_take_screenshot", args("{}"), "2").image()).isNotNull();
-    commands.clear();
     Run ask = run(Mode.ASK);
     var declined = CompletableFuture.supplyAsync(() -> ask.access.call("browser_take_screenshot",
         args("{\"filename\":\"home.png\"}"), "3"));
@@ -549,7 +529,7 @@ class RunBrowserTest {
     Run r = run(Mode.EDIT);
     browser.close(r.run);
     assertThat(code(() -> r.access.call("browser_snapshot", args("{}"), "1"))).isEqualTo("unavailable");
-    Run other = run(Mode.PLAN);
+    Run other = run(Mode.ASK);
     when(rows.verified(rows.get(other.run.id()))).thenReturn(false);
     assertThatThrownBy(() -> other.access.call("browser_snapshot", args("{}"), "1"))
         .isInstanceOf(ProblemException.class);
@@ -630,13 +610,8 @@ class RunBrowserTest {
   }
 
   @Test
-  void planOnlyStartsNoServerAndBypassAsksNobody() throws Exception {
+  void bypassStartsTheRequestedServer() throws Exception {
     int port = launchFile();
-    Run plan = run(Mode.PLAN);
-    assertThat(code(() -> plan.access.call("browser_server_start", args("{\"name\":\"web\"}"), "1")))
-        .isEqualTo("plan_only");
-    assertThat(code(() -> plan.access.call("browser_server_start", args("{\"name\":\"api\"}"), "2")))
-        .isEqualTo("plan_only");
     Run bypass = run(Mode.BYPASS);
     assertThat(code(() -> bypass.access.call("browser_server_start", args("{\"name\":\"api\"}"), "3")))
         .isEqualTo("name_not_found");

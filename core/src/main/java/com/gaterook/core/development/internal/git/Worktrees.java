@@ -1,5 +1,6 @@
 package com.gaterook.core.development.internal.git;
 
+import com.gaterook.core.development.BranchTip;
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.platform.Ids;
 import java.io.IOException;
@@ -151,6 +152,65 @@ public final class Worktrees {
   /** Exact local tips the person can select for a merge, including branches checked out in another worktree. */
   public Map<String, String> localReviewBranches(Path worktree, String runBranch) throws GitException {
     return reviewBranches(worktree, runBranch, "refs/heads/");
+  }
+
+  static final String BASE_REF = "refs/worktree/gaterook-base";
+  private static final Map<String, String> REAL_HISTORY = Map.of("GIT_GRAFT_FILE",
+      java.io.File.separatorChar == '\\' ? "NUL" : "/dev/null");
+  private record Tracking(String name, String head) {}
+
+  private Tracking localTracking(Path tree, String branch) throws GitException {
+    String ref = "refs/heads/" + branch;
+    String format = "%(refname)%09%(HEAD)%09%(objectname)%09%(objecttype)%09%(symref)%09"
+        + "%(upstream:remotename)%09%(upstream)";
+    GitRunner.Result task = git.run(tree, "--no-replace-objects", "for-each-ref", "--format=" + format, ref);
+    if (!task.ok() || task.cut()) throw new GitException("Could not read the task branch's upstream.");
+    String[] fields = task.out().lines().findFirst().orElse("").split("\t", -1);
+    if (fields.length != 7 || !fields[0].equals(ref) || !fields[1].equals("*") || !fields[3].equals("commit")
+        || !fields[4].isEmpty()) return null;
+    GitRunner.Result marker = git.run(tree, "symbolic-ref", "--quiet", "--no-recurse", BASE_REF);
+    String target;
+    if (marker.ok()) {
+      target = marker.line();
+    } else {
+      if (marker.exit() != 1 || !marker.err().isBlank()) throw new GitException("Could not verify the worktree base ref.");
+      if (!fields[5].equals(".") || !fields[6].startsWith("refs/heads/")) return null;
+      // A direct object in the marker is invalid. Only a missing marker falls back to the branch's local upstream.
+      GitRunner.Result direct = git.run(tree, "show-ref", "--verify", "--quiet", BASE_REF);
+      if (direct.exit() != 1 || !direct.err().isBlank()) return null;
+      target = fields[6];
+    }
+    if (!target.startsWith("refs/heads/")) return null;
+    String name = target.substring("refs/heads/".length());
+    return validRunBranch(name) && !name.equals(branch) ? new Tracking(name, fields[2]) : null;
+  }
+
+  /** A manual merge from another source preserves the base explicitly named in the task's Git configuration. */
+  public boolean tracksAnotherBase(Path tree, String branch, String source) throws GitException {
+    Tracking tracking = localTracking(tree, branch);
+    return tracking != null && !tracking.name().equals(source);
+  }
+
+  /** The task branch's explicitly configured local upstream, once this checkout contains its commit. */
+  public BranchTip appliedLocalUpstream(Path tree, String branch) throws GitException {
+    Tracking tracking = localTracking(tree, branch);
+    if (tracking == null) return null;
+    String ref = "refs/heads/" + tracking.name();
+    GitRunner.Result base = git.run(tree, GitRunner.TIMEOUT, REAL_HISTORY, "--no-replace-objects", "for-each-ref", "--merged=" + tracking.head(),
+        "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)", ref);
+    if (!base.ok() || base.cut()) throw new GitException("Could not verify the local upstream against the task commit.");
+    String[] found = base.out().lines().findFirst().orElse("").split("\t", -1);
+    return found.length == 4 && found[0].equals(ref) && found[2].equals("commit") && found[3].isEmpty()
+        ? new BranchTip(tracking.name(), found[1]) : null;
+  }
+
+  /** Whether the named task branch holds a previously recorded commit, irrespective of the current checkout. */
+  public boolean containsOnTaskBranch(Path tree, String branch, String sha) throws GitException {
+    String ref = "refs/heads/" + branch;
+    GitRunner.Result r = git.run(tree, GitRunner.TIMEOUT, REAL_HISTORY, "--no-replace-objects", "for-each-ref", "--contains=" + sha,
+        "--format=%(objecttype) %(symref) %(refname)", ref);
+    if (!r.ok() || r.cut()) throw new GitException("Could not verify the task branch's merge.");
+    return r.out().lines().anyMatch(line -> line.equals("commit  " + ref));
   }
 
   private Map<String, String> reviewBranches(Path worktree, String runBranch, String prefix) throws GitException {
@@ -306,15 +366,28 @@ public final class Worktrees {
       throw new GitException("The base branch " + baseBranch + " is not a branch name git takes.");
     }
     List<String> warnings = new ArrayList<>();
+    Path common = commonDir(root);
+    checkMetadataPath(common, "worktrees");
+    checkMetadataPath(common, "logs/HEAD");
+    checkMetadataPath(common, "refs/heads/" + branch);
+    checkMetadataPath(common, "logs/refs/heads/" + branch);
+    checkMetadataPath(common, "refs/remotes/origin/" + baseBranch);
+    checkMetadataPath(common, "logs/refs/remotes/origin/" + baseBranch);
     if (folder.startsWith(root.resolve(FOLDER))) {
-      exclude(commonDir(root), warnings);
+      exclude(common, warnings);
     }
     if (branch.equals(baseBranch) || branchExists(root, branch) || refExists(root, "refs/remotes/origin/" + branch)) {
       throw new NameTaken(branch, true);
     }
+    // A regular file cannot contain executable hooks. Preparing a task must not run a project checkout hook.
+    Path noHooks = common.resolve("HEAD");
+    if (!Files.isRegularFile(noHooks, LinkOption.NOFOLLOW_LINKS)) {
+      throw new GitException("The Git repository has no regular HEAD file.");
+    }
     String start = startPoint(root, baseBranch, warnings);
     Path worktree = reserve(folder.resolve(directory));
-    GitRunner.Result added = git.run(root, GitRunner.FETCH_TIMEOUT, Map.of("LC_ALL", "C"), "worktree", "add",
+    GitRunner.Result added = git.run(root, GitRunner.FETCH_TIMEOUT, Map.of("LC_ALL", "C"),
+        "-c", "core.hooksPath=" + noHooks, "worktree", "add",
         "--no-track", "-b", branch, worktree.toString(), start);
     if (!added.ok()) {
       if (Files.isDirectory(worktree, LinkOption.NOFOLLOW_LINKS)) {
@@ -535,8 +608,24 @@ public final class Worktrees {
     }
   }
 
+  /** Do not create refs, reflogs or linked worktrees through repository-controlled symbolic links. */
+  private static void checkMetadataPath(Path common, String relative) throws GitException {
+    Path current = common;
+    for (Path component : Path.of(relative)) {
+      current = current.resolve(component);
+      if (Files.isSymbolicLink(current)) {
+        throw new GitException("The Git metadata path " + current + " is a symbolic link.");
+      }
+    }
+  }
+
   /** The repository's own folder ({@code .git} of the main worktree), real. */
   public Path commonDir(Path root) throws GitException {
+    Path dotGit = root.resolve(".git");
+    if (Files.isSymbolicLink(dotGit) || Files.isDirectory(dotGit, LinkOption.NOFOLLOW_LINKS)
+        && Files.exists(dotGit.resolve("commondir"), LinkOption.NOFOLLOW_LINKS)) {
+      throw new GitException("The project Git directory redirects to another repository. Check its metadata before starting a task.");
+    }
     GitRunner.Result r = git.run(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
     if (!r.ok()) {
       throw new GitException("git could not find the repository of " + root + ": " + r.problem());

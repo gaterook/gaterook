@@ -5,7 +5,6 @@ import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
@@ -13,8 +12,6 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.TrackerScope;
 import com.gaterook.core.development.internal.git.PullState;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -22,7 +19,7 @@ import java.util.Set;
 /**
  * An issue tracker, as the Development module sees it: one class per tracker, found by Spring (a bean of this type)
  * and kept by {@link TrackerRegistry}. Nothing outside this package and its subpackages for a tracker ({@code jira},
- * {@code github}) knows which trackers exist, so adding one needs no change to the runs, sessions or hand-off.
+ * {@code github}) knows which trackers exist, so adding one needs no change to the runs or sessions.
  *
  * <p>Every call takes the {@link Link} of the connection it is for: the address, the settings and the credential of
  * that connection only. A provider never stores a token; it opens the link's credential for the request it builds and
@@ -144,22 +141,19 @@ public interface IssueTracker {
     comment(link, currentIssue(link, key).key(), markdown);
   }
 
-  /** The provider's verified write target and the transitions offered from its current status. */
-  record StatusChoices(String target, String currentStatus, List<IssueTransition> transitions) {}
+  /** The provider address for a write and its immutable issue ID. */
+  record StatusTarget(String address, String identity) {}
+
+  record StatusChoices(StatusTarget target, String currentStatus, List<IssueTransition> transitions) {}
 
   default StatusChoices statusChoices(Link link, String key) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support changing status.");
   }
 
   /** Apply a transition selected from fresh choices to the target the provider verified for that request. */
-  default void applyStatus(Link link, String target, IssueTransition transition) {
+  default void applyStatus(Link link, StatusTarget target, IssueTransition transition) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support changing status.");
   }
-
-  /** What a finished run may do to the issue; the first {@link HandOffMove#preferred() preferred} one is the default. */
-  List<HandOffMove> handOffMoves(Link link, String key);
-
-  void applyMove(Link link, String key, String moveId);
 
   /** What runs of this tracker's issues may get from an issue and write back to it, with the defaults. */
   default RunOptions runOptions() {
@@ -177,11 +171,6 @@ public interface IssueTracker {
   /** The names of the statuses issues can have, to choose moves from; empty for a tracker without statuses. */
   default List<String> statuses(Link link) {
     return List.of();
-  }
-
-  /** Logs {@code spent} as work on the issue, begun at {@code started}. Only a tracker that offers work logs can. */
-  default void logWork(Link link, String key, Instant started, Duration spent, String comment) {
-    throw new TrackerException(TrackerException.Kind.INVALID, label() + " doesn't log work.");
   }
 
   /**

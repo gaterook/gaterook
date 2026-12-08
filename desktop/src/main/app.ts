@@ -26,7 +26,7 @@ import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
 import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, pasteAgentFiles, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
-import { developmentCompareUrl, developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
+import { developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
 import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
 import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
@@ -932,10 +932,6 @@ export class Desktop {
       // It starts another program on the run's files: only for someone at GateRook's own window.
       if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
       return openWorktree(this.supervisor.endpoint(), args[0], args[1], { openPath: (dir) => shell.openPath(dir) });
-    });
-    handle(IPC.openCompareUrl, async (...args) => {
-      if (args.length !== 1 && args.length !== 3) throw new Error('Choose a run and its repository page.');
-      await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0], args[1], args[2]));
     });
     handle(IPC.openTrackerLink, async (...args) => {
       if (args.length !== 2) throw new Error('Opening a ticket system link takes a connection and a link only.');

@@ -118,6 +118,7 @@ export interface GatewayEvents {
   /** A tracker sign-in in the browser moved on: read the flow again. */
   'development.sign-in': { readonly flowId: string; readonly state: string };
   /** A run changed (at most every 250 ms): its state, what it waits for and its latest item; read `items?after=`. */
+  'development.issue-status': { readonly connectionId: string; readonly key: string };
   'development.run': { readonly runId: string; readonly state: string; readonly waiting: string | null; readonly seq: number };
 }
 

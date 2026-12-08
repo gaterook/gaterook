@@ -1,17 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { DevelopmentAgent, Run, RunPipeline } from '../../core/api/development.api';
+import { DevelopmentAgent, Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
-import { closeWaitLine } from '../task/close-stage';
-import { skippedLine, stageRows } from '../task/run-stages';
-import {
-  RunStatus, accountOf, closeWait, inProgress, byUrgency, mergedHere, needsYou, pullNumber, pullRequests, reviewing,
-  runPosition, runStatus, stageWait,
-} from '../task/task.data';
+import { RunStatus, accountOf, byUrgency, inProgress, needsYou, runPosition, runStatus } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
 export interface RunCard {
@@ -27,21 +22,9 @@ export interface RunCard {
   readonly action: { readonly label: string; readonly sr: string } | null;
 }
 
-const ACTIONS: Readonly<Record<NonNullable<RunStatus['fragment']>, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
+const ACTIONS: Readonly<Partial<Record<NonNullable<RunStatus['fragment']>, (key: string, agent: string) => { label: string; sr: string }>>> = {
   'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
   'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
-  'tk-evidence-title': (key) => ({ label: 'Review verification', sr: ` of ${key}` }),
-  // The task page's alert has the one click: Approve plan, Send back to Plan after the last round, Hand off, Ask for a
-  // report and Retry, or on Close the decision after a failure and the rule the retrospective suggests.
-  'tk-asked': (key, _agent, run) => {
-    const waits = stageWait(run);
-    if (waits === 'approval') return { label: 'Review plan', sr: ` of ${key}` };
-    if (waits === 'rounds') return { label: 'Review findings', sr: ` of ${key}` };
-    if (waits === 'failed') return { label: 'Review failure', sr: ` of ${key}` };
-    if (waits === 'rule') return { label: 'Review rule', sr: ` from ${key}` };
-    if (!waits && run.pipeline?.stage === 'hand-off') return { label: 'Review changes', sr: ` of ${key}` };
-    return { label: 'Open task', sr: ` ${key}` };
-  },
   'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
 };
 
@@ -60,132 +43,20 @@ export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, ru
     link: of ? { connection: run.connectionId, key: run.key, run: run.id } : { connection: run.connectionId, key: run.key },
     action: status.fragment === 'tk-reply' && run.needsContext
       ? { label: 'Send a message', sr: ` to ${agent} on ${run.key}` }
-      : status.fragment ? ACTIONS[status.fragment](run.key, agent, run) : null,
+      : status.fragment ? ACTIONS[status.fragment]?.(run.key, agent) ?? null : null,
   };
 }
 
-/**
- * Where the run is, in the task page's words: its stage ("Writing the brief", "Implementation, step 3 of 4: Choose the
- * retry limit", "All 3 checks passed in round 2") and the stages turned off. A run started before stages says where
- * it is in its plan: "Step 2 of 3: Fix it", "All 3 steps done", or that the plan is still coming.
- */
-export function planLine(run: Pick<Run, 'plan' | 'state' | 'pipeline'>): string {
-  const going = run.state === 'starting' || run.state === 'working';
+export function planLine(run: Pick<Run, 'plan'>): string | null {
   const plan = run.plan;
-  const steps = !plan?.total
-    ? null
-    : plan.done >= plan.total || !plan.current
-      ? `all ${plan.total} ${plan.total === 1 ? 'step' : 'steps'} done`
-      : `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}: ${plan.current}`;
-  const p = run.pipeline;
-  if (!p) return steps ? `${steps[0].toUpperCase()}${steps.slice(1)}` : going ? 'Making a plan' : 'No plan reported';
-  const skipped = skippedLine(p);
-  // Between the agent's turns sessions of their own may still be checking its plan or its work.
-  const checking = reviewing(run) && (run.state === 'idle' || run.state === 'ready');
-  const line = stageLine(p, going || checking, steps);
-  return skipped ? `${line} · ${skipped}` : line;
+  if (!plan?.total) return null;
+  if (plan.done >= plan.total) return plan.total === 1 ? '1 step done' : `All ${plan.total} steps done`;
+  return plan.current ? `Step ${plan.done + 1} of ${plan.total}: ${plan.current}` : `${plan.done} of ${plan.total} steps done`;
 }
 
-/**
- * What a handed-off run with stages waits for, as its Stages card says it ("Waits for the merge", "Waits for the pull
- * request to be opened"), "No pull request yet" while its Hand off waits for the person, else what the hand-off
- * opened, or "Merged on this computer". Null for a run without stages or not handed off.
- */
-export function handedOffNote(run: Run): string | null {
-  if (run.state !== 'handed-off' || !run.pipeline) return null;
-  const now = stageRows(run.pipeline, [], run).find((r) => r.state === 'current');
-  if (now?.id === 'close') return now.meta;
-  if (now?.id === 'hand-off') return 'No pull request yet';
-  if (mergedHere(run.pipeline.stages.find((s) => s.id === 'hand-off'))) return 'Merged on this computer';
-  const pulls = pullRequests(run.handoff);
-  if (pulls > 1) return `${pulls} pull requests`;
-  const number = pullNumber(run.handoff?.pullRequestUrl);
-  return number ? `Pull request #${number}` : pulls ? 'Pull request opened' : null;
-}
-
-/**
- * The last step of a run a task's row names, with when it happened: closed once Close is done, handed off at the
- * hand-off (not at a later turn GateRook asked for on Close), finished in Review, ended, or started.
- */
 export function runMoment(run: Run, review: boolean): { readonly verb: string; readonly at: string } {
-  const close = run.pipeline?.stages.find((s) => s.id === 'close');
-  const last = run.endedAt ?? run.updatedAt;
-  if (close?.state === 'done') return { verb: 'closed', at: close.endedAt ?? last };
-  if (run.state === 'handed-off') return { verb: 'handed off', at: run.handoff?.at ?? last };
-  if (review) return { verb: 'finished', at: last };
+  if (review) return { verb: 'finished', at: run.endedAt ?? run.updatedAt };
   return run.endedAt ? { verb: 'ended', at: run.endedAt } : { verb: 'started', at: run.createdAt };
-}
-
-/** What the stages wait for between the agent's turns, in the words of the task page's alert. */
-function waitLine(p: RunPipeline): string {
-  if (closeWait(p.waiting)) return closeWaitLine(p, p.waiting);
-  switch (p.waiting) {
-    case 'permissions': return 'Waiting for editing permissions';
-    case 'red': return 'Reproducing the failure';
-    case 'verification': return 'Verifying changes';
-    case 'profile': return 'Work profile needs review';
-    case 'test-plan': return 'Waiting for the executable test plan';
-    case 'publish':
-      return 'Waits for the agent’s pull request';
-    case 'approval':
-      return 'The plan waits for your approval';
-    case 'limit':
-      if (p.stage !== 'checks') return 'The plan review waits for the usage limit';
-      return p.stages.some((s) => s.id === 'test-plan' && s.state === 'current')
-        ? 'The test plan waits for the usage limit'
-        : 'The checks wait for the usage limit';
-    case 'check':
-      return 'A check ended without a verdict';
-    case 'rounds':
-      return `Stopped after ${p.round} rounds of checks`;
-    case 'brief':
-      return 'The brief wasn’t reported';
-    case 'plan':
-      return 'The plan wasn’t reported';
-    default:
-      return p.round > 1 ? `The fixes of round ${p.round} weren’t reported` : 'The work wasn’t reported';
-  }
-}
-
-function stageLine(p: RunPipeline, going: boolean, steps: string | null): string {
-  const round = p.round > 1 ? `, round ${p.round}` : '';
-  // What the stages wait for between turns comes first: it is what the person does next.
-  if (!going && p.waiting) return waitLine(p);
-  switch (p.stage) {
-    case 'brief':
-      return going ? 'Writing the brief' : 'Brief';
-    case 'plan':
-      return going ? 'Making the plan' : 'Plan';
-    case 'plan-review':
-      return going ? 'A separate session is checking the plan' : 'Plan review';
-    case 'test-plan':
-    case 'implementation':
-      return steps ? `Implementation${round}, ${steps}` : `Implementation${round}`;
-    case 'checks':
-      return going ? `Running ${p.workPolicy ? 'the required checks' : 'the 3 checks'}${round}` : `Checks${round}`;
-    case 'findings':
-      return going ? `Fixing what the checks found${round}` : `Findings${round}`;
-    case 'hand-off': {
-      // Reaching it with Checks and Findings on means all three passed, in this round. With Findings off the checks
-      // may have found something: the task page says what.
-      const checks = p.stages.find((s) => s.id === 'checks')?.state === 'done';
-      const sorted = p.stages.find((s) => s.id === 'findings')?.state !== 'skipped';
-      if (p.workPolicy) return p.stages.some(s => (s.id === 'findings' || s.id === 'checks') && s.outcome === 'skipped')
-        ? 'Hand off with exceptions' : 'Ready to hand off';
-      if (!checks) return 'Ready to hand off';
-      const recorded = p.stages.find(s => s.id === 'checks');
-      if (recorded?.summary?.includes('read without execution')
-        || recorded?.parts?.some(part => part.round === p.round && part.report && 'read' in part.report && part.report.read))
-        return 'Reviews complete · tests read without execution';
-      return sorted ? `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` : 'Checks done · ready to hand off';
-    }
-    case 'close': {
-      // The agent's own turns on Close check the merged work on the test environment, then look back at the task.
-      const close = p.stages.find((s) => s.id === 'close');
-      if (close?.state === 'done') return close.summary ?? 'Closed';
-      return going ? 'Closing the task' : close?.summary ?? 'Waits for the merge';
-    }
-  }
 }
 
 /**
@@ -224,7 +95,7 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
                       <span [class]="'gw-status gw-status--' + w.status.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ w.status.label }}</span></span>
                     }
                   </div>
-                  <p class="gw-text-small gw-fg-secondary">{{ plan(w.run) }}</p>
+                  @if (plan(w.run); as step) {<p class="gw-text-small gw-fg-secondary">{{ step }}</p>}
                   <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ finished ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
                 </div>
                 <div class="gw-client-card__actions">

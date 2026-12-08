@@ -1,24 +1,6 @@
-import {
-  AgentAccount,
-  ChangedFile,
-  DevelopmentAgent,
-  HandOffDone,
-  HandOffLocalReport,
-  PlanReviewReport,
-  QueuedMessage,
-  Run,
-  RunDiff,
-  RunItem,
-  RunMode,
-  RunPipeline,
-  RunStage,
-  RunStageId,
-  RunStagePart,
-  RunStageWait,
-} from '../../core/api/development.api';
+import { AgentAccount, ChangedFile, DevelopmentAgent, QueuedMessage, Run, RunDiff, RunItem, RunMode } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
 import { clientName } from '../../kit/elements/shared/client-mark';
-import { listOf } from '../tasks/trackers.data';
 
 /** The modes in the kit's order: the label, the start review's hint, and the Run card's sentence. */
 export const MODES: readonly {
@@ -27,12 +9,6 @@ export const MODES: readonly {
   readonly hint: string;
   readonly sentence: string;
 }[] = [
-  {
-    id: 'plan',
-    label: 'Plan only',
-    hint: 'Reads and plans; changes nothing until you switch the mode.',
-    sentence: 'Plan only; it changes nothing until you switch the mode',
-  },
   {
     id: 'ask',
     label: 'Ask me',
@@ -115,19 +91,9 @@ export function active(run: Pick<Run, 'state'>): boolean {
   return UNFINISHED.has(run.state);
 }
 
-/** Includes a handed-off or ready run while GateRook is still watching its pull request. */
+
 export function canStopRun(run: Run): boolean {
-  return active(run) || ((run.state === 'ready' || run.state === 'handed-off') && !!run.watchingPullRequest);
-}
-
-/** Continue run picks up the stage after either the person or an application shutdown stopped it. */
-export function canContinueStage(run: Run): boolean {
-  return !!run.pipeline && (run.state === 'stopped' || run.state === 'interrupted');
-}
-
-/** Some saved sessions have a ready agent and an unfinished profiled stage after restart. */
-export function pausedProfile(run: Pick<Run, 'state' | 'pipeline'>): boolean {
-  return run.state === 'ready' && !!run.pipeline?.workPolicy && !['hand-off', 'close'].includes(run.pipeline.stage);
+  return active(run);
 }
 
 /** Runs shown under Tasks while the agent works or the result awaits review. */
@@ -135,7 +101,7 @@ export function inProgress(run: Pick<Run, 'state'>): boolean {
   return active(run) || run.state === 'ready';
 }
 
-const RESUMABLE = new Set(['ready', 'stopped', 'interrupted', 'failed', 'handed-off']);
+const RESUMABLE = new Set(['ready', 'stopped', 'interrupted', 'failed']);
 
 /** Whether Continue run starts a run's agent again on its conversation. */
 export function resumable(run: Pick<Run, 'state'>): boolean {
@@ -164,89 +130,11 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext'> & { readonly approvals?: number };
 
-/** What Close waits for from the person: see `RunPipeline`. */
-export type CloseWait = Extract<RunStageWait, 'merge' | 'failed' | 'environment' | 'rule' | 'retro'>;
-
-const CLOSE_WAITS: readonly RunStageWait[] = ['merge', 'failed', 'environment', 'rule', 'retro'];
-
-export const closeWait = (wait: RunStageWait | null): wait is CloseWait => !!wait && CLOSE_WAITS.includes(wait);
-
-/**
- * What a run's stages wait for from the person between turns: the plan to approve, a brief, plan or report of the work
- * the agent ended its turn without, a session stopped at its usage limit, a check without a verdict, a decision after
- * the last round of checks, or on Close one of its decisions, which a handed-off run waits for too. Null while it
- * works, and for a run the person stopped.
- */
-export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): Exclude<RunStageWait, 'publish'> | null {
-  const p = run.pipeline;
-  const between = run.state === 'idle' || run.state === 'ready';
-  // Close goes on after the hand-off: GateRook resumes the run for each turn it asks of the agent.
-  const waiting = between ? (p?.waiting ?? null)
-    : run.state === 'handed-off' && p?.stage === 'close' && closeWait(p.waiting) ? p.waiting : null;
-  // The agent's turn the person asked to open the pull request is on its way: nothing for the person to answer.
-  return waiting === 'publish' ? null : waiting;
-}
-
-/** The task closed: Close's own result is in, after the merge or the person's decision. Its run takes nothing more. */
-export function taskClosed(run: Pick<Run, 'pipeline'> | null | undefined): boolean {
-  const close = run?.pipeline?.stage === 'close' ? run.pipeline.stages.find((s) => s.id === 'close') : null;
-  return close?.state === 'done';
-}
-
-/** The stages before the work: the brief, the plan and its review. */
-export const planning = (stage: RunStageId): boolean =>
-  stage === 'brief' || stage === 'plan' || stage === 'plan-review';
-
-/**
- * Between turns while separate sessions work on the run, the review of its plan or the checks of its work: the run
- * waits for them, not the person.
- */
-export const reviewing = (run: Pick<Run, 'pipeline'>): boolean =>
-  !!run.pipeline && !run.pipeline.waiting && (run.pipeline.stage === 'plan-review' || run.pipeline.stage === 'checks');
-
-/** What a stage's usage limit stopped: the plan's review, the checks, or the test plan the checks wait for. */
-function limitLabel(p: RunPipeline): string {
-  if (p.stage !== 'checks') return 'Plan review at the usage limit';
-  return p.stages.some((s) => s.id === 'test-plan' && s.state === 'current')
-    ? 'Test plan at the usage limit' : 'Checks at the usage limit';
-}
-
-/** What the agent ended its turn without reporting. */
-const NOT_REPORTED: Readonly<Record<'brief' | 'plan' | 'work', string>> = {
-  brief: 'Brief not reported',
-  plan: 'Plan not reported',
-  work: 'Work not reported',
-};
-
-/**
- * A run that waits for the person: a question, a request, a call in Approvals, or a turn that ended: its result to
- * review, a stage's wait (the plan to approve, a brief or plan to ask for) or the message it needs.
- */
 export function needsYou(run: RunState): boolean {
-  // The agent's pull request the person asked for: GateRook looks for it, as it follows a merge.
-  const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run) && !following(run)
-    && !['publish', 'verification', 'red'].includes(run.pipeline?.waiting ?? '');
-  // Close's decisions wait for the person after the hand-off too.
-  return pausedProfile(run) || between || closeWait(stageWait(run)) || (active(run) && (run.waiting !== null || !!run.approvals));
+  return run.state === 'idle' || run.state === 'ready' || (active(run) && (run.waiting !== null || !!run.approvals));
 }
-
-/**
- * On Close with no decision of the person's: the run waits for the merge, or for the agent's check on the test
- * environment or its retrospective, not for the person.
- */
-const following = (run: Pick<Run, 'pipeline'>): boolean =>
-  run.pipeline?.stage === 'close' && !closeWait(run.pipeline.waiting);
-
-/** What Close waits for from the person, as Tasks says it, with the task page's alert in its tone and icon. */
-const CLOSE_STATUS: Readonly<Record<CloseWait, Pick<RunStatus, 'label' | 'tone' | 'icon'>>> = {
-  failed: { label: 'Close failed', tone: 'warning', icon: 'triangle-alert' },
-  merge: { label: 'Mark the merge', tone: 'info', icon: 'git-merge' },
-  environment: { label: 'Merged · test environment next', tone: 'info', icon: 'flask-conical' },
-  rule: { label: '1 rule suggested', tone: 'brand', icon: 'lightbulb' },
-  retro: { label: 'Retrospective didn’t finish', tone: 'warning', icon: 'triangle-alert' },
-};
 
 /** The runs on an account now: the ones whose agent still runs. */
 export function runsOn(runs: readonly Run[] | null, accountId: string): readonly Run[] {
@@ -260,13 +148,12 @@ export function runsNow(n: number): string {
 
 export interface RunStatus {
   readonly label: string;
-  /** Brand for a suggestion that waits for the person: the rule the retrospective suggests. */
   readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info' | 'brand';
   readonly icon: string | null;
   /** A badge for what waits for the person; a status dot for the rest. */
   readonly badge: boolean;
-  /** Where its task page takes the person first: the request, the answer, what a stage asks, the review. */
-  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-asked' | 'tk-review' | 'tk-evidence-title' | null;
+  /** Where its task page takes the person first: the request, the reply or the completed work. */
+  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-review' | null;
   readonly rank: number;
 }
 
@@ -289,76 +176,6 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
-  if (pausedProfile(run)) return {label: 'Run paused', tone: 'warning', icon: 'hourglass', badge: true,
-    fragment: null, rank: 1};
-  const waits = stageWait(run);
-  if (waits === 'red' || waits === 'verification') return {
-    label: waits === 'red' ? 'Reproducing the failure' : 'Verifying changes',
-    tone: 'info', icon: null, badge: false, fragment: null, rank: 3,
-  };
-  if (waits === 'permissions' || waits === 'profile' || waits === 'test-plan') {
-    return {label: waits === 'permissions' ? 'Waiting for editing permissions' : waits === 'profile' ? 'Work profile needs review'
-      : 'Waiting for the executable test plan', tone: 'warning', icon: 'hourglass', badge: true, fragment: 'tk-evidence-title', rank: 1};
-  }
-  if (waits === 'approval')
-    return {
-      label: 'Plan waits for your approval',
-      tone: 'warning',
-      icon: 'user-check',
-      badge: true,
-      fragment: 'tk-asked',
-      rank: 1,
-    };
-  if (waits === 'limit')
-    return {
-      label: limitLabel(run.pipeline!),
-      tone: 'warning',
-      icon: 'gauge',
-      badge: true,
-      fragment: 'tk-asked',
-      rank: 1,
-    };
-  if (waits === 'check' || waits === 'rounds')
-    return {
-      label: waits === 'check' ? 'A check ended without a verdict' : `Stopped after ${run.pipeline!.round} rounds`,
-      tone: 'warning',
-      icon: 'triangle-alert',
-      badge: true,
-      fragment: 'tk-asked',
-      rank: 1,
-    };
-  if (closeWait(waits))
-    // A merge to mark can wait for the person's merge; the rest are decisions that close the task.
-    return { ...CLOSE_STATUS[waits], badge: true, fragment: 'tk-asked', rank: waits === 'merge' ? 2 : 1 };
-  if (waits === 'brief' || waits === 'plan' || waits === 'work')
-    return {
-      label: NOT_REPORTED[waits],
-      tone: 'warning',
-      icon: 'triangle-alert',
-      badge: true,
-      fragment: 'tk-asked',
-      rank: 1,
-    };
-  const between = run.state === 'idle' || run.state === 'ready';
-  const p = run.pipeline;
-  // After the hand-off the run waits for the merge, then for the agent's own turns on the test environment and the
-  // retrospective: none is the person's. A closed task's run is over.
-  if (p?.stage === 'close' && run.state !== 'discarded' && run.state !== 'changed') {
-    if (taskClosed(run)) return { label: 'Closed', tone: 'success', icon: null, badge: false, fragment: null, rank: 5 };
-    if (between) return { label: 'Waits for the merge', tone: 'neutral', icon: null, badge: false, fragment: null, rank: 4 };
-  }
-  // The person asked the agent to open the pull request: GateRook looks for it on the run's branch.
-  if (between && p?.stage === 'hand-off' && p.waiting === 'publish')
-    return { label: 'Waits for the pull request', tone: 'neutral', icon: null, badge: false, fragment: null, rank: 4 };
-  // The work went through its checks: the hand-off is the person's, in the alert of the task page.
-  if (between && p?.stage === 'hand-off')
-    return { label: 'Ready for review', tone: 'success', icon: 'circle-check', badge: true, fragment: 'tk-asked', rank: 2 };
-  // Between turns before the hand-off, separate sessions review the plan or check the work, or the turn ended another
-  // way (interrupted).
-  if (between && p && p.stage !== 'close' && !run.needsContext)
-    return reviewing(run)
-      ? { label: 'Working', tone: 'success', icon: null, badge: false, fragment: null, rank: 3 }
-      : { label: 'Ready for your message', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
   if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
     return {
       label: 'Ready for your message',
@@ -417,15 +234,6 @@ export function runStatus(run: RunState): RunStatus {
         fragment: null,
         rank: 5,
       };
-    case 'handed-off':
-      return {
-        label: 'Handed off',
-        tone: 'success',
-        icon: null,
-        badge: false,
-        fragment: null,
-        rank: 5,
-      };
     case 'discarded':
       return {
         label: 'Discarded',
@@ -464,39 +272,6 @@ export function openingRun(runs: readonly Run[]): Run | null {
   // Ranks 0 to 2 wait for the person and 3 works; past that only how recent a run is counts.
   const group = (r: Run): number => Math.min(runStatus(r).rank, 4);
   return [...runs].sort((a, b) => group(a) - group(b) || b.createdAt.localeCompare(a.createdAt))[0] ?? null;
-}
-
-/**
- * The run as the list has it, with what its stages left from the run's own read (`full`): the list carries the stages'
- * states, not their results or their parts (the work and each check of each round), nor the project's rules for agents
- * its retrospective's alert needs. A read of another run adds nothing.
- */
-export function withResults(run: Run, full: Run | null): Run {
-  if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
-  const left = new Map(full.pipeline.stages.map((s) => [s.id, s]));
-  const sameRoundAndStage = full.pipeline.round === run.pipeline.round && full.pipeline.stage === run.pipeline.stage;
-  let done = run.pipeline.done;
-  const stages = run.pipeline.stages.map((s) => {
-    const f = left.get(s.id);
-    if (!f) return s;
-    // Only the full read knows when the test plan finished or is still being written after skipping checks.
-    const testPlan = s.id === 'test-plan' && sameRoundAndStage;
-    let state = s.state;
-    if ((testPlan || s.id === 'close') && state === 'current' && f.state === 'done') {
-      state = 'done';
-      done++;
-    } else if (testPlan && state === 'done' && f.state === 'current') {
-      state = 'current';
-      done--;
-    }
-    return {
-      ...s, state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,
-      endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt, parts: f.parts,
-    };
-  });
-  return { ...run, projectRules: full.projectRules ?? null,
-    watchingPullRequest: full.version === run.version ? full.watchingPullRequest : run.watchingPullRequest,
-    pipeline: { ...run.pipeline, done, stages } };
 }
 
 /** The run an issue's task page opens with. */
@@ -575,135 +350,18 @@ export function spent(seconds: number): string {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
 }
 
-/**
- * What a hand-off did, one step each: "Pushed x", "opened pull request #215", "commented on ORD-482", "moved it to In
- * review". The move is named only by `movedTo`, the status chosen; `fixes` is the issue the description fixes.
- */
-export function handOffSteps(
-  key: string,
-  done: HandOffDone,
-  movedTo: string | null,
-  fixes: string | null,
-): string[] {
-  if (done.partial || (done.repositories?.length ?? 0) > 1) {
-    const pushed = done.repositories?.filter((repo) => repo.pushed).length ?? 0;
-    const prs = done.repositories?.filter((repo) => repo.pullRequestUrl).length ?? 0;
-    return [
-      `Pushed ${pushed} ${pushed === 1 ? 'repository' : 'repositories'}`,
-      ...(prs ? [`linked ${prs} pull ${prs === 1 ? 'request' : 'requests'}`] : []),
-      ...(done.commented ? [`commented on ${key}`] : []),
-      ...(done.moved ? [`moved it to ${movedTo ?? done.moved}`] : []),
-      ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
-    ];
-  }
-  const number = pullNumber(done.pullRequestUrl);
-  const opened = number ? `opened pull request #${number}` : 'opened the pull request';
-  return [
-    `Pushed ${done.branch}`,
-    // A pull request open already gets the push; only a new one is news.
-    ...(done.pullRequestUrl && done.via !== 'open' ? [`${opened}${fixes ? ` that fixes ${fixes}` : ''}`] : []),
-    ...(done.commented ? [`commented on ${key}`] : []),
-    ...(done.moved && movedTo ? [`moved it to ${movedTo}`] : []),
-    ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
-  ];
-}
-
-/** The same in one sentence, as the kit's toast says it: "Pushed x, opened pull request #215 and commented on ORD-482." */
-export function handOffText(
-  key: string,
-  done: HandOffDone,
-  movedTo: string | null,
-  fixes: string | null,
-): string {
-  const message = listOf(handOffSteps(key, done, movedTo, fixes));
-  return done.partial ? `${message}. Review the remaining steps and retry the hand-off.` : `${message}.`;
-}
-
-/** A hand-off that pushed and left the pull request out: it can still be opened, or the branch merged by the agent. */
-export function pullRequestLeftOut(done: HandOffDone | null | undefined): boolean {
-  return !!done && !done.partial && !done.pullRequestUrl && !done.compareUrl;
-}
-
 /** "214" of a pull request's address, or null when it has no number. */
 export const pullNumber = (url: string | null | undefined): string | null =>
   (url && /\/pull\/(\d+)\/?$/.exec(url)?.[1]) || null;
 
-/** What a hand-off left in its repositories: the run's record, or the Hand off stage's report of it. */
-type HandedOff = Pick<HandOffDone, 'pullRequestUrl'> & Partial<Pick<HandOffDone, 'repositories'>>;
-
-/** How many pull requests a hand-off opened or pushed to, in all its repositories. */
-export function pullRequests(done: HandedOff | null | undefined): number {
-  const repos = (done?.repositories ?? []).filter((x) => x.pullRequestUrl).length;
-  return Math.max(repos, done?.pullRequestUrl ? 1 : 0);
-}
-
-/**
- * A finished hand-off in one line, as the Stages card says it (kit task.html): "By you · pull request #214", "By you ·
- * 2 pull requests", or "Pushed by you · no pull request yet" when the branch went out without one.
- */
-export function handedOffLine(done: HandedOff): string {
-  const pulls = pullRequests(done);
-  if (pulls > 1) return `By you · ${pulls} pull requests`;
-  if (!done.pullRequestUrl) return 'Pushed by you · no pull request yet';
-  const n = pullNumber(done.pullRequestUrl);
-  return `By you · ${n ? `pull request #${n}` : 'its pull request'}`;
-}
-
-/** Hand off's record of the work merged on this computer instead of handed off; null for any other hand-off. */
-export function mergedHere(stage: RunStage | null | undefined): HandOffLocalReport | null {
-  const report = stage?.report as Partial<HandOffLocalReport> | null | undefined;
-  return report?.via === 'local' ? (report as HandOffLocalReport) : null;
-}
-
-/** "Merged by you on this computer", or by the agent that merged it with its merge tool. */
-export function mergedHereLine(local: HandOffLocalReport, agent: string): string {
-  return `Merged by ${local.by === 'agent' ? agent || 'the agent' : 'you'} on this computer`;
-}
-
-/** One step for each repository: "Merged pay-318-retry-webhooks into main", and where with several. */
-export function mergedHereSteps(local: HandOffLocalReport): string[] {
-  const several = local.merges.length > 1;
-  return local.merges.map((m) =>
-    `Merged ${m.branch || local.branch} into ${m.target}${several && m.folder ? ` in ${m.folder}` : ''}`);
-}
-
-/** The status a hand-off moved a Jira issue to, from its move's label ("Move to In Review"); null for any other. */
-export function movedStatus(moved: string | null | undefined): string | null {
-  return moved?.startsWith('Move to ') ? moved.slice('Move to '.length) || null : null;
-}
-
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
-/**
- * Where a task is: not started, the agent at work, its turn ended (review), or the run ended. A run with stages is in
- * review only once its work is ready to hand off: before that, its stages go on between the agent's turns.
- */
-export function phaseOf(run: Pick<Run, 'state' | 'pipeline'> | null): Phase {
+
+export function phaseOf(run: Pick<Run, 'state' | 'needsContext'> | null): Phase {
   if (!run) return 'start';
-  if (run.state === 'starting' || run.state === 'working') return 'work';
+  if (run.state === 'starting' || run.state === 'working' || run.state === 'idle' && run.needsContext) return 'work';
   if (run.state !== 'idle' && run.state !== 'ready') return 'ended';
-  const stage = run.pipeline?.stage;
-  return !stage || stage === 'hand-off' || stage === 'close' ? 'review' : 'work';
-}
-
-export interface Step {
-  readonly label: string;
-  readonly state: 'complete' | 'current' | 'upcoming' | 'error';
-}
-
-/**
- * The stepper: Prepare, Work, Review, Hand off, and the step the run is on. It says no more: the conversation and the
- * cards beside it say whose turn it is. A run that waits for a message is on Work.
- */
-export function stepsOf(run: Run | null, awaitingMessage = false): readonly Step[] {
-  const phase = awaitingMessage ? 'work' : phaseOf(run);
-  // An ended run stays on Work; a handed-off one is past the last step, so every step is complete.
-  const at = { start: 0, work: 1, review: 2, ended: run?.state === 'handed-off' ? 4 : 1 }[phase];
-  const failed = phase === 'ended' && (run?.state === 'failed' || run?.state === 'changed');
-  return ['Prepare', 'Work', 'Review', 'Hand off'].map((label, i): Step => ({
-    label,
-    state: i < at ? 'complete' : i > at ? 'upcoming' : failed ? 'error' : 'current',
-  }));
+  return 'review';
 }
 
 // ── The conversation ─────────────────────────────────────────────────────────────────────────────────────────
@@ -925,8 +583,7 @@ export type Entry =
   | (Base & {
       readonly kind: 'permission';
       readonly itemId: string;
-      /** What the request does, as the core names it: `edit`, `execute`, `switch_mode` (a plan to approve)… */
-      readonly action: string;
+            readonly action: string;
       readonly title: string;
       readonly mcpAction: string;
       readonly command: string;
@@ -977,90 +634,15 @@ export type Entry =
       readonly apply?: boolean;
     })
   | (Base & { readonly kind: 'agent-switch'; readonly text: string })
+
   | (Base & {
-      /** A stage's event as GateRook recorded it ("Brief written"), one line of what it left, and its marker's tone. */
-      readonly kind: 'stage';
-      readonly text: string;
-      readonly summary: string;
-      readonly tone: 'success' | 'warning' | 'info';
-      /** Only on a completed plan review. Older events recorded its summary without the round. */
-      readonly reviewRound?: number | null;
-      /** A check report's identity. Older check events recorded only the check name and count in their text. */
-      readonly checkPart?: string | null;
-      readonly checkRound?: number | null;
-      /** Only on a reported brief. Older events omitted the questions themselves. */
-      readonly briefQuestions?: readonly string[] | null;
-    })
-  | (Base & {
-      /** GateRook's own message to the agent: what a stage's result means for it and what comes next. */
+      /** An instruction sent to the agent by GateRook. */
       readonly kind: 'gaterook';
       readonly text: string;
       /** While it waits for the end of the turn in progress. */
       readonly delivery?: 'later' | 'sending';
     })
   | (Base & { readonly kind: 'finished'; readonly summary?: string });
-
-interface ReviewedPlan {
-  readonly round: number;
-  readonly report: PlanReviewReport;
-}
-
-type StageEvent = Extract<Entry, { kind: 'stage' }>;
-
-function completedParts(stage: RunStage | undefined): RunStagePart[] {
-  const parts = (stage?.parts ?? []).filter(p => p.part === 'main' && p.outcome === 'done').sort((a, b) => a.round - b.round);
-  return parts.every((p, i) => p.round > 0 && (!i || p.round !== parts[i - 1].round)) ? parts : [];
-}
-
-/** Older events have only the summary. Pair them in order after reading the whole history, when every completion
- * fits its report, precedes the next completed round and agrees with any round explicitly recorded in the event. */
-function matchesReportHistory(events: readonly StageEvent[], parts: readonly RunStagePart[]): boolean {
-  return events.length === parts.length && events.every((event, i) => {
-    const part = parts[i];
-    const at = Date.parse(event.at);
-    return (event.reviewRound == null || event.reviewRound === part.round) && part.summary === event.summary &&
-      at >= Date.parse(part.endedAt ?? '') && (i + 1 === parts.length || at < Date.parse(parts[i + 1].endedAt ?? ''));
-  });
-}
-
-export function legacyBriefQuestions(entries: readonly Entry[], stage: RunStage | undefined, historyLoaded: boolean): ReadonlyMap<string, readonly string[]> {
-  const questions = new Map<string, readonly string[]>();
-  if (!historyLoaded || stage?.id !== 'brief') return questions;
-  const events = entries.filter((e): e is StageEvent => e.kind === 'stage' && e.briefQuestions !== undefined);
-  if (!events.some(e => e.briefQuestions === null)) return questions;
-  const parts = completedParts(stage);
-  // A core without per-round brief parts still identifies the sole report of an unrevised brief.
-  if (!stage.parts?.length && stage.rounds === 1 && stage.outcome === 'done' && stage.report && 'goal' in stage.report) {
-    parts.push({ round: 1, part: 'main', outcome: 'done', summary: stage.summary, endedAt: stage.endedAt, report: stage.report });
-  }
-  if (stage.rounds !== parts.length || !matchesReportHistory(events, parts)) return questions;
-  events.forEach((event, i) => {
-    const report = parts[i].report;
-    if (event.briefQuestions !== null || !report || !('goal' in report)) return;
-    const qs = report.questions;
-    if (Array.isArray(qs) && qs.every(q => typeof q === 'string' && q.trim())) questions.set(event.id, qs);
-  });
-  return questions;
-}
-
-/** Match a conversation event to its own verified report, including older events whose round was not recorded. */
-export function planReviewReports(entries: readonly Entry[], stage: RunStage | undefined, historyLoaded: boolean): ReadonlyMap<string, ReviewedPlan> {
-  const reports = new Map<string, ReviewedPlan>();
-  const parts = completedParts(stage);
-  if (!parts.length) return reports;
-  const reviews = entries.filter((e): e is StageEvent => e.kind === 'stage' && e.reviewRound !== undefined);
-  const aligned = historyLoaded && matchesReportHistory(reviews, parts);
-  reviews.forEach((e, i) => {
-    const part = e.reviewRound === null && aligned ? parts[i] : parts.find(p => p.round === e.reviewRound);
-    const r = part?.report;
-    if (!part || part.round < 1 || part.summary !== e.summary || !r || !('verdict' in r) ||
-        (r.verdict !== 'blockers' && r.verdict !== 'no-blockers')) return;
-    const strings = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(s => typeof s === 'string'));
-    if (!strings(r.blockers) || !strings(r.notes) || (r.verdict === 'blockers') !== !!r.blockers?.length) return;
-    reports.set(e.id, { round: part.round, report: r });
-  });
-  return reports;
-}
 
 export function isStep(e: Entry): boolean {
   return (
@@ -1069,7 +651,7 @@ export function isStep(e: Entry): boolean {
     e.kind === 'command' ||
     e.kind === 'tool' ||
     e.kind === 'subagent' ||
-    // GateRook's word to the agent: the stage's own entry says what happened.
+    // Internal instructions can be folded with the other activity.
     e.kind === 'gaterook' ||
     (e.kind === 'permission' && e.by === 'mode')
   );
@@ -1132,107 +714,6 @@ export function folded(entries: readonly Entry[]): readonly (Entry | ToolRun)[] 
   return out;
 }
 
-/** Names that keep their capital at the start of the folded conversation's line. */
-const PROPER = new Set(['GateRook', 'GitHub', 'Jira', 'Claude', 'Codex', 'Cursor', 'Antigravity', 'Copilot']);
-
-/** "Brief written" as it reads after "Latest: ", "brief written"; a name, a key or an acronym keeps its capitals. */
-function inLine(text: string, agent: string): string {
-  const first = /^([A-Z][a-z]+)\b/.exec(text)?.[1];
-  return !first || PROPER.has(first) || (agent && text.startsWith(agent)) ? text : text[0].toLowerCase() + text.slice(1);
-}
-
-/** What the folded conversation's line says of an entry, after "Latest: ". */
-function latestText(e: Entry | ToolRun, agent: string): string {
-  switch (e.kind) {
-    case 'read':
-    case 'changed':
-    case 'command':
-    case 'tool':
-      return latestText(toolRun([e]), agent);
-    case 'tools':
-      return e.title[0].toLowerCase() + e.title.slice(1);
-    case 'start':
-      return 'you started the run';
-    case 'you':
-      return e.delivery ? 'your message waits to be sent' : `you wrote to ${agent}`;
-    case 'agent':
-      return `${agent} wrote`;
-    case 'subagent':
-      return `${agent} used a subagent`;
-    case 'permission': {
-      if (e.state === 'waiting') return `${agent} asked for your approval`;
-      // "run a command", "change files": what it was for, when GateRook knows the kind.
-      const what = ASKS[e.action];
-      if (e.by === 'mode') return what ? `the mode didn’t let ${agent} ${what}` : 'the mode denied a request';
-      if (e.state === 'allowed') return what ? `you let ${agent} ${what}` : `you allowed a request of ${agent}`;
-      if (e.state === 'ended') return 'a request ended unanswered';
-      return what ? `you didn’t let ${agent} ${what}` : `you denied a request of ${agent}`;
-    }
-    case 'question':
-      if (e.state === 'waiting') return `${agent} asked you a question`;
-      return e.state === 'answered' ? `you answered ${agent}` : 'a question ended unanswered';
-    case 'browser':
-      return `${agent} opened a page`;
-    case 'notice':
-      return inLine(lines(e.text)[0] ?? '', agent);
-    case 'agent-switch':
-    case 'stage':
-      return inLine(e.text, agent);
-    case 'gaterook':
-      return `GateRook wrote to ${agent}`;
-    case 'finished':
-      return e.summary ? `${agent} finished, with its summary` : `${agent} finished`;
-  }
-}
-
-/**
- * The folded conversation's one line (kit task.html): what its latest entry was and when, "Claude Code asked you a
- * question", "read 3 files"; while calls of the run wait in Approvals since after it, that. Null before any entry.
- */
-export function latestOf(
-  entries: readonly Entry[],
-  agent: string,
-  callsAt: string | null,
-): { readonly text: string; readonly at: string } | null {
-  const last = folded(entries).at(-1);
-  if (callsAt && (!last || callsAt >= last.at)) return { text: 'waiting for your approval', at: callsAt };
-  return last ? { text: latestText(last, agent), at: last.at } : null;
-}
-
-/** The last exchange between the person and the agent in conversation order. */
-export function latestMessageOf(entries: readonly Entry[], agent: string): { author: string; text: string; at: string } | null {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    let author = entry.author?.agent ?? agent;
-    let text: string | undefined;
-    switch (entry.kind) {
-      case 'you':
-        if (entry.delivery) continue;
-        author = 'You';
-        text = entry.text;
-        break;
-      case 'agent':
-        text = entry.text;
-        break;
-      case 'finished':
-        text = entry.summary;
-        break;
-      case 'question':
-        if (entry.state === 'answered' && entry.answer.trim()) {
-          author = 'You';
-          text = entry.answer;
-        } else {
-          text = entry.text;
-        }
-        break;
-      default:
-        continue;
-    }
-    if (text?.trim()) return { author, text: text.trim(), at: entry.at };
-  }
-  return null;
-}
-
 /**
  * A suggested answer as it shows. An agent marks its own pick by ending it with "(Recommended)": that becomes a
  * badge. The answer sent stays the agent's text.
@@ -1254,8 +735,6 @@ const ASKS: Readonly<Record<string, string>> = {
 
 /** "Asks to run a command outside its worktree" while it waits, "Asked to …" once decided. */
 export function permissionTitle(kind: string, waiting: boolean, mode: string): string {
-  if (kind === 'switch_mode')
-    return waiting ? 'Asks you to approve its plan' : 'Asked you to approve its plan';
   const what = ASKS[kind];
   if (!what) return waiting ? 'Asks for your permission' : 'Asked for your permission';
   return `${waiting ? 'Asks' : 'Asked'} to ${what}${mode === 'edit' ? ' outside its worktree' : ''}`;
@@ -1275,7 +754,6 @@ export function decisionLabel(e: {
   readonly answer: string;
   readonly state: string;
 }): string {
-  if (e.action === 'switch_mode') return e.state === 'allowed' ? 'Approved' : 'Sent back';
   const kind = e.options.find((o) => o.label === e.answer)?.kind;
   return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
 }
@@ -1512,22 +990,6 @@ export function conversation(
         });
         break;
       }
-      case 'stage': {
-        const tone = str(p, 'tone');
-        const text = str(p, 'text');
-        out.push({
-          ...base, kind: 'stage', text, summary: str(p, 'summary'),
-          tone: tone === 'warning' || tone === 'info' ? tone : 'success',
-          ...(p['stage'] === 'brief' && text === 'Brief written'
-            ? { briefQuestions: 'questions' in p ? strs(p, 'questions').filter(q => q.trim()) : null } : {}),
-          ...(p['stage'] === 'plan-review' && text === 'Plan reviewed'
-            ? { reviewRound: 'reviewRound' in p ? num(p, 'reviewRound') : null } : {}),
-          ...(p['stage'] === 'checks' && tone === 'warning'
-            ? { checkPart: 'checkPart' in p ? str(p, 'checkPart') : null,
-                checkRound: 'checkRound' in p ? num(p, 'checkRound') : null } : {}),
-        });
-        break;
-      }
       // plan, thinking and usage: not part of the conversation.
     }
   }
@@ -1561,207 +1023,6 @@ export function planOf(
   return steps.length ? { steps, done: steps.filter((s) => s.status === 'done').length } : null;
 }
 
-// ── The agent's own checks ─────────────────────────────────────────────────────────────────────────────────────
-
-/** What a command the agent ran checks: its tests, its lint, its types or its build. */
-export type OwnCheckKind = 'tests' | 'lint' | 'types' | 'build';
-
-/** The latest run of one command that checks the work, as GateRook saw the agent run it in its worktree. */
-export interface OwnCheck {
-  readonly command: string;
-  readonly result: 'passed' | 'failed' | 'running';
-  readonly at: string;
-  /** When the command failed before this pass, as a test written before the change does; null otherwise. */
-  readonly failedAt: string | null;
-}
-
-/** The commands of one kind, the latest first, and how many more the conversation has. */
-export interface OwnChecks {
-  readonly kind: OwnCheckKind;
-  readonly label: string;
-  readonly runs: readonly OwnCheck[];
-  readonly more: number;
-}
-
-const OWN_CHECKS: readonly { readonly kind: OwnCheckKind; readonly label: string }[] = [
-  { kind: 'tests', label: 'Tests' },
-  { kind: 'lint', label: 'Lint' },
-  { kind: 'types', label: 'Types' },
-  { kind: 'build', label: 'Build' },
-];
-
-/** Commands of a kind shown in the stage's card; the conversation has the rest. */
-const OWN_CHECKS_SHOWN = 3;
-
-const TEST_TOOLS = new Set([
-  'jest', 'vitest', 'pytest', 'py.test', 'mocha', 'karma', 'rspec', 'phpunit', 'ctest', 'tox', 'nox', 'ava', 'unittest',
-  'pest', 'behave', 'cucumber-js',
-]);
-const LINT_TOOLS = new Set([
-  'eslint', 'flake8', 'pylint', 'golangci-lint', 'ktlint', 'detekt', 'stylelint', 'rubocop', 'shellcheck', 'hadolint',
-  'oxlint', 'swiftlint', 'ruff', 'markdownlint', 'yamllint', 'phpstan', 'phpcs', 'credo',
-]);
-const TYPE_TOOLS = new Set(['mypy', 'pyright', 'vue-tsc', 'pyre', 'flow']);
-
-/** A script's or a target's name as a kind: `test:unit`, `e2e`, `lint`, `typecheck`, `build:prod`. */
-function namedKind(name: string): OwnCheckKind | null {
-  const has = (words: string): boolean => new RegExp(`(^|[:._-])(${words})([:._-]|$)`).test(name);
-  if (has('test|tests|spec|specs|e2e|unit|integration|integrationTest')) return 'tests';
-  if (has('typecheck|type-check|types|tsc|check-types')) return 'types';
-  if (has('lint|eslint|stylelint|format-check|fmt-check')) return 'lint';
-  if (has('build|compile|assemble|bundle')) return 'build';
-  return null;
-}
-
-/** A program that only tests, lints or checks types. */
-const toolKind = (tool: string): OwnCheckKind | null =>
-  TEST_TOOLS.has(tool) ? 'tests' : LINT_TOOLS.has(tool) ? 'lint' : TYPE_TOOLS.has(tool) ? 'types' : null;
-
-/** What one command of a line checks, by its program and its first word after it; null for anything else. */
-function commandKind(line: string): OwnCheckKind | null {
-  let w = line.trim().split(/\s+/).filter(Boolean);
-  // Assignments and wrappers that run the command after them: `CI=1`, `env`, `time`, `timeout 300`, `npx -y`,
-  // `pnpm exec`, `uv run`, `poetry run`, `bundle exec`, `python -m`.
-  for (;;) {
-    const [first = '', second = ''] = w;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || ['env', 'time', 'command', 'nice', 'xvfb-run'].includes(first)) {
-      w = w.slice(1);
-    } else if (first === 'timeout') {
-      w = w.slice(/^\d/.test(second) ? 2 : 1);
-    } else if (['npx', 'bunx', 'pnpx'].includes(first)) {
-      w = w.slice(1);
-      while (w[0]?.startsWith('-')) w = w.slice(1);
-    } else if ((['npm', 'pnpm', 'yarn'].includes(first) || first === 'bundle') && second === 'exec') {
-      w = w.slice(2);
-    } else if (['uv', 'poetry', 'pipenv', 'pdm', 'hatch'].includes(first) && second === 'run') {
-      w = w.slice(2);
-    } else if (/^python(\d(\.\d+)?)?$/.test(first) && second === '-m') {
-      w = w.slice(2);
-    } else {
-      break;
-    }
-  }
-  if (!w.length) return null;
-  const tool = w[0].split('/').pop()!.replace(/\.(cmd|bat|exe|sh)$/, '');
-  // A script of the project's own: `./scripts/run-tests.sh`, `./build.sh`; never the shell's `test -f`.
-  if (/\.sh$/.test(w[0])) return namedKind(tool);
-  const raw = w.slice(1);
-  const args = raw.filter((a) => !a.startsWith('-'));
-  const sub = args[0] ?? '';
-  const known = toolKind(tool);
-  if (known) return known;
-  switch (tool) {
-    case 'npm':
-      if (sub === 'test' || sub === 't') return 'tests';
-      return sub === 'run' || sub === 'run-script' ? namedKind(args[1] ?? '') : null;
-    case 'pnpm':
-    case 'yarn':
-    case 'bun': {
-      if (tool === 'bun' && sub === 'test') return 'tests';
-      // A script of package.json, or a program of the project's: `yarn test:unit`, `pnpm vitest run`.
-      const target = sub === 'run' ? (args[1] ?? '') : sub;
-      return toolKind(target) ?? namedKind(target);
-    }
-    case 'ng':
-    case 'nx': {
-      // `nx run web:test`: the target after the project.
-      const target = sub === 'run' ? (args[1] ?? '').split(':').pop()! : sub;
-      return namedKind(target);
-    }
-    case 'go':
-      return sub === 'test' ? 'tests' : sub === 'vet' ? 'lint' : sub === 'build' ? 'build' : null;
-    case 'cargo':
-      return sub === 'test' || sub === 'nextest' ? 'tests' : sub === 'clippy' ? 'lint' : sub === 'check' ? 'types'
-        : sub === 'build' ? 'build' : null;
-    case 'dotnet':
-    case 'swift':
-    case 'bazel':
-    case 'mix':
-      return sub === 'test' ? 'tests' : sub === 'build' || sub === 'compile' ? 'build' : null;
-    case 'deno':
-      return sub === 'test' ? 'tests' : sub === 'lint' ? 'lint' : sub === 'check' ? 'types' : null;
-    case 'node':
-      return raw.includes('--test') ? 'tests' : null;
-    case 'playwright':
-      return sub === 'test' ? 'tests' : null;
-    case 'cypress':
-      return sub === 'run' ? 'tests' : null;
-    case 'tsc':
-      return raw.includes('--noEmit') ? 'types' : 'build';
-    case 'biome':
-      return ['lint', 'check', 'ci'].includes(sub) ? 'lint' : null;
-    case 'prettier':
-      return raw.includes('--check') ? 'lint' : null;
-    case 'rake':
-    case 'rails':
-      return sub === 'test' || sub === 'spec' ? 'tests' : null;
-    case 'make':
-      return sub ? namedKind(sub) : 'build';
-    case 'mvn':
-    case 'mvnw': {
-      const skips = raw.some((a) => /^-D(skipTests|maven\.test\.skip)(=true)?$/.test(a));
-      if (!skips && args.some((a) => ['test', 'verify', 'integration-test'].includes(a))) return 'tests';
-      if (args.some((a) => /:(check|checkstyle|spotless|pmd)/.test(a))) return 'lint';
-      return args.some((a) => ['compile', 'package', 'install', 'verify', 'test-compile'].includes(a)) ? 'build' : null;
-    }
-    case 'gradle':
-    case 'gradlew': {
-      // `:payments:test`: the task after its project.
-      const tasks = args.map((a) => a.split(':').pop()!);
-      if (tasks.some((t) => /^(test|check|integrationTest|[a-z]+Test)$/.test(t))) return 'tests';
-      if (tasks.some((t) => /^(lint|ktlintCheck|detekt|spotlessCheck|checkstyle\w*)$/.test(t))) return 'lint';
-      return tasks.some((t) => /^(build|assemble\w*|compile\w*|jar)$/.test(t)) ? 'build' : null;
-    }
-    default:
-      return null;
-  }
-}
-
-/** What a command line checks: its tests before its types, lint or build, as `npm run lint && npm test` tests. */
-export function checkKindOf(command: string): OwnCheckKind | null {
-  const kinds = command.split(/&&|\|\||;|\|/).map(commandKind);
-  return OWN_CHECKS.find((c) => kinds.includes(c.kind))?.kind ?? null;
-}
-
-/**
- * The commands that check the work, from the conversation since `since` (the round's start): by kind, each command's
- * latest result, and when it failed first when it passed after failing. GateRook's own record: what it saw run.
- */
-export function ownChecksOf(entries: readonly Entry[], since: string | null = null): readonly OwnChecks[] {
-  const runs = new Map<string, { kind: OwnCheckKind; runs: { result: OwnCheck['result']; at: string }[] }>();
-  for (const e of entries) {
-    // A command that waits for the person's permission hasn't run yet.
-    if (e.kind !== 'command' || e.status === 'pending' || (since && e.at < since)) continue;
-    const kind = checkKindOf(e.command);
-    if (!kind) continue;
-    const result = e.status === 'failed' ? 'failed' : e.status === 'completed' ? 'passed' : 'running';
-    const seen = runs.get(e.command) ?? { kind, runs: [] };
-    seen.runs.push({ result, at: e.at });
-    runs.set(e.command, seen);
-  }
-  const latest = [...runs.entries()].map(([command, c]): OwnCheck & { kind: OwnCheckKind } => {
-    const last = c.runs[c.runs.length - 1];
-    return { kind: c.kind, command, result: last.result, at: last.at, failedAt: failedFirst(c.runs) };
-  }).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  return OWN_CHECKS.flatMap(({ kind, label }) => {
-    const all = latest.filter((x) => x.kind === kind).map(({ kind: _, ...x }) => x);
-    return all.length ? [{ kind, label, runs: all.slice(0, OWN_CHECKS_SHOWN), more: Math.max(0, all.length - OWN_CHECKS_SHOWN) }] : [];
-  });
-}
-
-/** When the failures before a command's latest pass began; null when its latest run didn't pass after a failure. */
-function failedFirst(runs: readonly { readonly result: OwnCheck['result']; readonly at: string }[]): string | null {
-  if (runs[runs.length - 1]?.result !== 'passed') return null;
-  let i = runs.length - 2;
-  while (i >= 0 && runs[i].result !== 'failed') i--;
-  if (i < 0) return null;
-  while (i > 0 && runs[i - 1].result === 'failed') i--;
-  return runs[i].at;
-}
-
-// ── Diffs ──────────────────────────────────────────────────────────────────────────────────────────────────────
-
-/** A request's change as a file's diff, with the lines it adds and removes. */
 function changeOf(detail: string, path: string): FileDiff | null {
   if (!detail) return null;
   const lines = diffLines(detail);

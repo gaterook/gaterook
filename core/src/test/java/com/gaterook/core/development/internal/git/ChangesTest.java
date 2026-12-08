@@ -50,6 +50,22 @@ class ChangesTest {
   }
 
   @Test
+  void nativeGitRequiresOrdinaryHistoryAndHooksOutsideEveryWritableRoot() throws Exception {
+    List<Path> writable = List.of(worktree, scratch);
+    changes.checkNativeGit(worktree, writable);
+    git(project, "config", "core.hooksPath", scratch.toString());
+    assertThatThrownBy(() -> changes.checkNativeGit(worktree, writable)).hasMessageContaining("hooks");
+    git(project, "config", "--unset", "core.hooksPath");
+    Path defaultHooks = project.resolve(".git/hooks");
+    Files.createDirectories(defaultHooks);
+    Files.createSymbolicLink(defaultHooks.resolve("post-merge"), Files.writeString(scratch.resolve("hook"), ""));
+    assertThatThrownBy(() -> changes.checkNativeGit(worktree, writable)).hasMessageContaining("hooks");
+    Files.delete(defaultHooks.resolve("post-merge"));
+    Files.createFile(project.resolve(".git/info/grafts"));
+    assertThatThrownBy(() -> changes.checkNativeGit(worktree, writable)).hasMessageContaining("grafted history");
+  }
+
+  @Test
   void aReviewListsTheChangesAsACommitWouldWithoutStagingAnything() throws Exception {
     Files.writeString(worktree.resolve("app.js"), "one\n2\nthree\n");
     Files.writeString(worktree.resolve("new.md"), "new notes\n");
@@ -291,6 +307,46 @@ class ChangesTest {
   }
 
   @Test
+  void aHandOffKeepsPartiallyStagedWorkEvenWhenOnlyTheIndexChangedAfterReview() throws Exception {
+    Path remote = origin();
+    Path file = worktree.resolve("app.js");
+    Path message = Files.writeString(scratch.resolve("message"), "Fix\n");
+    Files.writeString(file, "reviewed\n");
+    Changes.Review review = changes.review(worktree, base, scratch);
+    Files.writeString(file, "staged version\n");
+    git(worktree, "add", "app.js");
+    Files.writeString(file, "reviewed\n");
+    assertThatThrownBy(() -> changes.handOff(worktree, branch, review, base, base, message))
+        .hasMessageContaining("staged changes differ");
+    assertThat(git(worktree, "show", ":app.js")).isEqualTo("staged version");
+    assertThat(Files.readString(file)).isEqualTo("reviewed\n");
+    assertThat(TestRepos.head(worktree)).isEqualTo(base);
+    assertThat(TestRepos.GIT.run(remote, "rev-parse", "--verify", "refs/heads/" + branch).ok()).isFalse();
+
+    git(worktree, "add", "app.js");
+    String commit = changes.commit(worktree, branch, review, base, message);
+    assertThat(git(worktree, "show", commit + ":app.js")).isEqualTo("reviewed");
+  }
+
+  @Test
+  void aHandOffLeavesTheNativeMergesAutostashAndIndexAvailableToGit() throws Exception {
+    commit(project, "new.txt", "from main\n", "advance main");
+    Files.writeString(worktree.resolve("app.js"), "work before the merge\n");
+    git(worktree, "merge", "--autostash", "--no-ff", "--no-commit", "main");
+    String stash = git(worktree, "rev-parse", "MERGE_AUTOSTASH");
+    String index = git(worktree, "write-tree");
+    Changes.Review review = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "Finish merge\n");
+
+    assertThatThrownBy(() -> changes.commit(worktree, branch, review, base, message)).hasMessageContaining("autostash");
+    assertThat(TestRepos.head(worktree)).isEqualTo(base);
+    assertThat(git(worktree, "rev-parse", "MERGE_AUTOSTASH")).isEqualTo(stash);
+    assertThat(git(worktree, "write-tree")).isEqualTo(index);
+    git(worktree, "merge", "--abort");
+    assertThat(Files.readString(worktree.resolve("app.js"))).isEqualTo("work before the merge\n");
+  }
+
+  @Test
   void hooksTheAgentCouldHaveChangedNeverRunWhileTheRepositorysOwnDo() throws Exception {
     origin();
     Path marks = dir.resolve("marks.txt");
@@ -460,6 +516,10 @@ class ChangesTest {
 
     Files.writeString(worktree.resolve("app.js"), "both fixes\n");
     Changes.Review resolved = changes.review(worktree, target, scratch);
+    assertThatThrownBy(() -> changes.commit(worktree, branch, resolved, List.of(commit, target), message))
+        .hasMessageContaining("stage each resolution");
+    assertThat(changes.mergingFrom(worktree)).isEqualTo(target);
+    git(worktree, "add", "app.js");
     String merge = changes.commit(worktree, branch, resolved, List.of(commit, target), message);
 
     assertThat(git(worktree, "rev-list", "--parents", "-n", "1", merge)).isEqualTo(merge + " " + commit + " " + target);

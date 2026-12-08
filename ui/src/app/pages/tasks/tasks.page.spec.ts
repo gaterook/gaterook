@@ -121,8 +121,6 @@ const run = (key: string, more: Partial<Run> = {}): Run => ({
   worktreeDisplay: null,
   endpoints: [],
   approvals: 0,
-  prUrl: null,
-  handoff: null,
   error: null,
   seq: 1,
   createdAt: '2026-10-22T12:10:00Z',
@@ -583,64 +581,13 @@ describe('Tasks: tickets', () => {
     expect(button('Load more tickets')).toBeUndefined();
   });
 
-  it('keeps a confirmed status edit when the refresh that showed the saved row finishes late', async () => {
-    const refresh = deferred<IssuePage>();
-    const release = { id: '21', label: 'Release', status: 'Released', statusCategory: 'done' } as const;
-    api['cachedIssues'].mockResolvedValue({ items: [ORD], syncedAt: '2026-10-22T10:00:00Z' });
-    api['issues'].mockReturnValueOnce(refresh.promise).mockResolvedValueOnce(page([PAY]));
-    api['issueTransitions'] = vi.fn().mockResolvedValue([release]);
-    api['transitionIssue'] = vi.fn().mockResolvedValue(release);
-    const { click, text, rows, fixture } = await render();
-    await click('gw-issue-status [aria-haspopup="menu"]');
-    await click('gw-issue-status [data-value="21"]');
-    refresh.resolve(page([ORD]));
-    await settle(fixture);
-    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
-  });
-
-  it('moves a ticket out of the current view after a confirmed transition, including while paging', async () => {
-    const released = { ...ORD, status: 'Released', statusCategory: 'done' } as const;
-    const next = deferred<IssuePage>();
-    api['issues'].mockResolvedValueOnce(page([ORD], 'next')).mockReturnValueOnce(next.promise)
-      .mockResolvedValueOnce(page([released]));
-    const release = { id: '21', label: 'Release', status: released.status, statusCategory: 'done' };
-    const reopen = { id: '22', label: 'Reopen', status: ORD.status, statusCategory: 'indeterminate' };
-    api['issueTransitions'] = vi.fn().mockResolvedValueOnce([release]).mockResolvedValueOnce([reopen]);
-    api['transitionIssue'] = vi.fn().mockResolvedValueOnce(release).mockResolvedValueOnce(reopen);
-    const { el, fixture, click, button, rows, scope, text } = await render();
-    await click(button('Load more tickets'));
-    const changeStatus = async (id: string) => {
-      await click('gw-issue-status [aria-haspopup="menu"]');
-      await click(`gw-issue-status [role="menuitem"][data-value="${id}"]`);
-    };
-    await changeStatus(release.id);
-    next.resolve(page([PAY]));
-    await settle(fixture);
-    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
-    expect(document.activeElement).toBe(el.querySelector('input[value="mine"]'));
-    await scope('released');
-    expect(rows().map(row => text('th .gw-mono', row))).toEqual([ORD.key]);
-    await changeStatus(reopen.id);
-    expect(text('#tk-none .gw-empty__title')).toBe('No released tickets');
-    expect(document.activeElement).toBe(el.querySelector('input[value="released"]'));
-  });
-
-  it('refreshes Released when a transition started in another view finishes', async () => {
-    const release = { id: '21', label: 'Release', status: 'Released', statusCategory: 'done' } as const;
-    const accepted = deferred<typeof release>();
-    api['issueTransitions'] = vi.fn().mockResolvedValue([release]);
-    api['transitionIssue'] = vi.fn().mockReturnValue(accepted.promise);
-    api['issues'].mockResolvedValueOnce(page([ORD])).mockResolvedValueOnce(page([]))
-      .mockResolvedValueOnce(page([{ ...ORD, status: release.status, statusCategory: release.statusCategory }]));
-    const { fixture, click, rows, scope, text } = await render();
-    await click('gw-issue-status [aria-haspopup="menu"]');
-    await click('gw-issue-status [data-value="21"]');
-    await scope('released');
-    expect(text('#tk-none .gw-empty__title')).toBe('No released tickets');
-    accepted.resolve(release);
-    await settle(fixture);
-    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'released' });
-    expect(rows().map(row => text('th .gw-mono', row))).toEqual([ORD.key]);
+  it('links the current issue status to its agent conversation', async () => {
+    api['issues'].mockResolvedValue(page([ORD]));
+    const { rows } = await render();
+    const status = rows()[0].querySelector<HTMLAnchorElement>('td a.gw-badge')!;
+    expect(status.textContent?.trim()).toBe(ORD.status);
+    expect(status.getAttribute('href')).toBe(`/tasks/task?connection=${JIRA.id}&key=${ORD.key}`);
+    expect(status.getAttribute('aria-label')).toContain(ORD.key);
   });
 
   it('keeps sprints with the same ID on two Jira sites independently collapsible', async () => {
@@ -748,7 +695,7 @@ describe('Tasks: tickets', () => {
         key: 'PAY-311',
         link: '/tasks/task?connection=tc_1&key=PAY-311',
         status: 'Asked a question',
-        plan: 'Making a plan',
+        plan: null,
         description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         action: 'Answer Claude Code on PAY-311',
         to: '/tasks/task?connection=tc_1&key=PAY-311#tk-reply',

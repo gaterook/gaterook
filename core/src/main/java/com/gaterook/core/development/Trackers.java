@@ -17,17 +17,19 @@ import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.Taint;
+import com.google.common.util.concurrent.Striped;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,7 +38,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * The issue trackers of Development: what can be connected, the connections, the issues of one connection or of all of
- * them, a new issue and the comment and moves of a hand-off. Every call names its connection; a call made for one
+ * them, issue creation and authorized changes of status. Every call names its connection; a call made for one
  * connection is made through that connection's address and token and no other.
  *
  * <p>What reaches a tracker is cleaned here first: the summary, the description and a comment go through the core's
@@ -102,6 +104,7 @@ public class Trackers {
   private final TrackerIssueCache issueCache;
   private final TrackerSignIns signIns;
   private final Masker masker;
+  private final Striped<Lock> statusLocks = Striped.lazyWeakLock(64);
   /** The folder paths are shown from. */
   private final Path userHome;
 
@@ -387,26 +390,67 @@ public class Trackers {
     return call(connectionId, (tracker, link) -> tracker.statusChoices(link, key).transitions());
   }
 
-  public IssueTransition transition(String connectionId, String key, String id, String fromStatus, String toStatus) {
-    if (id == null || id.isBlank() || id.length() > 64 || fromStatus == null || fromStatus.isBlank()
-        || fromStatus.length() > 64 || (toStatus != null && (toStatus.isBlank() || toStatus.length() > 64))) {
+  /** The target identity and connection revision behind a status choice made by the person. */
+  public record StatusSelection(long version, IssueTracker.StatusTarget target, String from, IssueTransition move) {}
+
+  public StatusSelection selectStatus(String connectionId, String key, String id, String from, String to) {
+    try {
+      return selection(connections.open(connectionId), key, id, from, to);
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    }
+  }
+
+  public StatusSelection startSelection(String connectionId, String key, String desired) {
+    TrackerConnections.Opened opened = connections.open(connectionId);
+    try {
+      IssueTracker.StatusChoices choices = opened.tracker().statusChoices(opened.link(), key);
+      if (desired.equalsIgnoreCase(choices.currentStatus())
+          || "github".equals(opened.tracker().kind()) && !"Open".equals(choices.currentStatus())) return null;
+      IssueTransition move = choices.transitions().stream().filter(t -> desired.equalsIgnoreCase(t.status()))
+          .findFirst().orElseThrow(() -> ProblemException.conflict("Transition unavailable",
+              "No transition from " + choices.currentStatus() + " to " + desired + " is available."));
+      return new StatusSelection(opened.version(), choices.target(), choices.currentStatus(), move);
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    }
+  }
+
+  private StatusSelection selection(TrackerConnections.Opened opened, String key, String id, String from, String to) {
+    if (id == null || id.isBlank() || id.length() > 64 || from == null || from.isBlank()
+        || from.length() > 64 || (to != null && (to.isBlank() || to.length() > 64))) {
       throw ProblemException.unprocessable("Invalid transition", "Choose a transition for the current status.", null);
     }
-    return call(connectionId, (tracker, link) -> {
-      IssueTracker.StatusChoices choices = tracker.statusChoices(link, key);
-      if (!fromStatus.equals(choices.currentStatus())) {
-        throw ProblemException.conflict("The issue status has changed", "Refresh the list and choose a transition again.");
+    IssueTracker.StatusChoices choices = opened.tracker().statusChoices(opened.link(), key);
+    if (!from.equals(choices.currentStatus())) {
+      throw ProblemException.conflict("The issue status has changed", "Refresh the task and choose a status again.");
+    }
+    IssueTransition move = choices.transitions().stream().filter(t -> id.equals(t.id())).findFirst()
+        .orElseThrow(() -> ProblemException.conflict("Transition unavailable", "Choose an available status."));
+    if (to != null && !to.equals(move.status())) {
+      throw ProblemException.conflict("Transition changed", "The destination changed. Choose a status again.");
+    }
+    return new StatusSelection(opened.version(), choices.target(), from, move);
+  }
+
+  public IssueTransition applySelectedStatus(String connectionId, String key, StatusSelection expected) {
+    if (key == null || key.isBlank()) throw ProblemException.unprocessable("Missing issue", "Choose a task.", "/key");
+    Lock lock = statusLocks.get(connectionId + "/" + key.toLowerCase(Locale.ROOT));
+    lock.lock();
+    try {
+      TrackerConnections.Opened opened = connections.open(connectionId);
+      StatusSelection current = selection(opened, key, expected.move().id(), expected.from(), expected.move().status());
+      if (!expected.equals(current)) {
+        throw ProblemException.conflict("Transition changed", "The issue or its connection changed. Choose a status again.");
       }
-      IssueTransition choice = choices.transitions().stream().filter(t -> id.equals(t.id())).findFirst()
-          .orElseThrow(() -> ProblemException.conflict("Transition unavailable",
-              "The ticket system no longer offers this transition. Choose another status."));
-      if (toStatus != null && !toStatus.equals(choice.status())) {
-        throw ProblemException.conflict("Transition changed", "The destination changed. Choose a status again.");
-      }
-      tracker.applyStatus(link, choices.target(), choice);
-      issueCache.statusChanged(connectionId, key, choice);
-      return choice;
-    });
+      opened.tracker().applyStatus(opened.link(), current.target(), current.move());
+      issueCache.statusChanged(connectionId, key, current.move());
+      return current.move();
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    } finally {
+      lock.unlock();
+    }
   }
 
   /** The run's own project, supplied by its caller from the authorized run record. */
@@ -489,8 +533,6 @@ public class Trackers {
     }
   }
 
-  // ── Hand-off ────────────────────────────────────────────────────────────────────────────────────────────────
-
   /** Adds a comment (masked) to the issue of {@code ref}'s own connection. */
   public int comment(IssueRef ref, String markdown) {
     Masker.MaskedText text = mask(markdown);
@@ -499,18 +541,6 @@ public class Trackers {
       return null;
     });
     return text.outcome().fields();
-  }
-
-  public List<HandOffMove> handOffMoves(IssueRef ref) {
-    return call(ref.connectionId(), (tracker, link) -> tracker.handOffMoves(link, ref.key()));
-  }
-
-  public void applyMove(IssueRef ref, String moveId) {
-    call(ref.connectionId(), (tracker, link) -> {
-      tracker.applyMove(link, ref.key(), moveId);
-      if (!"leave".equals(moveId)) issueCache.statusChanged(ref.connectionId(), ref.key(), null);
-      return null;
-    });
   }
 
   /**
@@ -577,8 +607,6 @@ public class Trackers {
     RunSettings.Offers offers = options.offers();
     String startStatus = !offers.statuses() ? null : !(saved.get("startStatus") instanceof String s)
         ? options.startStatus() : s.isEmpty() ? null : s;
-    String handOffStatus = !offers.statuses() ? null : !(saved.get("handOffStatus") instanceof String s)
-        ? options.handOffStatus() : s.isEmpty() ? null : s;
     List<String> placeholders = new ArrayList<>(PLACEHOLDERS);
     options.parts().stream().map(RunSettings.Part::placeholder).filter(Objects::nonNull).forEach(placeholders::add);
     List<String> statuses = List.of();
@@ -590,9 +618,7 @@ public class Trackers {
       }
     }
     return new RunSettings(connectionId, row.kind(), parts, template, options.template(), placeholders, offers,
-        startStatus, !Boolean.FALSE.equals(saved.get("handOffComment")), handOffStatus,
-        offers.worklog() && Boolean.TRUE.equals(saved.get("worklog")),
-        offers.fixes() && !Boolean.FALSE.equals(saved.get("fixes")), statuses);
+        startStatus, statuses);
   }
 
   /**
@@ -634,40 +660,18 @@ public class Trackers {
         saved.put("template", template.asString());
       }
     }
-    for (String field : List.of("startStatus", "handOffStatus")) {
-      JsonNode v = body.get(field);
-      if (v == null) {
-        continue;
-      }
+    JsonNode v = body.get("startStatus");
+    if (v != null) {
       String status = v.isNull() ? NONE : v.isString() ? v.asString().strip() : null;
       if (status == null || !status.isEmpty() && !STATUS.matcher(status).matches()) {
-        throw ProblemException.unprocessable("Status", "Name a status of at most 64 characters, or none.", "/"
-            + field);
+        throw ProblemException.unprocessable("Status", "Name a status of at most 64 characters, or none.", "/startStatus");
       }
       if (!status.isEmpty() && !options.offers().statuses()) {
-        throw ProblemException.unprocessable("Status", tracker.label() + " issues have no status to move.", "/"
-            + field);
+        throw ProblemException.unprocessable("Status", tracker.label() + " issues have no status to move.", "/startStatus");
       }
-      saved.put(field, status);
+      saved.put("startStatus", status);
     }
-    for (String field : List.of("handOffComment", "worklog", "fixes")) {
-      JsonNode v = body.get(field);
-      if (v == null) {
-        continue;
-      }
-      if (!v.isBoolean()) {
-        throw ProblemException.unprocessable("Field " + field, field + " is true or false.", "/" + field);
-      }
-      boolean offered = switch (field) {
-        case "worklog" -> options.offers().worklog();
-        case "fixes" -> options.offers().fixes();
-        default -> true;
-      };
-      if (v.asBoolean() && !offered) {
-        throw ProblemException.unprocessable("Field " + field, tracker.label() + " doesn't offer that.", "/" + field);
-      }
-      saved.put(field, v.asBoolean());
-    }
+    saved.keySet().retainAll(Set.of("parts", "template", "startStatus"));
     connections.saveRunSettings(connectionId, saved);
     return runSettings(connectionId, false);
   }
@@ -697,36 +701,6 @@ public class Trackers {
       }
     }
     return new IssueContext(got.acceptanceCriteria(), got.comments(), got.labels(), got.linked(), images, leftOut);
-  }
-
-  /**
-   * What a move to a status did: {@code moved}, or the issue was in it already; {@code status} is the tracker's name
-   * of it, {@code from} the issue's status when no move leads there ({@code status} is then {@code null}).
-   */
-  public record Moved(boolean moved, String status, String from) {}
-
-  /** Moves the issue to the status named {@code status} (in any case), through the tracker's move that leads there. */
-  public Moved moveTo(IssueRef ref, String status) {
-    return call(ref.connectionId(), (tracker, link) -> {
-      for (HandOffMove move : tracker.handOffMoves(link, ref.key())) {
-        if (move.status() != null && move.status().equalsIgnoreCase(status)) {
-          tracker.applyMove(link, ref.key(), move.id());
-          issueCache.statusChanged(ref.connectionId(), ref.key(), null);
-          return new Moved(true, move.status(), null);
-        }
-      }
-      String now = tracker.get(link, ref.key()).status();
-      return now != null && now.equalsIgnoreCase(status) ? new Moved(false, now, null) : new Moved(false, null, now);
-    });
-  }
-
-  /** Logs {@code spent} as work on the issue, begun at {@code started}; the comment is masked. */
-  public void logWork(IssueRef ref, Instant started, Duration spent, String comment) {
-    String clean = mask(comment).text();
-    call(ref.connectionId(), (tracker, link) -> {
-      tracker.logWork(link, ref.key(), started, spent, clean);
-      return null;
-    });
   }
 
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────

@@ -132,7 +132,6 @@ export interface TrackerScope {
   readonly rules?: readonly ProjectRule[];
 }
 
-/** A rule for agents a task's retrospective suggested (`from`, its key, or null) and the person added at `at`. */
 export interface ProjectRule {
   readonly id: string;
   readonly text: string;
@@ -385,91 +384,7 @@ export interface DevelopmentJob {
   readonly endedAt: Iso | null;
 }
 
-/** What a run may do without asking: Plan only, Ask me, Edit in its worktree, Bypass permissions. */
-export type WorkProfile = 'quick' | 'standard' | 'tdd';
-
-export interface WorkPolicy {
-  readonly revision: number;
-  readonly workProfile: WorkProfile;
-  readonly version: number;
-  readonly stages: readonly RunStageId[];
-  readonly requiredStages: readonly RunStageId[];
-  readonly reviewers: readonly string[];
-  readonly requirements: readonly string[];
-}
-
-export type CheckRecipe = 'node-test' | 'npm-test' | 'npm-build' | 'maven-test' | 'maven-verify' | 'markdown-links' | 'manual-content' | 'agent-content';
-export type VerificationPhase = 'check' | 'baseline' | 'red' | 'green' | 'refactor';
-
-export interface CheckRequest {
-  readonly tree: string;
-  readonly repository: string;
-  readonly criterion: string;
-  readonly recipe: CheckRecipe;
-  readonly selector: string;
-  readonly phase: VerificationPhase;
-  readonly expectedFailure?: string;
-  readonly testFile?: string;
-}
-
-export interface ObservedCheck extends CheckRequest {
-  readonly id: string;
-  readonly environment: string;
-  readonly mode?: RunMode;
-  readonly runState?: string;
-  readonly round?: number;
-  readonly attempt?: number;
-  readonly command?: string;
-  readonly reconstructed?: boolean;
-  readonly assertionCase?: string;
-  readonly baselineTree?: string;
-  readonly policyVersion?: string;
-  readonly recipeVersion?: string;
-  readonly exitCode?: number | null;
-  readonly outcome: string;
-  readonly diagnostic: string;
-  readonly startedAt?: string | null;
-  readonly endedAt?: string | null;
-  readonly discovered: number;
-  readonly passed: number;
-  readonly failed: number;
-  readonly skipped: number;
-}
-
-export interface CheckObligation {
-  readonly repository: string;
-  readonly criterion: string;
-  readonly recipe: CheckRecipe;
-  readonly selector: string;
-  readonly reason: string;
-}
-
-export interface PlannedCheck {
-  readonly id: string;
-  readonly method: 'tdd' | 'check';
-  readonly repository?: string | null;
-  readonly recipe?: CheckRecipe | null;
-  readonly selector?: string | null;
-  readonly expected?: string | null;
-  readonly procedure?: string | null;
-  readonly testFile?: string | null;
-  readonly expectedFailure?: string | null;
-}
-
-export interface VerificationRecord {
-  readonly plannedChecks?: readonly PlannedCheck[];
-  readonly obligations?: readonly CheckObligation[];
-  readonly tree: string;
-  readonly workProfile: WorkProfile | 'legacy' | null;
-  readonly criterionLabels?: Readonly<Record<string, string>>;
-  readonly round: number;
-  readonly mode: RunMode;
-  readonly repositories: readonly {readonly id: string}[];
-  readonly criteria: readonly string[];
-  readonly checks: readonly ObservedCheck[];
-}
-
-export type RunMode = 'plan' | 'ask' | 'edit' | 'bypass';
+export type RunMode = 'ask' | 'edit' | 'bypass';
 
 /** The confirmation a Bypass permissions run needs, on start and on a switch to it. */
 export const CONFIRM_BYPASS = 'bypass-permissions';
@@ -512,7 +427,6 @@ export interface SkillSet {
  * the run from starting now; `startStatus` is the status starting moves the issue to, if any.
  */
 export interface RunPreview {
-  readonly workPolicy?: WorkPolicy | null;
   readonly previewId: string;
   readonly connectionId: string;
   readonly trackerKind: string;
@@ -556,320 +470,6 @@ export interface RunPlan {
   readonly current: string | null;
 }
 
-/** The nine stages of a run, in their order (DESIGN.md "Agent runs"). */
-export type RunStageId =
-  | 'brief'
-  | 'plan'
-  | 'plan-review'
-  | 'test-plan'
-  | 'implementation'
-  | 'checks'
-  | 'findings'
-  | 'hand-off'
-  | 'close';
-
-/** The brief an agent reported (`report_brief`), in its own words, unverified. */
-export interface BriefReport {
-  readonly goal: string;
-  readonly criteria: readonly string[];
-  readonly outOfScope?: readonly string[];
-  readonly risk: 'low' | 'medium' | 'high';
-  readonly riskReason: string;
-  readonly questions?: readonly string[];
-}
-
-/** The plan an agent reported (`report_plan`), in its own words, unverified. */
-export interface PlanReport {
-  readonly steps: readonly string[];
-  readonly now: string;
-  readonly alternatives?: string;
-  readonly threats: string;
-  readonly rollback: string;
-}
-
-/** What a separate session found in the plan (`report_plan_review`), unverified. */
-export interface PlanReviewReport {
-  readonly verdict: 'no-blockers' | 'blockers';
-  readonly blockers?: readonly string[];
-  readonly notes?: readonly string[];
-}
-
-/** A case of a test plan: what it checks, the brief's acceptance criteria it covers by number, where and of what kind. */
-export interface TestPlanCase {
-  readonly case: string;
-  readonly criteria?: readonly number[];
-  readonly where: 'local' | 'test-environment';
-  readonly kind: 'main' | 'edge' | 'negative';
-}
-
-/** The test plan a separate session wrote next to the work (`report_test_plan`), unverified. */
-export interface TestPlanReport {
-  readonly cases: readonly TestPlanCase[];
-}
-
-/** A command the agent ran to check its own work, with its result. */
-export interface WorkCheck {
-  readonly command: string;
-  readonly result: 'passed' | 'failed';
-  readonly detail?: string;
-}
-
-/** The work an agent reported (`report_work`), in its own words, unverified. */
-export interface WorkReport {
-  readonly summary: string;
-  readonly deviations?: readonly string[];
-  readonly checks?: readonly WorkCheck[];
-  readonly rollback?: string;
-  readonly documents?: readonly string[];
-  readonly open?: readonly string[];
-}
-
-/** Who found a finding: one of the three checks, or GateRook when files changed while they ran. */
-export type FindingSource = 'tests' | 'code-review' | 'security' | 'gaterook';
-
-/**
- * What must change before the hand-off: the stage that caused it (where it goes back), what shows it and, in a round's
- * findings, who found it.
- */
-export interface CheckFinding {
-  readonly id?: string;
-  readonly criterion?: string;
-  readonly invariant?: string;
-  readonly location?: string;
-  readonly resolution?: string;
-  readonly severity?: 'blocking' | 'advisory';
-  readonly sources?: readonly FindingSource[];
-  readonly observations?: readonly CheckFinding[];
-  readonly finding: string;
-  readonly cause: 'brief' | 'plan' | 'test-plan' | 'implementation';
-  readonly evidence?: string;
-  readonly from?: FindingSource;
-}
-
-/** What a separate session found when it checked the work (`report_check`), unverified. */
-export interface CheckReport {
-  readonly verdict: 'passed' | 'findings';
-  readonly findings?: readonly CheckFinding[];
-  readonly evidence: readonly string[];
-  /** The tests check only read the tests: the run's mode let it run no command without the person. */
-  readonly read?: boolean;
-}
-
-/**
- * A round's findings. `back` identifies the stage responsible for fixing them. Open findings have no destination.
- */
-export interface FindingsReport {
-  readonly advisory?: readonly CheckFinding[];
-  readonly reason?: string;
-  readonly round: number;
-  readonly findings: readonly CheckFinding[];
-  readonly back?: RunStageId;
-}
-
-/**
- * What GateRook's hand-off did, as Hand off keeps it: the branch and commit it pushed, the pull request it opened (or
- * the compare page left to open it, or neither when the person left it out), whether it commented on the issue and
- * the move's label. GateRook's own record, not the agent's.
- */
-export interface HandOffReport {
-  readonly branch: string;
-  readonly commitSha: string;
-  readonly pullRequestUrl: string | null;
-  readonly compareUrl: string | null;
-  readonly via: string | null;
-  readonly commented: boolean;
-  readonly moved: string | null;
-  /** The person marked the work merged, as GateRook can't read the pull request. */
-  readonly marked?: boolean;
-  /**
-   * GateRook has no way to read the pull request it waits for, or its reads keep failing: the person marks the merge.
-   */
-  readonly unreadable?: boolean;
-  /** Why the last read of the pull request failed, as the person may read it. */
-  readonly problem?: string;
-  /** How many reads failed in a row, up to the few after which the person marks the merge. */
-  readonly failures?: number;
-}
-
-/**
- * Hand off's record when the work was merged on this computer instead of handed off (`via: 'local'`): the run's branch
- * and one merge for each changed repository, `by: 'agent'` when the agent merged it with its merge tool, not the
- * person from Hand off.
- */
-export interface HandOffLocalReport {
-  readonly via: 'local';
-  readonly branch: string;
-  readonly by?: 'agent';
-  readonly merges: readonly { readonly id: string; readonly branch?: string; readonly target: string; readonly folder?: string; readonly sha?: string }[];
-}
-
-/** CI as Close reads it: on a pull request's head, or on its merge. `unknown`: GateRook couldn't tell. */
-export type CloseCi = 'passed' | 'failed' | 'pending' | 'none' | 'unknown' | 'unfinished';
-
-/**
- * A pull request Close follows: its repository, branch and folder; once read, its number and address, whether it is
- * open, merged or closed, the branch it goes into, CI on its head and, once merged, on the merge.
- */
-export interface ClosePull {
-  readonly id: string;
-  readonly branch: string;
-  readonly folder?: string;
-  readonly url?: string;
-  readonly number?: number;
-  readonly state?: 'open' | 'merged' | 'closed';
-  readonly base?: string;
-  readonly ci?: CloseCi;
-  readonly mainCi?: CloseCi;
-  readonly mergeSha?: string;
-  readonly mergedAt?: Iso;
-}
-
-/**
- * Close's merge (its `merge` part), GateRook's own record: the pull requests as last read and how (`via`), why the
- * last read failed and how many failed in a row, whether GateRook can't read them at all, the failure that waits for
- * the person; a merge the person marked (`marked`) or made on this computer (`local`, with its `merges`).
- */
-export interface CloseMergeReport {
-  readonly pulls: readonly ClosePull[];
-  readonly via?: string;
-  readonly problem?: string;
-  readonly failures?: number;
-  readonly unreadable?: boolean;
-  readonly failure?: string;
-  readonly merges?: readonly { readonly id: string; readonly branch?: string; readonly target: string; readonly folder?: string }[];
-}
-
-/** The agent's check of the merged work on the test environment (`report_environment`), unverified. */
-export interface CloseEnvironmentReport {
-  readonly cases: readonly { readonly case: string; readonly result: 'passed' | 'failed'; readonly evidence: string }[];
-}
-
-/** The retrospective (`report_retro`), unverified: at most one rule for the project, and why. */
-export interface CloseRetroReport {
-  readonly rule?: string;
-  readonly why: string;
-}
-
-/** A part of Close that didn't finish (the test environment or the retrospective): why. */
-export interface CloseProblem {
-  readonly problem: string;
-}
-
-/**
- * How the task closed, Close's own result: with the rule added or skipped, after a failure, or without a rule.
- * `already`: the project had the rule, so adding it added nothing.
- */
-export interface CloseReport {
-  readonly outcome: 'added' | 'skipped' | 'anyway' | 'none';
-  readonly rule?: string;
-  readonly already?: boolean;
-  readonly failure?: string;
-}
-
-/** A project's rules for agents as the retrospective's alert needs them (`Run.projectRules`). */
-export interface ProjectRuleRoom {
-  readonly count: number;
-  readonly max: number;
-  readonly has: boolean;
-}
-
-/** What one of Close's parts reported, by its `part`: merge, environment, retro, or main (the close). */
-export type CloseReports = CloseMergeReport | CloseEnvironmentReport | CloseRetroReport | CloseProblem | CloseReport;
-
-/** How a stage's round ended, or where it is: see `RunStage`. */
-export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'skipped' | 'waiting';
-
-/**
- * One result of a stage that keeps one per round: the work (`main`), a check (`tests`, `code-review`, `security`) or
- * the findings (`main`), with its one line and its report.
- */
-export interface RunStagePart {
-  readonly round: number;
-  readonly part: string;
-  readonly outcome: RunStageOutcome;
-  readonly summary?: string | null;
-  readonly startedAt?: Iso | null;
-  readonly endedAt?: Iso | null;
-  readonly report?: BriefReport | PlanReviewReport | WorkReport | CheckReport | FindingsReport | CloseReports | null;
-}
-
-/**
- * A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. What it
- * left comes from its latest report: one line of it, how many times it was reported, how that round ended and when.
- * A stage with a session of its own (Plan review, Test plan, each check) is `working`, `queued` for a place (an account
- * runs 3 such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets;
- * `ended` is a round without a report, such as a review without a verdict; `stopped`: checks the person's message
- * stopped; `skipped`: the person chose to advance past the review, checks or findings; `waiting`: findings that wait for the
- * person after the last round. Plan review records when the person approved the plan. The run detail includes
- * completed briefs and plan reviews and each round of Implementation, Checks, Findings and Close in `parts`.
- */
-export interface RunStage {
-  readonly id: RunStageId;
-  readonly state: 'done' | 'current' | 'pending' | 'skipped';
-  readonly changeable: boolean;
-  readonly summary?: string | null;
-  readonly rounds?: number;
-  readonly outcome?: RunStageOutcome | null;
-  readonly endedAt?: Iso | null;
-  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport
-    | HandOffReport | HandOffLocalReport | CloseReports | null;
-  readonly approvedAt?: Iso | null;
-  readonly parts?: readonly RunStagePart[];
-}
-
-/** What a run with stages waits for: see `RunPipeline`. */
-export type RunStageWait =
-  | 'permissions'
-  | 'red'
-  | 'verification'
-  | 'profile'
-  | 'test-plan'
-  | 'brief'
-  | 'plan'
-  | 'work'
-  | 'approval'
-  | 'limit'
-  | 'check'
-  | 'rounds'
-  | 'publish'
-  | 'merge'
-  | 'failed'
-  | 'environment'
-  | 'rule'
-  | 'retro';
-
-/**
- * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
- * what it waits for from the person (`brief`, `plan` or `work` the agent didn't report, `approval` of the plan,
- * `limit`: a separate session stopped at its account's usage limit, `check`: a check ended without a verdict,
- * `rounds`: the checks still found something after the last round allowed; on Close, `merge`: the person's mark of a
- * merge GateRook can't read, `failed`: their decision on a failure, `environment`: their click that checks the merged
- * work on the test environment, `rule`: their decision on the rule the retrospective suggests, `retro`: a
- * retrospective that didn't finish) or, as `publish`, for the agent's turn the
- * person asked to open the pull request, which leaves the work on Hand off; the mode the person chose for the work
- * while the agent plans in Plan only, its round of checks and the last one allowed (`limit`), how many stages are done,
- * how many it goes through (nine less those turned off) and how many are off.
- */
-export interface RunPipeline {
-  readonly workPolicy?: WorkPolicy | null;
-  readonly stage: RunStageId;
-  readonly risk: 'low' | 'medium' | 'high' | null;
-  readonly waiting: RunStageWait | null;
-  readonly workMode?: RunMode | null;
-  readonly round: number;
-  readonly limit?: number;
-  readonly done: number;
-  readonly total: number;
-  readonly skipped: number;
-  readonly stages: readonly RunStage[];
-}
-
-/**
- * A run: `state` is starting, working, idle (waiting for a message), ready (the agent exited between turns), stopped, failed, interrupted,
- * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
- * `approvals` counts its endpoint calls that wait in Approvals; `seq` its latest item. Paths show only as `*Display`.
- */
-/** A run's browser (`GET /api/development/runs/{id}/browser`, docs/coding-agents.md §6.8). */
 export interface RunBrowserView {
   /** Settings › General › Browser for task agents is on. */
   readonly enabled: boolean;
@@ -915,7 +515,6 @@ export interface Run {
     | 'stopped'
     | 'failed'
     | 'interrupted'
-    | 'handed-off'
     | 'discarded'
     | 'changed';
   readonly waiting: 'permission' | 'question' | null;
@@ -930,31 +529,16 @@ export interface Run {
   readonly worktreeDisplay: string | null;
   readonly endpoints: readonly string[];
   readonly error: string | null;
-  /** The pull request a hand-off opened. */
-  readonly prUrl: string | null;
-  readonly handoff: HandOffDone | null;
-  /**
-   * The agent's latest plan in short, as it reported it (unverified): steps done, all steps, and the step it is on
-   * (null when all are done). Null until it reported one; GateRook asks every agent to plan before it changes files.
-   */
+  /** The agent's latest reported progress, with its current step when one remains. */
   readonly plan?: RunPlan | null;
   /** The person's messages awaiting delivery to this agent, in dispatch order. */
   readonly queue?: readonly QueuedMessage[];
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
   readonly stopsSubagents?: boolean;
-  /** A run with no active agent whose hand-off is still being monitored for pull request updates. */
-  readonly watchingPullRequest?: boolean;
   /** The turn in progress still runs in the mode the run had before; `applyRunMode` moves it at once. */
   readonly modePending?: boolean;
   /** The turn in progress takes the person's messages now: the agent reads them at its next step. */
   readonly takesInput?: boolean;
-  /** Where the run is in its stages; null for a run started before them and for one changed outside GateRook. */
-  readonly pipeline?: RunPipeline | null;
-  /**
-   * The rules for agents of the run's project while its retrospective's rule waits for the person, on the run's own
-   * page: how many it has, how many a project keeps, and whether it has the suggested rule already.
-   */
-  readonly projectRules?: ProjectRuleRoom | null;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
@@ -978,7 +562,6 @@ export interface ActiveTask {
 }
 
 export interface StartRun {
-  readonly workProfile?: WorkProfile;
   readonly previewId: string;
   readonly branch?: string;
   /** The first message as edited; absent sends the suggested one. */
@@ -993,8 +576,6 @@ export interface StartRun {
   readonly images?: readonly string[];
   /** Omit to use the preview's recommendations. An empty array starts without skills. */
   readonly skills?: readonly string[];
-  /** The stages the person turned off before the start; absent for none. */
-  readonly stagesOff?: readonly RunStageId[];
 }
 
 /**
@@ -1022,7 +603,6 @@ export interface QueuedMessage {
   readonly sending?: boolean;
   /** The message waits for the end of the turn in progress, which is never offered it. */
   readonly later?: boolean;
-  /** GateRook's own message to the agent about its stages, not the person's. */
   readonly gateRook?: boolean;
   readonly id: string;
   readonly text: string;
@@ -1105,168 +685,39 @@ export interface RunFileDiff {
   readonly masked: number;
 }
 
-/** What a finished run may do to its issue at hand-off (a Jira transition to `status`, "Close as completed"). */
-export interface HandOffMove {
-  readonly id: string;
-  readonly label: string;
-  readonly preferred: boolean;
-  readonly status: string | null;
-}
-
-/**
- * `GET /runs/{id}/handoff/plan`: what the hand-off would do. `headSha` and `treeSha` go back with it (a worktree that
- * changed since gives 409). `pullRequestVia` is how the pull request opens: `connection`, `cli`, `page` (the compare
- * page the app opens), `open` (one is open already) or null; `comment` whether the connection comments, with the
- * agent's `summary`; `worklog` whether it logs the run's time, null when the tracker logs no work; `problems` keep it
- * from happening now.
- */
-export interface HandOffPlan {
+/** Git snapshots and branch tips available to the run's current agent. */
+export interface RunActions {
   readonly runId: string;
   readonly headSha: string;
-  /** The reviewed source snapshot for a local merge, independent of any push destination. */
   readonly localMergeHeadSha: string;
-  readonly localMergeProblems: readonly string[];
   readonly treeSha: string;
-  readonly branch: string;
-  readonly baseBranch: string | null;
-  readonly repository: string | null;
-  readonly pullRequestVia: 'connection' | 'cli' | 'page' | 'open' | null;
-  readonly pullRequestUrl: string | null;
-  readonly commitMessage: string;
-  readonly summary: string | null;
-  readonly moves: readonly HandOffMove[];
-  readonly files: readonly ChangedFile[];
-  readonly insertions: number;
-  readonly deletions: number;
-  readonly uncommitted: boolean;
-  readonly commitsAhead: number;
-  readonly secrets: number;
-  readonly warnings: readonly string[];
   readonly problems: readonly string[];
-  readonly comment: boolean;
-  readonly worklog: boolean | null;
-  readonly pullRequestBody: string;
-  readonly repositories?: readonly {
+  readonly localMergeProblems: readonly string[];
+  readonly warnings: readonly string[];
+  readonly repositories: readonly {
     readonly id: string;
     readonly folderDisplay: string;
     readonly branch: string;
     readonly baseBranch: string;
-    readonly repository: string | null;
-    readonly pullRequestVia: HandOffPlan['pullRequestVia'];
-    readonly pullRequestUrl: string | null;
     readonly changed: boolean;
-    /** Includes reviewed changes already pushed by a previous hand-off. */
-    readonly localMergeChanged?: boolean;
-    /** A hand-off pushed the branch and left the pull request out: opening it is still to do. */
-    readonly pullRequestPending?: boolean;
-    readonly pushDestinations?: readonly string[];
-    /** The locally known origin default when it offers another target for a new PR. */
-    readonly defaultTarget?: string | null;
-    readonly suggestedTargets?: readonly string[];
-    readonly localTargetBranches?: Readonly<Record<string, string>>;
-    readonly targetBranches?: Readonly<Record<string, string>>;
-    /** Display order is explicit because JavaScript enumerates integer-like branch names first in objects. */
-    readonly localTargetBranchOrder?: readonly string[];
-    readonly targetBranchOrder?: readonly string[];
-    /** A branch brought into the task waits for its conflicts to be resolved, or the merge to be cancelled. */
-    readonly merging?: boolean;
+    readonly localMergeChanged: boolean;
+    readonly pushDestinations: readonly string[];
+    readonly defaultTarget: string | null;
+    readonly localTargetBranches: Readonly<Record<string, string>>;
+    readonly targetBranches: Readonly<Record<string, string>>;
+    readonly localTargetBranchOrder: readonly string[];
+    readonly targetBranchOrder: readonly string[];
   }[];
 }
 
-/** `POST /runs/{id}/merge`: the plan's `localMergeHeadSha` and tree, and a local branch at its tip per changed repository. */
-export interface LocalMergeRequest {
+export interface AgentPublicationRequest {
+  readonly action: 'pr' | 'merge';
+  readonly agentGeneration: number;
   readonly headSha: string;
   readonly treeSha: string;
   readonly targets: Readonly<Record<string, { readonly branch: string; readonly sha: string }>>;
 }
 
-/** `POST /runs/{id}/agent-publication`: the plan's `headSha`; the agent opens the pull requests. */
-export interface AgentPublicationRequest extends LocalMergeRequest {
-  readonly action: 'pr';
-  readonly agentGeneration: number;
-}
-
-/**
- * One repository's local merge: GateRook's merge commit on `target`, or the files that conflict with it (nothing
- * merged). `checkout` is the other folder whose checkout of `target` moved with it.
- */
-export interface LocalMerge {
-  readonly id: string;
-  readonly folderDisplay: string;
-  readonly branch: string;
-  readonly target: string;
-  readonly sha: string | null;
-  readonly checkout: string | null;
-  readonly conflicts: readonly string[];
-}
-
-export interface RunMerged {
-  readonly run: Run;
-  readonly merges: readonly LocalMerge[];
-}
-
-/**
- * `POST /runs/{id}/bring-in`: a local branch merged into one repository of the run, as Update branch does. `sha` is
- * the merge commit; `conflicts` the files left with conflict markers; neither when the task had the branch already.
- */
-export interface BroughtIn {
-  readonly run: Run;
-  readonly id: string;
-  readonly target: string;
-  readonly sha: string | null;
-  readonly conflicts: readonly string[];
-}
-
-export interface HandOff {
-  readonly headSha: string;
-  readonly treeSha: string;
-  readonly commitMessage: string;
-  readonly pullRequest: boolean;
-  readonly draft: boolean;
-  /** Absent: the plan's. */
-  readonly pullRequestBody?: string;
-  /** Explicit alternative targets from the plan, keyed by repository ID. */
-  readonly pullRequestTargets?: Readonly<Record<string, string>>;
-  /** The summary the comment on the issue carries; absent: no comment. */
-  readonly comment?: string;
-  readonly moveId?: string;
-  /** Absent: the connection's setting. */
-  readonly worklog?: boolean;
-}
-
-/** What a hand-off did: `via` and the pull request, or the compare page the app opens; what failed is in `warnings`. */
-export interface HandOffDone {
-  readonly commitSha: string;
-  readonly branch: string;
-  readonly pullRequestUrl: string | null;
-  readonly compareUrl: string | null;
-  readonly via: string | null;
-  readonly commented: boolean;
-  /** The move's label, null when the issue stayed as it was. */
-  readonly moved: string | null;
-  readonly warnings: readonly string[];
-  readonly at: Iso;
-  readonly loggedSeconds: number | null;
-  readonly partial?: boolean;
-  readonly repositories?: readonly {
-    readonly id: string;
-    readonly folderDisplay: string;
-    readonly branch: string;
-    readonly commitSha: string | null;
-    readonly pullRequestUrl: string | null;
-    readonly compareUrl: string | null;
-    readonly via: string | null;
-    readonly pushed: boolean;
-  }[];
-}
-
-export interface HandedOff {
-  readonly run: Run;
-  readonly handoff: HandOffDone;
-  readonly masked: number;
-}
-
-/** A call of the run's endpoints that waits in Approvals; `env` and `summary` may be missing. */
 export interface RunApproval {
   readonly id: string;
   readonly tool: string;
@@ -1299,14 +750,10 @@ export interface RunSettings {
   readonly placeholders: readonly string[];
   readonly offers: {
     readonly statuses: boolean;
-    readonly worklog: boolean;
-    readonly fixes: boolean;
+
   };
   readonly startStatus: string | null;
-  readonly handOffComment: boolean;
-  readonly handOffStatus: string | null;
-  readonly worklog: boolean;
-  readonly fixes: boolean;
+
   readonly statuses: readonly string[];
 }
 
@@ -1315,10 +762,7 @@ export interface SaveRunSettings {
   readonly parts?: Readonly<Record<string, boolean>>;
   readonly template?: string | null;
   readonly startStatus?: string | null;
-  readonly handOffComment?: boolean;
-  readonly handOffStatus?: string | null;
-  readonly worklog?: boolean;
-  readonly fixes?: boolean;
+
 }
 
 /** The host a tracker is opened at: `github.com` for GitHub's public API, without an Enterprise Server's `/api/v3`. */
@@ -1433,10 +877,6 @@ export class DevelopmentApi {
     return this.api.get('/api/development/issue/transitions', { connection, key });
   }
 
-  transitionIssue(connection: string, key: string, id: string, fromStatus: string, toStatus: string): Promise<IssueTransition> {
-    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus, toStatus });
-  }
-
   createMeta(connection: string, scope: string): Promise<CreateMeta> {
     return this.api.get('/api/development/create-meta', { connection, scope });
   }
@@ -1521,10 +961,8 @@ export class DevelopmentApi {
     accountId?: string,
     folderIds?: readonly string[],
     baseBranches?: Readonly<Record<string, string>>,
-    workProfile: WorkProfile = 'standard',
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
-      workProfile,
       connection,
       key,
       ...(agent ? { agent } : {}),
@@ -1663,118 +1101,6 @@ export class DevelopmentApi {
     });
   }
 
-  /** Turns stages on or off: `stagesOff` lists every stage that is to be off, the others go on. */
-  setRunStages(id: string, stagesOff: readonly RunStageId[], cursor?: Pick<RunPipeline, 'stage' | 'round' | 'workPolicy'>): Promise<Run> {
-    return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff, ...(cursor && {stage: cursor.stage, round: cursor.round, policyRevision: cursor.workPolicy?.revision}) });
-  }
-
-  /**
-   * Approves the plan that waits for the person (`pipeline.waiting` is `approval`) in `plan`, the round of the plan
-   * they read: the work starts. 409 when the agent revised the plan since.
-   */
-  approvePlan(id: string, plan: number): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`, { plan });
-  }
-
-  /** Skip the remaining review of the exact stored plan the person selected. */
-  skipPlanReview(id: string, planRound: number, afterBlockers: boolean): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-plan-review`, { planRound, afterBlockers });
-  }
-
-  skipVerification(id: string, stage: 'checks' | 'findings', round: number, tree?: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-verification`, { stage, round, ...(tree && {tree}) });
-  }
-
-  changeWorkProfile(id: string, workProfile: WorkProfile, round: number): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/profile`, {workProfile, round});
-  }
-
-  requestWorkChanges(id: string, text: string, stage: RunStageId, round: number): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/request-changes`, {text, stage, round});
-  }
-
-  verificationRecord(id: string): Promise<VerificationRecord> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/verification`);
-  }
-
-  prepareCheck(id: string, request: CheckRequest): Promise<ObservedCheck> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/prepare`, request);
-  }
-
-  executeCheck(id: string, checkId: string, tree: string): Promise<ObservedCheck> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/execute`, {tree, background: true});
-  }
-
-  revokeCheck(id: string, checkId: string): Promise<ObservedCheck> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/revoke`, {});
-  }
-
-  /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */
-  askForStage(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/ask`);
-  }
-
-  /**
-   * Starts again, with the run's agent and account now, the stage sessions a usage limit stopped, a test plan whose
-   * session ended without one and a check that ended without a verdict. 409 when none waits for another try.
-   */
-  retryStages(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/retry`);
-  }
-
-  /**
-   * After the last round of checks allowed (`pipeline.waiting` is `rounds`): sends the run back to Plan with the
-   * findings, and every later stage runs again. 409 while it doesn't wait, or when its plan is off.
-   */
-  sendBackToPlan(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/send-back`);
-  }
-
-  /** After the last round of checks allowed: the findings go back to the work for one more round. */
-  allowRound(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/allow-round`);
-  }
-
-  /** The person marks the work merged: GateRook can't read the pull request it waits for. */
-  markMerged(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/merged`);
-  }
-
-  /** After Close failed: the agent fixes it on Implementation, and the checks run again. */
-  sendBackFromClose(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/back`);
-  }
-
-  /** After Close failed: the task closes as it is. */
-  closeAnyway(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/anyway`);
-  }
-
-  /** After the merge: the agent checks the work on the test environment with the test plan's cases for it. */
-  checkEnvironment(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/environment`);
-  }
-
-  /** A retrospective that didn't finish starts again. */
-  retryRetro(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/retro/retry`);
-  }
-
-  /** A retrospective that didn't finish: the task closes without a rule. */
-  closeWithoutRule(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/retro/close`);
-  }
-
-  /** The rule the retrospective suggests goes to the project's rules, and the task closes. */
-  addRule(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/rule/add`);
-  }
-
-  /** The rule the retrospective suggests is skipped, and the task closes. */
-  skipRule(id: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/rule/skip`);
-  }
-
   interruptRun(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/interrupt`);
   }
@@ -1783,8 +1109,8 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stop`);
   }
 
-  resumeRun(id: string, continueStage = false): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`, undefined, continueStage ? { continueStage } : undefined);
+  resumeRun(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
   }
 
   switchContext(id: string): Promise<SwitchContext> {
@@ -1824,30 +1150,16 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/document`, { path });
   }
 
-  handOffPlan(id: string): Promise<HandOffPlan> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/handoff/plan`);
+  runActions(id: string): Promise<RunActions> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/actions`);
+  }
+
+  requestIssueStatus(id: string, request: { agentGeneration: number; id: string; fromStatus: string; toStatus: string }): Promise<RunSent> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/issue-status`, request);
   }
 
   publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/agent-publication`, request);
-  }
-
-  /** GateRook commits the run's work and merges it into the chosen local branches; it pushes nothing. */
-  mergeLocally(id: string, request: LocalMergeRequest): Promise<RunMerged> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/merge`, request);
-  }
-
-  bringIn(id: string, request: { readonly repository: string; readonly branch: string; readonly sha: string }): Promise<BroughtIn> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/bring-in`, request);
-  }
-
-  /** Cancels the merge a bring-in left waiting for its conflicts. */
-  cancelBringIn(id: string, repository: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/bring-in/cancel`, { repository });
-  }
-
-  handOff(id: string, request: HandOff): Promise<HandedOff> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/handoff`, request);
   }
 
   /** The run's endpoint calls that wait in Approvals, the closest to their end first. */

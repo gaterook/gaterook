@@ -195,8 +195,8 @@ public final class Changes {
 
   /**
    * Makes the reviewed commit on {@code parents}, the first the one the branch builds on. While a merge
-   * {@link #bringIn} began waits for its conflicts, the commit is refused as long as a conflicted file still holds a
-   * conflict marker, and a commit that moves the run branch ends that merge.
+   * {@link #bringIn} began waits for its conflicts, the person or agent must resolve and stage the conflicted files. A commit
+   * that moves the run branch ends that merge.
    */
   public String commit(Path worktree, String branch, Review review, List<String> parents,
       Path messageFile) throws GitException, Stale {
@@ -254,7 +254,7 @@ public final class Changes {
     if (commit == null || !SHA.matcher(commit).matches() || ancestor == null || !SHA.matcher(ancestor).matches()) {
       throw new GitException("git could not compare the commits " + commit + " and " + ancestor + ".");
     }
-    GitRunner.Result r = git.run(worktree, "merge-base", "--is-ancestor", ancestor, commit);
+    GitRunner.Result r = git.run(worktree, "--no-replace-objects", "merge-base", "--is-ancestor", ancestor, commit);
     if (r.exit() > 1) {
       throw new GitException("git could not compare the commits: " + r.problem());
     }
@@ -263,7 +263,7 @@ public final class Changes {
 
   /** The {@code file:line} places in {@code tree} where a file git left conflicted still has a conflict marker. */
   public List<String> conflictMarkers(Path worktree, String head, String tree) throws GitException {
-    GitRunner.Result unmerged = git.run(worktree, "ls-files", "--unmerged", "-z");
+    GitRunner.Result unmerged = git.run(worktree, "ls-files", "--unmerged", "--resolve-undo", "-z");
     if (!unmerged.ok() || unmerged.cut()) {
       throw new GitException("git could not list the files with conflicts: " + unmerged.problem());
     }
@@ -274,9 +274,12 @@ public final class Changes {
       return List.of();
     }
     List<String> args = new ArrayList<>(List.of("--no-replace-objects", "diff", "--no-color", "--no-ext-diff",
-        "--check", head, tree, "--"));
+        "--no-textconv", "--check", head, tree, "--"));
     paths.forEach(p -> args.add(":(top,literal)" + p));
     GitRunner.Result check = git.run(worktree, GitRunner.TIMEOUT, Map.of("LC_ALL", "C"), args.toArray(String[]::new));
+    if (check.cut() || (check.exit() != 0 && check.exit() != 2)) {
+      throw new GitException("Git could not check the conflict resolution: " + check.problem());
+    }
     String marker = ": leftover conflict marker";
     return check.out().lines().filter(l -> l.endsWith(marker)).map(l -> l.substring(0, l.length() - marker.length()))
         .toList();
@@ -332,7 +335,7 @@ public final class Changes {
         throw new Stale();
       }
       List<String> ff = new ArrayList<>(ownHooks(checkout));
-      ff.addAll(List.of("merge", "--ff-only", "--quiet", merge));
+      ff.addAll(List.of("merge", "--no-autostash", "--ff-only", "--quiet", merge));
       GitRunner.Result moved = git.run(checkout, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), ff.toArray(String[]::new));
       if (!moved.ok()) {
         throw new GitException("git could not update " + target + " in " + checkout + ": " + moved.problem());
@@ -367,7 +370,7 @@ public final class Changes {
    * worktree has checked out at {@code headSha} with nothing uncommitted. A clean merge is committed and checked out
    * at once. On conflicts git's own merge is left waiting, as {@code git merge} leaves it: the conflicted files hold
    * conflict markers, and the next {@link #commit} of the worktree takes {@link #mergingFrom} as its second parent
-   * once no marker is left. Hooks inside the worktree never run.
+   * once the resolution is staged. Hooks inside the worktree never run.
    *
    * @throws Stale when the worktree or {@code target} moved since they were read; nothing was changed
    */
@@ -392,7 +395,7 @@ public final class Changes {
       String merge = mergeCommit(worktree, plannedMerge(worktree, headSha, targetSha, target), headSha, targetSha,
           message);
       List<String> ff = new ArrayList<>(ownHooks(worktree));
-      ff.addAll(List.of("merge", "--ff-only", "--quiet", merge));
+      ff.addAll(List.of("merge", "--no-autostash", "--ff-only", "--quiet", merge));
       GitRunner.Result moved = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), ff.toArray(String[]::new));
       if (!moved.ok() || !pointsAt(worktree, "HEAD", merge)) {
         throw new GitException("git could not check out the merge of " + target + ": " + moved.problem());
@@ -401,7 +404,7 @@ public final class Changes {
     } catch (Conflict conflict) {
       // Named by its ref so the conflict markers say which branch each side came from; checked against the tip after.
       List<String> merge = new ArrayList<>(ownHooks(worktree));
-      merge.addAll(List.of("merge", "--no-ff", "--no-commit", "--quiet", "-m", message, "refs/heads/" + target));
+      merge.addAll(List.of("merge", "--no-autostash", "--no-ff", "--no-commit", "--quiet", "-m", message, "refs/heads/" + target));
       GitRunner.Result started = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), merge.toArray(String[]::new));
       String merging = mergingFrom(worktree);
       if (merging != null && !merging.equals(targetSha)) {
@@ -475,6 +478,31 @@ public final class Changes {
     }
   }
 
+  /** The reviewed snapshot may replace the real index only if doing so preserves the person's staging. */
+  private void requireCommittableIndex(Path worktree, Review review) throws GitException {
+    GitRunner.Result stash = git.run(worktree, "rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH");
+    if (stash.ok()) {
+      throw new GitException("Finish or abort the merge with its autostash before committing these changes.");
+    }
+    if (stash.exit() != 1) throw new GitException("Git could not check for a merge autostash: " + stash.problem());
+    GitRunner.Result unmerged = git.run(worktree, "ls-files", "--unmerged", "-z");
+    if (!unmerged.ok()) throw new GitException("Git could not check the index for conflicts: " + unmerged.problem());
+    if (unmerged.cut() || !unmerged.out().isEmpty()) {
+      throw new GitException("Resolve the unmerged paths and stage each resolution before committing these changes.");
+    }
+    if (indexDiffers(worktree, review.headTreeSha()) && indexDiffers(worktree, review.treeSha())) {
+      throw new GitException("The staged changes differ from the reviewed worktree. Commit or unstage them first.");
+    }
+  }
+
+  private boolean indexDiffers(Path worktree, String tree) throws GitException {
+    GitRunner.Result diff = git.run(worktree, "--no-replace-objects", "diff-index", "--cached", "--quiet",
+        "--no-ext-diff", "--ignore-submodules=none", tree, "--");
+    if (diff.exit() == 1) return true;
+    if (!diff.ok()) throw new GitException("Git could not compare the staged changes: " + diff.problem());
+    return false;
+  }
+
   /** Hold Git's index lock across the checkout check, branch CAS and index installation. A concurrent switch waits
    * or fails without changing which branch receives the reviewed index. */
   private void advanceCheckout(Path worktree, String ref, Review review, String commit) throws GitException, Stale {
@@ -490,6 +518,7 @@ public final class Changes {
         if (!Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
           throw new GitException("Git could not verify the worktree's index file.");
         }
+        requireCommittableIndex(worktree, review);
         try (OutputStream out = Files.newOutputStream(lock)) {
           Files.copy(index, out);
         }
@@ -682,6 +711,47 @@ public final class Changes {
           : number(stat[1]), binary));
     }
     return files;
+  }
+
+  /** Native Git uses the person's config. The repository must expose ordinary history and trusted hooks. */
+  public void checkNativeGit(Path worktree, List<Path> writableRoots) throws GitException {
+    GitRunner.Result replacements = git.run(worktree, "--no-replace-objects", "for-each-ref", "--count=1",
+        "--format=%(refname)", "refs/replace/");
+    if (!replacements.ok() || replacements.cut() || !replacements.line().isEmpty()) {
+      throw new GitException("Native Git requires a checkout without replacement references.");
+    }
+    Path grafts = gitPath(worktree, "info/grafts");
+    if (!Files.notExists(grafts, LinkOption.NOFOLLOW_LINKS)) {
+      throw new GitException("Native Git requires a checkout without a grafted history.");
+    }
+    Path hookDir = gitPath(worktree, "hooks");
+    List<Path> roots = writableRoots.stream().map(Changes::real).toList();
+    if (roots.stream().anyMatch(real(hookDir)::startsWith)) throw untrustedHooks();
+    if (Files.notExists(hookDir, LinkOption.NOFOLLOW_LINKS)
+        || Files.exists(hookDir) && !Files.isDirectory(hookDir)) return;
+    try (var entries = Files.newDirectoryStream(hookDir)) {
+      for (Path hook : entries) {
+        if (Files.isSymbolicLink(hook) && roots.stream().anyMatch(real(hook)::startsWith)) throw untrustedHooks();
+      }
+    } catch (IOException e) {
+      throw new GitException("Could not verify the configured Git hooks folder.");
+    }
+  }
+
+  private static GitException untrustedHooks() {
+    return new GitException("Native Git cannot run hooks from a folder the agent can change.");
+  }
+
+  private Path gitPath(Path tree, String name) throws GitException {
+    GitRunner.Result result = git.run(tree, "rev-parse", "--path-format=absolute", "--git-path", name);
+    if (!result.ok() || result.cut() || result.line().isEmpty()) throw new GitException("Could not resolve Git " + name + ".");
+    try {
+      Path path = Path.of(result.line()).normalize();
+      if (path.isAbsolute()) return path;
+    } catch (java.nio.file.InvalidPathException ignored) {
+      // The provider supplied an unusable metadata path.
+    }
+    throw new GitException("Could not resolve Git " + name + ".");
   }
 
   /**

@@ -131,13 +131,6 @@ describe('Settings of a connection', () => {
       ['Titles of linked issues', false, false],
       ['Other attachments', false, true],
       ['When a run starts, move the ticket to', true, false],
-      [
-        "On hand off, comment with the agent's summary and the link to the pull request",
-        true,
-        false,
-      ],
-      ['On hand off, move the ticket to', true, false],
-      ["On hand off, log the run's time as work on the ticket", false, false],
     ]);
     expect(text('.gw-checkbox__hint')).toBe(
       "GateRook can't mask a secret inside an image, so the start review shows each one and you can leave them out.",
@@ -149,13 +142,11 @@ describe('Settings of a connection', () => {
     const selects = Array.from(el.querySelectorAll<HTMLSelectElement>('select'));
     expect(selects.map((s) => [s.value, s.disabled])).toEqual([
       ['In Progress', false],
-      ['In Review', false],
     ]);
     expect(
       Array.from(el.querySelectorAll('p.gw-text-caption')).map((p) => (p.textContent ?? '').trim()),
     ).toEqual([
-      'Never the sign-in: agents get no access to Jira through GateRook.',
-      "The hand off shows these as its defaults; you can change the status there. A comment says it came from GateRook and names the agent and account; the agent's summary in it is marked unverified.",
+      'GateRook keeps your sign-in private when the agent updates a task.',
     ]);
     expect(el.querySelector<HTMLElement>('.gw-form__actions')!.hidden).toBe(true);
   });
@@ -172,8 +163,6 @@ describe('Settings of a connection', () => {
     const start = el.querySelectorAll<HTMLSelectElement>('select')[0];
     start.value = 'To Do';
     start.dispatchEvent(new Event('change'));
-    await toggle('On hand off, move the ticket to', false);
-    expect(el.querySelectorAll<HTMLSelectElement>('select')[1].disabled).toBe(true);
 
     el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     await settle();
@@ -181,7 +170,6 @@ describe('Settings of a connection', () => {
       parts: { comments: false },
       template: 'Work on {key}: {summary}.',
       startStatus: 'To Do',
-      handOffStatus: null,
     });
     expect(lastToast()).toMatchObject({
       tone: 'success',
@@ -194,11 +182,11 @@ describe('Settings of a connection', () => {
 
   it('puts the saved settings back on Discard', async () => {
     const { el, toggle, box, settle, bar } = await render();
-    await toggle("On hand off, log the run's time as work on the ticket", true);
+    await toggle('Titles of linked issues', true);
     expect(bar().hidden).toBe(false);
     el.querySelector<HTMLButtonElement>('button[type="reset"]')!.click();
     await settle();
-    expect(box("On hand off, log the run's time as work on the ticket").checked).toBe(false);
+    expect(box('Titles of linked issues').checked).toBe(false);
     expect(el.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(JIRA_SETTINGS.template);
     expect(bar().hidden).toBe(true);
     expect(api.saveRunSettings).not.toHaveBeenCalled();
@@ -221,43 +209,21 @@ describe('Settings of a connection', () => {
     expect(bar().hidden).toBe(false);
   });
 
-  it('GitHub: no statuses to move, “Fixes #<number>” on hand off, and the token', async () => {
+  it('offers the default GitHub workflow and can disable the starting move', async () => {
     api.runSettings.mockResolvedValue(GITHUB_SETTINGS);
-    api.saveRunSettings.mockResolvedValue(applied(GITHUB_SETTINGS, { fixes: false }));
-    const { el, boxes, toggle, settle, text } = await render((h) => {
+    api.saveRunSettings.mockResolvedValue(applied(GITHUB_SETTINGS, { startStatus: null }));
+    const { el, toggle, settle } = await render((h) => {
       h.id.set('tc_2');
       h.host.set('github.com');
       h.jira.set(false);
       h.oauth.set(false);
     });
-    expect(boxes()).toEqual([
-      ['Title and description, always', true, true],
-      ['Comments, the 5 newest', true, false],
-      ['Labels', true, false],
-      ['Titles of linked issues and pull requests', false, false],
-      ["On hand off, write “Fixes #<number>” in the pull request's description", true, false],
-      [
-        "On hand off, comment with the agent's summary and the link to the pull request",
-        true,
-        false,
-      ],
-    ]);
-    expect(el.querySelector('select')).toBeNull();
-    const from = el.querySelector('fieldset')!;
-    expect(text(`#${from.getAttribute('aria-describedby')}`)).toBe(
-      'Images in a ticket stay on GitHub; the description keeps their links.',
-    );
-    expect(el.querySelector<HTMLTextAreaElement>('textarea')!.rows).toBe(11);
-    expect(
-      Array.from(el.querySelectorAll('p.gw-text-caption')).map((p) => (p.textContent ?? '').trim()),
-    ).toEqual([
-      'Never the token: agents get no access to GitHub through GateRook, and git never gets it either.',
-      "A comment says it came from GateRook and names the agent and account; the agent's summary in it is marked unverified.",
-    ]);
-    await toggle("On hand off, write “Fixes #<number>” in the pull request's description", false);
+    expect(Array.from(el.querySelectorAll('select option')).map(o => o.textContent?.trim()))
+      .toEqual(['Open', 'In progress', 'In Review', 'Done']);
+    await toggle('When a run starts, move the ticket to', false);
     el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     await settle();
-    expect(api.saveRunSettings).toHaveBeenCalledWith('tc_2', { fixes: false });
+    expect(api.saveRunSettings).toHaveBeenCalledWith('tc_2', { startStatus: null });
   });
 
   it('says why they didn’t load, and reads them again', async () => {

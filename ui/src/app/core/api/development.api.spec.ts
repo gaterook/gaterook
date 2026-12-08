@@ -151,10 +151,7 @@ describe('DevelopmentApi', () => {
     expect(http.get).toHaveBeenCalledWith('/api/development/issue/transitions', {
       connection: 'tc_2', key: 'acme/api#7',
     });
-    await api.transitionIssue('tc_2', 'acme/api#7', 'reopen', 'Closed', 'Open');
-    expect(http.post).toHaveBeenCalledWith('/api/development/issue/transitions', {
-      connection: 'tc_2', key: 'acme/api#7', id: 'reopen', fromStatus: 'Closed', toStatus: 'Open',
-    });
+
   });
 
   it('reads and scans agents and changes their accounts', async () => {
@@ -207,10 +204,10 @@ describe('DevelopmentApi', () => {
     await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [], skills: [],
       attachments: ['gr_1', { clipboardPng: 'iVBORw0KGgo=' }] });
     expect(http.post.mock.calls).toEqual([
-      ['/api/development/runs/preview', { connection: 'tc_1', key: 'PAY-311', workProfile: 'standard' }],
+      ['/api/development/runs/preview', { connection: 'tc_1', key: 'PAY-311' }],
       [
         '/api/development/runs/preview',
-        { workProfile: 'standard', connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2', folderIds: ['pf_web', 'pf_docs'], baseBranches: { pf_web: 'release' } },
+        { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2', folderIds: ['pf_web', 'pf_docs'], baseBranches: { pf_web: 'release' } },
       ],
       ['/api/development/runs/preview/pv%2Fa/skills'],
       ['/api/development/runs', { previewId: 'pv_1', mode: 'edit', branch: 'feature/payments', endpoints: ['default'] }],
@@ -242,16 +239,6 @@ describe('DevelopmentApi', () => {
     expect(http.delete).toHaveBeenCalledWith('/api/development/skill-sets/ss%2Fa');
   });
 
-  it('skips plan review for the stored plan round selected by the person', async () => {
-    await api.skipPlanReview('run/1', 2, true);
-    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run%2F1/stages/skip-plan-review', { planRound: 2, afterBlockers: true });
-  });
-
-  it('skips the verification stage and round displayed in the conversation', async () => {
-    await api.skipVerification('run/1', 'checks', 2);
-    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run%2F1/stages/skip-verification', { stage: 'checks', round: 2 });
-  });
-
   it('reads runs and their items, talks to a run and changes it', async () => {
     await api.runs();
     await api.run('run/1');
@@ -272,7 +259,6 @@ describe('DevelopmentApi', () => {
     await api.interruptRun('run_1');
     await api.stopRun('run_1');
     await api.resumeRun('run_1');
-    await api.resumeRun('run/2', true);
     await api.switchAgent({ id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 }, 'codex', 'b2');
     await api.discardRun('run_1', 'gaterook/pay-311');
     await api.sendQueuedNow('run_1', 'queued/2');
@@ -295,8 +281,7 @@ describe('DevelopmentApi', () => {
       ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
       ['/api/development/runs/run_1/interrupt'],
       ['/api/development/runs/run_1/stop'],
-      ['/api/development/runs/run_1/resume', undefined, undefined],
-      ['/api/development/runs/run%2F2/resume', undefined, { continueStage: true }],
+      ['/api/development/runs/run_1/resume'],
       ['/api/development/runs/run%2F1/switch-agent', {
         fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2',
       }],
@@ -311,41 +296,6 @@ describe('DevelopmentApi', () => {
       ['/api/development/runs/run_1', { model: 'opus', effort: 'high', agentGeneration: 0 }],
       ['/api/development/runs/run_1', { mode: 'bypass', agentGeneration: 2, confirm: 'bypass-permissions' }],
     ]);
-  });
-
-  it('reads a run’s diff, approvals and hand-off plan, hands it off with the plan’s head and tree, and reads the summary', async () => {
-    await api.runDiff('run_1');
-    await api.runFileDiff('run_1', 'server/src/notes #2.txt');
-    await api.runFileDiff('run_1', 'server/src/notes #2.txt', 'def456');
-    await api.runDocument('run/1', 'ai/first plan.md');
-    await api.runApprovals('run_1');
-    await api.handOffPlan('run_1');
-    await api.summary();
-    await api.handOff('run_1', {
-      headSha: 'abc123',
-      treeSha: 'def456',
-      commitMessage: 'Fix it',
-      pullRequest: true,
-      draft: false,
-      comment: 'Retries the cache reads.',
-    });
-    expect(http.get.mock.calls).toEqual([
-      ['/api/development/runs/run_1/diff'],
-      ['/api/development/runs/run_1/diff/file', { path: 'server/src/notes #2.txt' }],
-      ['/api/development/runs/run_1/diff/file', { path: 'server/src/notes #2.txt', treeSha: 'def456' }],
-      ['/api/development/runs/run%2F1/document', { path: 'ai/first plan.md' }],
-      ['/api/development/runs/run_1/approvals'],
-      ['/api/development/runs/run_1/handoff/plan'],
-      ['/api/development/summary'],
-    ]);
-    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run_1/handoff', {
-      headSha: 'abc123',
-      treeSha: 'def456',
-      commitMessage: 'Fix it',
-      pullRequest: true,
-      draft: false,
-      comment: 'Retries the cache reads.',
-    });
   });
 
   it('reads and saves a connection’s settings for runs', async () => {

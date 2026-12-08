@@ -11,7 +11,7 @@ import {
   signal,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Run, RunMode, RunStageWait } from '../../core/api/development.api';
+import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -25,8 +25,6 @@ import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './tas
 export interface Refusal {
   readonly itemId: string;
   readonly optionId: string;
-  /** The agent's plan: the text says what to change in it. */
-  readonly plan: boolean;
 }
 
 /**
@@ -63,12 +61,7 @@ export class GwRunComposer {
   readonly agent = input.required<string>();
   /** The run's turn ended: the message asks for changes. */
   readonly review = input(false);
-  /**
-   * What the page's alert asks of the person (a stage's wait, the hand-off, or the usage limit's Try again): its button
-   * is the primary action, so Send is a default one. On the plan the text says what to change in it; after the work was
-   * reported it asks for changes, which send the run back to Implementation.
-   */
-  readonly asked = input<RunStageWait | 'test-plan' | 'hand-off' | 'usage-limit' | null>(null);
+  readonly asked = input<'usage-limit' | null>(null);
   /** The question that waits for an answer: the text answers it. */
   readonly question = input<string | null>(null);
   /** A request that waits; when no question does, the text refuses it with a note, as in Claude Desktop. */
@@ -92,10 +85,7 @@ export class GwRunComposer {
   protected readonly busy = computed(() => this.sending() || this.fileDraft.pending());
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
-  /** While the run plans in Plan only, the mode shown and chosen is the one the work takes. */
-  protected readonly mode = linkedSignal<string>(() => this.run().pipeline?.workMode ?? this.run().mode);
-  protected readonly planning = computed(() => !!this.run().pipeline?.workMode);
-  /** Send is a default button while the review's Hand off or the alert's action is the primary one. */
+  protected readonly mode = linkedSignal<string>(() => this.run().mode);
   protected readonly quiet = computed(() => this.review() || !!this.asked());
 
   protected readonly modes = MODES;
@@ -118,30 +108,14 @@ export class GwRunComposer {
   protected readonly text = computed(() => this.drafts().get(this.replyItem()) ?? '');
   protected readonly attachments = computed(() => (this.replyItem() ? [] : this.fileDraft.items()));
   private readonly instead = computed(() =>
-    this.refusing()?.plan
-      ? `Tell ${this.agent()} what to change in its plan`
-      : `Tell ${this.agent()} what to do instead`,
+    `Tell ${this.agent()} what to do instead`,
   );
-  /** The alert stands on the plan: its approval, or its review stopped at the usage limit. */
-  private readonly onPlan = computed(() =>
-    this.asked() === 'approval' || (this.asked() === 'limit' && this.run().pipeline?.stage === 'plan-review'));
-  /**
-   * The work was reported: a message asks for changes and sends the run back to Implementation. After the hand-off a
-   * message continues the run as any would (kit task.html), though it takes the work back too.
-   */
-  private readonly afterWork = computed(() => {
-    if (this.run().state === 'handed-off') return false;
-    const stage = this.run().pipeline?.stage;
-    return this.review() || stage === 'checks' || stage === 'findings' || stage === 'hand-off';
-  });
   protected readonly label = computed(() =>
     this.question()
       ? `Answer ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.onPlan()
-          ? `Tell ${this.agent()} what to change in its plan`
-          : this.afterWork()
+        : this.review()
             ? `Ask ${this.agent()} for changes`
             : `Message ${this.agent()}`,
   );
@@ -150,9 +124,7 @@ export class GwRunComposer {
       ? `Your answer to ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.onPlan()
-          ? `What ${this.agent()} should change in its plan`
-          : this.afterWork()
+        : this.review()
             ? `Ask ${this.agent()} for changes`
             : `Message to ${this.agent()}`,
   );
@@ -267,7 +239,7 @@ export class GwRunComposer {
         updated = await this.api.decide(run.id, refusal.itemId, refusal.optionId, draft);
         if (this.recipient() !== recipient) return;
         this.toasts.show({
-          title: refusal.plan ? 'Plan sent back' : 'Request denied',
+          title: 'Request denied',
           body: `${this.agent()} gets your note.`,
         });
       } else {
@@ -290,11 +262,7 @@ export class GwRunComposer {
         } else if (!sent.queued) {
           this.toasts.show({
             title: 'Message sent',
-            body: run.pipeline && this.afterWork()
-              ? `${this.agent()} continues ${run.key} with your message. The run is back on Implementation.`
-              : this.review()
-                ? `${this.agent()} continues ${run.key} with your message. The task is back in Work.`
-                : `${this.agent()} goes on with your message.`,
+            body: `${this.agent()} goes on with your message.`,
           });
         }
       }

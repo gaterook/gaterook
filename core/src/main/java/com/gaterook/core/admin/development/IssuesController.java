@@ -32,15 +32,13 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RegisterReflectionForBinding({IssuePage.class, Trackers.CachedIssues.class, Issue[].class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
-    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, IssuesController.Transition.class,
+    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class,
     IssueDrafts.Question.class, IssueDrafts.Proposal.class})
 class IssuesController {
 
   /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
   record Create(String connection, String scope, String type, String summary, String description, JsonNode descriptionDoc,
       List<Trackers.ImageInput> images, JsonNode fields) {}
-
-  record Transition(String connection, String key, String id, String fromStatus, String toStatus) {}
 
   private final Trackers trackers;
   private final IssueDrafts drafts;
@@ -108,11 +106,6 @@ class IssuesController {
   @GetMapping("/api/development/issue/transitions")
   List<IssueTransition> transitions(@RequestParam("connection") String connection, @RequestParam("key") String key) {
     return trackers.transitions(connection, key);
-  }
-
-  @PostMapping("/api/development/issue/transitions")
-  IssueTransition transition(@RequestBody Transition request) {
-    return trackers.transition(request.connection(), request.key(), request.id(), request.fromStatus(), request.toStatus());
   }
 
   @GetMapping("/api/development/create-meta")

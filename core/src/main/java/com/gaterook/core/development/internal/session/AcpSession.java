@@ -87,7 +87,6 @@ final class AcpSession extends JsonRpcAgentSession {
   private volatile String sessionId;
   private volatile String effectiveModel;
   private volatile AcpChoices choices = AcpChoices.read(null);
-  private volatile Mode mode;
   /** Drops the conversation an agent replays while {@code session/load} runs. */
   private volatile boolean loading;
   private volatile Double costUsd;
@@ -96,7 +95,6 @@ final class AcpSession extends JsonRpcAgentSession {
 
   AcpSession(Spec spec, SessionSink sink, AgentProcessLauncher launcher, BooleanSupplier signedIn) {
     super(spec, sink, launcher);
-    this.mode = spec.settings().mode();
     this.signedIn = signedIn;
   }
 
@@ -132,9 +130,6 @@ final class AcpSession extends JsonRpcAgentSession {
       }
       Settings first = spec.settings();
       setMode(first.mode());
-      if (first.mode() == Mode.PLAN && !choices.hasPlanMode()) {
-        notice(Notice.Level.INFO, name() + " has no plan mode: in Plan GateRook refuses every change it asks for.");
-      }
       if (!setModel(first.model())) {
         notice(Notice.Level.WARNING, name() + " doesn't offer the model “" + first.model() + "”; it uses its own.");
       }
@@ -279,8 +274,7 @@ final class AcpSession extends JsonRpcAgentSession {
     if (runMode == null) {
       return true;
     }
-    mode = runMode;
-    String target = choices.modeFor(runMode);
+    String target = choices.asking();
     if (target == null || target.equals(choices.mode())) {
       return true;
     }
@@ -348,7 +342,7 @@ final class AcpSession extends JsonRpcAgentSession {
       notice(Notice.Level.INFO, name() + " switched to its mode “" + modeId + "”.");
       return;
     }
-    String back = choices.modeFor(mode);
+    String back = choices.asking();
     notice(Notice.Level.WARNING, name() + " switched to its mode “" + modeId + "”, which acts without asking. "
         + "GateRook switches it back" + (back == null ? "" : " to “" + back + "”")
         + ": permissions stay with GateRook (choose Bypass permissions for a run that shouldn't ask).");
@@ -376,7 +370,7 @@ final class AcpSession extends JsonRpcAgentSession {
     }
     ObjectNode params = GppJson.object().put("sessionId", sessionId);
     params.set("prompt", blocks(prompt));
-    Turn turn = beginTurn();
+    Turn turn = beginTurn(prompt.reviewedBranchAction());
     Call<JsonNode> call;
     try {
       call = send("session/prompt", params);
@@ -593,6 +587,9 @@ final class AcpSession extends JsonRpcAgentSession {
       title = title != null ? title : known.title();
       command = command != null ? command : known.command();
       paths = !paths.isEmpty() || known.paths() == null ? paths : known.paths();
+    }
+    if (kind == RunItem.ToolKind.EXECUTE && (command == null || command.isBlank())) {
+      return outcome("cancelled", null);
     }
     SessionSink.PermissionAsk ask = new SessionSink.PermissionAsk(toolCallId != null ? toolCallId
         : "ask-" + requestId, kind, title, command, paths, options);

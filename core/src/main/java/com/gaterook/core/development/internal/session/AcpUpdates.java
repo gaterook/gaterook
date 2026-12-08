@@ -160,7 +160,7 @@ final class AcpUpdates {
     };
   }
 
-  /** The shell command of a tool's input: a string, or an argv joined with spaces; Antigravity names it its way. */
+  /** Keep argument boundaries visible when the provider supplies an argv rather than a shell command. */
   static String command(JsonNode rawInput) {
     if (rawInput == null || !rawInput.isObject()) {
       return null;
@@ -174,10 +174,14 @@ final class AcpUpdates {
     }
     if (c.isArray()) {
       List<String> parts = new ArrayList<>();
-      c.forEach(p -> parts.add(p.asString("")));
-      return String.join(" ", parts);
+      if (c.isEmpty()) return null;
+      for (JsonNode argument : c) {
+        if (!argument.isString()) return null;
+        parts.add(argument.asString());
+      }
+      return parts.stream().allMatch(p -> p.matches("[a-zA-Z0-9_./=:@+-]+")) ? String.join(" ", parts) : c.toString();
     }
-    return JsonRpcAgentSession.text(c);
+    return c.isString() ? JsonRpcAgentSession.text(c) : null;
   }
 
   /**

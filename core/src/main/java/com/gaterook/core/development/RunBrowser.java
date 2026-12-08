@@ -410,9 +410,6 @@ public final class RunBrowser {
       }
       boolean localOnly = false;
       if (ACT.contains(tool)) {
-        if (mode == Mode.PLAN) {
-          throw planOnly();
-        }
         if (tool.equals("browser_file_upload")) {
           files(args);
         }
@@ -452,7 +449,7 @@ public final class RunBrowser {
      * mode: nothing there is part of the task; {@code null} for a run without a scratchpad. A name the agent gives, a
      * .png, .jpg or .jpeg file, that leads into the scratchpad is saved there in every mode too, and a relative one
      * must. An absolute name elsewhere must be in one of the run's repositories, outside their protected places, as
-     * the agent's own edits there are decided: Plan only saves nothing, and Ask me asks the person first. A run
+     * the agent's own edits there are decided: Ask me requests permission to save the file. A run
      * without a scratchpad reads a relative name from its working folder.
      */
     private Path destination(Mode mode, String name) {
@@ -474,10 +471,6 @@ public final class RunBrowser {
           throw new Failure("outside_scratchpad", "Give a file name in your scratchpad, " + RunScratch.shown(scratch)
               + ", or an absolute path in one of this task's repository worktrees.");
         }
-      }
-      if (mode == Mode.PLAN) {
-        throw new Failure("plan_only", "This run is in Plan only mode: it saves no files in the worktree. Take the "
-            + "picture without a filename, and GateRook keeps it in your scratchpad.");
       }
       Place place = paths.place(name);
       if (place != Place.WORKTREE) {
@@ -598,10 +591,6 @@ public final class RunBrowser {
       }
     }
 
-    private Failure planOnly() {
-      return new Failure("plan_only", "This run is in Plan only mode: look at pages, but don't act on them. Describe "
-          + "the action in your plan instead.");
-    }
 
     /** The run's dev servers. Listing, reading and stopping them goes ahead in every mode. */
     private Result server(Grants g, Mode mode, String tool, ObjectNode args) {
@@ -627,10 +616,6 @@ public final class RunBrowser {
      * person in Ask me and Edit, as the broker's own commands do (section 6.3); allowing it allows its site too.
      */
     private Result startServer(Grants g, Mode mode, String name) {
-      if (mode == Mode.PLAN) {
-        throw new Failure("plan_only", "This run is in Plan only mode: it starts no programs. Name the dev server "
-            + "in your plan instead.");
-      }
       Path worktree = run.broker().paths().worktree();
       DevServers.Entry e = DevServers.entry(worktree, run.broker().paths().repositories(), name);
       String site = site(e.url());
@@ -857,9 +842,6 @@ public final class RunBrowser {
 
     private JsonNode send(Grants g, String tool, JsonNode args, boolean localOnly) {
       Mode mode = mode();
-      if (ACT.contains(tool) && mode == Mode.PLAN) {
-        throw planOnly();
-      }
       ObjectNode command = command(run.id(), tool.substring("browser_".length()));
       command.set("args", args);
       policy(command, g, mode);

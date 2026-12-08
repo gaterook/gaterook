@@ -37,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Approvals of commands, file changes and MCP tool calls come to GateRook ({@code approvalsReviewer: user}, never
  * Codex's automatic reviewer) and go to the sink; a request to widen the sandbox gets nothing. The run's mode sets
- * Codex's sandbox and approval policy on every turn: Plan reads only and never escalates, Ask asks before commands
+ * Codex's sandbox and approval policy on every turn: Ask uses untrusted command approval
  * and edits, Edit writes in the worktree alone and asks for the rest, and Bypass, given only to a run in Bypass, has
  * full access and never asks.
  *
@@ -343,8 +343,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   static String approvalPolicy(Mode mode) {
     return switch (mode) {
-      // Plan reads only and every escalation is refused; Bypass has full access and nothing left to ask.
-      case PLAN, BYPASS -> "never";
+      case BYPASS -> "never";
       case ASK -> "untrusted";
       case EDIT -> "on-request";
     };
@@ -352,7 +351,6 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   static String sandbox(Mode mode) {
     return switch (mode) {
-      case PLAN -> "read-only";
       case ASK, EDIT -> "workspace-write";
       case BYPASS -> "danger-full-access";
     };
@@ -365,7 +363,6 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private ObjectNode sandboxPolicy(Mode mode) {
     ObjectNode policy = GppJson.object();
     switch (mode) {
-      case PLAN -> policy.put("type", "readOnly").put("networkAccess", false);
       case ASK, EDIT -> {
         policy.put("type", "workspaceWrite");
         var writable = policy.putArray("writableRoots");
@@ -395,7 +392,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   @Override
   public void prompt(Prompt prompt) throws SessionException {
     Settings s = settings;
-    Mode mode = mode(s);
+    Mode mode = prompt.reviewedBranchAction() ? Mode.ASK : mode(s);
     ObjectNode params = promptParams(prompt);
     params.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user");
     params.set("sandboxPolicy", sandboxPolicy(mode));
@@ -405,7 +402,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     if (s.effort() != null) {
       params.put("effort", s.effort());
     }
-    Turn turn = beginCodexTurn(s);
+    Turn turn = beginCodexTurn(s, prompt.reviewedBranchAction());
     inputTokens = null;
     outputTokens = null;
     try {
@@ -438,8 +435,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     return params;
   }
 
-  private synchronized Turn beginCodexTurn(Settings settings) throws SessionException {
-    Turn turn = beginTurn();
+  private synchronized Turn beginCodexTurn(Settings settings, boolean reviewedBranchAction) throws SessionException {
+    Turn turn = beginTurn(reviewedBranchAction);
     if (settings.model() != null) threadModel = settings.model();
     turnModel = threadModel;
     codexTurn = new CodexTurn(turn, null, settings);
@@ -464,7 +461,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   @Override
   public boolean supportsSteering() {
-    return steeringSupported;
+    Turn owner = currentTurn();
+    return steeringSupported && (owner == null || !owner.reviewedBranchAction);
   }
 
   @Override
@@ -476,7 +474,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   @Override
   public boolean steer(Prompt prompt) throws SessionException {
     CodexTurn active = codexTurn;
-    if (!steeringSupported || active == null || active.id() == null || currentTurn() != active.turn()
+    if (prompt.reviewedBranchAction() || !supportsSteering() || active == null || active.id() == null || currentTurn() != active.turn()
         || active.turn().cancelled || !Settings.takesFollowUp(active.settings(), settings)) {
       return false;
     }
@@ -1050,6 +1048,16 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     if (!ours(p.path("threadId").asString(""))) {
       throw new RpcException(-32602, "Unknown thread");
     }
+    Turn owner = currentTurn();
+    if (owner == null || owner.cancelled || owner.done.get()) return GppJson.object().put("decision", "decline");
+    if (owner.reviewedBranchAction) {
+      CodexTurn active = codexTurn;
+      String reportedTurn = text(p.get("turnId"));
+      if (!threadId.equals(text(p.get("threadId"))) || reportedTurn == null || active == null || active.turn() != owner
+          || active.id() != null && !active.id().equals(reportedTurn)) {
+        return GppJson.object().put("decision", "decline");
+      }
+    }
     flushEvents();
     String itemId = text(p.get("itemId")) != null ? text(p.get("itemId")) : "ask-" + requestId;
     List<String> paths = new ArrayList<>();
@@ -1057,9 +1065,10 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     String title = text(p.get("reason"));
     if (kind == ToolKind.EXECUTE) {
       command = text(p.get("command"));
-      if (text(p.get("cwd")) != null) {
-        paths.add(text(p.get("cwd")));
+      if (command == null || command.isBlank() || text(p.get("cwd")) == null || text(p.get("cwd")).isBlank()) {
+        return GppJson.object().put("decision", "decline");
       }
+      paths.add(text(p.get("cwd")));
       title = title != null ? title : "Run a command";
     } else {
       paths.addAll(changes.getOrDefault(itemId, List.of()));

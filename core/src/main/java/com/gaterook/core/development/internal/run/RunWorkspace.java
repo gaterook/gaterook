@@ -99,7 +99,8 @@ public final class RunWorkspace {
   }
 
   public static String encode(List<RunRepository> repositories) {
-    return repositories.size() > 1 ? JSON.writeValueAsString(repositories) : null;
+    return repositories.size() > 1 || repositories.getFirst().mergingBase() != null
+        ? JSON.writeValueAsString(repositories) : null;
   }
 
   /** The caller verifies the row MAC before using any of these paths. */
@@ -109,9 +110,7 @@ public final class RunWorkspace {
           row.getWorktree(), row.getBranch(), row.getBaseBranch(), row.getBaseSha()));
     }
     List<RunRepository> list = new ArrayList<>();
-    JSON.readTree(row.getRepositories()).forEach(r -> list.add(new RunRepository(r.get("id").asString(),
-        r.get("folder").asString(), r.get("worktree").asString(), r.get("branch").asString(),
-        r.get("baseBranch").asString(), r.get("baseSha").asString())));
+    JSON.readTree(row.getRepositories()).forEach(r -> list.add(JSON.treeToValue(r, RunRepository.class)));
     return List.copyOf(list);
   }
 

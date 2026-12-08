@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { CoreEndpoint } from '../src/main/proxy.ts';
-import { chatLinkPage, developmentCompareUrl, developmentRunId, developmentTrackerLink, httpsPage, openChatLink,
+import { chatLinkPage, developmentRunId, developmentTrackerLink, httpsPage, openChatLink,
   openInApps, openWorktree, start, trackerConnectionId, type OpenWorktreeDeps } from '../src/main/development-runs.ts';
 
 const RUN = 'dr_abc123def456';
@@ -208,29 +208,6 @@ test('a link in a conversation opens only after the person confirms its address'
   assert.deepEqual(opened, ['http://localhost:4200/']);
   await assert.rejects(openChatLink('file:///etc/hosts', deps(true)), /^Error: GateRook opens only http and https/);
   assert.deepEqual(shown.length, 2, 'a refused link is never shown for confirmation');
-});
-
-test('the compare page comes from the core, for a run id main accepts', async (t) => {
-  const { core, calls } = await fakeCore(t, { url: COMPARE });
-  assert.equal(await developmentCompareUrl(core, RUN), COMPARE);
-  assert.deepEqual(calls, [`/internal/development-runs/${RUN}/compare-url`]);
-  await assert.rejects(developmentCompareUrl(core, 'dr_../x'), /^Error: Unknown run$/);
-  assert.equal(calls.length, 1, 'an id main refuses never reaches the core');
-  const folder = 'a'.repeat(64);
-  assert.equal(await developmentCompareUrl(core, RUN, folder, 'pull-request'), COMPARE);
-  assert.equal(calls.at(-1), `/internal/development-runs/${RUN}/pull-request-url?folderId=${folder}`);
-  await assert.rejects(developmentCompareUrl(core, RUN, '../other'), /Unknown project folder/);
-  await assert.rejects(developmentCompareUrl(core, RUN, folder, '../site'), /Unknown run page/);
-  assert.equal(calls.length, 2);
-  await assert.rejects(developmentCompareUrl(null, RUN), /core isn’t running/);
-  for (const body of [{ url: 'http://github.com/acme/web/compare/main...x' }, { url: 42 }, {}, null]) {
-    const answer = await fakeCore(t, body);
-    await assert.rejects(developmentCompareUrl(answer.core, RUN),
-      (e: Error) => e.message === 'GateRook opens only an https page to compare a run’s changes.', JSON.stringify(body));
-  }
-  const over = await fakeCore(t, { title: 'No changes yet', detail: 'This run hasn’t pushed its branch.' }, 409);
-  await assert.rejects(developmentCompareUrl(over.core, RUN),
-    (e: Error) => e.message === 'No changes yet: This run hasn’t pushed its branch.');
 });
 
 const CONNECTION = 'tk_abc123def456';

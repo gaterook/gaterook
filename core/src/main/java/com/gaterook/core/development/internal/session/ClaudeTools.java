@@ -35,7 +35,7 @@ final class ClaudeTools {
       return ToolKind.MCP;
     }
     return switch (name) {
-      case "Bash", "BashOutput", "KillShell", "KillBash" -> ToolKind.EXECUTE;
+      case "Bash", "PowerShell", "Monitor", "BashOutput", "KillShell", "KillBash" -> ToolKind.EXECUTE;
       case "Read", "NotebookRead" -> ToolKind.READ;
       case "Write", "Edit", "MultiEdit", "NotebookEdit" -> ToolKind.EDIT;
       case EXIT_PLAN -> ToolKind.SWITCH_MODE;
@@ -49,7 +49,7 @@ final class ClaudeTools {
   static String title(String name, JsonNode input) {
     String n = name == null ? "Tool" : name;
     return switch (n) {
-      case "Bash" -> first(text(input, "description"), text(input, "command"), n);
+      case "Bash", "PowerShell", "Monitor" -> first(text(input, "description"), text(input, "command"), n);
       case "Read", "NotebookRead" -> "Read " + first(text(input, "file_path"), text(input, "notebook_path"), "a file");
       case "Write" -> "Write " + first(text(input, "file_path"), "a file");
       case "Edit", "MultiEdit" -> "Edit " + first(text(input, "file_path"), "a file");
@@ -133,7 +133,7 @@ final class ClaudeTools {
 
   /** The shell command of a Bash call, else {@code null}. */
   static String command(String name, JsonNode input) {
-    return "Bash".equals(name) ? text(input, "command") : null;
+    return "Bash".equals(name) || "PowerShell".equals(name) || "Monitor".equals(name) ? text(input, "command") : null;
   }
 
   /** The files and folders a call names, as written. */

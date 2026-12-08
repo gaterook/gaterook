@@ -16,7 +16,6 @@ import static org.mockito.Mockito.when;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
-import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
@@ -24,19 +23,15 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRe
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
-import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
-import com.gaterook.core.development.internal.run.Stage;
-import com.gaterook.core.development.internal.run.StageRows;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
-import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,7 +41,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -56,7 +50,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.IntStream;
-import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -92,7 +85,7 @@ class RunServiceTest {
   }
 
   private static RunService service(List<AgentSession.Factory> factories) {
-    return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null, null, null,
+    return new RunService(null, null, null, null, null, factories, null, null, null, null, null, null,
         null, null, null, null, null, null, null, null, null, null, WINDOW, null);
   }
 
@@ -197,21 +190,13 @@ class RunServiceTest {
         "main", "[]", Instant.now());
   }
 
-  /** Runs as started before stages: none to verify. */
-  private static PipelineRows noStages() {
-    PipelineRows pipelines = mock(PipelineRows.class);
-    when(pipelines.find(any())).thenReturn(new PipelineRows.Found(true, null));
-    return pipelines;
-  }
-
   private RunService service(RunRows rows) {
     return service(rows, null);
   }
 
   private RunService service(RunRows rows, TaskUsageLedger ledger) {
-    // No stage results either: a list of runs reads whether each one's task closed.
-    return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), rows, noStages(), mock(StageRows.class), null, null, null, null,
+    return new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
+        factory("acp"), factory("codex-app-server")), rows, null, null, null, null,
         null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger);
   }
 
@@ -230,84 +215,6 @@ class RunServiceTest {
 
     assertThatCode(() -> service(rows, ledger).recordContextUsage(work, "request", usage)).doesNotThrowAnyException();
     verify(ledger).record(owner.getId(), 0, "codex", "memory", "request/model-a", usage, false, false);
-  }
-
-  @Test
-  void anAgentsMergeOnStagesChangedOutsideGateRookIsRefusedBeforeThePersonIsAsked() {
-    RunRows rows = mock(RunRows.class);
-    PipelineRows pipelines = mock(PipelineRows.class);
-    DevelopmentRunEntity row = row("claude", "ask");
-    when(rows.get(row.getId())).thenReturn(row);
-    when(rows.verified(row)).thenReturn(true);
-    // The run's row holds, its stages don't: their gate stays shut rather than reading as a run without stages.
-    when(pipelines.find(row)).thenReturn(new PipelineRows.Found(false, null));
-    RunTickets.Access access = mock(RunTickets.Access.class);
-    when(access.runId()).thenReturn(row.getId());
-    when(access.verifiedRun()).thenReturn(row);
-    RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), rows, pipelines, mock(StageRows.class), null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
-
-    for (ThrowingCallable call : List.<ThrowingCallable>of(() -> service.mergeForAgent(access, null, "main"),
-        () -> service.bringInForAgent(access, null, "main"))) {
-      assertThatThrownBy(call).isInstanceOfSatisfying(ProblemException.class,
-          e -> assertThat(e.title()).isEqualTo("Changed outside GateRook"));
-    }
-  }
-
-  @Test
-  void aRunOnCloseWhoseResultsChangedOutsideGateRookDoesntResume() {
-    RunRows rows = mock(RunRows.class);
-    PipelineRows pipelines = mock(PipelineRows.class);
-    StageRows stages = mock(StageRows.class);
-    DevelopmentRunEntity row = row("claude", "edit");
-    row.setState(RunService.HANDED_OFF);
-    when(rows.get(row.getId())).thenReturn(row);
-    when(rows.verified(row)).thenReturn(true);
-    when(pipelines.find(row)).thenReturn(new PipelineRows.Found(true,
-        new PipelineRows.Pipeline(row.getId(), Set.of(), Stage.CLOSE, "low", 1, 3, null, null)));
-    // Close's results don't verify, so nothing shows that the task is still open: it may have closed.
-    when(stages.find(row)).thenReturn(new StageRows.Found(false, List.of()));
-    RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
-        List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
-        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
-
-    assertThatThrownBy(() -> service.resume(row.getId())).isInstanceOfSatisfying(ProblemException.class,
-        e -> assertThat(e.title()).isEqualTo("Changed outside GateRook"));
-  }
-
-  @Test
-  void closeReadsATaskThatClosedOrARunThatWasDiscardedOnceUntilGateRookStartsAgain() {
-    RunRows rows = mock(RunRows.class);
-    PipelineRows pipelines = mock(PipelineRows.class);
-    StageRows stages = mock(StageRows.class);
-    DevelopmentRunEntity closed = row("claude", "edit");
-    closed.setState(RunService.HANDED_OFF);
-    DevelopmentRunEntity discarded = row("claude", "edit");
-    discarded.setState(RunService.DISCARDED);
-    for (DevelopmentRunEntity row : List.of(closed, discarded)) {
-      when(rows.get(row.getId())).thenReturn(row);
-      when(rows.verified(row)).thenReturn(true);
-      when(pipelines.find(row)).thenReturn(new PipelineRows.Found(true,
-          new PipelineRows.Pipeline(row.getId(), Set.of(), Stage.CLOSE, "low", 1, 3, null, null)));
-    }
-    when(pipelines.runsOn(any())).thenReturn(List.of(closed.getId(), discarded.getId()));
-    Instant at = Instant.parse("2026-01-02T03:04:05Z");
-    // The task closed in its round: Close's own result is done.
-    when(stages.find(closed)).thenReturn(new StageRows.Found(true, List.of(new StageRows.Result(Stage.CLOSE, 1, "main",
-        "done", JsonNodeFactory.instance.objectNode().put("outcome", "none"), null, at, at))));
-    when(stages.find(discarded)).thenReturn(new StageRows.Found(true, List.of()));
-    RunService service = new RunService(null, null, null, null, mock(GitRunner.class), null,
-        List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server")), rows, pipelines, stages, null,
-        null, null, null, null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, null);
-
-    service.followClose();
-    service.followClose();
-    service.followClose();
-
-    // Read in the first pass, to settle what their turns left and to see that Close is done with them; never again.
-    verify(rows, times(2)).get(closed.getId());
-    verify(rows, times(2)).get(discarded.getId());
   }
 
   @Test
@@ -382,10 +289,10 @@ class RunServiceTest {
     RowMac mac = mock(RowMac.class);
     when(mac.fields()).thenAnswer(a -> JsonNodeFactory.instance.objectNode());
     when(mac.verify(any(), any(), anyLong(), any(), any())).thenReturn(true);
-    RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
+    RunService service = new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
-        mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), null, null, null, null, mock(RunTickets.class), null,
+        mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null,
         null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
@@ -495,10 +402,10 @@ class RunServiceTest {
         };
       }
     };
-    RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null, null,
+    RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null,
         List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items,
             mock(DevelopmentRunMemoryRepository.class), mac,
-            mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), null, items, null, null, mock(RunTickets.class),
+            mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class),
         null, null,
         Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
 
@@ -544,9 +451,9 @@ class RunServiceTest {
         + ".github/workflows/job3.yml, .github/workflows/job4.yml, .github/workflows/job5.yml, "
         + ".github/workflows/job6.yml, .github/workflows/job7.yml, .github/workflows/job8.yml, "
         + ".github/workflows/job9.yml and 2 more. Not every such change asks you in this mode; check them in the "
-        + "diff before you continue the run, open the worktree or hand off.");
+        + "diff before you continue the run, open the worktree or publish changes.");
     assertThat(RunService.unseenChanges(row("claude-code", "bypass"), List.of("Jenkinsfile"))).isEqualTo(
         "Claude Code changed protected places without asking: Jenkinsfile. With Bypass permissions GateRook can't "
-            + "stop that; check them in the diff before you continue the run, open the worktree or hand off.");
+            + "stop that; check them in the diff before you continue the run, open the worktree or publish changes.");
   }
 }

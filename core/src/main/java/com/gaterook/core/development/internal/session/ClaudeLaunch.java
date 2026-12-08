@@ -41,7 +41,6 @@ final class ClaudeLaunch {
   /** Claude's {@code --permission-mode} for a run's mode. */
   static String permissionMode(Mode mode) {
     return switch (mode) {
-      case PLAN -> "plan";
       case ASK -> "manual";
       case EDIT -> "acceptEdits";
       case BYPASS -> "bypassPermissions";
@@ -55,9 +54,13 @@ final class ClaudeLaunch {
    * @param sandbox   whether Claude's sandbox works on this computer ({@link #sandboxAvailable})
    */
   static List<String> prepare(Spec spec, String sessionId, boolean sandbox) throws IOException {
+    return prepare(spec, sessionId, sandbox, List.of());
+  }
+
+  static List<String> prepare(Spec spec, String sessionId, boolean sandbox, List<WorktreeGit> git) throws IOException {
     Path settings = spec.runDir().resolve(SETTINGS);
     Path mcp = spec.runDir().resolve(MCP);
-    writePrivate(settings, JSON.writeValueAsString(settings(spec, sandbox)));
+    writePrivate(settings, JSON.writeValueAsString(settings(spec, sandbox, git)));
     writePrivate(mcp, JSON.writeValueAsString(mcp(spec.endpoints())));
     List<String> args = new ArrayList<>(spec.agent().launchArgs());
     args.addAll(List.of("--permission-prompts", "host", "--permission-prompt-tool", "stdio", "--settings",
@@ -85,11 +88,11 @@ final class ClaudeLaunch {
    *       decides; a change to what configures git or an agent ({@link AgentSession#PROTECTED}) asks by its own rule
    *       too, which {@code acceptEdits} can't pass;</li>
    *   <li>in Edit in its worktree the run's endpoints' tools go ahead: the endpoint's policy and Approvals decide
-   *       them; in Plan only and Ask me they come to GateRook like every other tool. The dedicated ticket tools
+   *       them; in Ask me they come to GateRook like every other tool. The dedicated ticket tools
    *       apply the run's permissions at their own server;</li>
    *   <li>no tool reads or changes the runs' private folders, where each run's endpoint tokens are;</li>
-   *   <li>Edit in its worktree with a sandbox here: commands run in Claude's sandbox without asking, never outside
-   *       it, and the sandbox writes nothing protected and reads no run's folder; it writes in the run's scratchpad
+   *   <li>Edit in its worktree with a sandbox here: ordinary commands run in Claude's sandbox. Linked-worktree Git operations
+   *       get individual permission prompts before they can write Git's metadata. The sandbox writes nothing protected and reads no run's folder; it writes in the run's scratchpad
    *       as in its worktree. Every other mode turns the sandbox off, so no command skips the ask because it is
    *       sandboxed.</li>
    * </ul>
@@ -97,6 +100,10 @@ final class ClaudeLaunch {
    * {@code /} would be relative to this file's folder); sandbox paths are plain absolute paths.
    */
   static ObjectNode settings(Spec spec, boolean sandbox) {
+    return settings(spec, sandbox, List.of());
+  }
+
+  static ObjectNode settings(Spec spec, boolean sandbox, List<WorktreeGit> git) {
     ObjectNode root = JsonNodeFactory.instance.objectNode();
     Mode mode = spec.settings().mode();
     if (mode == Mode.BYPASS) {
@@ -105,7 +112,7 @@ final class ClaudeLaunch {
     String runs = rulePath(spec.runDir().getParent());
     ObjectNode permissions = root.putObject("permissions");
     ArrayNode ask = permissions.putArray("ask");
-    List.of("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch").forEach(ask::add);
+    List.of("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "PowerShell", "Monitor", "Agent", "Task").forEach(ask::add);
     for (Path folder : spec.projectRoots()) {
       for (String p : AgentSession.PROTECTED) {
         String rule = rulePath(folder) + "/" + p;
@@ -126,6 +133,14 @@ final class ClaudeLaunch {
     ObjectNode box = root.putObject("sandbox");
     if (mode == Mode.EDIT && sandbox) {
       box.put("enabled", true).put("autoAllowBashIfSandboxed", true).put("allowUnsandboxedCommands", false);
+      box.put("failIfUnavailable", true);
+      if (!git.isEmpty()) {
+        ArrayNode excluded = box.putArray("excludedCommands");
+        for (WorktreeGit invocation : git) {
+          excluded.add(invocation.command());
+          ask.add("Bash(" + invocation.command() + ")");
+        }
+      }
       ObjectNode files = box.putObject("filesystem");
       if (spec.scratch() != null) {
         files.putArray("allowWrite").add(spec.scratch().toString());

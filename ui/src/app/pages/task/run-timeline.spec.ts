@@ -1,9 +1,9 @@
-import { Component, computed, signal } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import { DevelopmentApi, Run, RunStagePart } from '../../core/api/development.api';
+import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
@@ -12,9 +12,8 @@ import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
-import { verificationProgress, VerificationTarget } from './run-verification';
 import { Entry, Working, conversation } from './task.data';
-import { BRIEF_REPORT, ITEMS, check, checks, item, pipeline, run, withStage } from './task.fixtures';
+import { ITEMS, item, run } from './task.fixtures';
 
 const PERMISSION = item(8, 'permission', {
   kind: 'execute',
@@ -35,14 +34,8 @@ const PERMISSION = item(8, 'permission', {
     agent="Claude Code"
     account="Personal"
     [messagesOnly]="messagesOnly()"
-    [canReply]="canReply()"
-    (replyToQuestion)="replies.push($event)"
     [working]="working()"
-    [verification]="verification()"
-    [skipping]="skipping()"
-    (skipVerification)="skips.push($event)"
     [calls]="calls()"
-    [answeredAbove]="answeredAbove()"
     (diff)="diffs = diffs + 1"
     (queueChanged)="changed = $event"
     (viewBrowser)="browsed.push($event)"
@@ -52,14 +45,8 @@ class Host {
   readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
   readonly run = signal(run({ waiting: 'question' }));
   readonly messagesOnly = signal(false);
-  readonly canReply = signal(false);
-  readonly replies: string[] = [];
   readonly working = signal<Working | null>(null);
-  readonly verification = computed(() => verificationProgress(this.run()));
-  readonly skips: VerificationTarget[] = [];
-  readonly skipping = signal(false);
   readonly calls = signal<readonly ApprovalItem[]>([]);
-  readonly answeredAbove = signal(false);
   diffs = 0;
   changed: Run | null = null;
   readonly browsed: { tabId: string; url?: string }[] = [];
@@ -131,112 +118,6 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Conversation', () => {
-  it('shows the live check names, current-round progress and reported findings between turns', async () => {
-    const names = ['<b>Missing rollback</b>', 'Retries never stop', 'Missing ownership check', 'Deadline ignored'];
-    const parts = [
-      check('tests', { report: { verdict: 'findings', evidence: [], findings: [{ finding: 'Old finding', cause: 'plan' }] } }),
-      ...checks(2, {
-        tests: { outcome: 'working', report: null },
-        'code-review': { outcome: 'queued', report: null },
-        security: { report: { verdict: 'findings', evidence: [], findings: names.map(finding => ({ cause: 'plan', finding })) } },
-      }),
-    ];
-    const p = withStage(pipeline('checks', [], { round: 2 }), 'checks', { parts });
-    const { el, host, settle, button } = await render(h => {
-      h.messagesOnly.set(true);
-      h.entries.set([]);
-      h.run.set(run({ state: 'idle', pipeline: p }));
-    });
-    const status = () => el.querySelector('[role="status"]')!;
-    expect(status().textContent).toContain('1 of 3 checks complete');
-    expect(status().textContent).toContain('Running tests');
-    expect(status().textContent).toContain('Waiting to start code review');
-    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).not.toBeNull();
-    expect(Array.from(el.querySelectorAll('[aria-label="Findings"] li'), li => li.textContent)).toEqual(
-      names.slice(0, 3).map(f => 'Security review · ' + f),
-    );
-    expect(el.querySelector('b')).toBeNull();
-    expect(el.textContent).not.toContain('Old finding');
-    expect(el.querySelector('summary')?.textContent).toBe('1 more finding');
-    host.run.set(run({ state: 'idle', pipeline: withStage(p, 'checks', {
-      parts: parts.map(c => c.part === 'code-review' ? { ...c, outcome: 'working' } : c),
-    }) }));
-    await settle();
-    expect(status().textContent).toContain('Running tests and code review');
-    const skip = button('Skip checks and continue to hand-off');
-    skip.click();
-    expect(host.skips).toEqual([{ runId: 'run_1', stage: 'checks', round: 2 }]);
-    host.skipping.set(true);
-    await settle();
-    expect(skip.getAttribute('aria-busy')).toBe('true');
-    skip.click();
-    expect(host.skips.length).toBe(1);
-    host.run.set(run({ state: 'stopped', pipeline: p }));
-    await settle();
-    expect(el.querySelector('button, .gw-spinner')).toBeNull();
-  });
-
-  it('keeps showing the active check while its peers wait at the usage limit', async () => {
-    const p = pipeline('checks', [], { waiting: 'limit' });
-    const limited = { outcome: 'limited', report: null } as const;
-    const at = (security: Partial<RunStagePart>) => run({ state: 'idle', pipeline: withStage(p, 'checks', {
-      parts: checks(1, { tests: limited, 'code-review': limited, security }),
-    }) });
-    const { el, host, settle } = await render(h => {
-      h.entries.set([]);
-      h.run.set(at({ outcome: 'working', report: null }));
-    });
-    const status = () => el.querySelector('[role="status"]')!.textContent;
-    expect(status()).toContain('Checking the work');
-    expect(status()).toContain('Running security review');
-    expect(status()).toContain('Usage limit reached for tests and code review');
-    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).not.toBeNull();
-    host.run.set(at({}));
-    await settle();
-    expect(status()).toContain('Verification paused at the usage limit');
-    expect(el.querySelector('.gw-timeline__marker .gw-spinner')).toBeNull();
-  });
-
-  it('shows open findings, including GateRook’s, without a work spinner while awaiting a decision', async () => {
-    const p = withStage(pipeline('findings', [], { round: 3, waiting: 'rounds' }), 'findings', {
-      report: { round: 3, findings: [{ finding: 'Files changed during checks', from: 'gaterook', cause: 'implementation' }] },
-    });
-    const { el, host, button } = await render(h => {
-      h.entries.set([]);
-      h.run.set(run({ state: 'idle', pipeline: p }));
-    });
-    expect(el.querySelector('.gw-spinner')).toBeNull();
-    expect(el.textContent).toContain('Findings need your decision');
-    expect(el.querySelector('[aria-label="Findings"] li')?.textContent).toBe('GateRook · Files changed during checks');
-    button('Skip findings and continue to hand-off').click();
-    expect(host.skips).toEqual([{ runId: 'run_1', stage: 'findings', round: 3 }]);
-  });
-
-  it('keeps past check previews with their own reports and omits ambiguous legacy matches', async () => {
-    const event = (seq: number, round?: number) => item(seq, 'stage', {
-      stage: 'checks', text: 'Security review found 1 finding', tone: 'warning',
-      ...(round ? { checkRound: round, checkPart: 'security' } : {}),
-    });
-    const report = (round: number, finding: string) => check('security', {
-      round, endedAt: event(round).at, report: { verdict: 'findings', evidence: [], findings: [{ cause: 'plan', finding }] },
-    });
-    const past = (parts: RunStagePart[]) => run({ state: 'ready', pipeline: withStage(pipeline('hand-off'), 'checks', { parts }) });
-    const first = report(1, 'First-round finding');
-    const second = report(2, 'Second-round finding');
-    const { el, host, settle } = await render(h => {
-      h.entries.set(conversation([event(1)], 'edit', null));
-      h.run.set(past([first]));
-    });
-    const findings = () => Array.from(el.querySelectorAll('[aria-label="Findings"] li'), li => li.textContent);
-    expect(findings()).toEqual(['First-round finding']);
-    host.entries.set(conversation([event(1), event(2, 2)], 'edit', null));
-    host.run.set(past([second, first]));
-    await settle();
-    expect(findings()).toEqual(['Second-round finding']);
-    host.entries.set(conversation([event(1, 1), event(2, 2)], 'edit', null));
-    await settle();
-    expect(findings()).toEqual(['First-round finding', 'Second-round finding']);
-  });
 
   it('keeps historical stderr out of the exit title and shows plain text on demand', async () => {
     const { el, titles } = await render((h) => h.entries.set(conversation([
@@ -257,7 +138,7 @@ describe('Conversation', () => {
     api['applyRunMode'] = vi.fn().mockResolvedValue(applied);
     const { el, button, settle, host } = await render((h) => {
       h.entries.set(conversation([
-        item(1, 'notice', { level: 'info', text: 'Mode: Plan only.', apply: true }),
+        item(1, 'notice', { level: 'info', text: 'Mode: Ask me.', apply: true }),
         item(2, 'notice', { level: 'info', text: 'Mode: Bypass permissions.', apply: true }),
         item(3, 'notice', { level: 'info', text: 'Model: Opus.' }),
       ], 'bypass', null));
@@ -342,169 +223,6 @@ describe('Conversation', () => {
     host.messagesOnly.set(true);
     await settle();
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
-  });
-
-  it('shows a stage’s event with what it left, and GateRook’s messages to the agent, which Messages only hides', async () => {
-    const queued = {
-      id: 'user-5',
-      afterSeq: 4,
-      at: '2026-10-22T12:05:00Z',
-      text: 'Fix the blocker.',
-      attachments: [],
-      gateRook: true,
-      later: true,
-    };
-    const stages = conversation(
-      [
-        item(1, 'user', { text: 'Work on PAY-311' }),
-        item(2, 'stage', { stage: 'brief', text: 'Brief written', summary: '2 criteria · medium risk', tone: 'success' }),
-        item(3, 'user', { text: 'GateRook has the brief. Next, the plan.', by: 'gaterook' }),
-        item(4, 'stage', { stage: 'plan-review', text: 'Plan reviewed', summary: '1 blocker', tone: 'warning' }),
-      ],
-      'plan',
-      null,
-      [],
-      [queued],
-    );
-    const { el, titles, host, settle, squash } = await render((h) => h.entries.set(stages));
-    expect(titles()).toEqual([
-      'You started the run',
-      'Brief written',
-      'GateRook to Claude Code',
-      'Plan reviewed',
-      'GateRook to Claude Code',
-    ]);
-    const rows = Array.from(el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item'));
-    const meta = (i: number) => squash(rows[i].querySelector('.gw-timeline__meta')?.textContent);
-    expect([meta(1), meta(3), meta(4)]).toEqual([
-      '2 criteria · medium risk',
-      '1 blocker',
-      'Goes to Claude Code when its turn ends',
-    ]);
-    expect(rows[1].querySelector('.gw-timeline__marker')!.className).toContain('gw-timeline__marker--success');
-    expect(rows[3].querySelector('.gw-timeline__marker')!.className).toContain('gw-timeline__marker--warning');
-    // A message GateRook delivered says only what it told the agent.
-    expect(squash(rows[2].querySelector('gw-chat-markdown')?.textContent)).toBe('GateRook has the brief. Next, the plan.');
-    expect(rows[2].querySelector('.gw-timeline__meta')).toBeNull();
-
-    host.messagesOnly.set(true);
-    await settle();
-    expect(titles()).toEqual(['You started the run', 'Brief written', 'Plan reviewed']);
-  });
-
-  it('keeps the questions from each brief in the conversation and replies to the selected question', async () => {
-    const brief = (seq: number, questions: string[]) => item(seq, 'stage', {
-      stage: 'brief', text: 'Brief written', summary: 'Medium risk', questions,
-    });
-    const first = 'Which endpoint should receive the report?';
-    const second = 'Should we keep the <original> file?';
-    const { el, host, settle } = await render(h => {
-      h.messagesOnly.set(true);
-      h.canReply.set(true);
-      h.entries.set(conversation([brief(1, [first, second]), brief(2, [])], 'plan', null));
-    });
-    const lists = el.querySelectorAll('[aria-label="Questions in the brief"]');
-    expect(lists).toHaveLength(1);
-    expect(Array.from(lists[0].querySelectorAll('li > span'), q => q.textContent)).toEqual([first, second]);
-    expect(lists[0].querySelector('original')).toBeNull();
-    const replies = lists[0].querySelectorAll('button');
-    expect(replies[1].getAttribute('aria-label')).toBe(`Reply to: ${second}`);
-    replies[1].click();
-    expect(host.replies).toEqual([second]);
-    host.canReply.set(false);
-    await settle();
-    expect(lists[0].querySelector('button')).toBeNull();
-    expect(lists[0].textContent).toContain(first);
-  });
-
-  it('recovers questions for an older brief only when its report is unambiguous', async () => {
-    const old = item(1, 'stage', { stage: 'brief', text: 'Brief written', summary: '2 criteria · medium risk · 1 question that can wait' });
-    const stage = { rounds: 1, outcome: 'done' as const, endedAt: old.at, summary: String(old.payload['summary']), report: BRIEF_REPORT };
-    const { el, host, settle } = await render(h => {
-      h.entries.set(conversation([old], 'plan', null));
-      h.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', stage) }));
-    });
-    const list = () => el.querySelector('[aria-label="Questions in the brief"]');
-    expect(list()?.textContent).toContain(BRIEF_REPORT.questions![0]);
-    host.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', { ...stage, rounds: 2 }) }));
-    await settle();
-    expect(list()).toBeNull();
-    host.run.set(run({ pipeline: withStage(pipeline('plan'), 'brief', stage) }));
-    host.entries.set(conversation([old, item(2, 'stage', old.payload)], 'plan', null));
-    await settle();
-    expect(list()).toBeNull();
-  });
-
-  it('matches questions from older brief revisions to their own events and drops an ambiguous match', async () => {
-    const summary = '2 criteria · medium risk · 1 question that can wait';
-    const old = (seq: number) => item(seq, 'stage', { stage: 'brief', text: 'Brief written', summary, tone: 'success' });
-    const first = old(1);
-    const revised = old(3);
-    const firstQuestion = 'Which service receives the report?';
-    const revisedQuestion = 'When should the webhook retry?';
-    const part = (round: number, endedAt: string, question: string): RunStagePart => ({
-      round, endedAt, part: 'main', outcome: 'done', summary, report: { ...BRIEF_REPORT, questions: [question] },
-    });
-    const p = withStage(pipeline('plan'), 'brief', {
-      rounds: 2, parts: [part(2, revised.at, revisedQuestion), part(1, first.at, firstQuestion)],
-    });
-    const { el, host, settle } = await render(h => {
-      h.entries.set(conversation([first, revised], 'plan', null));
-      h.run.set(run({ pipeline: p }));
-    });
-    const visible = () => Array.from(el.querySelectorAll('[aria-label="Questions in the brief"] li > span'), q => q.textContent);
-    expect(visible()).toEqual([firstQuestion, revisedQuestion]);
-    host.entries.set(conversation([revised], 'plan', null));
-    await settle();
-    expect(visible()).toEqual([]);
-    // Counts and summaries still fit, but the first event is too late to belong to round one.
-    host.entries.set(conversation([{ ...first, at: revised.at }, revised], 'plan', null));
-    await settle();
-    expect(visible()).toEqual([]);
-  });
-
-  it('previews blockers and opens the full report of the selected plan review round', async () => {
-    const completed = (seq: number, round?: number) => item(seq, 'stage', {
-      stage: 'plan-review', text: 'Plan reviewed', tone: 'warning', summary: '4 blockers',
-      ...(round === undefined ? {} : { reviewRound: round }),
-    });
-    const old = completed(1);
-    const recent = completed(2, 2);
-    const part = (round: number, endedAt: string, first: string): RunStagePart => ({
-      round, endedAt, part: 'main', outcome: 'done', summary: '4 blockers',
-      report: { verdict: 'blockers', blockers: [first, 'Missing tests', 'No rollback', 'Unbounded retries'], notes: [`Note for round ${round}`] },
-    });
-    const first = part(1, old.at, '<b>Missing authorization</b>');
-    const second = part(2, recent.at, 'Missing migration');
-    const { el, host, settle } = await render(h => {
-      h.messagesOnly.set(true);
-      h.entries.set(conversation([old, recent], 'plan', null));
-      h.run.set(run({ pipeline: withStage(pipeline('plan-review'), 'plan-review', { parts: [second, first] }) }));
-    });
-    const rows = () => el.querySelectorAll<HTMLElement>('ol[gwRunTimeline] > li');
-    expect(Array.from(rows()[0].querySelectorAll('ul[aria-label="Blockers"] li'), li => li.textContent))
-      .toEqual(['<b>Missing authorization</b>', 'Missing tests', 'No rollback']);
-    expect(rows()[0].querySelector('b')).toBeNull();
-    expect(rows()[1].querySelector('li')?.textContent).toBe('Missing migration');
-    const opener = rows()[0].querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    opener.click();
-    await settle();
-    const drawer = el.querySelector<HTMLDialogElement>('dialog[open]')!;
-    expect(drawer.querySelector('h2')?.textContent).toBe('Plan review · Round 1');
-    expect(drawer.textContent).toContain('Unbounded retries');
-    expect(drawer.textContent).toContain('Note for round 1');
-    expect(drawer.textContent).not.toContain('Note for round 2');
-    drawer.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
-    await settle();
-    expect(drawer.open).toBe(false);
-    expect(document.activeElement).toBe(opener);
-
-    // An additional unnumbered event makes ordinal matching ambiguous. The numbered event still owns round 2.
-    host.entries.set(conversation([old, recent, completed(3)], 'plan', null));
-    await settle();
-    expect(rows()[0].querySelector('[aria-haspopup="dialog"]')).toBeNull();
-    expect(rows()[1].querySelector('li')?.textContent).toBe('Missing migration');
-    expect(rows()[2].querySelector('[aria-haspopup="dialog"]')).toBeNull();
   });
 
   it('says last what the agent does now, in Messages only too, with each subagent that still works', async () => {
@@ -923,45 +641,6 @@ describe('Conversation', () => {
     expect(waiting.querySelector('time')!.textContent).toBe('12:28');
   });
 
-  it('only says what waits when the page’s alert answers it, and leaves the rows of the calls to the stage’s card', async () => {
-    const { el, settle, squash, titles, host } = await render((h) => {
-      h.answeredAbove.set(true);
-      h.entries.set(conversation(ITEMS, 'edit', null));
-    });
-    // The alert above has #tk-waiting and the answers.
-    expect(el.querySelector('#tk-waiting')).toBeNull();
-    expect(titles().at(-1)).toBe('Claude Code asks you');
-    const asked = el.querySelector('[aria-current="step"]')!;
-    expect(squash(asked.querySelector('gw-chat-markdown')!.textContent)).toBe('Retry 3 times or 5 times?');
-    expect(asked.querySelector('.gw-alert, button')).toBeNull();
-
-    host.entries.set(conversation([...ITEMS.slice(0, 6), PERMISSION], 'edit', null));
-    await settle();
-    const request = el.querySelector('[aria-current="step"]')!;
-    expect(squash(request.querySelector('.gw-timeline__title')!.textContent)).toBe('Asks to run a command outside its worktree');
-    expect(request.querySelector('code')!.textContent).toBe('curl https://billing.acme.example/health');
-    expect(squash(request.textContent)).toContain("Claude Code can't go on until you decide.");
-    expect(request.querySelector('[role="group"], button')).toBeNull();
-    expect(request.hasAttribute('id')).toBe(false);
-
-    host.entries.set(conversation(ITEMS.slice(0, 6), 'edit', null));
-    host.calls.set([
-      {
-        id: 'ap_1', tool: 'sql_execute', connection: 'orders-db', env: 'dev', endpoint: 'default', client: 'claude-code',
-        tokenLabel: null, requestedAt: '2026-10-22T12:28:00Z', expiresAt: '2026-10-22T12:33:00Z', status: 'pending',
-        summary: 'UPDATE orders SET state = 1', decidedVia: null, decidedAt: null, commentPolicy: 'optional',
-      },
-    ]);
-    await settle();
-    const calls = el.querySelector('[aria-current="step"]')!;
-    expect(squash(calls.querySelector('.gw-timeline__title')!.textContent)).toBe('Waiting for your approval');
-    expect(squash(calls.querySelector('.gw-timeline__meta')!.textContent)).toBe(
-      "1 request of this run is in Approvals. Claude Code can't go on until you decide.",
-    );
-    expect(calls.querySelector('time')!.textContent).toBe('12:28');
-    expect(el.querySelector('[aria-label^="Requests of this run in Approvals"], #tk-waiting')).toBeNull();
-  });
-
   it('shows the ticket and literal comment before the person decides', async () => {
     const requested = item(1, 'permission', {
       kind: 'mcp', state: 'waiting', title: 'Add a comment to PAY-42', command: 'A **draft**',
@@ -1149,47 +828,6 @@ describe('Conversation', () => {
       tone: 'danger',
       title: 'Already decided',
     });
-  });
-
-  it('asks you to approve a plan with the modes to go on in, and says how you decided', async () => {
-    const plan = (more: Record<string, unknown>) =>
-      item(9, 'permission', {
-        kind: 'switch_mode',
-        options: [
-          { id: 'approve-edit', label: 'Approve, edit in its worktree', kind: 'allow_once' },
-          { id: 'approve-ask', label: 'Approve, ask me first', kind: 'allow_once' },
-          { id: 'keep-planning', label: 'Keep planning', kind: 'reject_once' },
-        ],
-        ...more,
-      });
-    const { el, button, settle, squash, host } = await render((h) =>
-      h.entries.set(conversation([plan({ state: 'waiting' })], 'plan', null)),
-    );
-    expect(squash(el.querySelector('#tk-waiting .gw-timeline__title')!.textContent)).toBe(
-      'Asks you to approve its plan',
-    );
-    button('Approve, edit in its worktree').click();
-    await settle();
-    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_9', 'approve-edit');
-
-    host.entries.set(
-      conversation(
-        [
-          plan({
-            state: 'denied',
-            by: 'person',
-            answer: 'Keep planning',
-            message: 'Split the migration first',
-          }),
-        ],
-        'plan',
-        null,
-      ),
-    );
-    await settle();
-    expect(squash(el.querySelector('.gw-timeline__item')!.textContent)).toBe(
-      'Asked you to approve its plan Sent back by you Your note: Split the migration first 12:14',
-    );
   });
 
   it('shows the change a request would make, without line numbers of the file', async () => {

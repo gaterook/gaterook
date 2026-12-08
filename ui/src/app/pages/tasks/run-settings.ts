@@ -66,7 +66,7 @@ export class GwRunSettings {
     return s
       ? [
           ...new Set(
-            [...s.statuses, s.startStatus, s.handOffStatus].filter((x): x is string => !!x),
+            [...s.statuses, s.startStatus].filter((x): x is string => !!x),
           ),
         ]
       : [];
@@ -75,29 +75,16 @@ export class GwRunSettings {
   protected readonly startStatus = linkedSignal(
     () => this.saved()?.startStatus ?? this.statuses()[0] ?? '',
   );
-  protected readonly comment = linkedSignal(() => this.saved()?.handOffComment ?? false);
-  protected readonly handOffOn = linkedSignal(() => !!this.saved()?.handOffStatus);
-  protected readonly handOffStatus = linkedSignal(
-    () => this.saved()?.handOffStatus ?? this.statuses()[0] ?? '',
-  );
-  protected readonly worklog = linkedSignal(() => this.saved()?.worklog ?? false);
-  protected readonly fixes = linkedSignal(() => this.saved()?.fixes ?? false);
-
   /** What a save sends: only what changed. */
   protected readonly change = computed<SaveRunSettings>(() => {
     const s = this.saved();
     if (!s) return {};
     const parts = this.parts().filter((p) => p.on !== s.parts.find((x) => x.id === p.id)?.on);
     const start = this.startOn() ? this.startStatus() || null : null;
-    const handOff = this.handOffOn() ? this.handOffStatus() || null : null;
     return {
       ...(parts.length ? { parts: Object.fromEntries(parts.map((p) => [p.id, p.on])) } : {}),
       ...(this.template() !== s.template ? { template: this.template() } : {}),
       ...(start !== s.startStatus ? { startStatus: start } : {}),
-      ...(this.comment() !== s.handOffComment ? { handOffComment: this.comment() } : {}),
-      ...(handOff !== s.handOffStatus ? { handOffStatus: handOff } : {}),
-      ...(this.worklog() !== s.worklog ? { worklog: this.worklog() } : {}),
-      ...(this.fixes() !== s.fixes ? { fixes: this.fixes() } : {}),
     };
   });
   protected readonly dirty = computed(() => Object.keys(this.change()).length > 0);

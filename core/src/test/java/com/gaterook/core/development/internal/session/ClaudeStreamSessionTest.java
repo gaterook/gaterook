@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.gaterook.core.development.internal.agents.AgentCatalog;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
-import com.gaterook.core.development.internal.run.StageReports;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.AgentSession.Prompt;
 import com.gaterook.core.development.internal.session.AgentSession.SessionException;
@@ -69,6 +68,24 @@ class ClaudeStreamSessionTest {
     final CompletableFuture<List<Object>> exit = new CompletableFuture<>();
     volatile Function<PermissionAsk, PermissionDecision> permission = a -> PermissionDecision.allow("allow");
     volatile Function<Question, String> answer = q -> "Yes";
+    List<WorktreeGit> git = List.of();
+    int gitRequests;
+    int reviewedCommands;
+
+    @Override
+    public List<WorktreeGit> worktreeGit() { return git; }
+
+    @Override
+    public PermissionDecision gitPermission(WorktreeGit invocation, PermissionAsk ask) {
+      gitRequests++;
+      return permission(ask);
+    }
+
+    @Override
+    public PermissionDecision reviewedCommand(PermissionAsk ask) {
+      reviewedCommands++;
+      return permission(ask);
+    }
 
     @Override
     public synchronized void item(RunItem item) {
@@ -211,6 +228,44 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void gitExclusionsAreLiteralForegroundRequestsForTheRecordedWorktree() throws Exception {
+    Path tree = worktree.resolve("API project");
+    sink.git = WorktreeGit.commands(tree, List.of("develop", "-", "ignored*"));
+    open(Mode.EDIT);
+    String update = "git -C '" + tree + "' merge --ff-only refs/heads/develop";
+    JsonNode settings = JSON.readTree(Files.readString(runDir.resolve("settings.json")));
+    assertThat(strings(settings.at("/sandbox/excludedCommands"))).contains(update, "git -C '" + tree + "' symbolic-ref refs/worktree/gaterook-base refs/heads/develop")
+        .noneMatch(rule -> rule.contains("*") || rule.contains("ignored") || rule.contains(" push "));
+    assertThat(strings(settings.at("/permissions/ask"))).contains("Bash(" + update + ")");
+    assertThat(settings.at("/sandbox/allowUnsandboxedCommands").asBoolean()).isFalse();
+    session.prompt(new Prompt("bash " + update + "\nbash " + update + " && git status", List.of()));
+    sink.turn();
+    assertThat(sink.gitRequests).isEqualTo(1);
+    assertThat(sink.asks).singleElement().satisfies(ask -> {
+      assertThat(ask.command()).isEqualTo(update);
+      assertThat(ask.paths()).containsExactly(tree.toString());
+    });
+    assertThat(lines("stdin.jsonl").stream().filter(i -> i.at("/response/response/behavior").asString("").equals("deny"))
+        .map(i -> i.at("/response/response/message").asString())).contains("Run each Git command on its own.");
+  }
+
+  @Test
+  void onlyTheHostReviewedBranchTurnGetsManualCommandDecisions() throws Exception {
+    open(Mode.EDIT);
+    session.prompt(new Prompt("say published", List.of(), "user-1", true));
+    sink.turn();
+    assertThat(Files.readString(runDir.resolve("settings.json"))).contains("\"enabled\":false");
+    session.prompt(new Prompt("bash git status", List.of(), "user-2", true));
+    sink.turn();
+    assertThat(sink.reviewedCommands).isEqualTo(1);
+    session.prompt(new Prompt("say reviewedBranchAction", List.of()));
+    sink.turn();
+    assertThat(Files.readString(runDir.resolve("settings.json"))).contains("\"enabled\":true");
+    assertThat(lines("launches.jsonl").stream().map(ClaudeStreamSessionTest::argv)
+        .map(args -> args.get(args.indexOf("--permission-mode") + 1))).containsExactly("acceptEdits", "manual", "acceptEdits");
+  }
+
+  @Test
   void eachModeLaunchesWithItsOwnPermissionModeSandboxAndPrivateFiles() throws Exception {
     Spec base = spec(Mode.EDIT, "haiku", null);
     String wt = worktree.toString();
@@ -218,7 +273,6 @@ class ClaudeStreamSessionTest {
     String off = "{\"enabled\":false,\"autoAllowBashIfSandboxed\":false}";
     record Expect(Mode mode, String flag, String sandbox, boolean dangerous) {}
     for (Expect e : List.of(
-        new Expect(Mode.PLAN, "plan", off, false),
         new Expect(Mode.ASK, "manual", off, false),
         new Expect(Mode.EDIT, "acceptEdits", null, false),
         new Expect(Mode.BYPASS, "bypassPermissions", null, true))) {
@@ -255,18 +309,13 @@ class ClaudeStreamSessionTest {
             "Edit(/" + wt + "/.zed/**)", "Edit(/" + wt + "/.devcontainer/**)", "Edit(/" + wt + "/.husky/**)",
             "Edit(/" + wt + "/.githooks/**)", "Edit(/" + wt + "/.envrc)", "Edit(/" + wt + "/.github/workflows/**)",
             "Edit(/" + wt + "/Jenkinsfile)", "Edit(/" + wt + "/.gitlab-ci.yml)")
-            .hasSize(6 + 2 * AgentSession.PROTECTED.size());
-        assertThat(ask.subList(6, ask.size())).as("absolute, never relative to the settings file's folder")
+            .hasSize(10 + 2 * AgentSession.PROTECTED.size());
+        assertThat(ask.subList(10, ask.size())).as("absolute, never relative to the settings file's folder")
             .allMatch(r -> r.startsWith("Edit(//"));
         List<String> allowed = new ArrayList<>(List.of("mcp__gaterook_tickets__list_tickets",
             "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment", "mcp__gaterook_tickets__list_skills",
-            "mcp__gaterook_tickets__get_skill", "mcp__gaterook_tickets__merge_branch",
-            "mcp__gaterook_tickets__update_from_branch", "mcp__gaterook_tickets__report_brief",
-            "mcp__gaterook_tickets__report_plan", "mcp__gaterook_tickets__report_plan_review",
-            "mcp__gaterook_tickets__report_test_plan", "mcp__gaterook_tickets__report_work",
-            "mcp__gaterook_tickets__report_check", "mcp__gaterook_tickets__report_environment",
-            "mcp__gaterook_tickets__report_retro", "mcp__gaterook_tickets__list_changes",
-            "mcp__gaterook_tickets__get_diff"));
+            "mcp__gaterook_tickets__get_skill", "mcp__gaterook_tickets__apply_issue_status",
+            "mcp__gaterook_tickets__update_plan"));
         if (e.mode() == Mode.EDIT) {
           allowed.add("mcp__payments");
         }
@@ -301,16 +350,6 @@ class ClaudeStreamSessionTest {
     assertThat(ClaudeLaunch.sandboxAvailable("Linux", n -> java.util.Optional.of(Path.of("/usr/bin/" + n))))
         .isTrue();
     assertThat(ClaudeLaunch.sandboxAvailable("Windows 11", n -> java.util.Optional.of(Path.of("x")))).isFalse();
-  }
-
-  @Test
-  void everyStageReportGoesToTheTicketServerWithoutAPromptOfTheAgentsOwn() {
-    // The ticket server decides a report by the run's stage: a prompt for it would only stop the stage.
-    List<String> reports = new ArrayList<>(StageReports.MAIN_TOOLS);
-    reports.addAll(StageReports.REVIEW_TOOLS);
-    reports.addAll(StageReports.TEST_PLAN_TOOLS);
-    reports.addAll(StageReports.CHECK_TOOLS);
-    assertThat(AgentSession.Endpoint.TICKET_TOOLS).containsAll(reports);
   }
 
   @Test
@@ -355,14 +394,14 @@ class ClaudeStreamSessionTest {
 
   @Test
   void sendsAFollowupBetweenToolsUnlessTheModeGotNarrower() throws Exception {
-    open(Mode.ASK);
+    open(Mode.EDIT);
     session.prompt(new Prompt("steer-join", List.of()));
     assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(session.modePending()).isFalse();
-    session.configure(new Settings(Mode.PLAN, null, null));
+    session.configure(new Settings(Mode.ASK, null, null));
     assertThat(session.modePending()).isTrue();
     assertThat(session.steer(new Prompt("For the next mode", List.of()))).isFalse();
-    session.configure(new Settings(Mode.ASK, "opus", "high"));
+    session.configure(new Settings(Mode.EDIT, "opus", "high"));
     assertThat(session.modePending()).isFalse();
     // A wider mode, model and effort wait for the next turn themselves: the message joins this one.
     session.configure(new Settings(Mode.BYPASS, "opus", "high"));
@@ -656,29 +695,7 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
-  void aPlanWaitsForApprovalWithTheModesGateRookOffersAndIsNeverWidened() throws Exception {
-    sink.permission = a -> PermissionDecision.allow("approve-edit");
-    open(Mode.PLAN);
-    session.prompt(new Prompt("plan 1. Retry webhooks\\n2. Test them", List.of()));
-    sink.turn();
-
-    PermissionAsk plan = sink.asks.getFirst();
-    assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
-    assertThat(plan.options()).extracting(PermissionOption::id)
-        .containsExactly("approve-edit", "approve-ask", "keep-planning");
-    assertThat(plan.options()).extracting(PermissionOption::mode).containsExactly(Mode.EDIT, Mode.ASK, null);
-    assertThat(plan.options()).extracting(PermissionOption::kind).containsExactly(PermissionOption.Kind.ALLOW_ONCE,
-        PermissionOption.Kind.ALLOW_ONCE, PermissionOption.Kind.REJECT_ONCE);
-    assertThat(sink.texts().values()).contains("1. Retry webhooks\n2. Test them", "plan approved");
-    assertThat(lines("stdin.jsonl")).filteredOn(l -> "control_response".equals(l.get("type").asString()))
-        .singleElement().satisfies(r -> {
-          assertThat(r.at("/response/response/behavior").asString()).isEqualTo("allow");
-          assertThat(r.toString()).doesNotContain("updatedPermissions", "setMode");
-        });
-  }
-
-  @Test
-  void aPlanOutsidePlanOnlyCantSwitchTheMode() throws Exception {
+  void approvingTheAgentsOwnPlanDoesNotChangePermissions() throws Exception {
     sink.permission = a -> PermissionDecision.deny("deny", "No");
     open(Mode.ASK);
     session.prompt(new Prompt("plan Edit everything", List.of()));
@@ -687,7 +704,6 @@ class ClaudeStreamSessionTest {
     PermissionAsk plan = sink.asks.getFirst();
     assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
     assertThat(plan.options()).extracting(PermissionOption::id).containsExactly("allow", "deny");
-    assertThat(plan.options()).extracting(PermissionOption::mode).containsOnlyNulls();
   }
 
   @Test
@@ -814,11 +830,11 @@ class ClaudeStreamSessionTest {
 
   @Test
   void aNewModeOrModelAppliesFromTheNextTurn() throws Exception {
-    open(Mode.PLAN);
+    open(Mode.ASK);
     session.prompt(new Prompt("say first", List.of()));
     sink.turn();
 
-    // Plan only to Ask me: the same program, through a control request.
+    // Reusing the same mode keeps the program and conversation.
     assertThat(session.configure(new Settings(Mode.ASK, null, null))).isTrue();
     session.prompt(new Prompt("mode", List.of()));
     sink.turn();

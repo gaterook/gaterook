@@ -7,6 +7,7 @@ import static com.gaterook.core.development.internal.git.TestRepos.init;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.development.BranchTip;
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.development.internal.run.RunWorkspace;
 import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
@@ -38,6 +39,31 @@ class WorktreesTest {
   }
 
   @Test
+  void creatingATaskCheckoutDoesNotExecuteAProjectHook() throws Exception {
+    Path hook = project.resolve(".git/hooks/post-checkout");
+    Files.writeString(hook, "#!/bin/sh\ntouch hook-ran\n");
+    assertThat(hook.toFile().setExecutable(true)).isTrue();
+    Worktrees.Created task = worktrees.create(project, "main", BRANCH);
+    assertThat(task.worktree().resolve("hook-ran")).doesNotExist();
+    assertThat(project.resolve("hook-ran")).doesNotExist();
+  }
+
+  @Test
+  void refusesRedirectedReflogsAndProjectCommonDirectoryBeforeCreatingARef() throws Exception {
+    Path outside = Files.createDirectory(dir.resolve("external-log"));
+    Files.createSymbolicLink(project.resolve(".git/logs/refs/heads/gaterook"), outside);
+    assertThatThrownBy(() -> worktrees.create(project, "main", BRANCH)).isInstanceOf(GitException.class)
+        .hasMessageContaining("symbolic link");
+    assertThat(outside).isEmptyDirectory();
+    assertThat(git(project, "branch", "--list", BRANCH)).isEmpty();
+
+    Path other = init(dir.resolve("other"));
+    Files.writeString(project.resolve(".git/commondir"), other.resolve(".git").toString());
+    assertThatThrownBy(() -> worktrees.create(project, "main", BRANCH)).isInstanceOf(GitException.class);
+    assertThat(git(other, "branch", "--list", BRANCH)).isEmpty();
+  }
+
+  @Test
   void aWorktreeIsMadeUnderDotWorktreesOnItsOwnBranchFromTheLocalBaseWithoutOrigin() throws Exception {
     Worktrees.Created c = worktrees.create(project, "main", BRANCH);
 
@@ -51,6 +77,64 @@ class WorktreesTest {
     assertThat(Files.readString(project.resolve(".git/info/exclude"))).contains(".worktrees/");
     assertThat(git(project, "status", "--porcelain")).as("the worktrees are not untracked files").isEmpty();
     assertThat(Files.exists(project.resolve(".gitignore"))).isFalse();
+  }
+
+  @Test
+  void onlyTheCheckedOutTaskBranchesExplicitContainedLocalUpstreamIsAnAppliedBase() throws Exception {
+    Path tree = worktrees.create(project, "main", BRANCH).worktree();
+    git(project, "branch", "develop");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    git(tree, "branch", "--set-upstream-to=develop");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH))
+        .isEqualTo(new BranchTip("develop", head(tree)));
+
+    String future = git(project, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "New develop");
+    git(project, "update-ref", "refs/heads/develop", future);
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    git(tree, "merge", "--ff-only", "develop");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH).sha()).isEqualTo(future);
+    git(tree, "switch", "--detach");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    git(tree, "switch", BRANCH);
+    git(project, "remote", "add", "origin", project.toString());
+    git(project, "update-ref", "refs/remotes/origin/develop", future);
+    git(tree, "branch", "--set-upstream-to=origin/develop");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+  }
+
+  @Test
+  void explicitWorktreeRefsOverrideUpstreamsOnlyForTheirOwnCheckoutAndVerifyRealHistory() throws Exception {
+    Path tree = worktrees.create(project, "main", BRANCH).worktree();
+    Path sibling = worktrees.create(project, "main", "gaterook/pay-312-r3v1").worktree();
+    git(project, "branch", "develop");
+    git(tree, "branch", "--set-upstream-to=main");
+    git(tree, "symbolic-ref", Worktrees.BASE_REF, "refs/heads/develop");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isEqualTo(new BranchTip("develop", head(tree)));
+    assertThat(worktrees.appliedLocalUpstream(sibling, "gaterook/pay-312-r3v1")).isNull();
+
+    String future = git(project, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Future");
+    git(project, "update-ref", "refs/heads/develop", future);
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    String unrelated = git(project, "commit-tree", "HEAD^{tree}", "-m", "Unrelated");
+    git(project, "update-ref", "refs/heads/develop", unrelated);
+    Path graft = project.resolve(".git/info/grafts");
+    Files.writeString(graft, head(tree) + " " + unrelated + "\n");
+    try {
+      assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    } finally {
+      Files.delete(graft);
+    }
+    git(tree, "symbolic-ref", Worktrees.BASE_REF, "refs/heads/main");
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isEqualTo(new BranchTip("main", head(tree)));
+    git(tree, "symbolic-ref", "refs/heads/alias", "refs/heads/main");
+    for (String invalid : List.of("refs/heads/alias", "refs/heads/missing", "refs/remotes/origin/main", "refs/heads/" + BRANCH)) {
+      git(tree, "symbolic-ref", Worktrees.BASE_REF, invalid);
+      assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).as(invalid).isNull();
+    }
+    git(tree, "update-ref", "--no-deref", Worktrees.BASE_REF, head(tree));
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isNull();
+    git(tree, "update-ref", "-d", Worktrees.BASE_REF);
+    assertThat(worktrees.appliedLocalUpstream(tree, BRANCH)).isEqualTo(new BranchTip("main", head(tree)));
   }
 
   @Test

@@ -1,3 +1,4 @@
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -10,11 +11,9 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
-import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { TimeService } from '../../core/time/time.service';
 import { GwCodeBlock } from '../../code/code-block';
 import { GwCopy } from '../../kit/copy';
-import { GwDialog, GwDialogClose, GwDialogOpen } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
 import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
 import { GwIcon } from '../../kit/icons';
@@ -24,44 +23,14 @@ import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
-import { ReviewAction } from './run-review';
-import { checkPreviews, VerificationProgress, VerificationTarget } from './run-verification';
-import { GwStageReport } from './stage-report';
-import {
-  Entry,
-  PermissionOption,
-  Working,
-  QuestionOption,
-  choiceOf,
-  decisionLabel,
-  folded,
-  isStep,
-  legacyBriefQuestions,
-  lines,
-  planReviewReports,
-  questionMeta,
-  trackerName,
-  trackerWhere,
-} from './task.data';
+import { Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, trackerName, trackerWhere } from './task.data';
 
-/**
- * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
- * asks, with the answers the person gives right here; then, while the agent works, what it does now (its latest step
- * and its subagents'), in Messages only too; last, its calls that wait in Approvals, each with Review there. Tool calls
- * in a row fold into one line that opens to them. On a run with stages the page answers what waits in its alert, and
- * the calls have their rows in the stage's card: the conversation only says what waits (`answeredAbove`).
- * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
- */
 @Component({
   selector: 'ol[gwRunTimeline]',
   imports: [
     GwIcon,
     GwToggle,
     GwCopy,
-    GwDialog,
-    GwDialogClose,
-    GwDialogOpen,
-    GwStageReport,
     GwCodeBlock,
     GwApprovalRequestCompact,
     GwQuestionPicks,
@@ -130,32 +99,10 @@ import {
       --gw-color-bg-active: transparent;
     }
     .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .verification-skip {
-      align-self: flex-start;
-      max-inline-size: 100%;
-      block-size: auto;
-      min-block-size: var(--gw-size-control-sm);
-      white-space: normal;
-    }
-    .review-blockers {
-      margin-block: var(--gw-space-1);
-      padding-inline-start: var(--gw-space-4);
-      list-style: disc;
-    }
-    .review-blockers span {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      overflow: hidden;
-      overflow-wrap: anywhere;
-    }
-    .brief-questions { margin-block-start: var(--gw-space-2); }
-    .brief-questions li { display: flex; align-items: baseline; gap: var(--gw-space-2); }
-    .brief-questions li > span { overflow-wrap: anywhere; min-inline-size: 0; }
-    .brief-questions button { flex: none; }
   `,
 })
 export class GwRunTimeline {
+  protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   protected readonly time = inject(TimeService);
@@ -169,27 +116,12 @@ export class GwRunTimeline {
   readonly messagesOnly = input(false);
   /** What the agent does now, while it works and nothing waits for the person. */
   readonly working = input<Working | null>(null);
-  readonly reviewingPlan = input(false);
-  readonly verification = input<VerificationProgress | null>(null);
-  readonly actionBusy = input(false);
-  readonly skipping = input(false);
-  readonly skipVerification = output<VerificationTarget>();
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
   readonly replyChoices = input<readonly string[]>([]);
-  /**
-   * The page's alert answers the agent's waiting question or request, and the stage's card has the rows of the calls
-   * that wait in Approvals: here they only say that they wait, without a second set of answers.
-   */
-  readonly answeredAbove = input(false);
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
-  readonly suggestions = input<readonly ReviewAction[]>([]);
-  readonly suggestionsGenerated = input(false);
-  readonly suggest = output<ReviewAction>();
   readonly reply = output<string>();
-  readonly canReply = input(false);
-  readonly replyToQuestion = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
   /** The run as the core answered a change made here: a queued message sent or removed, the mode applied. */
@@ -202,8 +134,6 @@ export class GwRunTimeline {
    * again at its address once its tab has closed.
    */
   readonly viewBrowser = output<{ tabId: string; url?: string }>();
-  /** The desktop app can show the run's browser; a browser tab can't. */
-  protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   protected readonly queueAction = signal<string | null>(null);
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {
@@ -236,15 +166,6 @@ export class GwRunTimeline {
   );
   protected readonly decisionLabel = decisionLabel;
   protected readonly choiceOf = choiceOf;
-  protected readonly earlierBriefQuestions = computed(() => legacyBriefQuestions(
-    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'brief'), this.summaryState() === 'ready',
-  ));
-  protected readonly reviews = computed(() => planReviewReports(
-    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'plan-review'), this.summaryState() === 'ready',
-  ));
-  protected readonly checkResults = computed(() => checkPreviews(
-    this.entries(), this.run().pipeline?.stages.find(s => s.id === 'checks'), this.summaryState() === 'ready',
-  ));
   protected readonly shown = computed(() =>
     folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
   );
@@ -252,9 +173,7 @@ export class GwRunTimeline {
   protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
   /** The first request or question that waits: `#tk-waiting` takes the person there, unless the page's alert has it. */
   protected readonly waiting = computed(() =>
-    this.answeredAbove()
-      ? null
-      : (this.entries().find((e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting')
+    (this.entries().find((e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting')
           ?.id ?? null),
   );
   private readonly answering = new RunAnswering(this.api, this.toasts);

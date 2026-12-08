@@ -1,5 +1,6 @@
 package com.gaterook.core.admin.development;
 
+import com.gaterook.core.development.BranchTip;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.platform.ProblemException;
@@ -33,24 +34,17 @@ import tools.jackson.databind.JsonNode;
  */
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
-    RunService.EndpointChoice.class, RunService.RunView.class, RunService.PipelineView.class,
-    RunService.ProjectRules.class,
-    RunService.StageView.class, RunService.QueuedView.class,
+    RunService.EndpointChoice.class, RunService.RunView.class, RunService.QueuedView.class,
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
-    RunService.HandOffPlan.class, RunService.HandOffView.class,
-    RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
-    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
+    RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.SwitchContext.class,
-    RunsController.WorktreePath.class, RunsController.ComparePage.class})
+    RunsController.WorktreePath.class})
 class RunsController {
 
   /** A run's worktree, for the desktop app's Open in. */
   record WorktreePath(String path) {}
-
-  /** The compare page a hand-off left, for the desktop app to open in the browser. */
-  record ComparePage(String url) {}
 
   private final RunService runs;
 
@@ -62,7 +56,7 @@ class RunsController {
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
-        "baseBranches", "workProfile"));
+        "baseBranches"));
     String legacyId = optional(b, "folderId");
     List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
     if (legacyId != null) {
@@ -72,7 +66,7 @@ class RunsController {
       ids = List.of(legacyId);
     }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"), optional(b, "workProfile"));
+        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"));
   }
 
   private static Map<String, String> branchChoices(JsonNode body, String field) {
@@ -99,11 +93,11 @@ class RunsController {
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch", "attachments", "stagesOff", "workProfile"));
+        "images", "confirm", "skills", "branch", "attachments"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b), texts(b, "stagesOff"), optional(b, "workProfile")));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b)));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")
@@ -152,6 +146,13 @@ class RunsController {
         flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false), flag(b, "later", false));
   }
 
+  @PostMapping("/api/development/runs/{id}/issue-status")
+  RunService.Sent requestIssueStatus(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("agentGeneration", "id", "fromStatus", "toStatus"));
+    return runs.requestIssueStatus(id, StrictBody.number(b, "agentGeneration"), StrictBody.text(b, "id"),
+        StrictBody.text(b, "fromStatus"), StrictBody.text(b, "toStatus"));
+  }
+
   /**
    * Sends a message that waits for the agent now: a turn in progress that takes messages reads it at its next step,
    * any other is interrupted for it.
@@ -196,130 +197,6 @@ class RunsController {
         optional(b, "confirm"), agentGeneration(b));
   }
 
-  /** {@code {stagesOff}}: every stage the person wants off, the others on. */
-  @PatchMapping("/api/development/runs/{id}/stages")
-  RunService.RunView stages(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("stagesOff", "stage", "round", "policyRevision"));
-    if (!b.has("stagesOff")) {
-      throw ProblemException.unprocessable("Field stagesOff", "stagesOff is a list of texts.", "/stagesOff");
-    }
-    return runs.stages(id, texts(b, "stagesOff"), optional(b, "stage"), b.has("round") ? StrictBody.number(b, "round") : null,
-        b.has("policyRevision") ? StrictBody.number(b, "policyRevision") : null);
-  }
-
-  @PostMapping("/api/development/runs/{id}/stages/profile")
-  RunService.RunView profile(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("workProfile", "round"));
-    return runs.escalateProfile(id, StrictBody.text(b, "workProfile"), StrictBody.number(b, "round"));
-  }
-
-  /**
-   * {@code {plan}}: the person approves the plan that waits for them, in the round they read; the work starts. 409 when
-   * the agent revised the plan since.
-   */
-  @PostMapping("/api/development/runs/{id}/plan/approve")
-  RunService.RunView approvePlan(@PathVariable String id, @RequestBody(required = false) JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("plan"));
-    return runs.approvePlan(id, StrictBody.number(b, "plan"));
-  }
-
-  @PostMapping("/api/development/runs/{id}/stages/skip-plan-review")
-  RunService.RunView skipPlanReview(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("planRound", "afterBlockers"));
-    if (!b.path("afterBlockers").isBoolean()) {
-      throw ProblemException.unprocessable("Review decision", "Send whether the plan had blockers when you chose it.",
-          "/afterBlockers");
-    }
-    return runs.skipPlanReview(id, StrictBody.number(b, "planRound"), b.get("afterBlockers").asBoolean());
-  }
-
-  /** Asks the agent for the brief, the plan or the report of its work that it ended its turn without. */
-  @PostMapping("/api/development/runs/{id}/stages/ask")
-  RunService.RunView askForReport(@PathVariable String id) {
-    return runs.askForReport(id);
-  }
-
-  @PostMapping("/api/development/runs/{id}/stages/retry")
-  RunService.RunView retryStages(@PathVariable String id) {
-    return runs.retryStages(id);
-  }
-
-  @PostMapping("/api/development/runs/{id}/stages/skip-verification")
-  RunService.RunView skipVerification(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("stage", "round", "tree"));
-    return runs.skipVerification(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"), optional(b, "tree"));
-  }
-
-  /** A run stopped after its rounds of checks goes back to Plan with its findings. */
-  @PostMapping("/api/development/runs/{id}/stages/send-back")
-  RunService.RunView sendBackToPlan(@PathVariable String id) {
-    return runs.sendBackToPlan(id);
-  }
-
-  @PostMapping("/api/development/runs/{id}/stages/request-changes")
-  RunService.RunView requestStageChanges(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("stage", "round", "text"));
-    return runs.requestStageChanges(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"),
-        StrictBody.text(b, "text"));
-  }
-
-  /** A run stopped after its rounds of checks gets one more: the agent fixes the findings, then the checks run. */
-  @PostMapping("/api/development/runs/{id}/stages/allow-round")
-  RunService.RunView allowRound(@PathVariable String id) {
-    return runs.allowRound(id);
-  }
-
-  /** Close: the person marks the work merged when GateRook can't read its pull request. */
-  @PostMapping("/api/development/runs/{id}/close/merged")
-  RunService.RunView markMerged(@PathVariable String id) {
-    return runs.markMerged(id);
-  }
-
-  /** Close failed: the run goes back to Implementation, and the agent is told what failed. */
-  @PostMapping("/api/development/runs/{id}/close/back")
-  RunService.RunView sendBackFromClose(@PathVariable String id) {
-    return runs.sendBackFromClose(id);
-  }
-
-  /** Close failed: the person closes the task anyway. */
-  @PostMapping("/api/development/runs/{id}/close/anyway")
-  RunService.RunView closeAnyway(@PathVariable String id) {
-    return runs.closeAnyway(id);
-  }
-
-  /** After the merge, the agent checks the work on the test environment with the test plan's cases. */
-  @PostMapping("/api/development/runs/{id}/close/environment")
-  RunService.RunView checkEnvironment(@PathVariable String id) {
-    return runs.checkEnvironment(id);
-  }
-
-  /** The retrospective didn't finish: the agent is asked for it again. */
-  @PostMapping("/api/development/runs/{id}/close/retro/retry")
-  RunService.RunView retryRetro(@PathVariable String id) {
-    return runs.retryRetro(id);
-  }
-
-  /** The retrospective didn't finish: the task closes without a rule. */
-  @PostMapping("/api/development/runs/{id}/close/retro/close")
-  RunService.RunView closeWithoutRule(@PathVariable String id) {
-    return runs.closeWithoutRule(id);
-  }
-
-  /**
-   * The person adds the rule the retrospective suggested to the project's rules for agents, and the task closes. 409
-   * when the project keeps as many rules as it can.
-   */
-  @PostMapping("/api/development/runs/{id}/close/rule/add")
-  RunService.RunView addRule(@PathVariable String id) {
-    return runs.addRule(id);
-  }
-
-  /** The person skips the rule the retrospective suggested, and the task closes. */
-  @PostMapping("/api/development/runs/{id}/close/rule/skip")
-  RunService.RunView skipRule(@PathVariable String id) {
-    return runs.skipRule(id);
-  }
-
   @PostMapping("/api/development/runs/{id}/interrupt")
   RunService.RunView interrupt(@PathVariable String id) {
     return runs.interrupt(id);
@@ -337,8 +214,8 @@ class RunsController {
   }
 
   @PostMapping("/api/development/runs/{id}/resume")
-  RunService.RunView resume(@PathVariable String id, @RequestParam(defaultValue = "false") boolean continueStage) {
-    return runs.resume(id, continueStage);
+  RunService.RunView resume(@PathVariable String id) {
+    return runs.resume(id);
   }
 
   @GetMapping("/api/development/runs/{id}/switch-context")
@@ -401,61 +278,22 @@ class RunsController {
         StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b));
   }
 
-  /** {@code {headSha, treeSha, targets}}: the plan's local merge head and tree, and a local branch per repository. */
-  @PostMapping("/api/development/runs/{id}/merge")
-  RunService.Merged merge(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("headSha", "treeSha", "targets"));
-    return runs.mergeLocally(id, StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b));
-  }
-
-  /** {@code {repository, branch, sha}}: brings a local branch at that tip into one repository of the run. */
-  @PostMapping("/api/development/runs/{id}/bring-in")
-  RunService.BroughtIn bringIn(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("repository", "branch", "sha"));
-    return runs.bringIn(id, StrictBody.text(b, "repository"),
-        new RunService.BranchTip(StrictBody.text(b, "branch"), StrictBody.text(b, "sha")));
-  }
-
-  /** {@code {repository}}: cancels the merge a bring-in left waiting for its conflicts. */
-  @PostMapping("/api/development/runs/{id}/bring-in/cancel")
-  RunService.RunView cancelBringIn(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("repository"));
-    return runs.cancelBringIn(id, StrictBody.text(b, "repository"));
-  }
-
-  private static Map<String, RunService.BranchTip> targets(JsonNode b) {
+  private static Map<String, BranchTip> targets(JsonNode b) {
     JsonNode targets = b.get("targets");
     if (targets == null || !targets.isObject()) {
       throw ProblemException.unprocessable("Branch selection", "Send target branches by repository ID.", "/targets");
     }
-    Map<String, RunService.BranchTip> choices = new HashMap<>();
+    Map<String, BranchTip> choices = new HashMap<>();
     for (String repo : targets.propertyNames()) {
       JsonNode choice = StrictBody.object(targets.get(repo), Set.of("branch", "sha"));
-      choices.put(repo, new RunService.BranchTip(StrictBody.text(choice, "branch"), StrictBody.text(choice, "sha")));
+      choices.put(repo, new BranchTip(StrictBody.text(choice, "branch"), StrictBody.text(choice, "sha")));
     }
     return choices;
   }
 
-  @GetMapping("/api/development/runs/{id}/handoff/plan")
-  RunService.HandOffPlan handOffPlan(@PathVariable String id) {
-    return runs.handOffPlan(id);
-  }
-
-  /**
-   * {@code {headSha, treeSha, commitMessage, pullRequest?, draft?, pullRequestBody?, pullRequestTargets?, comment?, moveId?, worklog?}}:
-   * the plan's commit and tree, the commit message, whether to open a pull request (default yes), as a draft (default
-   * no) and with what description (the plan's when absent), the comment on the issue (none when absent), one of the
-   * plan's moves and whether to log the run's time on the issue (the connection's setting when absent).
-   */
-  @PostMapping("/api/development/runs/{id}/handoff")
-  RunService.HandedOff handOff(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("headSha", "treeSha", "commitMessage", "pullRequest", "draft",
-        "pullRequestBody", "pullRequestTargets", "comment", "moveId", "worklog"));
-    return runs.handOff(id, StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"),
-        StrictBody.text(b, "commitMessage"), flag(b, "pullRequest", true), flag(b, "draft", false),
-        optional(b, "pullRequestBody"), branchChoices(b, "pullRequestTargets"), optional(b, "comment"),
-        optional(b, "moveId"),
-        b.get("worklog") == null || b.get("worklog").isNull() ? null : flag(b, "worklog", false));
+  @GetMapping("/api/development/runs/{id}/actions")
+  RunService.ActionChoices actions(@PathVariable String id) {
+    return runs.actions(id);
   }
 
   @GetMapping("/api/development/runs/{id}/approvals")
@@ -472,17 +310,6 @@ class RunsController {
   @GetMapping("/internal/development-runs/{runId}/worktree")
   WorktreePath worktree(@PathVariable String runId) {
     return new WorktreePath(runs.worktreeOf(runId).toString());
-  }
-
-  /** The desktop app's main process opens the compare page a hand-off left; 404 when there is none. */
-  @GetMapping("/internal/development-runs/{runId}/compare-url")
-  ComparePage compareUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
-    return new ComparePage(runs.handOffUrl(runId, folderId, false));
-  }
-
-  @GetMapping("/internal/development-runs/{runId}/pull-request-url")
-  ComparePage pullRequestUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
-    return new ComparePage(runs.handOffUrl(runId, folderId, true));
   }
 
   /** A yes or no that may be absent. */

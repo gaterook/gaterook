@@ -130,6 +130,13 @@ final class FakeAgents {
     final List<String> order = new CopyOnWriteArrayList<>();
     /** The ids of the items the run holds already. */
     final java.util.Set<String> known = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    final List<PermissionAsk> reviewedCommands = new CopyOnWriteArrayList<>();
+    @Override
+    public PermissionDecision reviewedCommand(PermissionAsk ask) {
+      reviewedCommands.add(ask);
+      return permission(ask);
+    }
+
     volatile Function<PermissionAsk, PermissionDecision> decide = ask -> PermissionDecision.allow(
         ask.options().getFirst().id());
     volatile Function<Question, String> answer = q -> q.choices().isEmpty() ? "yes" : q.choices().getFirst();

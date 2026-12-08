@@ -17,7 +17,8 @@ import { agentName } from '../agents/agents.data';
 import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
-import { RunCard, handedOffNote, planLine, runCard, runMoment } from '../tasks/agents-at-work';
+import { EventStream } from '../../core/events/event-stream';
+import { RunCard, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
 import { problem, trackerChoices } from '../tasks/trackers.data';
 
@@ -48,17 +49,13 @@ interface ProjectList {
 const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
 
-/**
- * Every task in exactly one list, by whose turn it is. An issue's opening run decides: it waits for the person, its
- * agent works, or it was handed off; a run that ended any other way leaves the task to do, as does an open issue no
- * agent has started.
- */
 export function taskLists(
   runs: readonly Run[],
   issues: readonly Issue[],
   agents: readonly DevelopmentAgent[] | null,
 ): Readonly<Record<TabId, readonly TaskRow[]>> {
   const lists: Record<TabId, TaskRow[]> = { you: [], todo: [], work: [], done: [] };
+  const byIssue = new Map(issues.map(i => [taskId(i.connectionId, i.key), i]));
   const latest = new Map<string, Run>();
   for (const r of runs) {
     const id = taskId(r.connectionId, r.key);
@@ -66,27 +63,28 @@ export function taskLists(
     if (run) latest.set(id, run);
   }
   for (const run of [...latest.values()].sort(byUrgency)) {
-    const tab = needsYou(run) ? 'you' : inProgress(run) ? 'work' : run.state === 'handed-off' ? 'done' : 'todo';
+    const issue = byIssue.get(taskId(run.connectionId, run.key));
+    const tab = issue?.statusCategory === 'done' ? 'done' : needsYou(run) ? 'you' : inProgress(run) ? 'work' : 'todo';
     lists[tab].push({
       id: taskId(run.connectionId, run.key),
       key: run.key,
       title: run.title,
       link: { connection: run.connectionId, key: run.key },
       run: runCard(run, agents, runs),
-      caption: '',
+      caption: issue?.status ?? '',
     });
   }
   lists.done.sort((a, b) => ended(b.run!.run).localeCompare(ended(a.run!.run)));
   for (const issue of issues) {
     const id = taskId(issue.connectionId, issue.key);
-    if (latest.has(id) || issue.statusCategory === 'done' || !inTaskList(issue, 'mine')) continue;
-    lists.todo.push({
+    if (latest.has(id) || !inTaskList(issue, 'mine')) continue;
+    lists[issue.statusCategory === 'done' ? 'done' : 'todo'].push({
       id,
       key: issue.key,
       title: issue.title,
       link: { connection: issue.connectionId, key: issue.key },
       run: null,
-      caption: [issueKind(issue), issue.priority].filter(Boolean).join(' · '),
+      caption: [issue.status, issueKind(issue), issue.priority].filter(Boolean).join(' · '),
     });
   }
   return lists;
@@ -126,11 +124,11 @@ const TABS: readonly {
   },
   {
     id: 'done',
-    label: 'Handed off',
-    list: 'Tasks handed off',
+    label: 'Done',
+    list: 'Completed tasks',
     icon: 'git-pull-request',
-    none: 'Nothing handed off yet',
-    why: 'A task moves here when you hand off its changes.',
+    none: 'No completed tasks',
+    why: 'Tasks with a completed status in your ticket system appear here.',
   },
 ];
 
@@ -176,8 +174,6 @@ export class OverviewPage {
   protected readonly time = inject(TimeService);
 
   protected readonly plan = planLine;
-  /** A handed-off task's line: what its Close or Hand off waits for. */
-  protected readonly note = handedOffNote;
   protected readonly moment = runMoment;
   protected readonly serviceMarks = SERVICE_MARKS;
 
@@ -272,6 +268,7 @@ export class OverviewPage {
   });
   protected readonly retryingRuns = signal(false);
   private readonly issues = signal<readonly Issue[]>([]);
+  private readonly recent = signal<readonly Issue[]>([]);
   protected readonly issuesError = signal<{ readonly title: string; readonly detail: string } | null>(null);
   protected readonly query = signal('');
   protected readonly tab = signal<TabId>('you');
@@ -279,7 +276,14 @@ export class OverviewPage {
   private readonly lists = computed(() => {
     const runs = this.store.runs();
     // An issue can appear in To do only once the runs say that no agent is working on it.
-    return runs === null ? null : taskLists(runs, this.issues(), this.store.agents());
+    if (!runs) return null;
+    const runKeys = new Set(runs.map(r => taskId(r.connectionId, r.key)));
+    const issues = new Map(this.issues().map(i => [taskId(i.connectionId, i.key), i]));
+    for (const i of this.recent()) {
+      const id = taskId(i.connectionId, i.key);
+      if (runKeys.has(id) && !issues.has(id)) issues.set(id, i);
+    }
+    return taskLists(runs, [...issues.values()], this.store.agents());
   });
   protected readonly tabs = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -327,6 +331,7 @@ export class OverviewPage {
   private reads = 0;
 
   constructor() {
+    this.owner.onDestroy(inject(EventStream).on('development.issue-status', () => void this.loadIssues()));
     void this.store.load();
     void this.store.loadRuns();
     void this.connections.load();
@@ -376,6 +381,10 @@ export class OverviewPage {
   protected async loadIssues(): Promise<void> {
     const read = ++this.reads;
     this.issuesError.set(null);
+    // Recently updated run issues include completed tickets that the assigned-open list omits.
+    void this.api.issues({ scope: 'all' }).then(page => {
+      if (read === this.reads) this.recent.set(page.items);
+    }, () => { if (read === this.reads) this.recent.set([]); });
     const cached = await this.api.cachedIssues({ scope: 'mine' }).catch(() => null);
     if (read !== this.reads) return;
     if (cached?.syncedAt) this.issues.set(cached.items);

@@ -221,21 +221,6 @@ export async function openChatLink(raw: unknown, deps: ChatLinkDeps): Promise<bo
   return true;
 }
 
-/** The page comparing run `runId`'s changes, as the core names it and as {@link httpsPage} allows it. */
-export async function developmentCompareUrl(core: CoreEndpoint | null, runId: unknown,
-    folderId?: unknown, kind: unknown = 'compare'): Promise<string> {
-  const run = developmentRunId(runId);
-  if (!run) throw new Error('Unknown run');
-  if (folderId !== undefined && (typeof folderId !== 'string' || !/^[a-f0-9]{64}$/.test(folderId))) {
-    throw new Error('Unknown project folder');
-  }
-  if (kind !== 'compare' && kind !== 'pull-request') throw new Error('Unknown run page');
-  const query = folderId === undefined ? '' : `?folderId=${folderId}`;
-  const page = httpsPage((await ask<{ url?: unknown }>(core, `/internal/development-runs/${run}/${kind}-url${query}`))?.url);
-  if (!page) throw new Error('GateRook opens only an https page to compare a run’s changes.');
-  return page;
-}
-
 /** A tracker connection id as the core makes them (`tk_`), or null. */
 export function trackerConnectionId(id: unknown): string | null {
   return typeof id === 'string' && /^tk_[a-z0-9]{12}$/.test(id) ? id : null;

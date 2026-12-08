@@ -72,13 +72,6 @@ class RunsApiIT {
   private static final String LEAKED = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
   private static final String LEAKED_IN_COMMENT = "ghp_" + "Yx72KmP1qS5tU8vW3xZ6yB0cD4eF7gH2iJ5m";
   private static final String GITHUB_TOKEN = "github_pat_11RUNSAPI0abcdefghij1234567890zz";
-  /**
-   * The agent's report of its work. A run's work leaves only from Hand off, which a run with the checks off reaches
-   * with this report; a line after it stays the agent's last reply, the plan's summary.
-   */
-  private static final String REPORT = "report report_work {\"summary\":\"Refunds of half a cent round up\","
-      + "\"checks\":[{\"command\":\"mvn test\",\"result\":\"passed\",\"detail\":\"12 tests\"}],"
-      + "\"rollback\":\"Revert the commit\"}";
   private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
   private static final String SCREENSHOT =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
@@ -117,7 +110,7 @@ class RunsApiIT {
     jira.json("GET", "/rest/api/2/serverInfo", 200, "{\"deploymentType\":\"Server\"}");
     jira.json("GET", "/rest/api/2/myself", 200, "{\"key\":\"JIRAUSER1\",\"displayName\":\"Ada\"}");
     jira.json("GET", "/rest/api/2/project", 200, "[{\"key\":\"PAY\",\"name\":\"Payments\"}]");
-    jira.json("GET", "/rest/api/2/issue/PAY-311", 200, "{\"key\":\"PAY-311\",\"fields\":{\"summary\":\"Refunds round "
+    jira.json("GET", "/rest/api/2/issue/PAY-311", 200, "{\"id\":\"10002\",\"key\":\"PAY-311\",\"fields\":{\"project\":{\"key\":\"PAY\"},\"summary\":\"Refunds round "
         + "the wrong way\",\"status\":{\"name\":\"Open\"},\"updated\":\"2026-11-30T10:00:00.000+0000\","
         + "\"description\":\"Refunds of 0.005 round down. The sandbox key is " + LEAKED + ".\","
         + "\"customfield_10042\":\"Half a cent rounds up.\",\"issuelinks\":[{\"type\":{\"outward\":\"blocks\"},"
@@ -133,6 +126,11 @@ class RunsApiIT {
         + "\"Start\",\"to\":{\"name\":\"In Progress\"}},{\"id\":\"31\",\"name\":\"Review\",\"to\":{\"name\":"
         + "\"In Review\"}}]}");
     jira.on("POST", "/rest/api/2/issue/PAY-311/transitions", q -> moveRefusal != null ? moveRefusal
+        : TrackerServer.empty(204));
+    jira.json("GET", "/rest/api/2/issue/10002/transitions", 200, "{\"transitions\":[{\"id\":\"21\",\"name\":"
+        + "\"Start\",\"to\":{\"name\":\"In Progress\"}},{\"id\":\"31\",\"name\":\"Review\",\"to\":{\"name\":"
+        + "\"In Review\"}}]}");
+    jira.on("POST", "/rest/api/2/issue/10002/transitions", q -> moveRefusal != null ? moveRefusal
         : TrackerServer.empty(204));
     jira.json("POST", "/rest/api/2/issue/PAY-311/comment", 201, "{\"id\":\"10001\"}");
     jira.json("POST", "/rest/api/2/issue/PAY-311/worklog", 201, "{\"id\":\"10100\"}");
@@ -207,16 +205,11 @@ class RunsApiIT {
         + "\",\"key\":\"" + key + "\",\"agent\":\"claude-code\"}");
   }
 
-  /**
-   * A run of {@code message} in {@code mode}. Unless {@code extra} chooses its stages, it starts on the work with the
-   * stages before it and the checks off, so the work goes to Hand off once the agent reports it (RunStagesIT runs
-   * the stages themselves).
-   */
+  /** Start a task with the requested agent permissions. */
   private static JsonNode start(String message, String mode, String extra) {
     JsonNode p = preview();
-    String stages = extra.contains("\"stagesOff\"") ? "" : ",\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]";
     JsonNode started = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
-        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + stages
+        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\""
         + extra + "}");
     assertThat(started.at("/run/branch").asString()).isEqualTo(p.get("branch").asString());
     return started;
@@ -382,12 +375,7 @@ class RunsApiIT {
   }
 
   private static JsonNode plan(String id) {
-    return api.ok("/api/development/runs/" + id + "/handoff/plan");
-  }
-
-  private static String handOff(JsonNode plan, String message, String extra) {
-    return "{\"headSha\":\"" + plan.get("headSha").asString() + "\",\"treeSha\":\"" + plan.get("treeSha").asString()
-        + "\",\"commitMessage\":" + JSON.writeValueAsString(message) + extra + "}";
+    return api.ok("/api/development/runs/" + id + "/actions");
   }
 
   private static String attach(String text, String... tokens) {
@@ -486,10 +474,10 @@ class RunsApiIT {
       api.expect(409, HttpMethod.POST, recommendations, null);
 
       // Explicitly clearing recommendations also works with a custom first message.
-      String manual = start("say no skills", "plan", ",\"skills\":[]").at("/run/id").asString();
+      String manual = start("say no skills", "ask", ",\"skills\":[]").at("/run/id").asString();
       awaitRun(manual, RunsApiIT::idle, "the run with no skills to start");
       assertThat(items(manual, "user").getFirst().at("/payload/text").asString()).isEqualTo("say no skills");
-      String allSkills = start("Review the test suite", "plan", ",\"skills\":" + JSON.writeValueAsString(listed))
+      String allSkills = start("Review the test suite", "ask", ",\"skills\":" + JSON.writeValueAsString(listed))
           .at("/run/id").asString();
       awaitRun(allSkills, RunsApiIT::idle, "the complete skill selection to reach the agent");
       assertThat(Files.readString(runDir(allSkills).resolve("stdin.jsonl"))).contains("/ecc:python-testing", skill)
@@ -528,7 +516,7 @@ class RunsApiIT {
     assertThat(p.get("message").asString()).startsWith("You are working on Jira issue PAY-311: Refunds round the "
         + "wrong way.\nRefunds of 0.005 round down. The sandbox key is ").contains("\nAcceptance criteria:\nHalf a "
         + "cent rounds up.\nComments, the 1 newest:\n- Grace, 2026-11-30: Try the key ").endsWith("\nWork in the "
-        + "repository shop. The hand-off branch is " + branch + ". Run the tests before you finish, then summarize what you "
+        + "repository shop. The task branch is " + branch + ". Run the tests before you finish, then summarize what you "
         + "changed and why.").doesNotContain(LEAKED, LEAKED_IN_COMMENT, "Linked issues", "PAY-300");
     assertThat(p.get("masked").asInt()).isPositive();
     assertThat(p.toString()).doesNotContain(LEAKED, LEAKED_IN_COMMENT, JIRA_TOKEN);
@@ -580,8 +568,7 @@ class RunsApiIT {
       String taken = all.get("branch").asString();
       TestRepos.git(frontend, "branch", taken);
       JsonNode teamRun = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
-          + all.get("previewId") + ",\"message\":\"write 1-shop/server.txt changed\\nwrite 2-web/client.txt changed\","
-          + "\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]}").get("run");
+          + all.get("previewId") + ",\"message\":\"write 1-shop/server.txt changed\\nwrite 2-web/client.txt changed\"}").get("run");
       String teamId = teamRun.get("id").asString();
       String teamPath = "/api/development/runs/" + teamId;
       Path workspace = Path.of(teamRun.get("worktree").asString());
@@ -651,7 +638,7 @@ class RunsApiIT {
       }
       Path loose = Files.writeString(workspace.resolve("unsorted.txt"), "Keep this");
       assertThat(api.ok(pinned).get("diff").asString()).contains("+changed");
-      api.expect(409, HttpMethod.GET, teamPath + "/handoff/plan", null);
+      api.expect(409, HttpMethod.GET, teamPath + "/actions", null);
       api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
       api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
       assertThat(loose).hasContent("Keep this");
@@ -737,7 +724,7 @@ class RunsApiIT {
       assertThat(preview.get("folderIds")).extracting(JsonNode::asString).containsExactly(webId, designId);
       assertThat(preview.get("baseBranch").asString()).isEqualTo("release/web");
       assertThat(preview.at("/folders/2/baseBranch").asString()).isEqualTo("release/design");
-      assertThat(preview.get("message").asString()).contains("repository pay-ui, pay-design. The hand-off branch is");
+      assertThat(preview.get("message").asString()).contains("repository pay-ui, pay-design. The task branch is");
       var start = JSON.createObjectNode().put("previewId", preview.get("previewId").asString());
       for (String invalid : List.of("", "HEAD", "refs/heads/topic", "../escape", "-option")) {
         api.expect(422, HttpMethod.POST, starts, start.put("branch", invalid).toString());
@@ -758,7 +745,7 @@ class RunsApiIT {
         assertThat(TestRepos.git(worktree, "branch", "--show-current")).isEqualTo(branch);
         assertThat(worktree.resolve("version")).hasContent(r.path("id").asString().equals(webId) ? "web" : "design");
       }
-      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("The hand-off branch is " + branch)
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("The task branch is " + branch)
           .doesNotContain(preview.path("branch").asString());
       assertThat(TestRepos.git(repo, "branch", "--list", branch)).isEmpty();
       assertThat(pay(scopes).get("folders")).allMatch(f -> f.get("baseBranch").asString().equals("main"));
@@ -781,7 +768,7 @@ class RunsApiIT {
   }
 
   @Test
-  void aConnectionsRunSettingsChooseWhatAgentsGetAndWhatAStartAndAHandOffWriteBack() throws Exception {
+  void aConnectionsRunSettingsChooseIssueContextAndTheStartingStatus() throws Exception {
     String settings = "/api/development/connections/" + connection + "/settings";
     JsonNode got = api.ok(settings);
     assertThat(got.get("kind").asString()).isEqualTo("jira");
@@ -792,19 +779,16 @@ class RunsApiIT {
         .startsWith("You are working on Jira issue {key}: {summary}.");
     assertThat(got.get("placeholders").valueStream().map(JsonNode::asString)).contains("key", "summary",
         "description", "repository", "branch", "acceptance criteria", "comments", "linked issues");
-    assertThat(got.get("offers").toString()).isEqualTo("{\"statuses\":true,\"worklog\":true,\"fixes\":false}");
+    assertThat(got.get("offers").toString()).isEqualTo("{\"statuses\":true}");
     assertThat(got.get("startStatus").asString()).isEqualTo("In Progress");
-    assertThat(got.get("handOffComment").asBoolean()).isTrue();
-    assertThat(got.get("handOffStatus").asString()).isEqualTo("In Review");
-    assertThat(got.get("worklog").asBoolean()).isFalse();
-    assertThat(got.get("fixes").asBoolean()).isFalse();
+    assertThat(got.has("handOffStatus")).isFalse();
     assertThat(got.get("statuses").valueStream().map(JsonNode::asString)).containsExactly("Open", "In Progress",
         "In Review", "Done");
     // The task page reads only what a start does: Jira isn't asked for its statuses.
     int asked = jira.to("GET", "/rest/api/2/status").size();
     JsonNode bare = api.ok(settings + "?statuses=false");
     assertThat(bare.get("statuses").isEmpty()).isTrue();
-    assertThat(bare.get("handOffStatus").asString()).isEqualTo("In Review");
+    assertThat(bare.get("startStatus").asString()).isEqualTo("In Progress");
     assertThat(jira.to("GET", "/rest/api/2/status")).hasSize(asked);
 
     try {
@@ -812,9 +796,8 @@ class RunsApiIT {
       for (String[] bad : new String[][] {{"{\"parts\":{\"labels\":true}}", "/parts/labels"},
           {"{\"parts\":{\"comments\":\"yes\"}}", "/parts/comments"}, {"{\"parts\":[\"comments\"]}", "/parts"},
           {"{\"template\":\"" + "x".repeat(10_001) + "\"}", "/template"}, {"{\"template\":7}", "/template"},
-          {"{\"startStatus\":\"In\\nProgress\"}", "/startStatus"}, {"{\"handOffStatus\":7}", "/handOffStatus"},
-          {"{\"startStatus\":\"" + "x".repeat(65) + "\"}", "/startStatus"}, {"{\"fixes\":true}", "/fixes"},
-          {"{\"worklog\":\"yes\"}", "/worklog"}}) {
+          {"{\"startStatus\":\"In\\nProgress\"}", "/startStatus"},
+          {"{\"startStatus\":\"" + "x".repeat(65) + "\"}", "/startStatus"}}) {
         assertThat(api.expect(422, HttpMethod.PUT, settings, bad[0]).get("field").asString()).as(bad[0])
             .isEqualTo(bad[1]);
       }
@@ -822,19 +805,15 @@ class RunsApiIT {
       assertThat(api.sendUnsigned(HttpMethod.PUT, settings, "{\"worklog\":true}").status()).isEqualTo(401);
       assertThat(api.sendUnsigned(HttpMethod.GET, settings, null).status()).isEqualTo(401);
       api.expect(404, HttpMethod.GET, "/api/development/connections/tk_000000000000/settings", null);
-      assertThat(api.ok(settings).get("worklog").asBoolean()).isFalse();
+      api.expect(422, HttpMethod.PUT, settings, "{\"handOffStatus\":\"Done\"}");
 
       JsonNode saved = api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":true,\"comments\":false},"
           + "\"template\":\"Fix {key}: {summary}\\n{linked issues}\\n{comments}\\nIn {repository}.\",\"startStatus\":"
-          + "\"In Progress\",\"handOffComment\":false,\"handOffStatus\":\"Done\",\"worklog\":true}");
+          + "\"In Progress\"}");
       assertThat(saved.get("parts").valueStream().map(p -> p.get("id").asString() + "=" + p.get("on").asBoolean()))
           .containsExactly("acceptanceCriteria=true", "comments=false", "images=true", "linked=true");
       assertThat(saved.get("startStatus").asString()).isEqualTo("In Progress");
-      assertThat(saved.get("handOffStatus").asString()).isEqualTo("Done");
-      assertThat(saved.get("handOffComment").asBoolean()).isFalse();
-      assertThat(saved.get("worklog").asBoolean()).isTrue();
-      // A field left out stays as it was.
-      assertThat(api.expect(200, HttpMethod.PUT, settings, "{\"handOffComment\":true}").get("startStatus")
+      assertThat(api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":true}}").get("startStatus")
           .asString()).isEqualTo("In Progress");
       // They are the connection's own: its page shows none of them as an answer of its form.
       assertThat(api.ok("/api/development/connections").valueStream().filter(c -> connection.equals(c.path("id")
@@ -855,8 +834,7 @@ class RunsApiIT {
       assertThat(preview().get("startStatus").isNull()).isTrue();
     } finally {
       api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":false,\"comments\":true},\"template\":null,"
-          + "\"startStatus\":\"In Progress\",\"handOffComment\":true,\"handOffStatus\":\"In Review\","
-          + "\"worklog\":false}");
+          + "\"startStatus\":\"In Progress\"}");
     }
     JsonNode back = api.ok(settings);
     assertThat(back.get("template").asString()).isEqualTo(back.get("defaultTemplate").asString());
@@ -919,69 +897,43 @@ class RunsApiIT {
   }
 
   @Test
-  void aStartMovesTheIssueToInProgressUnlessTheSettingsSayOtherwiseAndAMoveThatFailsOnlyWarns() throws Exception {
-    String settings = "/api/development/connections/" + connection + "/settings";
-    int moves = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
+  void startingAndSelectedStatusMovesRequireTheCurrentAgentsSingleUseRequest() throws Exception {
+    String path = "/rest/api/2/issue/10002/transitions";
+    int moves = jira.to("POST", path).size();
+    JsonNode current = start("say Ready.", "edit", "").get("run");
+    String id = current.get("id").asString();
+    String route = "/api/development/runs/" + id + "/issue-status";
     try {
-      // Jira's default, and a status named in another case: the issue moves to In Progress.
-      for (String status : new String[] {null, "in progress"}) {
-        if (status != null) {
-          api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"" + status + "\"}");
-        }
-        JsonNode sent = start("say Moved.", "edit", "");
-        String id = sent.at("/run/id").asString();
-        List<RecordedRequest> posted = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions");
-        assertThat(posted).hasSize(moves + (status == null ? 1 : 2));
-        assertThat(posted.getLast().getBody().utf8()).isEqualTo("{\"transition\":{\"id\":\"21\"}}");
-        assertThat(sent.get("warnings").toString()).doesNotContain("could not move");
-        assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
-            .isEqualTo("GateRook moved PAY-311 to In Progress."));
-        api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
-      }
-
-      // No move, as the person chose: the start writes nothing.
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}");
-      String quiet = start("say Nothing moves.", "edit", "").at("/run/id").asString();
-      awaitRun(quiet, RunsApiIT::idle, "the turn to end");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).as("a start without a move writes nothing")
-          .hasSize(moves + 2);
-      api.send(HttpMethod.POST, "/api/development/runs/" + quiet + "/stop", null);
-
-      // No move leads there from the issue's status: the run starts anyway and says so.
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"Done\"}");
-      JsonNode warned = start("say Not moved.", "edit", "");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 2);
-      assertThat(warned.get("warnings").toString()).contains("GateRook could not move PAY-311 to Done");
-      assertThat(items(warned.at("/run/id").asString(), "notice")).anySatisfy(n -> assertThat(n.at("/payload/level")
-          .asString()).isEqualTo("warning"));
-      api.send(HttpMethod.POST, "/api/development/runs/" + warned.at("/run/id").asString() + "/stop", null);
-
-      // Jira refuses the move, or fails at it: the run works all the same, and says why.
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}");
-      startsAndWarns(TrackerServer.json(400, "{\"errorMessages\":[\"Resolution is required.\"],\"errors\":{}}"),
-          "The ticket system refused to move the issue (HTTP 400) (Resolution is required.).");
-      startsAndWarns(TrackerServer.empty(503), "The ticket system failed to move the issue (HTTP 503).");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 4);
+      awaitRun(id, RunsApiIT::idle, "the opening turn");
+      String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
+      String first = statusRequest(id);
+      assertThat(jira.to("POST", path)).hasSize(moves);
+      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", java.util.UUID.randomUUID().toString()))
+          .path("isError").asBoolean()).isTrue();
+      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", first)).at("/structuredContent/status")
+          .asString()).isEqualTo("In Progress");
+      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", first)).path("isError").asBoolean()).isTrue();
+      long generation = current.path("agentGeneration").asLong();
+      api.expect(409, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Done", "toStatus", "In Review", "agentGeneration", generation));
+      api.expect(409, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Open", "toStatus", "In Review", "agentGeneration", generation + 1));
+      api.expect(200, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Open", "toStatus", "In Review", "agentGeneration", generation));
+      awaitRun(id, RunsApiIT::idle, "the requested status turn");
+      String next = statusRequest(id);
+      assertThat(next).isNotEqualTo(first);
+      assertThat(jira.to("POST", path)).hasSize(moves + 1);
+      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", next)).at("/structuredContent/status")
+          .asString()).isEqualTo("In Review");
+      assertThat(jira.to("POST", path)).hasSize(moves + 2);
+      assertThat(jira.to("POST", path).getLast().getBody().utf8()).contains("\"31\"");
     } finally {
-      moveRefusal = null;
-      // As good as the default: a saved status can't be taken back to none saved.
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}");
+      api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
     }
   }
 
-  /** Starts a run of PAY-311 while Jira answers its move with {@code answer}: the agent works, and the run says why. */
-  private static void startsAndWarns(MockResponse answer, String why) {
-    moveRefusal = answer;
-    JsonNode sent = start("say Started anyway.", "edit", "");
-    String id = sent.at("/run/id").asString();
-    String warning = "GateRook could not move PAY-311 to In Progress: " + why;
-    assertThat(sent.get("warnings").valueStream().map(JsonNode::asString)).contains(warning);
-    assertThat(items(id, "notice")).anySatisfy(n -> {
-      assertThat(n.at("/payload/level").asString()).isEqualTo("warning");
-      assertThat(n.at("/payload/text").asString()).isEqualTo(warning);
-    });
-    awaitRun(id, RunsApiIT::idle, "the turn to end after the move failed");
-    api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  private static String statusRequest(String id) throws IOException {
+    var requests = java.util.regex.Pattern.compile("apply_issue_status with requestId ([a-f0-9-]{36})")
+        .matcher(Files.readString(runDir(id).resolve("stdin.jsonl"))).results().toList();
+    return requests.getLast().group(1);
   }
 
   @Test
@@ -1092,43 +1044,24 @@ class RunsApiIT {
   }
 
   @Test
-  void aPlanWaitsForApprovalAndApprovingSwitchesTheModeBeforeClaudeGoesOn() throws Exception {
-    String id = start("plan 1. Write the file\nwrite approved.txt yes", "plan", "").at("/run/id").asString();
-    JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
-    assertThat(ask.at("/payload/kind").asString()).isEqualTo("switch_mode");
-    assertThat(ask.at("/payload/options").valueStream().map(o -> o.get("label").asString())).containsExactly(
-        "Approve, edit in its worktree", "Approve, ask me first", "Keep planning");
-    assertThat(text(id)).contains("1. Write the file");
-
-    JsonNode run = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/"
-        + ask.get("itemId").asString(), "{\"optionId\":\"approve-edit\"}");
-    assertThat(run.get("mode").asString()).isEqualTo("edit");
-
-    JsonNode done = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the turn to end");
-    assertThat(Path.of(done.get("worktree").asString()).resolve("approved.txt")).as("Edit allowed the change")
-        .hasContent("yes");
-    assertThat(text(id)).contains("plan approved");
-    JsonNode decided = items(id, "permission").getFirst();
-    assertThat(decided.at("/payload/state").asString()).isEqualTo("allowed");
-    assertThat(decided.at("/payload/answer").asString()).isEqualTo("Approve, edit in its worktree");
-    assertThat(items(id, "notice")).anySatisfy(n -> {
-      assertThat(n.at("/payload/text").asString()).startsWith("Mode: Edit in its worktree.");
-      assertThat(n.at("/payload/apply").asBoolean(true)).as("an approved plan offers no Apply now").isFalse();
-    });
-    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  void aRunRejectsPlanOnlyAndStartsWithoutStages() throws Exception {
+    api.expect(422, HttpMethod.POST, "/api/development/runs", Map.of("previewId", preview().get("previewId").asString(),
+        "mode", "plan"));
+    String id = start("say ready", "ask", "").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    api.expect(422, HttpMethod.PATCH, "/api/development/runs/" + id, Map.of("mode", "plan"));
+    assertThat(run(id).has("pipeline")).isFalse();
   }
 
   @Test
-  void planOnlyRefusesChangesAndQuestionsReachThePerson() throws Exception {
-    String id = start("write plan.txt nope\nask Ship it?", "plan", "").at("/run/id").asString();
-
+  void askModeRespectsDeclinedEditsAndQuestionsReachThePerson() throws Exception {
+    String id = start("write plan.txt nope\nask Ship it?", "ask", "").at("/run/id").asString();
+    JsonNode edit = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + edit.get("itemId").asString(),
+        Map.of("optionId", "deny"));
     JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
     assertThat(question.at("/payload/choices").valueStream().map(JsonNode::asString)).containsExactly("Yes", "No");
-    assertThat(question.at("/payload/descriptions").valueStream().map(JsonNode::asString))
-        .containsExactly("Go on", "");
-    JsonNode refused = items(id, "permission").getFirst();
-    assertThat(refused.at("/payload/state").asString()).isEqualTo("denied");
-    assertThat(refused.at("/payload/by").asString()).isEqualTo("mode");
+    assertThat(question.at("/payload/descriptions").valueStream().map(JsonNode::asString)).containsExactly("Go on", "");
     api.expect(404, HttpMethod.POST, "/api/development/runs/" + id + "/answers", "{\"itemId\":\"question:x\","
         + "\"text\":\"Yes\"}");
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/answers", "{\"itemId\":\""
@@ -1156,7 +1089,7 @@ class RunsApiIT {
       assertThat(n.at("/payload/level").asString()).isEqualTo("warning");
       assertThat(n.at("/payload/text").asString()).isEqualTo("Claude Code changed protected places without asking: "
           + "Jenkinsfile. With Bypass permissions GateRook can't stop that; check them in the diff before you "
-          + "continue the run, open the worktree or hand off.");
+          + "continue the run, open the worktree or publish changes.");
     });
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say done\"}");
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("done"));
@@ -1516,44 +1449,6 @@ class RunsApiIT {
   }
 
   @Test
-  void aTestPlanSessionEndingDuringShutdownResumesInTheSameRound() throws Exception {
-    Path hold = Files.createFile(base.resolve("bin/test-plan.hold"));
-    Path report = base.resolve("bin/test-plan.json");
-    try {
-      String id = start("wait", "ask", ",\"stagesOff\":[\"brief\",\"plan\",\"checks\"]").at("/run/id").asString();
-      Path dir = runDir(id + "-test-plan");
-      TestCore.await(() -> Files.exists(dir.resolve("stdin.jsonl")), "the test plan session to open");
-      long pid = lines(dir.resolve("launches.jsonl")).getFirst().get("pid").asLong();
-      ProcessHandle writer = ProcessHandle.of(pid).orElseThrow();
-      Path home = core.home();
-      try {
-        // Let the child's end-of-turn callback arrive while shutdown is known but the main session is still alive.
-        core.bean(RunService.class).coreStopping();
-        Files.delete(hold);
-        writer.onExit().get(15, TimeUnit.SECONDS);
-      } finally {
-        core.close();
-        open(home);
-      }
-      assertThat(run(id).get("state").asString()).isEqualTo("interrupted");
-      assertThat(items(id, "stage")).noneMatch(i -> i.at("/payload/text").asString().contains("ended without one"));
-
-      Files.writeString(report, """
-          {"cases":[{"case":"Half a cent rounds up","criteria":[1],"where":"local","kind":"main"}]}
-          """);
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
-      awaitItem(id, "stage", i -> "Test plan written".equals(i.at("/payload/text").asString()));
-      assertThat(lines(dir.resolve("launches.jsonl"))).hasSize(2);
-      JsonNode plan = run(id).at("/pipeline/stages").valueStream()
-          .filter(s -> "test-plan".equals(s.get("id").asString())).findFirst().orElseThrow();
-      assertThat(plan.get("rounds").asInt()).isOne();
-    } finally {
-      Files.deleteIfExists(hold);
-      Files.deleteIfExists(report);
-    }
-  }
-
-  @Test
   void aRestartKeepsIdleChatsReadyInterruptsUnfinishedRunsAndLeavesATamperedOneAlone() throws Exception {
     String left = start("wait", "ask", "").at("/run/id").asString();
     awaitItem(left, "text", t -> t.at("/payload/text").asString().equals("waiting"));
@@ -1603,7 +1498,7 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/switch-agent",
         "{\"agent\":\"codex\",\"accountId\":\"next\",\"fromAgent\":\"claude-code\",\"fromAccountId\":\"old\",\"version\":0}");
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/discard", "{\"confirm\":\"x\"}");
-    api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/handoff/plan", null);
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/actions", null);
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
     api.expect(404, HttpMethod.GET, "/api/development/runs/" + tampered + "/document?path=README.md", null);
     assertThat(Path.of("/etc")).isDirectory();
@@ -1767,7 +1662,7 @@ class RunsApiIT {
         ? TrackerServer.json(200, "{\"issues\":[" + item + ",{\"key\":\"OTHER-12\",\"fields\":{\"project\":"
             + "{\"key\":\"OTHER\"},\"summary\":\"Outside the project\"}}],\"total\":2}")
         : TrackerServer.json(404, "{}"));
-    String id = start("say ready", "plan", ",\"endpoints\":[]").get("run").get("id").asString();
+    String id = start("say ready", "ask", ",\"endpoints\":[]").get("run").get("id").asString();
     String runPath = "/api/development/runs/" + id;
     awaitRun(id, RunsApiIT::idle, "the first turn to end");
     String url = mcpUrl(id, "gaterook_tickets");
@@ -1784,10 +1679,6 @@ class RunsApiIT {
     assertThat(ticketCall(url, token, "get_ticket", Map.of("key", "PAY-642")).toString()).doesNotContain(LEAKED);
     assertThat(ticketCall(url, token, "get_ticket", Map.of("key", "OTHER-642")).path("isError").asBoolean()).isTrue();
     Map<String, String> note = Map.of("key", "PAY-642", "body", "Checked " + LEAKED_IN_COMMENT);
-    assertThat(ticketCall(url, token, "add_comment", note).path("isError").asBoolean()).isTrue();
-    assertThat(jira.to("POST", "/rest/api/2/issue/10642/comment")).isEmpty();
-
-    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"ask\"}");
     var pending = CompletableFuture.supplyAsync(() -> ticketCall(url, token, "add_comment", note));
     awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "a comment decision");
     JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
@@ -1800,7 +1691,7 @@ class RunsApiIT {
     var stale = CompletableFuture.supplyAsync(() -> ticketCall(url, token, "add_comment", note));
     awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the second comment decision");
     JsonNode second = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
-    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"plan\"}");
+    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"edit\"}");
     api.expect(200, HttpMethod.POST, runPath + "/permissions/" + second.get("itemId").asString(),
         "{\"optionId\":\"allow\"}");
     assertThat(stale.get(10, TimeUnit.SECONDS).path("isError").asBoolean()).isTrue();
@@ -1820,7 +1711,26 @@ class RunsApiIT {
     assertThat(initialize(url, token(id, "gaterook_tickets"))).isEqualTo(200);
   }
 
-  private static JsonNode ticketCall(String url, String token, String name, Map<String, String> arguments) {
+  @Test
+  void anAgentCanReportAndCompleteItsOwnPlanDuringATurn() throws Exception {
+    String id = start("hold", "edit", "").at("/run/id").asString();
+    awaitRun(id, r -> "working".equals(r.path("state").asString()), "the agent to start its turn");
+    String url = mcpUrl(id, "gaterook_tickets");
+    String bearer = token(id, "gaterook_tickets");
+    for (String status : List.of("in_progress", "completed")) {
+      var steps = List.of(Map.of("text", "Verify the task changes", "status", status));
+      assertThat(ticketCall(url, bearer, "update_plan", Map.of("steps", steps))
+          .at("/structuredContent/updated").asBoolean()).isTrue();
+      assertThat(run(id).at("/plan/total").asInt()).isEqualTo(1);
+      assertThat(run(id).at("/plan/done").asInt()).isEqualTo("completed".equals(status) ? 1 : 0);
+    }
+    assertThat(items(id, "plan")).anySatisfy(i ->
+        assertThat(i.at("/payload/steps/0/status").asString()).isEqualTo("completed"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    assertThat(initialize(url, bearer)).isEqualTo(401);
+  }
+
+  private static JsonNode ticketCall(String url, String token, String name, Map<String, ?> arguments) {
     HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30))
         .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1,
@@ -2177,7 +2087,6 @@ class RunsApiIT {
       assertThat(switched.get("effort").isNull()).isTrue();
       assertThat(reviewed.get("plan").isNull()).isFalse();
       assertThat(switched.get("plan").isNull()).isTrue();
-      assertThat(plan(id).get("summary").isNull()).isTrue();
       assertThat(items(id, "agent-switch")).singleElement().satisfies(item -> {
         assertThat(item.at("/payload/fromAgent").asString()).isEqualTo("claude-code");
         assertThat(item.at("/payload/agent").asString()).isEqualTo("codex");
@@ -2220,7 +2129,7 @@ class RunsApiIT {
     jira.json("GET", "/rest/api/2/issue/PAY-713", 200, """
         {"id":"10713","key":"PAY-713","fields":{"summary":"Review rounding","project":{"key":"PAY"}}}
         """);
-    String id = start("say ready", "plan", ",\"endpoints\":[],\"skills\":[]").at("/run/id").asString();
+    String id = start("say ready", "ask", ",\"endpoints\":[],\"skills\":[]").at("/run/id").asString();
     JsonNode previous = awaitRun(id, RunsApiIT::idle, "Claude Code to finish");
     String oldToken = token(id, "gaterook_tickets");
     String url = mcpUrl(id, "gaterook_tickets");
@@ -2527,7 +2436,7 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff/file?path=gone.txt", null);
-    api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/handoff/plan", null);
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/actions", null);
     api.expect(409, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null);
     api.expect(404, HttpMethod.GET, "/api/development/runs/" + id + "/document?path=README.md", null);
@@ -2588,7 +2497,7 @@ class RunsApiIT {
 
   @Test
   void publicationActionsSendTheReviewedDestinationToTheAgentInTheSameConversation() throws Exception {
-    String initial = "write review.txt reviewed\n" + REPORT + "\nexit-after-reply";
+    String initial = "write review.txt reviewed\nexit-after-reply";
     JsonNode run = start(initial, "edit", "").get("run");
     String id = run.get("id").asString();
     String route = "/api/development/runs/" + id;
@@ -2610,11 +2519,11 @@ class RunsApiIT {
       assertThat(repository.path("localMergeChanged").asBoolean()).isTrue();
       assertThat(repository.path("targetBranches")).isEmpty();
       assertThat(plan.path("localMergeProblems")).isEmpty();
-      assertThat(plan.path("problems").toString()).contains("no remote named origin");
+      assertThat(plan.path("problems").toString()).contains("No pull request targets");
       var choice = JSON.createObjectNode().put("branch", target).put("sha", localTip);
       // GateRook makes local merges itself (see aMergeIntoALocalBranch…); it checks the same confirmation.
-      String merge = route + "/merge";
-      var mergeRequest = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+      String merge = publish;
+      var mergeRequest = JSON.createObjectNode().put("action", "merge").put("agentGeneration", 0).put("headSha", plan.get("localMergeHeadSha").asString())
           .put("treeSha", plan.get("treeSha").asString());
       mergeRequest.putObject("targets").set(repoId, choice);
       assertThat(api.sendUnsigned(HttpMethod.POST, merge, mergeRequest).status()).isEqualTo(401);
@@ -2632,7 +2541,7 @@ class RunsApiIT {
           .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
       request.putObject("targets").set(repoId, choice);
       assertThat(api.sendUnsigned(HttpMethod.POST, publish, request).status()).isEqualTo(401);
-      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "merge"));
+      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("action", "merge"));
       api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "discard"));
       api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("agentGeneration", 1));
       api.expect(409, HttpMethod.POST, publish, request); // No origin to open a pull request from.
@@ -2640,6 +2549,11 @@ class RunsApiIT {
       assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(1);
       assertThat(TestRepos.git(repo, "rev-parse", localRef)).isEqualTo(localTip);
 
+      JsonNode local = api.expect(200, HttpMethod.POST, publish, mergeRequest);
+      assertThat(local.at("/run/id").asString()).isEqualTo(id);
+      awaitRun(id, RunsApiIT::idle, "the local merge request to reach the agent");
+      assertThat(said(id).getLast()).contains("Merge the reviewed work", target, localTip, "Worktree \".\"");
+      assertThat(TestRepos.git(repo, "rev-parse", localRef)).isEqualTo(localTip);
       Path bare = origin("https://github.com/acme/shop.git");
       TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
       TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
@@ -2660,18 +2574,17 @@ class RunsApiIT {
       assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("pull request");
       assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
           .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
-      api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"plan\"}");
-      api.expect(409, HttpMethod.POST, publish, request);
-      assertThat(said(id)).hasSize(2);
+      api.expect(422, HttpMethod.PATCH, route, "{\"mode\":\"plan\"}");
+      assertThat(said(id)).hasSize(3);
       api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"edit\"}");
       api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":\"hold\"}");
       awaitRun(id, r -> "working".equals(r.path("state").asString()), "the next turn to start");
       api.expect(409, HttpMethod.POST, publish, request);
       assertThat(run(id).get("queue")).isEmpty();
       var launches = lines(runDir(id).resolve("launches.jsonl"));
-      assertThat(launches).hasSize(2);
+      assertThat(launches.size()).isGreaterThanOrEqualTo(2);
       assertThat(arg(launches.getLast(), "--resume")).isEqualTo(arg(launches.getFirst(), "--session-id"));
-      assertThat(run(id).get("handoff").isNull()).isTrue();
+      assertThat(run(id).has("handoff")).isFalse();
       assertThat(TestRepos.git(bare, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"))
           .isEqualTo("refs/heads/" + target + " " + baseSha);
       assertThat(TestRepos.head(tree)).isEqualTo(baseSha);
@@ -2687,306 +2600,64 @@ class RunsApiIT {
   }
 
   @Test
-  void gateRookMergesIntoABranchCheckedOutElsewhereAfterAConflictingTargetIsBroughtInAndResolved() throws Exception {
-    JsonNode run = start("write review.txt reviewed\n" + REPORT, "edit", "").get("run");
-    String id = run.get("id").asString();
+  void aCompletedShellCommandUpdatesTheDisplayedBaseWhileItsTurnIsStillWorking() throws Exception {
+    String baseName = "release/live-base";
+    TestRepos.git(repo, "branch", baseName, "main");
+    String id = start("git-base " + baseName + "\nhold", "ask", "").at("/run/id").asString();
     String route = "/api/development/runs/" + id;
-    String merge = route + "/merge";
-    Path tree = Path.of(run.get("worktree").asString());
-    String target = "release/merge";
-    Path checkout = Files.createTempDirectory(base, "target-").resolve("checkout");
     try {
-      awaitRun(id, RunsApiIT::idle, "the turn to end");
-      String baseSha = TestRepos.head(tree);
-      // The target is checked out in another folder and added review.txt too.
-      TestRepos.git(repo, "worktree", "add", "-q", "-b", target, checkout.toString(), baseSha);
-      Files.writeString(checkout.resolve("review.txt"), "theirs\n");
-      TestRepos.git(checkout, "add", "review.txt");
-      TestRepos.git(checkout, "commit", "-qm", "Their review");
-      String theirs = TestRepos.head(checkout);
-      JsonNode plan = plan(id);
-      String repoId = plan.at("/repositories/0/id").asString();
-      assertThat(plan.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(theirs);
-      var request = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
-          .put("treeSha", plan.get("treeSha").asString());
-      request.putObject("targets").putObject(repoId).put("branch", target).put("sha", theirs);
-
-      // GateRook commits the task's work, but a conflicting merge leaves the target as it was.
-      JsonNode refused = api.expect(200, HttpMethod.POST, merge, request);
-      assertThat(refused.at("/merges/0/conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
-      assertThat(refused.at("/merges/0/sha").isNull()).isTrue();
-      assertThat(TestRepos.git(repo, "rev-parse", "refs/heads/" + target)).isEqualTo(theirs);
-      String committed = TestRepos.head(tree);
-      assertThat(committed).isNotEqualTo(baseSha);
-      assertThat(TestRepos.git(tree, "status", "--porcelain")).isEmpty();
-
-      // On Hand off the work stays as it was reported: the agent brings nothing in there.
-      String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
-      JsonNode onHandOff = ticketCall(url, bearer, "update_from_branch", Map.of("target", target));
-      assertThat(onHandOff.path("isError").asBoolean()).isTrue();
-      assertThat(onHandOff.at("/content/0/text").asString()).startsWith("Nothing was brought in: the work is handed "
-          + "off as it was reported.");
-      assertThat(TestRepos.head(tree)).isEqualTo(committed);
-
-      // The person's message takes the run back to Implementation, where the agent brings the target in; the conflict
-      // markers wait in the worktree.
-      api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":\"say Bringing it in.\"}");
-      awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()) && idle(r),
-          "the run back on Implementation");
-      JsonNode brought = ticketCall(url, bearer, "update_from_branch", Map.of("target", target))
-          .path("structuredContent");
-      assertThat(brought.path("conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
-      assertThat(brought.path("next").asString()).contains("Resolve the conflict markers");
-      assertThat(Files.readString(tree.resolve("review.txt"))).contains("<<<<<<< ", "theirs",
-          ">>>>>>> refs/heads/" + target);
-      assertThat(ticketCall(url, bearer, "update_from_branch", Map.of("target", target)).path("isError").asBoolean())
-          .as("one merge at a time").isTrue();
-      JsonNode waiting = plan(id);
-      assertThat(waiting.at("/repositories/0/merging").asBoolean()).isTrue();
-      assertThat(waiting.path("localMergeProblems").toString()).contains("Resolve the merge conflicts", "review.txt");
-      api.expect(409, HttpMethod.POST, merge, request.deepCopy().put("headSha", waiting.get("localMergeHeadSha")
-          .asString()).put("treeSha", waiting.get("treeSha").asString()));
-      assertThat(TestRepos.git(repo, "rev-parse", "refs/heads/" + target)).isEqualTo(theirs);
-
-      // Cancelling returns the worktree to the task's commit.
-      api.expect(200, HttpMethod.POST, route + "/bring-in/cancel", Map.of("repository", repoId));
-      assertThat(Files.readString(tree.resolve("review.txt"))).doesNotContain("<<<<<<<", "theirs");
-      assertThat(plan(id).at("/repositories/0/merging").asBoolean()).isFalse();
-      assertThat(TestRepos.head(tree)).isEqualTo(committed);
-
-      // The person brings it in again and resolves it; Review shows only the task's change on top of the target.
-      JsonNode again = api.expect(200, HttpMethod.POST, route + "/bring-in", Map.of("repository", repoId,
-          "branch", target, "sha", theirs));
-      assertThat(again.path("conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
-      Files.writeString(tree.resolve("review.txt"), "reviewed and theirs\n");
-      JsonNode resolved = plan(id);
-      assertThat(resolved.path("localMergeProblems")).isEmpty();
-      assertThat(resolved.get("files").valueStream().map(f -> f.get("path").asString())).containsExactly("review.txt");
-
-      // Until the work is reported again the agent merges nothing; reported, it is on Hand off again.
-      JsonNode early = ticketCall(url, bearer, "merge_branch", Map.of("target", target));
-      assertThat(early.path("isError").asBoolean()).isTrue();
-      assertThat(early.at("/content/0/text").asString()).startsWith("Nothing was merged: the run is on Implementation.");
-      api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":" + JSON.writeValueAsString(REPORT) + "}");
-      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
-
-      // The agent's merge waits for the person in Edit mode, then lands in the other folder's checkout too, and hands
-      // the work off: Close counts it merged on this computer.
-      CompletableFuture<JsonNode> merging = CompletableFuture.supplyAsync(() -> ticketCall(url, bearer,
-          "merge_branch", Map.of("target", target)));
-      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
-      assertThat(ask.at("/payload/title").asString()).isEqualTo("Merge " + run.get("branch").asString() + " into "
-          + target);
+      awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the Git permission prompt");
+      JsonNode ask = awaitItem(id, "permission", item -> "waiting".equals(item.at("/payload/state").asString()));
+      assertThat(run(id).get("baseBranch").asString()).isEqualTo("main");
       api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(), "{\"optionId\":\"allow\"}");
-      JsonNode done = merging.get(30, TimeUnit.SECONDS);
-      assertThat(done.path("isError").asBoolean()).isFalse();
-      assertThat(done.at("/structuredContent/message").asString()).startsWith("Merged ").contains("updated its checkout");
-      String head = TestRepos.head(tree);
-      assertThat(TestRepos.git(tree, "rev-list", "--parents", "-n", "1", "HEAD"))
-          .isEqualTo(head + " " + committed + " " + theirs);
-      String tip = TestRepos.git(repo, "rev-parse", "refs/heads/" + target);
-      assertThat(TestRepos.git(repo, "rev-list", "--parents", "-n", "1", tip)).isEqualTo(tip + " " + theirs + " " + head);
-      assertThat(Files.readString(checkout.resolve("review.txt"))).isEqualTo("reviewed and theirs\n");
-      assertThat(TestRepos.git(checkout, "status", "--porcelain")).isEmpty();
-      JsonNode onClose = awaitRun(id, r -> "close".equals(r.at("/pipeline/stage").asString()) && idle(r),
-          "the work on Close");
-      assertThat(onClose.at("/pipeline/stages").valueStream().filter(x -> "hand-off".equals(x.get("id").asString()))
-          .findFirst().orElseThrow().get("summary").asString()).isEqualTo("Merged by the agent on this computer");
+      JsonNode live = awaitRun(id, r -> "working".equals(r.get("state").asString())
+          && baseName.equals(r.get("baseBranch").asString()), "the applied base before the turn ends");
+      assertThat(live.at("/repositories/0/baseBranch").asString()).isEqualTo(baseName);
+      assertThat(live.get("baseSha").asString()).isEqualTo(TestRepos.git(repo, "rev-parse", baseName));
+    } finally {
+      api.send(HttpMethod.POST, route + "/stop", null);
+      TestRepos.GIT.run(repo, "branch", "-D", baseName);
+    }
+  }
+
+  @Test
+  void aDirectGitBaseChangeReachesTheRunAndItsReviewOnlyOnceTheTaskContainsIt() throws Exception {
+    JsonNode started = start("say Ready.", "edit", "").get("run");
+    String id = started.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    Path worktree = Path.of(started.get("worktree").asString());
+    String target = "develop";
+    Path checkout = Files.createTempDirectory(base, "direct-base-").resolve("checkout");
+    TestRepos.git(repo, "worktree", "add", "-q", "-b", target, checkout.toString(), TestRepos.head(worktree));
+    try {
+      TestRepos.commit(checkout, "upstream.txt", "part of the base\n", "Move the local base");
+      TestRepos.git(worktree, "branch", "--set-upstream-to=" + target);
+      api.ok(route + "/diff");
+      assertThat(run(id).get("baseBranch").asString()).isEqualTo("main");
+      TestRepos.git(worktree, "branch", "--unset-upstream");
+      TestRepos.git(worktree, "merge", "--ff-only", target);
+      Files.writeString(worktree.resolve("task.txt"), "the task change\n");
+      JsonNode before = api.ok(route + "/diff");
+      assertThat(before.get("files").valueStream().map(f -> f.get("path").asString())).contains("upstream.txt", "task.txt");
+      TestRepos.git(worktree, "branch", "--set-upstream-to=" + target);
+      JsonNode review = api.ok(route + "/diff");
+      assertThat(review.get("treeSha")).isNotEqualTo(before.get("treeSha"));
+      assertThat(review.get("baseSha").asString()).isEqualTo(TestRepos.head(checkout));
+      assertThat(review.get("files").valueStream().map(f -> f.get("path").asString())).containsExactly("task.txt");
+      JsonNode saved = run(id);
+      assertThat(saved.at("/repositories/0/baseBranch").asString()).isEqualTo(target);
+      assertThat(saved.get("baseBranch").asString()).isEqualTo(target);
+      assertThat(saved.get("baseSha").asString()).isEqualTo(TestRepos.head(checkout));
+
+      // The name alone can change at the same tip. The turn-end event picks that up without opening Review.
+      TestRepos.git(repo, "branch", "release/same-tip", target);
+      TestRepos.git(worktree, "branch", "--set-upstream-to=release/same-tip");
+      api.expect(200, HttpMethod.POST, route + "/messages", Map.of("text", "say Done."));
+      awaitRun(id, r -> idle(r) && "release/same-tip".equals(r.get("baseBranch").asString()), "the new base name");
     } finally {
       TestRepos.GIT.run(repo, "worktree", "remove", "--force", checkout.toString());
-      TestRepos.GIT.run(repo, "branch", "-D", target);
-    }
-  }
-
-  @Test
-  void aTaskCanChatReviewAndHandOffFromAnotherBranchOrDetachedHead() throws Exception {
-    JsonNode started = start("say ready", "edit", "").get("run");
-    String id = started.get("id").asString();
-    String url = "/api/development/runs/" + id;
-    Path tree = Path.of(started.get("worktree").asString());
-    String target = started.get("branch").asString();
-    awaitRun(id, RunsApiIT::idle, "the first turn to finish");
-    TestRepos.git(tree, "switch", "-c", "other-checkout");
-    TestRepos.commit(tree, "feature.txt", "Feature work\n", "Start another feature");
-    String source = TestRepos.head(tree);
-    // The follow-up reports the work, so the run waits on Hand off.
-    api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":" + JSON.writeValueAsString(
-        "write result.txt reviewed changes\n" + REPORT) + "}");
-    awaitRun(id, RunsApiIT::idle, "the follow-up on the feature branch");
-    assertThat(tree.resolve("result.txt")).hasContent("reviewed changes");
-    TestRepos.git(tree, "add", "feature.txt", "result.txt");
-    String index = TestRepos.git(tree, "write-tree");
-    String publish = ",\"pullRequest\":false,\"worklog\":false";
-    Path bare = origin("https://github.com/acme/shop.git");
-    try {
-      JsonNode onBranch = plan(id);
-      assertThat(onBranch.get("problems")).isEmpty();
-      assertThat(onBranch.get("branch").asString()).isEqualTo(target);
-      String snapshot = api.ok(url + "/diff").get("treeSha").asString();
-      TestRepos.git(tree, "switch", "--detach");
-      assertThat(api.ok(url + "/diff/file?path=result.txt&treeSha=" + snapshot).get("diff").asString())
-          .contains("+reviewed changes");
-      api.expect(409, HttpMethod.POST, url + "/handoff", handOff(onBranch, "Previous review", publish));
-      api.expect(200, HttpMethod.POST, url + "/stop", null);
-      // A message on Hand off takes the work back to Implementation; the agent reports it again.
-      api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":" + JSON.writeValueAsString(REPORT
-          + "\nsay ready to publish") + ",\"resumeIfNeeded\":true}");
-      awaitItem(id, "text", t -> "ready to publish".equals(t.at("/payload/text").asString()));
-      awaitRun(id, RunsApiIT::idle, "the follow-up on the detached commit");
-      JsonNode detached = plan(id);
-      assertThat(detached.get("problems")).isEmpty();
-      JsonNode result = api.expect(200, HttpMethod.POST, url + "/handoff",
-          handOff(detached, "Reviewed feature changes", publish));
-      String published = result.at("/handoff/commitSha").asString();
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + target)).isEqualTo(published);
-      assertThat(TestRepos.git(bare, "rev-parse", published + "^{tree}")).isEqualTo(index);
-      assertThat(TestRepos.git(bare, "for-each-ref", "--format=%(refname)", "refs/heads")).isEqualTo("refs/heads/" + target);
-      assertThat(TestRepos.head(tree)).isEqualTo(source);
-      assertThat(TestRepos.git(tree, "branch", "--show-current")).isEmpty();
-      assertThat(TestRepos.git(tree, "rev-parse", "refs/heads/other-checkout")).isEqualTo(source);
-      assertThat(TestRepos.git(tree, "rev-parse", "refs/heads/" + target)).isEqualTo(started.get("baseSha").asString());
-      assertThat(TestRepos.git(tree, "write-tree")).isEqualTo(index);
-    } finally {
-      noOrigin();
-    }
-  }
-
-  @Test
-  void multiRepositoryHandOffReviewsEveryTreeAndRetriesTheUnfinishedPushBeforeUpdatingTheIssue() throws Exception {
-    Path web = TestRepos.init(userHome.resolve("code/handoff-web"));
-    TestRepos.git(web, "config", "user.name", "Ada Lovelace");
-    TestRepos.git(web, "config", "user.email", "ada@example.test");
-    TestRepos.git(web, "config", "commit.gpgsign", "false");
-    TestRepos.git(web, "config", "core.hooksPath", hooks.toString());
-    String scopes = "/api/development/connections/" + connection + "/scopes";
-    JsonNode original = pay(scopes);
-    String keep = "{\"id\":" + original.at("/folders/0/id") + ",\"baseBranch\":\"main\"}";
-    String grant = core.bean(FileGrants.class).grant(web, FileGrants.Purpose.PROJECT_FOLDER);
-    JsonNode saved = api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
-        + ",{\"folderToken\":\"" + grant + "\",\"baseBranch\":\"main\"}],\"version\":" + original.get("version") + "}");
-    try {
-      JsonNode run = start(REPORT + "\nsay Ready.", "edit", "").get("run");
-      String id = run.get("id").asString();
-      awaitRun(id, RunsApiIT::idle, "the turn to end");
-      JsonNode repos = run.get("repositories");
-      assertThat(repos.valueStream().map(r -> r.path("branch").asString())).containsExactly(run.path("branch").asString(),
-          run.path("branch").asString());
-      Path serverTree = Path.of(repos.get(0).get("worktree").asString());
-      Path webTree = Path.of(repos.get(1).get("worktree").asString());
-      Files.writeString(serverTree.resolve("fix.txt"), "backend fix\n");
-      Files.writeString(webTree.resolve("fix.txt"), "frontend fix\n");
-      Path serverOrigin = origin("https://github.com/acme/shop.git");
-      Path webOrigin = Files.createTempDirectory(base, "web-origin-").resolve("web.git");
-      TestRepos.git(web, "remote", "add", "origin", "https://github.com/acme/web.git");
-      TestRepos.git(web, "config", "remote.origin.pushurl", "https://user:private@example.test:8443/team/web.git?key=test-secret");
-      JsonNode previousDestination = plan(id);
-      assertThat(previousDestination.at("/repositories/1/pushDestinations/0").asString())
-          .isEqualTo("https://example.test:8443/team/web.git");
-      assertThat(previousDestination.toString()).doesNotContain("private@", "test-secret");
-      // The web commit is prepared but its push will fail until this bare origin exists.
-      TestRepos.git(web, "config", "remote.origin.pushurl", webOrigin.toString());
-      TestRepos.git(repo, "update-ref", "refs/remotes/origin/release/server", "HEAD");
-      TestRepos.git(web, "update-ref", "refs/remotes/origin/release/web", "HEAD");
-      JsonNode plan = plan(id);
-      assertThat(plan.get("repositories")).hasSize(2);
-      assertThat(plan.get("files").valueStream().map(f -> f.get("path").asString()))
-          .containsExactly("1-shop/fix.txt", "2-handoff-web/fix.txt");
-      // Only the push URL and origin-tracking refs changed. The local merge confirmation is still current.
-      assertThat(plan.path("localMergeHeadSha").asString()).isEqualTo(previousDestination.path("localMergeHeadSha").asString());
-      String agentPublication = "/api/development/runs/" + id + "/agent-publication";
-      var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run.get("agentGeneration").asLong())
-          .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
-      var targets = publish.putObject("targets");
-      targets.putObject(repos.get(0).get("id").asString()).put("branch", "release/server").put("sha", TestRepos.head(repo));
-      api.expect(409, HttpMethod.POST, agentPublication, publish);
-      assertThat(said(id)).hasSize(1);
-      targets.putObject(repos.get(1).get("id").asString()).put("branch", "release/web").put("sha", TestRepos.head(web));
-      api.expect(200, HttpMethod.POST, agentPublication, publish);
-      awaitRun(id, RunsApiIT::idle, "the agent to receive both publication destinations");
-      assertThat(said(id)).hasSize(2).last().asString().contains("release/server", "release/web");
-      String route = "/api/development/runs/" + id + "/handoff";
-      String options = ",\"comment\":\"Both fixes.\",\"moveId\":\"31\",\"worklog\":true";
-      String request = handOff(plan, "PAY-311: Fix refunds", options);
-      api.expect(409, HttpMethod.POST, route, handOff(previousDestination, "PAY-311: Fix refunds", options));
-      Files.writeString(webTree.resolve("late.txt"), "extra\n");
-      api.expect(409, HttpMethod.POST, route, request);
-      String serverRef = "refs/heads/" + repos.get(0).get("branch").asString();
-      assertThat(TestRepos.GIT.run(serverOrigin, "rev-parse", "--verify", serverRef).ok()).isFalse();
-      Files.delete(webTree.resolve("late.txt"));
-      int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
-      int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
-      int logs = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog").size();
-
-      api.expect(409, HttpMethod.POST, route, request);
-      JsonNode partial = run(id).get("handoff");
-      assertThat(partial.get("partial").asBoolean()).isTrue();
-      assertThat(partial.at("/repositories/0/pushed").asBoolean()).isTrue();
-      String firstCommit = TestRepos.git(serverOrigin, "rev-parse", serverRef);
-      assertThat(partial.at("/repositories/0/commitSha").asString()).isEqualTo(firstCommit);
-      assertThat(partial.at("/repositories/1/pushed").asBoolean()).isFalse();
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments);
-      TestRepos.git(base, "init", "-q", "--bare", webOrigin.toString());
-      JsonNode retry = plan(id);
-      assertThat(retry.at("/repositories/0/changed").asBoolean()).isFalse();
-      assertThat(retry.at("/repositories/0/localMergeChanged").asBoolean()).isTrue();
-      assertThat(retry.at("/repositories/1/changed").asBoolean()).isTrue();
-      JsonNode done = api.expect(200, HttpMethod.POST, route, handOff(retry, "PAY-311: Fix refunds", options));
-      assertThat(done.at("/handoff/partial").asBoolean()).isFalse();
-      assertThat(TestRepos.git(serverOrigin, "rev-parse", serverRef)).isEqualTo(firstCommit);
-      assertThat(TestRepos.git(webOrigin, "rev-parse", "refs/heads/" + repos.get(1).get("branch").asString()))
-          .isEqualTo(partial.at("/repositories/1/commitSha").asString());
-      String links = "/internal/development-runs/" + id + "/pull-request-url?folderId=";
-      assertThat(api.ok(links + repos.get(1).get("id").asString()).get("url").asString())
-          .isEqualTo("https://github.com/acme/web/pull/42");
-      api.expect(404, HttpMethod.GET, links + "unknown", null);
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment").getLast().getBody().utf8())
-          .contains("https://github.com/acme/shop/pull/42", "https://github.com/acme/web/pull/42");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(transitions + 1);
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(logs + 1);
-
-      // The handed-off work waits on Close: a local merge is refused there, and a message takes the work back.
-      String mergeRoute = "/api/development/runs/" + id + "/merge";
-      JsonNode closing = plan(id);
-      assertThat(api.expect(409, HttpMethod.POST, mergeRoute, "{\"headSha\":\"" + closing.get("localMergeHeadSha")
-          .asString() + "\",\"treeSha\":\"" + closing.get("treeSha").asString() + "\",\"targets\":{}}").get("title")
-          .asString()).isEqualTo("Not on Hand off");
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":"
-          + JSON.writeValueAsString(REPORT + "\nsay Both fixes are in.") + ",\"resumeIfNeeded\":true}");
-      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off again");
-
-      // On Hand off, GateRook brings a newer web branch into the second repository, which moves only that one's base,
-      // then merges both repositories into their own local branches.
-      TestRepos.git(repo, "branch", "merge/both", "HEAD");
-      TestRepos.git(web, "branch", "merge/both", "HEAD");
-      String newer = TestRepos.git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Newer web");
-      TestRepos.git(web, "update-ref", "refs/heads/merge/both", newer);
-      String webBase = run(id).at("/repositories/1/baseSha").asString();
-      String serverBase = run(id).at("/repositories/0/baseSha").asString();
-      JsonNode brought = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/bring-in",
-          Map.of("repository", repos.get(1).get("id").asString(), "branch", "merge/both", "sha", newer));
-      assertThat(brought.path("conflicts")).isEmpty();
-      assertThat(brought.path("sha").asString()).isEqualTo(TestRepos.head(webTree));
-      assertThat(brought.at("/run/repositories/1/baseSha").asString()).isEqualTo(newer).isNotEqualTo(webBase);
-      assertThat(brought.at("/run/repositories/0/baseSha").asString()).isEqualTo(serverBase);
-      JsonNode last = plan(id);
-      var both = JSON.createObjectNode().put("headSha", last.get("localMergeHeadSha").asString())
-          .put("treeSha", last.get("treeSha").asString());
-      var mains = both.putObject("targets");
-      for (JsonNode project : last.path("repositories")) {
-        mains.putObject(project.path("id").asString()).put("branch", "merge/both")
-            .put("sha", project.at("/localTargetBranches/merge~1both").asString());
-      }
-      JsonNode merged = api.expect(200, HttpMethod.POST, mergeRoute, both);
-      assertThat(merged.get("merges").valueStream().map(m -> m.path("conflicts").isEmpty())).containsExactly(true, true);
-      assertThat(TestRepos.git(repo, "show", "merge/both:fix.txt")).isEqualTo("backend fix");
-      assertThat(TestRepos.git(web, "show", "merge/both:fix.txt")).isEqualTo("frontend fix");
-    } finally {
-      noOrigin();
-      TestRepos.GIT.run(repo, "branch", "-D", "merge/both");
-      TestRepos.GIT.run(web, "branch", "-D", "merge/both");
-      api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
-          + "],\"version\":" + saved.get("version") + "}");
+      TestRepos.GIT.run(repo, "branch", "-D", target, "release/same-tip");
     }
   }
 
@@ -3006,393 +2677,5 @@ class RunsApiIT {
     assertThat(api.ok(path + "/file?path=notes.txt&treeSha=" + before).get("diff").asString()).contains("+reviewed");
     api.expect(404, HttpMethod.GET, path + "/file?path=notes.txt&treeSha=" + after, null);
     api.expect(422, HttpMethod.GET, path + "/file?path=notes.txt&treeSha=HEAD", null);
-  }
-
-  @Test
-  void aHandOffCommitsWhatThePersonReviewedPushesItOpensThePullRequestAndMovesTheIssue() throws Exception {
-    int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
-    int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
-    int worklogs = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog").size();
-    String account = preview().get("accountName").asString();
-    JsonNode r = start("write fix.txt round half up\n" + REPORT + "\nsay Refunds now round half up.", "edit",
-        ",\"endpoints\":[\"default\"]").get("run");
-    String id = r.get("id").asString();
-    String branch = r.get("branch").asString();
-    Path worktree = Path.of(r.get("worktree").asString());
-    awaitRun(id, RunsApiIT::idle, "the turn to end");
-    String url = mcpUrl(id, "default");
-    String token = token(id, "default");
-    // A value that looks like a secret, as an agent might leave one.
-    Files.writeString(worktree.resolve("config.txt"), "token=" + LEAKED + "\n");
-    JsonNode initialPlan = plan(id);
-    assertThat(initialPlan.get("problems").toString()).contains("no remote named origin");
-    // The plan checked the same tree without caching a diff summary. Rebuild and verify a missing snapshot.
-    assertThat(api.ok("/api/development/runs/" + id + "/diff/file?path=config.txt&treeSha="
-        + initialPlan.get("treeSha").asString()).get("masked").asInt()).isEqualTo(1);
-
-    Path bare = origin("https://github.com/acme/shop.git");
-    TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
-    TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
-    TestRepos.git(repo, "config", "core.hooksPath", ".githooks");
-    // The agent wrote a hook where git takes the project's hooks from, and an editor task: neither may run here.
-    Path ran = base.resolve("agent-hook-ran.txt");
-    Path hook = Files.createDirectories(worktree.resolve(".githooks")).resolve("pre-push");
-    Files.writeString(hook, "#!/bin/sh\necho ran >> '" + ran + "'\n");
-    assertThat(hook.toFile().setExecutable(true)).isTrue();
-    Files.writeString(Files.createDirectories(worktree.resolve(".vscode")).resolve("tasks.json"), "{}\n");
-    try {
-      JsonNode diff = api.ok("/api/development/runs/" + id + "/diff");
-      assertThat(diff.get("files").valueStream().map(f -> f.get("path").asString() + " " + f.get("status")
-          .asString() + " " + f.get("protectedPlace").asBoolean())).containsExactlyInAnyOrder(
-              "config.txt added false", "fix.txt added false", ".githooks/pre-push added true",
-              ".vscode/tasks.json added true");
-      assertThat(diff.get("masked").asInt()).isEqualTo(1);
-      assertThat(diff.get("uncommitted").asBoolean()).isTrue();
-      assertThat(diff.get("diff").asString()).contains("+round half up");
-      assertThat(diff.toString()).doesNotContain(LEAKED);
-      String selected = "/api/development/runs/" + id + "/diff/file?path=";
-      String pin = "&treeSha=" + diff.get("treeSha").asString();
-      assertThat(api.sendUnsigned(HttpMethod.GET, selected + "config.txt" + pin, null).status()).isEqualTo(401);
-      JsonNode config = api.ok(selected + "config.txt" + pin);
-      assertThat(config.get("masked").asInt()).isEqualTo(1);
-      assertThat(config.get("diff").asString()).contains("+token=").doesNotContain(LEAKED, "round half up");
-      assertThat(api.ok(selected + ".vscode/tasks.json" + pin).at("/file/protectedPlace").asBoolean()).isTrue();
-      api.expect(404, HttpMethod.GET, selected + "../unlisted" + pin, null);
-      assertThat(api.expect(409, HttpMethod.GET, selected + "config.txt&treeSha=" + r.get("baseSha").asString(), null)
-          .path("field").asString()).isEqualTo("/treeSha");
-      Files.writeString(worktree.resolve("fix.txt"), "later change\n");
-      JsonNode nextReview = api.ok("/api/development/runs/" + id + "/diff");
-      assertThat(api.ok(selected + "fix.txt&treeSha=" + nextReview.path("treeSha").asString()).path("diff").asString())
-          .contains("+later change");
-      assertThat(api.ok(selected + "fix.txt" + pin).path("diff").asString()).contains("+round half up")
-          .doesNotContain("later change");
-      Files.writeString(worktree.resolve("fix.txt"), "round half up");
-
-      JsonNode plan = plan(id);
-      assertThat(plan.get("problems")).isEmpty();
-      assertThat(diff.get("headSha").asString()).isEqualTo(r.get("baseSha").asString());
-      assertThat(plan.get("treeSha").asString()).isEqualTo(diff.get("treeSha").asString());
-      assertThat(plan.get("branch").asString()).isEqualTo(branch);
-      assertThat(plan.get("baseBranch").asString()).isEqualTo("main");
-      assertThat(plan.get("repository").asString()).isEqualTo("github.com/acme/shop");
-      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
-      assertThat(plan.at("/repositories/0/defaultTarget").asString()).isEqualTo("master");
-      String repoId = plan.at("/repositories/0/id").asString();
-      String prTarget = ",\"pullRequestTargets\":" + JSON.writeValueAsString(Map.of(repoId, "master"));
-      assertThat(plan.get("commitMessage").asString()).isEqualTo("PAY-311: Refunds round the wrong way");
-      assertThat(plan.get("summary").asString()).isEqualTo("Refunds now round half up.");
-      // The connection's settings are the plan's defaults: comment, move to In Review, no work log.
-      assertThat(plan.get("moves").valueStream().map(m -> m.get("id").asString() + " " + m.get("label").asString()
-          + " " + m.get("preferred").asBoolean() + " " + (m.get("status").isNull() ? "-" : m.get("status").asString())))
-          .containsExactly("leave Leave it in its current status false -", "21 Move to In Progress false In Progress",
-              "31 Move to In Review true In Review");
-      assertThat(plan.get("comment").asBoolean()).isTrue();
-      assertThat(plan.get("worklog").asBoolean()).isFalse();
-      assertThat(plan.get("pullRequestBody").asString()).isEqualTo("Refunds now round half up.");
-      assertThat(transitionsSince(transitions)).as("the start moved it to In Progress")
-          .containsExactly("{\"transition\":{\"id\":\"21\"}}");
-      assertThat(plan.get("secrets").asInt()).isEqualTo(1);
-      assertThat(plan.get("files").valueStream().filter(f -> f.get("protectedPlace").asBoolean())
-          .map(f -> f.get("path").asString())).containsExactlyInAnyOrder(".githooks/pre-push", ".vscode/tasks.json");
-      assertThat(plan.get("warnings").toString()).contains("1 value in the changes looks like secrets",
-          "The hooks in .githooks don't run at hand-off: the agent could have changed them.",
-          "These changes touch protected places: ", "check them in the diff before you hand off.");
-      assertThat(plan.toString()).doesNotContain(LEAKED, JIRA_TOKEN);
-
-      // Anything that changed since the review is refused with nothing done; the same tree again is the review.
-      String handoff = "/api/development/runs/" + id + "/handoff";
-      Files.writeString(worktree.resolve("late.txt"), "late\n");
-      assertThat(api.expect(409, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", "")).get("title")
-          .asString()).isEqualTo("Changed since the review");
-      Files.delete(worktree.resolve("late.txt"));
-      assertThat(api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up",
-          ",\"moveId\":\"99\"")).get("field").asString()).isEqualTo("/moveId");
-      api.expect(422, HttpMethod.POST, handoff, handOff(plan, " ", ""));
-      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"pullRequest\":\"yes\""));
-      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"remote\":\"evil\""));
-      api.expect(409, HttpMethod.POST, handoff, handOff(plan, "Fix", ",\"pullRequestTargets\":{\"unknown\":\"master\"}"));
-      TestRepos.git(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
-      api.expect(409, HttpMethod.POST, handoff, handOff(plan, "Fix", prTarget));
-      TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
-      assertThat(TestRepos.GIT.run(bare, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok()).isFalse();
-      assertThat(run(id).get("state").asString()).isEqualTo("idle");
-
-      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"worklog\":\"yes\""));
-      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"pullRequestBody\":"
-          + JSON.writeValueAsString("x".repeat(65_001))));
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(worklogs);
-
-      JsonNode done = api.expect(200, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round refunds half up\n\n"
-          + "Refunds of 0.005 now round up.\nKey: " + LEAKED, ",\"comment\":\"Fixed on the branch.\",\"moveId\":"
-          + "\"31\",\"worklog\":true" + prTarget));
-
-      JsonNode h = done.get("handoff");
-      String commit = h.get("commitSha").asString();
-      assertThat(done.get("masked").asInt()).isEqualTo(1);
-      assertThat(done.at("/run/state").asString()).isEqualTo("handed-off");
-      assertThat(done.at("/run/prUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
-      assertThat(done.at("/run/endedAt").isNull()).isFalse();
-      assertThat(done.at("/run/handoff/commitSha").asString()).isEqualTo(commit);
-      assertThat(h.get("branch").asString()).isEqualTo(branch);
-      assertThat(h.get("via").asString()).isEqualTo("cli");
-      assertThat(h.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
-      assertThat(h.get("compareUrl").isNull()).isTrue();
-      assertThat(h.get("commented").asBoolean()).isTrue();
-      assertThat(h.get("moved").asString()).isEqualTo("Move to In Review");
-      assertThat(h.get("loggedSeconds").asLong()).isGreaterThanOrEqualTo(60);
-      assertThat(h.get("warnings")).isEmpty();
-      assertThat(initialize(url, token)).as("the run's tokens end with the hand-off").isEqualTo(401);
-      // The branch is on origin at the commit, made with the person's identity and message, masked.
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
-      String made = TestRepos.GIT.run(bare, "log", "-1", "--format=%an <%ae>%n%P%n%B", commit).out();
-      assertThat(made).startsWith("Ada Lovelace <ada@example.test>\n" + r.get("baseSha").asString()
-          + "\nPAY-311: Round refunds half up\n\nRefunds of 0.005 now round up.\nKey: ").doesNotContain(LEAKED);
-      assertThat(TestRepos.git(bare, "show", commit + ":fix.txt")).isEqualTo("round half up");
-      assertThat(ran).as("the hook the agent wrote never ran").doesNotExist();
-      // gh opened the pull request of the run's branch; its description came from a private file that is gone.
-      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create",
-          "--repo=github.com/acme/shop", "--head=" + branch, "--base=master", "--title=PAY-311: Round refunds half up")
-          .doesNotContain("--draft");
-      // The description is the plan's: the agent's summary; a Jira issue has no "Fixes" line.
-      assertThat(Files.readString(base.resolve("bin/gh-body.txt"))).isEqualTo("Refunds now round half up.");
-      try (Stream<Path> left = Files.list(runDir(id))) {
-        assertThat(left.map(p -> p.getFileName().toString())).doesNotContain("pull-request.md",
-            "commit-message.txt");
-      }
-      // Jira: one comment that says where it came from with the summary marked unverified, the move, the work.
-      List<RecordedRequest> said = jira.to("POST", "/rest/api/2/issue/PAY-311/comment");
-      assertThat(said.subList(comments, said.size())).extracting(q -> JSON.readTree(q.getBody().utf8()).get("body")
-          .asString()).containsExactly("From GateRook: Claude Code with the account " + account + " worked on "
-              + "PAY-311 on the branch " + branch + ".\nPull request: https://github.com/acme/shop/pull/42\n\n"
-              + "Claude Code's summary, unverified:\nFixed on the branch.");
-      assertThat(transitionsSince(transitions)).containsExactly("{\"transition\":{\"id\":\"21\"}}",
-          "{\"transition\":{\"id\":\"31\"}}");
-      List<RecordedRequest> logged = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog");
-      assertThat(logged).hasSize(worklogs + 1);
-      JsonNode work = JSON.readTree(logged.getLast().getBody().utf8());
-      assertThat(work.get("timeSpentSeconds").asLong()).isEqualTo(h.get("loggedSeconds").asLong());
-      assertThat(work.get("comment").asString()).isEqualTo("Claude Code's run in GateRook on the branch " + branch
-          + ".");
-      assertThat(api.answers()).noneMatch(a -> a.body() != null && a.body().contains(JIRA_TOKEN));
-
-      // The desktop app opens the worktree; there is no compare page. The renderer gets neither.
-      assertThat(api.ok("/internal/development-runs/" + id + "/worktree").get("path").asString())
-          .isEqualTo(worktree.toString());
-      api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/compare-url", null);
-      api.expect(404, HttpMethod.GET, "/internal/development-runs/dr_000000000000/worktree", null);
-      assertThat(api.sendUnsigned(HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null).status())
-          .isEqualTo(401);
-      // Handed off: the agent stopped; the plan now names the pull request.
-      api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
-      JsonNode again = plan(id);
-      assertThat(again.get("pullRequestVia").asString()).isEqualTo("open");
-      assertThat(again.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
-      assertThat(again.get("uncommitted").asBoolean()).isFalse();
-      assertThat(again.get("commitsAhead").asInt()).isEqualTo(1);
-      assertThat(again.get("problems").toString()).contains("Nothing to hand off: the worktree has no changes since "
-          + "the last hand-off.");
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
-          "{\"text\":\"say following up\",\"resumeIfNeeded\":true}");
-      awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("following up"));
-    } finally {
-      noOrigin();
-      TestRepos.git(repo, "config", "core.hooksPath", hooks.toString());
-    }
-  }
-
-  @Test
-  void aHandOffThatLeftThePullRequestOutLetsGateRookOpenItLater() throws Exception {
-    int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
-    JsonNode r = start("write fix.txt round half up\n" + REPORT + "\nsay Refunds now round half up.", "edit", "")
-        .get("run");
-    String id = r.get("id").asString();
-    String branch = r.get("branch").asString();
-    awaitRun(id, RunsApiIT::idle, "the turn to end");
-    Path bare = origin("https://github.com/acme/shop.git");
-    TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
-    TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
-    try {
-      String handoff = "/api/development/runs/" + id + "/handoff";
-      JsonNode h = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",
-          ",\"pullRequest\":false,\"worklog\":false,\"comment\":\"Fixed on the branch.\"")).get("handoff");
-      String commit = h.get("commitSha").asString();
-      assertThat(h.get("pullRequestUrl").isNull()).isTrue();
-      assertThat(h.get("compareUrl").isNull()).isTrue();
-      assertThat(h.get("via").isNull()).isTrue();
-      assertThat(h.get("commented").asBoolean()).isTrue();
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
-
-      // What is left: the pull request from the pushed branch, or GateRook's merge into a local branch.
-      JsonNode plan = plan(id);
-      assertThat(plan.get("problems")).isEmpty();
-      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
-      JsonNode repository = plan.at("/repositories/0");
-      String repoId = repository.get("id").asString();
-      assertThat(repository.get("changed").asBoolean()).isFalse();
-      assertThat(repository.get("pullRequestPending").asBoolean()).isTrue();
-      assertThat(repository.get("defaultTarget").asString()).isEqualTo("master");
-      assertThat(repository.get("targetBranches").has("master")).isTrue();
-      // A merge into a local branch would finish Hand off as well (RunStagesIT): here the pull request comes next.
-
-      // GateRook opens the pull request; the issue was updated by the hand-off and gets nothing more.
-      JsonNode opened = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",
-          ",\"comment\":\"Again.\",\"pullRequestTargets\":" + JSON.writeValueAsString(Map.of(repoId, "master"))));
-      JsonNode o = opened.get("handoff");
-      assertThat(opened.at("/run/state").asString()).isEqualTo("handed-off");
-      assertThat(o.get("commitSha").asString()).isEqualTo(commit);
-      assertThat(o.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
-      assertThat(o.get("via").asString()).isEqualTo("cli");
-      assertThat(o.get("commented").asBoolean()).as("the hand-off's comment").isTrue();
-      assertThat(o.get("warnings")).isEmpty();
-      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create",
-          "--repo=github.com/acme/shop", "--head=" + branch, "--base=master", "--title=PAY-311: Round refunds half up");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
-      JsonNode after = plan(id);
-      assertThat(after.get("pullRequestVia").asString()).isEqualTo("open");
-      assertThat(after.at("/repositories/0/pullRequestPending").asBoolean()).isFalse();
-      assertThat(after.get("problems").toString()).contains("Nothing to hand off");
-      api.expect(409, HttpMethod.POST, handoff, handOff(after, "PAY-311: Round refunds half up", ""));
-    } finally {
-      noOrigin();
-    }
-  }
-
-  @Test
-  void aGitHubHandOffFallsBackToTheComparePageClosesTheIssueAndEndsWithTheConnection() throws Exception {
-    String gitHub = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"github\",\"name\":"
-        + "\"work-github\",\"baseUrl\":\"" + github.address() + "\",\"fields\":{\"token\":\"" + GITHUB_TOKEN + "\"}}")
-        .get("id").asString();
-    github.json("GET", "/api/v3/repos/acme/shop/issues/12", 200, "{\"number\":12,\"title\":\"Refunds round the "
-        + "wrong way\",\"state\":\"open\",\"body\":\"Round half up.\",\"html_url\":\"https://x.test/12\","
-        + "\"repository_url\":\"" + github.address() + "/api/v3/repos/acme/shop\",\"updated_at\":"
-        + "\"2026-12-02T10:00:00Z\"}");
-    String host = URI.create(github.address()).getHost();
-    // Without an explicit project binding, a matching origin offers only that repository's branches.
-    TestRepos.git(repo, "branch", "release/remote");
-    origin("https://" + host + "/acme/shop.git");
-    JsonNode matched;
-    try {
-      var request = JSON.createObjectNode().put("connection", gitHub).put("key", "acme/shop#12")
-          .put("agent", "claude-code");
-      request.putObject("baseBranches").put("remote", "release/remote");
-      matched = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", request.toString());
-      assertThat(matched.get("folderSource").asString()).isEqualTo("remote");
-      assertThat(matched.path("remoteBranches")).extracting(JsonNode::asString).contains("release/remote", "main");
-      assertThat(matched.get("baseBranch").asString()).isEqualTo("release/remote");
-    } finally {
-      noOrigin();
-      TestRepos.git(repo, "branch", "-d", "release/remote");
-    }
-    api.expect(409, HttpMethod.POST, "/api/development/runs", "{\"previewId\":" + matched.get("previewId") + "}");
-    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + gitHub + "/scopes", "{\"scope\":\"acme/shop\","
-        + "\"folderToken\":\"" + core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER)
-        + "\",\"baseBranch\":\"main\"}");
-    github.json("POST", "/api/v3/repos/acme/shop/pulls", 403, "{\"message\":\"Resource not accessible by "
-        + "integration\"}");
-    github.json("POST", "/api/v3/repos/acme/shop/issues/12/comments", 201, "{\"id\":1}");
-    github.json("PATCH", "/api/v3/repos/acme/shop/issues/12", 200, "{\"number\":12,\"state\":\"closed\"}");
-    // GitHub: no statuses and no work log; the pull request says it fixes the issue.
-    String settings = "/api/development/connections/" + gitHub + "/settings";
-    JsonNode set = api.ok(settings);
-    assertThat(set.get("offers").toString()).isEqualTo("{\"statuses\":false,\"worklog\":false,\"fixes\":true}");
-    assertThat(set.get("parts").valueStream().map(s -> s.get("id").asString() + "=" + s.get("on").asBoolean()))
-        .containsExactly("comments=true", "labels=true", "linked=false");
-    assertThat(set.get("fixes").asBoolean()).isTrue();
-    assertThat(set.get("handOffStatus").isNull()).isTrue();
-    assertThat(set.get("statuses")).isEmpty();
-    assertThat(api.expect(422, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}").get("detail")
-        .asString()).isEqualTo("GitHub issues have no status to move.");
-    api.expect(422, HttpMethod.PUT, settings, "{\"worklog\":true}");
-    JsonNode p = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + gitHub
-        + "\",\"key\":\"acme/shop#12\",\"agent\":\"claude-code\"}");
-    assertThat(p.get("problems")).isEmpty();
-    assertThat(p.get("message").asString()).isEqualTo("You are working on GitHub issue acme/shop#12: Refunds round "
-        + "the wrong way.\nRound half up.\nWork in the repository acme/shop. The hand-off branch is " + p.get("branch")
-        .asString() + ". Run the tests before you finish, then summarize what you changed and why.");
-    String account = p.get("accountName").asString();
-    JsonNode r = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\""
-        + p.get("previewId").asString() + "\",\"message\":" + JSON.writeValueAsString("write half.txt up\n" + REPORT
-            + "\nsay Done.") + ",\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]}").get("run");
-    String id = r.get("id").asString();
-    String branch = r.get("branch").asString();
-    awaitRun(id, RunsApiIT::idle, "the turn to end");
-
-    // The project's origin is on the connection's own host.
-    Path bare = origin("https://" + host + "/acme/shop.git");
-    Path fails = Files.writeString(base.resolve("bin/gh-fails"), "");
-    try {
-      JsonNode plan = plan(id);
-      assertThat(plan.get("problems")).isEmpty();
-      assertThat(plan.get("repository").asString()).isEqualTo(host + "/acme/shop");
-      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("connection");
-      assertThat(plan.get("moves").valueStream().map(m -> m.get("id").asString() + "=" + m.get("preferred")
-          .asBoolean())).containsExactly("leave=true", "close=false");
-      assertThat(plan.get("comment").asBoolean()).isTrue();
-      assertThat(plan.get("worklog").isNull()).as("GitHub logs no work").isTrue();
-      assertThat(plan.get("pullRequestBody").asString()).isEqualTo("Done.\n\nFixes #12");
-      String handoff = "/api/development/runs/" + id + "/handoff";
-      assertThat(api.expect(422, HttpMethod.POST, handoff, handOff(plan, "acme/shop#12: Round half up",
-          ",\"worklog\":true")).get("field").asString()).isEqualTo("/worklog");
-      assertThat(github.to("POST", "/api/v3/repos/acme/shop/pulls")).as("a refusal does nothing").isEmpty();
-
-      // The person's own description, masked; the comment says where it came from.
-      JsonNode done = api.expect(200, HttpMethod.POST, handoff, handOff(plan, "acme/shop#12: Round half up",
-          ",\"draft\":true,\"comment\":\"Ready for review.\",\"moveId\":\"close\",\"pullRequestBody\":\"Halves "
-              + "round up. Key: " + LEAKED + "\\n\\nFixes #12\",\"worklog\":false"));
-      assertThat(done.get("masked").asInt()).isEqualTo(1);
-
-      // The connection was refused, then gh: the compare page is left for the desktop app to open.
-      JsonNode h = done.get("handoff");
-      String compare = "https://" + host + "/acme/shop/compare/main..." + branch + "?expand=1";
-      assertThat(h.get("via").asString()).isEqualTo("page");
-      assertThat(h.get("compareUrl").asString()).isEqualTo(compare);
-      assertThat(h.get("pullRequestUrl").isNull()).isTrue();
-      assertThat(done.at("/run/prUrl").isNull()).isTrue();
-      assertThat(h.get("warnings").toString()).contains("work-github could not open the pull request",
-          "The GitHub CLI could not open the pull request", "gh auth login");
-      JsonNode pull = JSON.readTree(github.to("POST", "/api/v3/repos/acme/shop/pulls").getFirst().getBody().utf8());
-      assertThat(pull.get("title").asString()).isEqualTo("acme/shop#12: Round half up");
-      assertThat(pull.get("head").asString()).isEqualTo(branch);
-      assertThat(pull.get("base").asString()).isEqualTo("main");
-      assertThat(pull.get("body").asString()).startsWith("Halves round up. Key: ").endsWith("\n\nFixes #12")
-          .doesNotContain(LEAKED);
-      assertThat(Files.readString(base.resolve("bin/gh-body.txt"))).isEqualTo(pull.get("body").asString());
-      assertThat(pull.get("draft").asBoolean()).isTrue();
-      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).contains("--repo=" + host + "/acme/shop",
-          "--draft");
-      // gh works with the person's own sign-in: no tracker token reaches it.
-      assertThat(Files.readString(base.resolve("bin/gh-env.txt"))).doesNotContain(GITHUB_TOKEN, JIRA_TOKEN);
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(h.get("commitSha").asString());
-      // One comment (there is no pull request to name) and the issue closed; no work logged.
-      assertThat(github.to("POST", "/api/v3/repos/acme/shop/issues/12/comments")).extracting(q -> JSON.readTree(
-          q.getBody().utf8()).get("body").asString()).containsExactly("From GateRook: Claude Code with the account "
-              + account + " worked on acme/shop#12 on the branch " + branch + ".\n\nClaude Code's summary, "
-              + "unverified:\nReady for review.");
-      assertThat(h.get("loggedSeconds").isNull()).isTrue();
-      assertThat(github.to("PATCH", "/api/v3/repos/acme/shop/issues/12").getFirst().getBody().utf8())
-          .contains("\"state\":\"closed\"");
-      assertThat(h.get("moved").asString()).isEqualTo("Close as completed");
-      assertThat(api.ok("/internal/development-runs/" + id + "/compare-url").get("url").asString())
-          .isEqualTo(compare);
-      assertThat(api.answers()).noneMatch(a -> a.body() != null && a.body().contains(GITHUB_TOKEN));
-
-      // Disconnected: the run keeps its worktree and branch, and hands nothing off any more.
-      api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + gitHub, "{\"reason\":\"done\"}");
-      JsonNode after = plan(id);
-      assertThat(after.get("problems").toString()).contains("was disconnected", "push them yourself, or discard "
-          + "the run");
-      assertThat(after.get("moves")).isEmpty();
-      assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/handoff", handOff(after,
-          "acme/shop#12: Again", "")).get("title").asString()).isEqualTo("Hand-off unavailable");
-      assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard", "{\"confirm\":\""
-          + branch + "\"}").get("state").asString()).isEqualTo("discarded");
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).as("what was pushed stays")
-          .isEqualTo(h.get("commitSha").asString());
-    } finally {
-      Files.deleteIfExists(fails);
-      noOrigin();
-    }
   }
 }

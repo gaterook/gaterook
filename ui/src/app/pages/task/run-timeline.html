@@ -175,7 +175,6 @@
               <p class="gw-timeline__meta">@for (f of e.paths; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}</p>
             }
             <p class="gw-timeline__meta">{{ name }} can't go on until you decide.</p>
-            @if (!answeredAbove()) {
             <div class="gw-btn-group" role="group" [attr.aria-label]="'Your decision on the request of ' + name">
               @for (o of e.options; track o.id) {
                 <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === e.itemId ? 'true' : null" (click)="decide(e.itemId, o)">{{ o.label }}</button>
@@ -187,7 +186,6 @@
                 <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="viewBrowser.emit({ tabId: '' })"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button>
               }
             </div>
-            }
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
@@ -225,19 +223,7 @@
       }
     }
     @case ('question') {
-      @if (e.state === 'waiting' && answeredAbove()) {
-        <li class="gw-timeline__item" aria-current="step">
-          <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
-          <div class="gw-timeline__content">
-            <p class="gw-timeline__title">{{ name }} asks you</p>
-            @if (questionMeta(e); as meta) {
-              <p class="gw-timeline__meta">{{ meta }}</p>
-            }
-            <gw-chat-markdown [text]="e.text" [run]="run()" />
-          </div>
-          <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
-        </li>
-      } @else if (e.state === 'waiting') {
+      @if (e.state === 'waiting') {
         <li class="gw-timeline__item" aria-current="step" [attr.id]="e.id === waiting() ? 'tk-waiting' : null" tabindex="-1">
           <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content gw-stack gw-stack--sm">
@@ -340,53 +326,6 @@
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
     }
-    @case ('stage') {
-      <li class="gw-timeline__item">
-        <span [class]="'gw-timeline__marker gw-timeline__marker--' + e.tone"><svg [lucideIcon]="e.tone === 'success' ? 'check' : e.tone === 'warning' ? 'triangle-alert' : 'info'" class="gw-icon gw-icon--sm"></svg></span>
-        <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ e.text }}</p>
-          @if (e.summary) {<p class="gw-timeline__meta">{{ e.summary }}</p>}
-          @if (checkResults().get(e.id); as result) {
-            @if (!verification()?.findings.length || result.round !== verification()?.target.round) {
-              <ng-container [ngTemplateOutlet]="findingList" [ngTemplateOutletContext]="{ findings: result.findings }" />
-            }
-          }
-          @let questions = e.briefQuestions === null ? earlierBriefQuestions().get(e.id) : e.briefQuestions;
-          @if (questions?.length) {
-            <ul class="brief-questions gw-stack gw-stack--sm gw-text-small" aria-label="Questions in the brief">
-              @for (question of questions; track $index) {
-                <li><span>{{ question }}</span>
-                  @if (canReply()) {
-                    <button class="gw-btn gw-btn--link gw-btn--sm" type="button" [attr.aria-label]="'Reply to: ' + question" (click)="replyToQuestion.emit(question)">Reply</button>
-                  }
-                </li>
-              }
-            </ul>
-          }
-          @if (reviews().get(e.id); as review) {
-            @if (review.report.blockers?.length) {
-              <ul class="review-blockers gw-text-small" aria-label="Blockers">
-                @for (blocker of review.report.blockers!.slice(0, 3); track $index) {<li><span>{{ blocker }}</span></li>}
-              </ul>
-            }
-            <button type="button" class="gw-btn gw-btn--link gw-btn--sm" [gwDialogOpen]="reviewDialog">View full report<span class="gw-sr-only"> for plan review round {{ review.round }}</span></button>
-            <dialog class="gw-drawer gw-drawer--md" gwDialog #reviewDialog="gwDialog" [attr.aria-labelledby]="'tk-review-report-' + e.id">
-              <header class="gw-drawer__header">
-                <h2 class="gw-drawer__title" [id]="'tk-review-report-' + e.id">Plan review · Round {{ review.round }}</h2>
-                <p class="gw-drawer__description">Reviewed in a separate session · <time [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time></p>
-                <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-drawer__close" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
-              </header>
-              @if (reviewDialog.isOpen()) {
-                <div class="gw-drawer__body">
-                  <gw-stage-report [stage]="{ id: 'plan-review', state: 'done', changeable: false, report: review.report }" />
-                </div>
-              }
-            </dialog>
-          }
-        </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
-      </li>
-    }
     @case ('gaterook') {
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker gw-timeline__marker--brand"><svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg></span>
@@ -428,21 +367,13 @@
       </li>
     }
     @case ('finished') {
-      <li class="gw-timeline__item agent-message" id="tk-summary" [attr.aria-current]="suggestions().length ? 'step' : null">
+      <li class="gw-timeline__item agent-message" id="tk-summary">
         <span class="gw-timeline__marker gw-timeline__marker--success"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content gw-stack gw-stack--sm">
           <h3 class="gw-timeline__title message-author">{{ name }} finished</h3>
           @if (e.summary) {
             <p class="gw-timeline__meta">Its summary, unverified</p>
             <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
-            @if (suggestions().length) {
-              <div class="gw-btn-group" role="group" [attr.aria-label]="suggestionsGenerated() ? 'Next messages suggested by ' + name : 'Next messages'">
-                @for (s of suggestions(); track s.kind) {
-                  <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" [attr.title]="s.prompt" (click)="suggest.emit(s)">{{ s.label }}</button>
-                }
-              </div>
-              <p class="gw-text-caption gw-fg-muted">Or write what to change below: the task goes back to Work.</p>
-            }
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>
           } @else if (summaryState() === 'ready') {
@@ -480,47 +411,7 @@
     </div>
   </li>
 }
-@if (reviewingPlan()) {
-  <li class="gw-timeline__item">
-    <span class="gw-timeline__marker gw-timeline__marker--brand"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
-    <div class="gw-timeline__content"><p class="gw-timeline__title" role="status">Plan review in progress</p></div>
-  </li>
-}
-@if (verification(); as v) {
-  <li class="gw-timeline__item" aria-current="step">
-    <span class="gw-timeline__marker gw-timeline__marker--brand" aria-hidden="true">
-      @if (v.running) {<span class="gw-spinner gw-spinner--sm"></span>}
-      @else {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg>}
-    </span>
-    <div class="gw-timeline__content">
-      <div role="status">
-        <p class="gw-timeline__title">{{ v.title }}</p>
-        <p class="gw-timeline__meta">{{ v.detail }}</p>
-      </div>
-      @if (v.findings.length) {
-        <ng-container [ngTemplateOutlet]="findingList" [ngTemplateOutletContext]="{ findings: v.findings }" />
-      }
-      @if (!run().pipeline?.workPolicy || run().pipeline?.waiting !== 'verification') {
-      <button type="button" class="gw-btn gw-btn--sm verification-skip" [attr.aria-disabled]="actionBusy() || skipping() ? 'true' : null"
-        [attr.aria-busy]="skipping() ? 'true' : null" (click)="skipVerification.emit(v.target)">
-        @if (skipping()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
-        @else {<svg lucideIcon="skip-forward" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>}
-        @if (run().pipeline?.workPolicy) {Review hand-off exceptions} @else {Skip {{ v.target.stage }} and continue to hand-off}
-      </button>
-      }
-    </div>
-  </li>
-}
-@if (calls().length && answeredAbove()) {
-  <li class="gw-timeline__item" aria-current="step">
-    <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg></span>
-    <div class="gw-timeline__content">
-      <p class="gw-timeline__title">Waiting for your approval</p>
-      <p class="gw-timeline__meta">{{ calls().length === 1 ? '1 request of this run is' : calls().length + ' requests of this run are' }} in Approvals. {{ agent() }} can't go on until you decide.</p>
-    </div>
-    <time class="gw-timeline__time" [attr.datetime]="time.iso(callsAt())" [attr.title]="time.absolute(callsAt())">{{ time.clock(callsAt()) }}</time>
-  </li>
-} @else if (calls().length) {
+@if (calls().length) {
   <li class="gw-timeline__item" aria-current="step" [attr.id]="waiting() ? null : 'tk-waiting'" tabindex="-1">
     <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg></span>
     <div class="gw-timeline__content gw-stack gw-stack--sm">
@@ -536,19 +427,7 @@
   </li>
 }
 
-<ng-template #findingList let-findings="findings">
-  <ul class="review-blockers gw-text-small" aria-label="Findings">
-    @for (finding of findings.slice(0, 3); track $index) {<li><span>{{ finding }}</span></li>}
-  </ul>
-  @if (findings.length > 3) {
-    <details class="gw-text-small">
-      <summary>{{ findings.length - 3 }} more {{ findings.length === 4 ? 'finding' : 'findings' }}</summary>
-      <ul class="review-blockers" aria-label="More findings">
-        @for (finding of findings.slice(3); track $index) {<li><span>{{ finding }}</span></li>}
-      </ul>
-    </details>
-  }
-</ng-template>
+
 
 <ng-template #messageControls let-at="at" let-text="text" let-label="label" let-queued="queued">
   <time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>

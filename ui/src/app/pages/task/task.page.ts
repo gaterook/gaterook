@@ -19,22 +19,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import {
-  CloseReport,
-  DevelopmentApi,
-  HandOffPlan,
-  HandedOff,
-  Issue,
-  LocalMerge,
-  Run,
-  RunApproval,
-  RunDiff,
-  RunItem,
-  RunPreview,
-  RunStageId,
-  WorkProfile,
-  SwitchContext,
-} from '../../core/api/development.api';
+import { DevelopmentApi, RunActions, Issue, Run, RunApproval, RunDiff, RunItem, RunPreview, SwitchContext } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
@@ -57,61 +42,17 @@ import { GwAgentAccountPicker } from './agent-account-picker';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
-import { ReviewBranches } from './review-branch-action';
-import { ReviewAction, reviewOf } from './run-review';
+import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
+import { finalReply } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
-import { GwRunStages, stagesSaved } from './run-stages';
-import { AskAnswer, GwRunStageCard, stageAsk, testPlanAsk } from './run-stage-card';
-import { GwRunTaskFile } from './stage-report';
-import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
-import { AgentAsk, GwRunAsks } from './run-asks';
 import { GwRunStart } from './run-start';
-import { GwTaskVerification } from './task-verification-card';
 import { GwRunTimeline } from './run-timeline';
-import { verificationProgress, VerificationTarget } from './run-verification';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTicketDescription } from './ticket-description';
-import {
-  MODES,
-  StartChoice,
-  Working,
-  accountOf,
-  active,
-  canContinueStage,
-  canStopRun,
-  pausedProfile,
-  conversation,
-  filesOf,
-  folded,
-  handOffSteps,
-  latestOf,
-  latestMessageOf,
-  matchingFiles,
-  modelLine,
-  openingRun,
-  othersStay,
-  ownChecksOf,
-  phaseOf,
-  planOf,
-  planning,
-  pullRequestLeftOut,
-  resumable,
-  runsOfIssue,
-  stageWait,
-  startChoices,
-  stepsOf,
-  taskClosed,
-  took,
-  trackerName,
-  subagentsOf,
-  usageLimit,
-  withResults,
-  workingOf,
-} from './task.data';
-import { closePart, environmentCases } from './close-stage';
+import { MODES, StartChoice, Working, accountOf, active, canStopRun, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -120,17 +61,12 @@ const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 20;
 
-/**
- * Hand off can still be opened, so its plan is worth reading: in Review, on a partial hand-off, or when the pull request
- * was left out. On Close the hand-off is done and nothing there opens it again.
- */
-function handOffOpens(r: Run): boolean {
-  if (r.pipeline?.stage === 'close') return false;
-  return phaseOf(r) === 'review' || !!r.handoff?.partial || (r.state === 'handed-off' && pullRequestLeftOut(r.handoff));
+function actionsAvailable(r: Run): boolean {
+  return phaseOf(r) === 'review';
 }
 
 /** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
-type Busy = 'skip-review' | 'skip-verification' | 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
+type Busy = 'retry' | 'interrupt' | 'stop' | 'discard' | 'resume';
 
 interface ReplyTarget {
   readonly itemId: string;
@@ -138,22 +74,7 @@ interface ReplyTarget {
   readonly refusal?: Refusal;
 }
 
-/**
- * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. A one-line stepper in the
- * header says where the run is, and each stage shows one thing to do. The first column holds the conversation (the
- * issue before a run) with the message box under it; the second holds what the person checks: the plan, the changes,
- * the review with its Hand off, what the hand-off did, and the run with its details folded. The header keeps the issue,
- * its status, the stepper and at most one action of the stage; the rest wait under More actions. On smaller screens
- * the conversation comes first. The whole page scrolls, with the second column in view and the message box on the
- * window's edge; the header leaves while it scrolls down and comes back as soon as it scrolls up. The run's events say
- * when to read its new items; no text comes with them. An issue's runs show as tabs in the header, from its first run on,
- * ended by New run with the start again; the header's stepper and actions and everything under the tabs are the
- * selected run's.
- *
- * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
- * menu, `&run=` for the run in view (`new` for one being prepared); `#tk-reply`, `#tk-waiting` and `#tk-review` take
- * the keyboard to the answer, the request or the review.
- */
+/** The issue, its agent conversations, reported plan and repository actions. */
 @Component({
   selector: 'gw-task-page',
   imports: [
@@ -173,18 +94,13 @@ interface ReplyTarget {
     GwBranchBadge,
     GwAgentAccountPicker,
     GwRunTimeline,
-    GwRunAsks,
     GwRunBrowser,
     GwRunComposer,
     GwRunStart,
-    GwRunHandOff,
+    GwReviewBranchAction,
     GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
-    GwRunStages,
-    GwTaskVerification,
-    GwRunStageCard,
-    GwRunTaskFile,
     GwTicketDescription,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -194,15 +110,6 @@ interface ReplyTarget {
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
     .tk-chat-heading { flex: 1 1 12rem; }
-    .tk-chat-preview__text {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 3;
-      overflow: hidden;
-      overflow-wrap: anywhere;
-      white-space: pre-line;
-      margin: var(--gw-space-1) 0 0;
-    }
     @media (min-width: 1280px) {
       .gw-split:not(.tk-split--browser) > .gw-split__list {
         padding-inline-end: var(--gw-space-3);
@@ -223,6 +130,9 @@ interface ReplyTarget {
   `,
 })
 export class TaskPage {
+  protected readonly branchActions = ['merge', 'pr'] as const;
+  protected readonly itemsState = computed(() => this.itemsError() ? 'error' : this.itemsLoaded() ? 'ready' : 'loading');
+
   private readonly api = inject(DevelopmentApi);
   protected readonly store = inject(DevelopmentStore);
   private readonly desktop = inject(DesktopBridge);
@@ -240,23 +150,15 @@ export class TaskPage {
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
-  private readonly exceptionDialog = viewChild.required<GwDialog>('exceptionDlg');
-  protected readonly exceptions = signal<{target: VerificationTarget; tree: string; items: readonly string[]; error?: string} | null>(null);
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
-  private readonly handoffDialog = viewChild.required<GwDialog>('handoffDlg');
   private readonly composer = viewChild(GwRunComposer);
   private readonly runBrowser = viewChild(GwRunBrowser);
   /** The run's browser shows as a column beside the conversation. */
   protected readonly browserOpen = computed(() => this.runBrowser()?.open() ?? false);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
-  private readonly handoffForm = viewChild(GwRunHandOff);
-  private readonly taskFile = viewChild(GwRunTaskFile);
-  /** The agent's target for a hand-off opened before its plan was read: the form takes it once it shows. */
-  private pendingTarget: { readonly target?: string } | null = null;
   /** The start box: its Run card and options show in the second column. */
   protected readonly startForm = viewChild(GwRunStart);
-  protected readonly stageSettings = viewChild('currentStages', {read: GwRunStages});
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -293,7 +195,7 @@ export class TaskPage {
   protected readonly diffError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
-  protected readonly plan = signal<HandOffPlan | null>(null);
+  protected readonly plan = signal<RunActions | null>(null);
   protected readonly planError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
@@ -303,8 +205,6 @@ export class TaskPage {
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
   protected readonly busy = signal<Busy | 'switch' | null>(null);
-  /** A change in Stages of this run is being saved; on its own, so it never waits for the actions above. */
-  protected readonly savingStages = signal(false);
   private readonly publishing = signal<readonly string[]>([]);
   protected readonly publicationPending = computed(() => this.publishing().includes(this.run()?.id ?? ''));
   protected readonly switchReview = signal<Run | null>(null);
@@ -326,20 +226,14 @@ export class TaskPage {
   private openingReview = false;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
-  /** The folded conversation was open at the last auto-scroll: opening it is no new entry to follow. */
-  private chatShown = false;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
-  protected readonly workProfile = signal<WorkProfile>('standard');
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
   protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
   private previewReads = 0;
   private diffRead: { again: boolean } | null = null;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
-
-  protected readonly canStopRun = canStopRun;
   protected readonly resumable = resumable;
-  protected readonly pausedProfile = pausedProfile;
   protected readonly keyText = computed(() => this.key() ?? '');
   /** The issue's runs that aren't discarded, oldest first. */
   protected readonly runs = computed(() => runsOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()));
@@ -350,26 +244,11 @@ export class TaskPage {
   });
   /** Start another run's New run tab is in view: the start again, while the other runs go on. */
   protected readonly newRun = computed(() => this.chosen() === 'new');
-  /** The last read of the run in view: what its stages left, which the list leaves out. */
-  private readonly results = signal<Run | null>(null);
-  private resultsRead: { id: string; again: boolean } | null = null;
-  /**
-   * The run in view: the one chosen, else the one the task opens with, with what its stages left. An id of no run of
-   * this issue falls back.
-   */
+  /** The selected run, or the default run for this issue. */
   protected readonly run = computed(() => {
     if (this.newRun()) return null;
     const runs = this.runs();
-    const r = runs.find((x) => x.id === this.chosen()) ?? openingRun(runs);
-    return r && withResults(r, this.results());
-  });
-  /** A summary can advance before the request for its full plan and verdict returns. */
-  protected readonly planDetailsCurrent = computed(() => {
-    const run = this.run();
-    const read = this.results();
-    if (!read?.pipeline || read.id !== run?.id) return true;
-    return read.seq >= run.seq && read.version >= run.version && read.pipeline.stage === run.pipeline?.stage
-      && read.pipeline.waiting === run.pipeline?.waiting && read.agentGeneration === run.agentGeneration;
+    return runs.find((x) => x.id === this.chosen()) ?? openingRun(runs);
   });
   /** Discard removes the worktree but keeps the conversation alongside the next run's setup. */
   protected readonly conversationRun = computed(() => {
@@ -394,7 +273,6 @@ export class TaskPage {
   });
   /** Dialogs name the run they act on when the issue has others. */
   protected readonly several = computed(() => this.runs().length > 1);
-  /** "Codex's run on ORD-482 stays as it is.": what a discard or a hand-off leaves alone. */
   protected readonly othersNote = computed(() => {
     const r = this.run();
     const others = (this.tabs() ?? []).filter((t) => t.card.run.id !== r?.id).map((t) => t.card.agent);
@@ -465,7 +343,7 @@ export class TaskPage {
     if (!r) return [];
     // A finished turn appears at the end of its conversation during review.
     const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
-    const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review().summaryItemId : null;
+    const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review()?.itemId ?? null : null;
     return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId);
   });
   private readonly selectedReply = signal<string | null>(null);
@@ -483,7 +361,7 @@ export class TaskPage {
           targets.push({
             itemId: e.itemId,
             label: `Refusal note for “${e.mcpAction || e.command || e.paths.join(', ') || e.title}”`,
-            refusal: { itemId: e.itemId, optionId: deny.id, plan: e.action === 'switch_mode' },
+            refusal: { itemId: e.itemId, optionId: deny.id },
           });
         }
       }
@@ -508,106 +386,24 @@ export class TaskPage {
   /** What the agent does now, the conversation's last line; null when it doesn't work or waits for the person. */
   protected readonly working = computed<Working | null>(() => {
     const r = this.run();
-    if (!r || (r.state !== 'starting' && r.state !== 'working') || this.verification()) return null;
+    if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
     if (r.waiting || r.approvals || this.approvals() || this.replyTarget()) return null;
     if (r.state === 'starting') return { starting: true, now: null, agents: [] };
     return { starting: false, ...workingOf(this.agentItems()) };
   });
-  /** The separate reviewer can still be running after the main agent has finished its turn. */
-  protected readonly reviewingPlan = computed(() => {
-    const r = this.run();
-    const p = r?.pipeline;
-    return !!r && active(r) && p?.stage === 'plan-review' && !p.waiting &&
-      p.stages.some(s => s.id === 'plan-review' && s.outcome === 'working');
-  });
-  protected readonly verification = computed(() => verificationProgress(this.run()));
   protected readonly planned = computed(() => planOf(this.agentItems()));
-  /** Where the read of the conversation stands: the steps, own checks and summary come from it. */
-  protected readonly itemsState = computed(() => (this.itemsError() ? 'error' : this.itemsLoaded() ? 'ready' : 'loading'));
-  /**
-   * The commands of the agent's tests, lint, types and build on Implementation, from its conversation: in a later
-   * round only those since the work of the round before was reported.
-   */
-  protected readonly ownChecks = computed(() => {
-    const p = this.run()?.pipeline;
-    if (p?.stage !== 'implementation') return [];
-    const before = (p.stages.find((s) => s.id === 'implementation')?.parts ?? [])
-      .filter((x) => x.round < p.round && x.endedAt).map((x) => x.endedAt!).sort();
-    return ownChecksOf(this.entries(), before.at(-1) ?? null);
-  });
-  /**
-   * The agent's first question or request that waits, on a run with stages: the page's alert answers it and the
-   * conversation only says that it waits. A run started before stages answers it in its conversation.
-   */
-  protected readonly agentAsks = computed<AgentAsk | null>(() => {
-    const r = this.run();
-    if (!r?.pipeline || r.state !== 'working') return null;
-    let first: AgentAsk | null = null;
-    for (const e of this.entries()) {
-      if (e.kind === 'agent-switch') first = null;
-      else if (!first && (e.kind === 'question' || e.kind === 'permission') && e.state === 'waiting') first = e;
-    }
-    return first;
-  });
-  /** The run's calls of its endpoints that wait in Approvals while its agent works. */
-  protected readonly calls = computed(() => (this.run()?.state === 'working' ? this.waitingCalls() : []));
-  /**
-   * How many calls wait in Approvals when nothing else of the agent does, on a run with stages: the alert says it, and
-   * the stage's card has their rows with Review.
-   */
-  protected readonly callsAsk = computed(() => (this.run()?.pipeline && !this.agentAsks() ? this.calls().length : 0));
-  /** Start collapsed unless the person previously chose to keep the conversation open. */
-  protected readonly chatOpen = signal(false);
-  protected readonly foldsChat = computed(() => !!this.conversationRun()?.pipeline);
-  protected readonly latestMessage = computed(() => latestMessageOf(this.entries(), this.agentName()));
-  /** "Claude Code asked you a question · 14:27". */
-  protected readonly latest = computed(() => {
-    const calls = this.conversationRun()?.state === 'working' ? this.waitingCalls() : [];
-    return latestOf(this.entries(), this.agentName(), calls.map((c) => c.requestedAt).sort()[0] ?? null);
-  });
-  /** "14 entries": the rows of the opened conversation, the one of its waiting calls too. None: nothing to open. */
-  protected readonly entryTotal = computed(
-    () => folded(this.entries()).length + Number(this.reviewingPlan()) + Number(!!this.verification())
-      + (this.conversationRun()?.state === 'working' && this.waitingCalls().length ? 1 : 0),
-  );
-  /** When the latest entry was: "14:27" today, "Sep 25 at 17:12" another day. */
-  protected latestAt(at: string): string {
-    return this.time.date(at) === 'Today' ? this.time.clock(at) : `${this.time.date(at)} at ${this.time.clock(at)}`;
-  }
-  /** Since when the agent waits for the person: its question, its request, or the first of its calls in Approvals. */
-  protected readonly waitingSince = computed(() => {
-    const asked = this.entries().filter((e) => (e.kind === 'question' || e.kind === 'permission') && e.state === 'waiting');
-    return asked.at(-1)?.at ?? this.waitingCalls().map((c) => c.requestedAt).sort()[0] ?? null;
+  protected readonly progress = computed(() => {
+    const steps = this.planned();
+    const summary = this.run()?.plan;
+    if (steps?.steps.length) return { done: steps.done, total: steps.steps.length };
+    return summary?.total ? summary : null;
   });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
-  protected readonly review = computed(() => reviewOf(this.items(), this.plan()));
-  /**
-   * The next messages the summary suggests in Review; Hand off is the Review card's own action. On Close the work is
-   * handed off and merged: a turn GateRook asked for ends there, and testing or walking through it again isn't next.
-   */
-  protected readonly suggestions = computed(() =>
-    this.phase() === 'review' && this.run()?.pipeline?.stage !== 'close' && this.itemsLoaded() && !this.itemsError()
-      ? this.review().actions.filter(a => a.kind !== 'handoff') : [],
-  );
-  /** The pull request target the agent suggested for the hand-off, if any. */
-  protected readonly handOffTarget = computed(() => this.review().actions.find(a => a.kind === 'handoff')?.target);
-  /** What a hand-off did: the run was handed off, or a hand-off stopped partway on a run that keeps its worktree. */
-  protected readonly handOff = computed(() => {
-    const r = this.run();
-    return r?.handoff && (r.state === 'handed-off' || (r.handoff.partial && r.state !== 'changed')) ? r.handoff : null;
-  });
-  protected readonly handOffSteps = computed(() => {
-    const r = this.run();
-    const h = this.handOff();
-    return r && h ? handOffSteps(r.key, h, null, null).map(step => step[0].toUpperCase() + step.slice(1)) : [];
-  });
-  /** The hand-off left the pull request out: the card offers to open it, or the agent's merge. */
-  protected readonly leftOut = computed(() => pullRequestLeftOut(this.handOff()));
-  /** The pull request of a one-folder hand-off, and the folder the desktop opens it by. */
-  protected readonly pullRequest = computed(() => {
-    const repo = this.handOff()?.repositories?.length === 1 ? this.handOff()!.repositories![0] : null;
-    return repo?.pullRequestUrl
-      ? { folderId: repo.id, number: /\/pull\/(\d+)\/?$/.exec(repo.pullRequestUrl)?.[1] ?? null } : null;
+  protected readonly review = computed(() => finalReply(this.agentItems()));
+  protected readonly showActions = computed(() => {
+    if (this.phase() !== 'review') return false;
+    const progress = this.progress();
+    return !progress || progress.done >= progress.total || !!this.review();
   });
   protected readonly files = computed(() => filesOf(this.diff()));
   protected readonly diffQuery = signal('');
@@ -628,67 +424,19 @@ export class TaskPage {
       return src ? [{ id: i.id, name: i.name, src }] : [];
     }),
   );
-  protected readonly steps = computed(() => stepsOf(this.run(), this.awaitingMessage()));
-  /**
-   * The Stages card is the progress (before the start too, beside the start box), so the header has no stepper then;
-   * a run started before stages keeps the stepper.
-   */
-  protected readonly stagesCard = computed(() => !this.run() || !!this.run()?.pipeline);
-  /** The run is on Brief, Plan or Plan review: the first column has the stage's card, the agent has no steps yet. */
-  protected readonly planningNow = computed(() => {
-    const r = this.run();
-    return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
-  });
-  /**
-   * The first column has the card of the stage the run is on: while it plans; on Implementation, with the agent's steps,
-   * the changes so far and its own checks; and on Checks, Findings, Hand off and Close, where the checks, what is still
-   * open, the package to hand off (or what the hand-off did) and what Close waits for stand.
-   */
-  protected readonly stageCard = computed(() => {
-    const r = this.run();
-    const stage = r?.pipeline?.stage;
-    if (!r || !stage) return false;
-    if (planning(stage)) return this.planningNow();
-    return r.state !== 'changed' && r.state !== 'discarded';
-  });
-  /** What a hand-off did, in the card of its own: for a run without stages, whose Hand off and Close have no card. */
-  protected readonly handOffCard = computed(() => (this.run()?.pipeline ? null : this.handOff()));
-  /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
-  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time, this.issue()?.projectName ?? null));
-  /**
-   * The agent's own turn stopped at its usage limit: its alert, unless a stage's limit already says it. Once the work is
-   * reported the checks run on sessions of their own and the hand-off is GateRook's: the agent's limit waits for the
-   * person's next message, and Try again would send one, which takes the run back to Implementation.
-   */
+
   protected readonly mainLimitShown = computed(() => {
     const r = this.run();
-    const after = !!r?.pipeline && ['checks', 'findings', 'hand-off', 'close'].includes(r.pipeline.stage);
-    return !!r?.worktree && r.state !== 'changed' && !!this.limit() && this.asked()?.wait !== 'limit' && !after;
-  });
-  /**
-   * The one alert of what is asked of the person: the stages' wait, else a test plan whose session stopped. While the
-   * agent's own turn stands at its usage limit, that alert's Try again answers a brief, plan or test plan as well.
-   */
-  protected readonly shownAsk = computed(() => {
-    const a = this.asked() ?? testPlanAsk(this.run(), this.agentName(), this.time);
-    return a && (a.wait === 'approval' || a.wait === 'limit' || !this.mainLimitShown()) ? a : null;
+    return !!r?.worktree && r.state !== 'changed' && !!this.limit();
   });
   /** Try again on the usage limit's alert: the agent takes a message, and no plan waits for the approval. */
   protected readonly retryShown = computed(() => {
     const r = this.run();
-    return !!r && this.mainLimitShown() && this.asked()?.wait !== 'approval'
+    return !!r && this.mainLimitShown()
       && (r.state === 'idle' || r.state === 'ready' || resumable(r));
   });
-  /**
-   * The alert whose action is the primary one, so Send isn't; an alert for a step that can wait leaves it to Send, and
-   * so do the agent's question or request and the calls in Approvals, which take the alert's place while they wait.
-   */
-  protected readonly composerAsk = computed(() => {
-    if (this.agentAsks() || this.callsAsk()) return null;
-    const a = this.shownAsk();
-    return a?.primary ? a.wait : this.retryShown() ? 'usage-limit' : null;
-  });
-  protected modeSentence(mode: string): string {
+  protected modeSentence(run: Run): string {
+    const mode = run.mode;
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
   protected readonly modelText = computed(() => {
@@ -762,21 +510,11 @@ export class TaskPage {
   );
   protected readonly canSwitch = computed(() => {
     const r = this.run();
-    return !!r?.worktree && !taskClosed(r) && (r.state === 'working' || r.state === 'idle' || resumable(r));
-  });
-  /** The task closed on this run: Close's own result is in, and the run takes no more messages. */
-  protected readonly closed = computed(() => taskClosed(this.run()));
-  /**
-   * The message box goes: a closed task takes no more messages, and the rule the retrospective suggests waits for
-   * its two answers alone.
-   */
-  protected readonly noMessages = computed(() => {
-    const r = this.run();
-    return !!r && (taskClosed(r) || stageWait(r) === 'rule');
+    return !!r?.worktree && (r.state === 'working' || r.state === 'idle' || resumable(r));
   });
   protected readonly canCompose = computed(() => {
     const r = this.run();
-    return !!r && r.id === this.conversationRun()?.id && !this.noMessages()
+    return !!r && r.id === this.conversationRun()?.id
       && (this.phase() === 'work' || this.phase() === 'review' || resumable(r));
   });
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
@@ -876,29 +614,22 @@ export class TaskPage {
       const phaseChanged = r?.id !== previous?.id || r?.state !== previous?.state ||
         r?.agentGeneration !== previous?.agentGeneration;
       const planChanged = phaseChanged || r?.version !== previous?.version ||
-        r?.seq !== previous?.seq || r?.handoff?.partial !== previous?.handoff?.partial;
-      // A stage's result comes with a stage that moves or an entry in the conversation.
-      const [p, q] = [r?.pipeline, previous?.pipeline];
-      const stagesChanged = planChanged || p?.stage !== q?.stage || p?.done !== q?.done || p?.round !== q?.round ||
-        p?.waiting !== q?.waiting;
+        r?.seq !== previous?.seq;
       previous = r;
       untracked(() => {
         if (!r || r.state === 'changed') return;
-        if (r.pipeline && stagesChanged) void this.readResults(r.id);
         if (phaseChanged) void this.readDiff(r.id);
-        if (planChanged && handOffOpens(r)) void this.readPlan(r.id);
+        if (planChanged && actionsAvailable(r)) void this.readPlan(r.id);
       });
     });
     const offs = [
+      this.events.on('development.issue-status', e => {
+        if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
+      }),
       this.events.on('development.run', (e) => {
         if (e.runId !== this.conversationRun()?.id) return;
         void this.pull();
-        // The plan review and checks work in sessions of their own: one that starts or ends changes neither the run's state nor
-        // its conversation, so only the run's own read says how far each check is.
-        const r = this.run();
-        // So do Close's reads of the pull request and CI, which change no more than its line on a handed-off run.
-        const stage = r?.pipeline?.stage;
-        if (r?.id === e.runId && (stage === 'plan-review' || stage === 'checks' || stage === 'hand-off' || stage === 'close')) void this.readResults(r.id);
+
       }),
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
@@ -917,16 +648,6 @@ export class TaskPage {
     effect(() => {
       this.waitingCalls();
       const id = this.phase() === 'work' && this.entries().length ? this.run()!.id : null;
-      // A run with stages opens at its top, where what is asked of the person is: its folded conversation moves nothing,
-      // opening it keeps the page where it is, and once open it follows new entries only while the page shows its end.
-      if (this.foldsChat()) {
-        const open = this.chatOpen();
-        this.shownEnd = id;
-        if (!open || !this.chatShown) {
-          this.chatShown = open;
-          return;
-        }
-      }
       const end = id ? this.end() : null;
       const opening = id !== this.shownEnd;
       if (!end || (!opening && Math.abs(end.below) >= NEAR_END)) return;
@@ -957,20 +678,13 @@ export class TaskPage {
     // A review opens after its complete history is rendered. Other links keep their own destinations.
     effect(() => {
       const f = this.fragment();
-      if (this.phase() === 'review' && !this.run()?.pipeline && (!f || f === 'tk-review')) {
+      if (this.phase() === 'review' && (!f || f === 'tk-review')) {
         if ((this.itemsLoaded() || this.itemsError()) && (this.openingReview || f) && this.arrived !== 'tk-review') {
           untracked(() => this.arrive('tk-review', !!f));
         }
       } else if (f && this.ready() && f !== this.arrived) {
         untracked(() => this.arrive(f));
       }
-    });
-    effect(() => {
-      const form = this.handoffForm();
-      const pending = this.pendingTarget;
-      if (!form || !pending) return;
-      this.pendingTarget = null;
-      untracked(() => form.suggestTarget(pending.target));
     });
     afterNextRender(() => this.watchScroll());
   }
@@ -1028,14 +742,6 @@ export class TaskPage {
     }
   }
 
-  protected async ticketStatusChanged(change: Promise<Issue | null>): Promise<void> {
-    const updated = await change;
-    if (!updated || this.destroyRef.destroyed || updated.connectionId !== this.connection() || updated.key !== this.key()) return;
-    this.issue.update(issue => issue && { ...issue, status: updated.status, statusCategory: updated.statusCategory });
-    await this.readIssue(updated.connectionId, updated.key);
-    const r = this.run();
-    if (r && this.phase() === 'review' && handOffOpens(r)) await this.readPlan(r.id);
-  }
 
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
   private async readStart(connection: string | undefined): Promise<void> {
@@ -1061,10 +767,8 @@ export class TaskPage {
     const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
     const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
     const folders = folderIds?.length ? folderIds : undefined;
-    const profile = this.workProfile();
-    const load = (selectedAgent?: string, selectedAccount?: string) => profile === 'standard'
-      ? this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases)
-      : this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases, profile);
+    const load = (selectedAgent?: string, selectedAccount?: string) =>
+      this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases);
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);
@@ -1084,12 +788,6 @@ export class TaskPage {
     } finally {
       if (read === this.previewReads) this.reading.set(false);
     }
-  }
-
-  protected chooseWorkProfile(profile: WorkProfile): void {
-    if (this.workProfile() === profile) return;
-    this.workProfile.set(profile);
-    this.retryPreview();
   }
 
   protected chooseAccount(c: StartChoice): void {
@@ -1171,7 +869,6 @@ export class TaskPage {
 
   /** Forgets the start review, and any read of it under way. */
   private resetPreview(): void {
-    this.workProfile.set('standard');
     ++this.previewReads;
     this.previewRequest.set({});
     this.baseBranches.set({});
@@ -1323,39 +1020,17 @@ export class TaskPage {
     }
   }
 
-  /** The run's own read, for what its stages left; a read asked for while one runs goes again after it. */
-  protected async readResults(id: string): Promise<void> {
-    if (this.resultsRead?.id === id) {
-      this.resultsRead.again = true;
-      return;
-    }
-    const read = { id, again: false };
-    this.resultsRead = read;
-    try {
-      do {
-        read.again = false;
-        try {
-          const full = await this.api.run(id);
-          if (this.resultsRead !== read) return;
-          this.results.set(full);
-        } catch {
-          // shortcut: a failed read leaves the stages without what they left until the run changes; say so on the
-          // Stages card if reads fail in practice.
-        }
-      } while (read.again && this.resultsRead === read);
-    } finally {
-      if (this.resultsRead === read) this.resultsRead = null;
-    }
-  }
+  private actionsRead = 0;
 
   protected async readPlan(id: string): Promise<void> {
+    const read = ++this.actionsRead;
     try {
-      const plan = await this.api.handOffPlan(id);
-      if (id !== this.following) return;
+      const plan = await this.api.runActions(id);
+      if (id !== this.following || read !== this.actionsRead) return;
       this.plan.set(plan);
       this.planError.set(null);
     } catch (e) {
-      if (id === this.following) this.planError.set(problem(e, 'The hand-off can’t be prepared'));
+      if (id === this.following && read === this.actionsRead) this.planError.set(problem(e, 'The available actions couldn’t be loaded'));
     }
   }
 
@@ -1365,44 +1040,9 @@ export class TaskPage {
     answer?.(value === 'bypass');
   }
 
-  protected async refreshHandOff(id: string): Promise<void> {
+  protected async refreshActions(id: string): Promise<void> {
     await this.store.refreshRuns();
     if (this.following === id) await this.readPlan(id);
-  }
-
-  /** A complete hand-off closes the dialog and shows what it did; a partial one stays open on the remaining steps. */
-  protected async handedOff(done: HandedOff): Promise<void> {
-    const complete = !done.handoff.partial;
-    if (complete) this.handoffDialog().close('handed-off');
-    // The hand-off may have moved the ticket: the header shows its status without a reload.
-    if (done.handoff.moved) void this.readIssue(this.connection(), this.key());
-    await this.store.refreshRuns();
-    // A run with stages shows the stage it is on next: Close, or Hand off when the pull request was left out.
-    if (complete) this.arrive(done.run.pipeline ? 'tk-stage-t' : 'tk-done-t');
-  }
-
-  /** Hand off, with the pull request target the agent suggested when there is one. */
-  protected openHandOff(opener?: HTMLElement, target?: string): void {
-    this.handoffDialog().open(opener);
-    const form = this.handoffForm();
-    if (form) form.suggestTarget(target);
-    else this.pendingTarget = { target };
-  }
-
-  /** Straight from the click: the desktop opens the page only for a window that has the focus. */
-  protected openCompare(folderId?: string, kind: 'compare' | 'pull-request' = 'compare'): void {
-    const id = this.run()?.id;
-    if (!id) return;
-    const opening = folderId === undefined
-      ? this.desktop.openCompareUrl(id)
-      : this.desktop.openCompareUrl(id, folderId, kind);
-    opening.catch((e: unknown) =>
-      this.toasts.show({
-        tone: 'danger',
-        title: 'The page didn’t open',
-        body: e instanceof Error ? e.message : String(e),
-      }),
-    );
   }
 
   /** Straight from the click: the desktop opens the worktree only for a window that has the focus. */
@@ -1454,252 +1094,8 @@ export class TaskPage {
 
   protected askStop(opener: HTMLElement): void {
     const r = this.run();
-    if (!r || !canStopRun(r) || this.busy() || this.savingStages()) return;
+    if (!r || !canStopRun(r) || this.busy()) return;
     this.stopDialog().open(opener);
-  }
-
-  protected async skipPlanReview(choice: { runId: string; planRound: number; afterBlockers: boolean }): Promise<void> {
-    const run = this.run();
-    if (!run || run.id !== choice.runId || this.busy() || this.savingStages()) return;
-    if (await this.act('skip-review', () => this.api.skipPlanReview(run.id, choice.planRound, choice.afterBlockers), 'Implementation didn’t start')) {
-      this.toasts.show({ tone: 'success', title: 'Plan approved', body: 'Implementation is starting with the selected plan.' });
-      this.arrive('tk-stage-t');
-    }
-  }
-
-  protected async reviewExceptions(choice: VerificationTarget): Promise<void> {
-    const run = this.run();
-    if (!run || run.id !== choice.runId || this.busy()) return;
-    if (!run.pipeline?.workPolicy) return this.skipVerification(choice);
-    this.exceptions.set({target: choice, tree: '', items: []});
-    this.exceptionDialog().open();
-    try {
-      const record = await this.api.verificationRecord(run.id);
-      if (this.exceptions()?.target !== choice || this.run()?.id !== choice.runId) return;
-      const items = [...(this.verification()?.findings ?? [])];
-      const current = record.checks.filter(check => check.tree === record.tree);
-      const last = new Map(current.map(check => [JSON.stringify([check.repository, check.criterion, check.recipe, check.selector, check.phase]), check]));
-      for (const check of last.values()) if (!['passed','build-passed','manual-passed','expected-red','baseline-captured'].includes(check.outcome)) {
-        items.push(`${record.criterionLabels?.[check.criterion] ?? check.criterion} · ${check.recipe} · ${check.outcome}`);
-      }
-      for (const criterion of record.criteria) if (!current.some(c => c.criterion === criterion && ['passed','manual-passed'].includes(c.outcome)))
-        items.push(`${record.criterionLabels?.[criterion] ?? criterion} · missing passing evidence`);
-      for (const o of record.obligations ?? []) {
-        const matching = current.filter(c => c.repository === o.repository && c.criterion === o.criterion && c.recipe === o.recipe
-          && (!o.selector || c.selector === o.selector));
-        if (!matching.length) items.push(`${o.repository} · ${o.recipe} ${o.selector} · ${o.reason}`);
-      }
-      if (!current.length && !record.criteria.length) items.push('No execution evidence on this snapshot.');
-      this.exceptions.set({target: choice, tree: record.tree, items});
-    } catch (e) {
-      if (this.exceptions()?.target === choice) this.exceptions.set({target: choice, tree: '', items: [], error: problem(e, 'Could not review exceptions').detail});
-    }
-  }
-
-  protected async acceptExceptions(): Promise<void> {
-    const review = this.exceptions();
-    if (!review?.tree) return;
-    await this.skipVerification(review.target, review.tree);
-    this.exceptionDialog().close();
-  }
-
-  protected async skipVerification(choice: VerificationTarget, tree?: string): Promise<void> {
-    const target = this.verification()?.target;
-    if (!target || target.runId !== choice.runId || target.stage !== choice.stage || target.round !== choice.round
-      || this.busy() || this.savingStages()) return;
-    const next = await this.act('skip-verification', () => tree ? this.api.skipVerification(choice.runId, choice.stage, choice.round, tree) : this.api.skipVerification(choice.runId, choice.stage, choice.round),
-      'The verification step wasn’t skipped');
-    const current = this.run();
-    if (next?.pipeline?.stage === 'hand-off' && current?.id === choice.runId && current.pipeline?.stage === 'hand-off') {
-      // Use the action's full reports immediately, even if an earlier read of the running checks is still in flight.
-      this.results.set(next);
-      if (this.resultsRead) {
-        this.resultsRead = null;
-        void this.readResults(choice.runId);
-      }
-      this.toasts.show({ title: 'Ready for hand off', body: 'Review the changes and any open findings.' });
-      this.arrive('tk-stage-t');
-    }
-  }
-
-  /** Approve plan, the alert's one action: the work starts in the mode chosen for it. */
-  protected async approvePlan(): Promise<void> {
-    const r = this.run();
-    if (!r || this.busy()) return;
-    // The plan the page shows: one the agent revised since isn't approved without being read. The list leaves the
-    // stages' rounds out, so until the run's own read comes there is no plan on the page to approve.
-    const plan = r.pipeline?.stages.find((s) => s.id === 'plan')?.rounds ?? 0;
-    if (!plan) {
-      void this.readResults(r.id);
-      this.toasts.show({ title: 'The plan is still loading', body: 'Approve it once you’ve read it.' });
-      return;
-    }
-    if (await this.act('approve', () => this.api.approvePlan(r.id, plan), 'The plan wasn’t approved')) {
-      this.toasts.show({ tone: 'success', title: 'Plan approved', body: `${this.agentName()} starts the work.` });
-      this.arrive('tk-reply');
-    }
-  }
-
-  /**
-   * An answer of the alert: approve the plan, ask for a report, try a stage's own session again, send the run back to
-   * Plan or allow it one more round after its last round of checks, or open the hand-off; on Close, one of its
-   * decisions.
-   */
-  protected answer(answer: AskAnswer, opener: HTMLElement): void {
-    switch (answer) {
-      case 'approve':
-        void this.approvePlan();
-        return;
-      case 'ask':
-        void this.askForStage();
-        return;
-      case 'send-back':
-        void this.sendBackToPlan();
-        return;
-      case 'allow-round':
-        void this.allowRound();
-        return;
-      case 'hand-off':
-        this.openHandOff(opener, this.handOffTarget());
-        return;
-      case 'retry':
-        void this.retryStages();
-        return;
-      case 'open-rules':
-        this.openProjectRules();
-        return;
-      default:
-        void this.closeAnswer(answer);
-    }
-  }
-
-  /** The project's settings in Ticket systems, where the person removes a rule to make room for the suggested one. */
-  private openProjectRules(): void {
-    const r = this.run();
-    if (!r) return;
-    void this.router.navigate(['/tasks/trackers'], { queryParams: { connection: r.connectionId, edit: r.scope } });
-  }
-
-  /**
-   * One of Close's decisions in one click (kit task.html): the merge the person marks, Send back to Implementation or
-   * Close anyway after a failure, the check on the test environment, the retrospective again or the close without it,
-   * and the rule added or skipped. Its toast says what happens next.
-   */
-  protected async closeAnswer(answer: Exclude<AskAnswer, 'approve' | 'ask' | 'send-back' | 'allow-round' | 'hand-off' | 'retry' | 'open-rules'>): Promise<void> {
-    const r = this.run();
-    if (!r || this.busy()) return;
-    const agent = this.agentName();
-    const p = r.pipeline;
-    const checks = p?.stages.find((s) => s.id === 'checks')?.state !== 'skipped';
-    const cases = p ? (environmentCases(p) ?? 0) : 0;
-    const closedToast = (body: string) => ({ tone: 'success' as const, title: 'Task closed', body });
-    const project = this.issue()?.projectName || r.scope || 'this project';
-    const answers = {
-      'mark-merged': {
-        call: () => this.api.markMerged(r.id),
-        failed: 'The work wasn’t marked merged',
-        toast: {
-          title: 'Marked as merged',
-          body: cases ? 'The check on the test environment is next.' : `${agent} looks back at the task next.`,
-        },
-      },
-      'close-back': {
-        call: () => this.api.sendBackFromClose(r.id),
-        failed: 'The run wasn’t sent back to Implementation',
-        toast: {
-          title: 'Sent back to Implementation',
-          body: `${agent} fixes what failed${checks ? ', then ' + (p?.workPolicy ? 'the affected' : 'all three') + ' checks run again' : ''}.`,
-        },
-      },
-      'close-anyway': {
-        call: () => this.api.closeAnyway(r.id),
-        failed: 'The task wasn’t closed',
-        toast: closedToast(`${r.key} is closed as it is.`),
-      },
-      'check-environment': {
-        call: () => this.api.checkEnvironment(r.id),
-        failed: 'The check on the test environment didn’t start',
-        toast: {
-          title: 'Checking on the test environment',
-          body: `${agent} runs ${cases ? `${cases === 1 ? 'the case' : `the ${cases} cases`} of the test plan` : 'the check'} through the run’s endpoints.`,
-        },
-      },
-      'retry-retro': {
-        call: () => this.api.retryRetro(r.id),
-        failed: 'The retrospective didn’t start again',
-        toast: { title: 'Trying the retrospective again', body: `${agent} looks back at the task.` },
-      },
-      'close-without-rule': {
-        call: () => this.api.closeWithoutRule(r.id),
-        failed: 'The task wasn’t closed',
-        toast: closedToast(`${r.key} is closed without a new rule.`),
-      },
-      'add-rule': {
-        call: () => this.api.addRule(r.id),
-        failed: 'The rule wasn’t added',
-        toast: {
-          tone: 'success' as const,
-          title: 'Rule added',
-          // The project by its name, as the kit says it ("on Orders"), else its key.
-          body: `Agents get it at the start of every run on ${project}. ${r.key} is closed.`,
-        },
-      },
-      'skip-rule': {
-        call: () => this.api.skipRule(r.id),
-        failed: 'The rule wasn’t skipped',
-        toast: closedToast(`${r.key} is closed without a new rule.`),
-      },
-    } satisfies Record<typeof answer, { call: () => Promise<Run>; failed: string; toast: { tone?: 'success'; title: string; body: string } }>;
-    const a = answers[answer];
-    const now = await this.act(answer, a.call, a.failed);
-    if (!now) return;
-    // The project had the rule already, as the alert said or as it turned out: nothing was added. The core's answer
-    // says so; the run on the page can still carry the stages as they were read before the click.
-    const close = now.pipeline ? (closePart(now.pipeline, 'main')?.report as CloseReport | null | undefined) : null;
-    this.toasts.show(answer === 'add-rule' && close?.already
-      ? closedToast(`${r.key} is closed. ${this.issue()?.projectName || r.scope || 'The project'} has this rule already, so nothing was added.`)
-      : a.toast);
-  }
-
-  /** The answer in progress shows its spinner; the hand-off is a dialog, never busy. */
-  protected answering(answer: AskAnswer): boolean {
-    return answer !== 'hand-off' && this.busy() === answer;
-  }
-
-  /** Try again: the stage's own session starts once more, after the usage limit or an end without its report. */
-  protected async retryStages(): Promise<void> {
-    const r = this.run();
-    if (!r || this.busy()) return;
-    const what = this.shownAsk()?.subject || 'the plan review';
-    if (await this.act('retry', () => this.api.retryStages(r.id), `${what[0].toUpperCase()}${what.slice(1)} didn’t start again`)) {
-      const on = what === 'the checks' ? 'each' : what === 'the tests' ? 'them' : 'it';
-      this.toasts.show({ title: `Trying ${what} again`, body: `A separate session of ${this.agentName()} starts on ${on}.` });
-    }
-  }
-
-  /** Send back to Plan after the last round of checks: the agent revises the plan with what is still open. */
-  protected async sendBackToPlan(): Promise<void> {
-    const r = this.run();
-    if (!r || this.busy()) return;
-    if (await this.act('send-back', () => this.api.sendBackToPlan(r.id), 'The run wasn’t sent back to Plan')) {
-      this.toasts.show({
-        title: 'Sent back to Plan',
-        body: `${this.agentName()} revises the plan with the findings. Every later stage runs again.`,
-      });
-    }
-  }
-
-  /** Allow one more round after the last round of checks: the agent fixes the findings, then all three checks run again. */
-  protected async allowRound(): Promise<void> {
-    const r = this.run();
-    if (!r || this.busy()) return;
-    const round = (r.pipeline?.round ?? 0) + 1;
-    if (await this.act('allow-round', () => this.api.allowRound(r.id), 'One more round wasn’t allowed')) {
-      this.toasts.show({
-        title: `Round ${round} allowed`,
-        body: `${this.agentName()} fixes the findings once more, then ${r.pipeline?.workPolicy ? 'the affected' : 'all three'} checks run again.`,
-      });
-    }
   }
 
   /**
@@ -1709,12 +1105,8 @@ export class TaskPage {
   protected async retryLimit(): Promise<void> {
     const r = this.run();
     if (!r || this.busy() || !this.retryShown()) return;
-    const wait = this.asked()?.wait;
-    if (wait === 'brief' || wait === 'plan' || wait === 'work') return this.askForStage();
     this.busy.set('retry');
     try {
-      // Nothing left to try again there is no failure: the message still goes.
-      if (testPlanAsk(r, '')) await this.api.retryStages(r.id).catch(() => undefined);
       const sent = await this.api.sendMessage(
         r.id, `Continue working on ${r.key} from where you stopped.`, [], r.agentGeneration ?? 0,
         { resumeIfNeeded: resumable(r) },
@@ -1730,40 +1122,6 @@ export class TaskPage {
     }
   }
 
-  /** Ask for the brief, the plan or the report of the work the agent ended its turn without. */
-  protected async askForStage(): Promise<void> {
-    const r = this.run();
-    const what = this.asked()?.wait;
-    if (!r || this.busy() || (what !== 'brief' && what !== 'plan' && what !== 'work')) return;
-    if (await this.act('ask', () => this.api.askForStage(r.id), `${this.agentName()} wasn’t asked`)) {
-      const asked = what === 'work' ? 'the report of the work' : `the ${what}`;
-      this.toasts.show({ title: `Asked for ${asked}`, body: `${this.agentName()} gets GateRook’s message now.` });
-      this.arrive('tk-reply');
-    }
-  }
-
-  /** A finished stage's name in the Stages card: the task file at that stage. */
-  protected openTaskFile(e: { readonly stage: RunStageId; readonly opener: HTMLElement }): void {
-    this.taskFile()?.open(e.stage, e.opener);
-  }
-
-  /** Save in Stages of this run: the core keeps what is off; a stage that has started stays as it was. */
-  protected async setStages(off: readonly RunStageId[]): Promise<void> {
-    const r = this.run();
-    if (!r || this.savingStages()) return;
-    const before = r.pipeline ?? null;
-    this.savingStages.set(true);
-    try {
-      this.store.setRun(before?.workPolicy ? await this.api.setRunStages(r.id, off, before) : await this.api.setRunStages(r.id, off));
-      this.toasts.show({ title: 'Stages saved', body: stagesSaved(off, before) });
-    } catch (e) {
-      const p = problem(e, 'The stages weren’t saved');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    } finally {
-      this.savingStages.set(false);
-    }
-  }
-
   protected async stop(): Promise<void> {
     const r = this.run();
     if (!r || !canStopRun(r) || this.busy()) return;
@@ -1772,17 +1130,17 @@ export class TaskPage {
     if (ok)
       this.toasts.show({
         title: 'Run stopped',
-        body: r.pipeline ? 'Select Continue run in Stages to pick up where it stopped.' : 'Send a message to continue in the same worktree.',
+        body: 'Send a message to continue in the same worktree.',
       });
   }
 
   protected async resume(): Promise<void> {
     const r = this.run();
-    if (!r || !resumable(r) || taskClosed(r) || this.busy() || this.savingStages()) return;
-    if (await this.act('resume', () => this.api.resumeRun(r.id, canContinueStage(r)), 'The run didn’t continue'))
+    if (!r || !resumable(r) || this.busy()) return;
+    if (await this.act('resume', () => this.api.resumeRun(r.id), 'The run didn’t continue'))
       this.toasts.show({
         title: 'Run continued',
-        body: this.run()?.watchingPullRequest ? 'GateRook is watching the pull request again.' : `${this.agentName()} picks up the same conversation.`,
+        body: `${this.agentName()} picks up the same conversation.`,
       });
   }
 
@@ -1876,10 +1234,6 @@ export class TaskPage {
     });
   }
 
-  /**
-   * Runs `call`, then reads the runs again: the run as the core answered, or null (with a toast) when it refused. A
-   * conflict means the run changed since the page read it, so the page reads it again too, with what its stages left.
-   */
   private async act(
     what: Busy,
     call: () => Promise<Run>,
@@ -1898,7 +1252,7 @@ export class TaskPage {
       if (isApiError(e) && e.kind === 'conflict') {
         void this.store.refreshRuns();
         const id = this.run()?.id;
-        if (id) void this.readResults(id);
+        if (id) void this.readPlan(id);
       }
       return null;
     } finally {
@@ -1911,7 +1265,6 @@ export class TaskPage {
     this.runBrowser()?.openAt(page.tabId, page.url);
   }
 
-  /** An element the person picked in the run's browser goes into their message, by the agent's reference to it. */
   protected mentionElement(pick: RunBrowserPick): void {
     const composer = this.composer();
     if (!composer) {
@@ -1939,15 +1292,13 @@ export class TaskPage {
 
   protected async publishWithAgent(request: ReviewBranches): Promise<void> {
     const run = this.run();
-    if (!run || this.busy() || this.publicationPending() || this.phase() !== 'review' && run.state !== 'handed-off') return;
-    if (request.action === 'merge') return this.mergeLocally(run, request);
+    if (!run || this.busy() || this.publicationPending() || !this.showActions()) return;
     const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
       (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
     this.publishing.update(ids => [...ids, run.id]);
     try {
-      const sent = await this.api.publishWithAgent(run.id, { ...request, action: 'pr', agentGeneration: run.agentGeneration ?? 0 });
+      const sent = await this.api.publishWithAgent(run.id, { ...request, agentGeneration: run.agentGeneration ?? 0 });
       if (!current()) return;
-      this.handoffDialog().close('sent');
       this.messageChanged(sent.run);
       this.arrive('tk-reply');
       if (sent.warnings.length) this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
@@ -1955,88 +1306,15 @@ export class TaskPage {
       if (!current()) return;
       const p = problem(error, 'The agent request wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      if (isApiError(error) && error.status === 409) await this.refreshHandOff(run.id);
+      if (isApiError(error) && error.status === 409) await this.refreshActions(run.id);
     } finally {
       this.publishing.update(ids => ids.filter(id => id !== run.id));
     }
-  }
-
-  /**
-   * GateRook commits the run's work and merges it into the chosen local branches. A repository whose changes conflict
-   * is left as it was: its toast offers to bring the branch into the task, where the conflicts can be resolved.
-   */
-  private async mergeLocally(run: Run, request: ReviewBranches): Promise<void> {
-    const { headSha, treeSha, targets } = request;
-    this.publishing.update(ids => [...ids, run.id]);
-    try {
-      const done = await this.api.mergeLocally(run.id, { headSha, treeSha, targets });
-      if (this.destroyRef.destroyed || this.run()?.id !== run.id) return;
-      const merged = done.merges.filter(m => m.sha);
-      const where = (m: LocalMerge) => this.multiRepo(done.merges) ? m.folderDisplay + ' into ' + m.target : m.target;
-      if (merged.length) {
-        const moved = merged.filter(m => m.checkout).map(m => m.checkout);
-        this.toasts.show({ tone: 'success', title: 'Merged into ' + merged.map(where).join(', '),
-          body: 'GateRook committed the task’s work and merged it. Nothing was pushed.'
-            + (moved.length ? ' The checkout in ' + moved.join(', ') + ' moved with it.' : '') });
-      }
-      for (const m of done.merges.filter(c => c.conflicts.length)) {
-        const tip = targets[m.id];
-        this.toasts.show({ tone: 'warning', title: 'Nothing merged into ' + where(m),
-          body: 'The task’s changes conflict with ' + m.target + ' in ' + m.conflicts.join(', ') + '. Bring '
-            + m.target + ' into the task, resolve the conflicts there, then merge again.',
-          actions: tip ? [{ label: 'Bring ' + m.target + ' into the task', onClick: () => void this.bringIn(run.id, m.id, tip) }] : [] });
-      }
-      if (done.merges.every(m => m.sha)) this.handoffDialog().close('merged');
-      await this.refreshHandOff(run.id);
-    } catch (error) {
-      if (this.destroyRef.destroyed || this.run()?.id !== run.id) return;
-      const p = problem(error, 'Nothing was merged');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      if (isApiError(error) && error.status === 409) await this.refreshHandOff(run.id);
-    } finally {
-      this.publishing.update(ids => ids.filter(id => id !== run.id));
-    }
-  }
-
-  private multiRepo(merges: readonly LocalMerge[]): boolean {
-    return merges.length > 1 || (this.plan()?.repositories?.length ?? 0) > 1;
-  }
-
-  /** Brings a local branch into the task, as Update branch does; conflicts stay in the files to resolve. */
-  private async bringIn(runId: string, repository: string, target: { readonly branch: string; readonly sha: string }): Promise<void> {
-    try {
-      const b = await this.api.bringIn(runId, { repository, branch: target.branch, sha: target.sha });
-      if (b.conflicts.length) {
-        this.toasts.show({ tone: 'warning', title: target.branch + ' is in the task, with conflicts',
-          body: 'Resolve the conflict markers in ' + b.conflicts.join(', ') + ', or ask ' + this.agentName()
-            + ' to. GateRook records the merge with its next commit.' });
-      } else {
-        this.toasts.show({ tone: 'success', title: 'Brought ' + target.branch + ' into the task' });
-      }
-    } catch (error) {
-      const p = problem(error, target.branch + ' wasn’t brought in');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    }
-    if (!this.destroyRef.destroyed) await this.refreshHandOff(runId);
   }
 
   /** A waiting message taken back to edit goes to the message box. */
   protected editQueued(text: string): void {
     this.composer()?.restore(text);
-  }
-
-  protected replyToBrief(question: string): void {
-    if (this.canCompose() && !this.replyTarget()) this.composer()?.replyToBrief(question);
-  }
-
-  /** A suggested next message goes to the message box; one with a pull request target opens Hand off with it. */
-  protected chooseReviewAction(action: ReviewAction): void {
-    if (action.kind === 'handoff' || action.target) {
-      const opener = this.doc.activeElement instanceof HTMLElement ? this.doc.activeElement : undefined;
-      this.openHandOff(opener, action.target);
-    } else {
-      this.composer()?.addSuggestion(action.prompt);
-    }
   }
 
   protected showMoreDiffs(): void {
@@ -2054,7 +1332,6 @@ export class TaskPage {
 
   /** In-place updates such as a new command preview keep the reader's position when the end hasn't moved. */
   protected toNewest(previousGap = 0): void {
-    if (this.foldsChat() && !this.chatOpen()) return;
     const end = this.end();
     if (end && end.below !== previousGap) end.main.scrollTop += end.below;
   }
@@ -2100,8 +1377,8 @@ export class TaskPage {
       main.scrollTop += summaryTop - main.clientHeight / 3;
     } else {
       // In one column, leave room for the conversation above the Review card.
-      const handoffTop = sidebar.getBoundingClientRect().top - viewport.top;
-      const offset = handoffTop - main.clientHeight / 2;
+      const actionsTop = sidebar.getBoundingClientRect().top - viewport.top;
+      const offset = actionsTop - main.clientHeight / 2;
       main.scrollTop += focusSummary ? Math.min(offset, summaryTop) : offset;
     }
   }

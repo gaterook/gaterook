@@ -3,6 +3,7 @@ package com.gaterook.core.development.internal.tracker;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerServer;
 import com.gaterook.core.development.internal.tracker.github.GitHubTracker;
+import com.gaterook.core.development.internal.tracker.github.GitHubIssueWorkflow;
 import java.util.List;
 import java.util.function.Supplier;
 import mockwebserver3.MockResponse;
@@ -13,7 +14,7 @@ class GitHubTrackerContractTest extends TrackerProviderContract {
 
   @Override
   protected IssueTracker tracker(TrackerHarness h) {
-    return new GitHubTracker(h.http, h.cursors, JSON);
+    return new GitHubTracker(h.http, h.cursors, JSON, org.mockito.Mockito.mock(GitHubIssueWorkflow.class));
   }
 
   @Override

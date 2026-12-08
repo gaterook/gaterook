@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
@@ -19,7 +18,6 @@ import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.development.internal.tracker.TrackerException;
 import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +42,7 @@ class GitHubTrackerTest {
   void start() {
     harness = new TrackerHarness();
     server = new TrackerServer();
-    github = new GitHubTracker(harness.http, harness.cursors, TrackerHarness.JSON);
+    github = new GitHubTracker(harness.http, harness.cursors, TrackerHarness.JSON, org.mockito.Mockito.mock(GitHubIssueWorkflow.class));
   }
 
   @AfterEach
@@ -324,38 +322,6 @@ class GitHubTrackerTest {
   // ── Moves ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void leavingOpenIsTheDefaultAndSendsNothing() {
-    List<HandOffMove> moves = github.handOffMoves(link(Map.of()), "acme/api#1");
-
-    assertThat(moves).extracting(HandOffMove::id).containsExactly("leave", "close");
-    assertThat(moves.getFirst().preferred()).isTrue();
-    github.applyMove(link(Map.of()), "acme/api#1", "leave");
-    assertThat(server.requests()).isEmpty();
-  }
-
-  @Test
-  void closingSendsStateAndReasonAndTheLabelMoveExistsOnlyWhenConfigured() throws Exception {
-    server.on("PATCH", "/api/v3/repos/acme/api/issues/1", r -> TrackerServer.json(200, "{}"));
-    server.on("POST", "/api/v3/repos/acme/api/issues/1/labels", r -> TrackerServer.json(200, "[]"));
-    Link labelled = link(Map.of("handOffLabel", "in-review"));
-
-    github.applyMove(link(Map.of()), "acme/api#1", "close");
-    assertThatThrownBy(() -> github.applyMove(link(Map.of()), "acme/api#1", "label:in-review"))
-        .isInstanceOf(TrackerException.class);
-    github.applyMove(labelled, "acme/api#1", "label:in-review");
-
-    JsonNode patch = TrackerHarness.JSON.readTree(server.to("PATCH", "/api/v3/repos/acme/api/issues/1").getFirst()
-        .getBody().utf8());
-    assertThat(patch.path("state").asString()).isEqualTo("closed");
-    assertThat(patch.path("state_reason").asString()).isEqualTo("completed");
-    assertThat(github.handOffMoves(labelled, "acme/api#1")).extracting(HandOffMove::id)
-        .containsExactly("leave", "close", "label:in-review");
-    assertThat(TrackerHarness.JSON.readTree(server.to("POST", "/api/v3/repos/acme/api/issues/1/labels").getFirst()
-        .getBody().utf8()).path("labels").toString()).isEqualTo("[\"in-review\"]");
-    assertThatThrownBy(() -> github.applyMove(labelled, "acme/api#1", "label:other")).isInstanceOf(TrackerException.class);
-  }
-
-  @Test
   void aPullRequestOpensOnTheConnectionsOwnSiteAndARefusalIsTheTrackers() throws Exception {
     String web = server.address();
     server.on("POST", "/api/v3/repos/acme/api/pulls", r -> TrackerServer.json(201, "{\"number\":7,\"html_url\":\""
@@ -535,17 +501,14 @@ class GitHubTrackerTest {
   }
 
   @Test
-  void startingARunChangesNothingOnGitHubAndTheHandOffSaysItFixesTheIssue() {
+  void theDefaultWorkflowOffersFourStatusesAndStartsInProgress() {
     RunOptions options = github.runOptions();
 
     assertThat(options.parts()).extracting(p -> p.id() + "=" + p.on()).containsExactly("comments=true", "labels=true",
         "linked=false");
-    assertThat(options.offers()).isEqualTo(new RunSettings.Offers(false, false, true));
-    assertThat(options.startStatus()).isNull();
-    assertThat(options.handOffStatus()).isNull();
-    assertThat(github.statuses(link(Map.of()))).isEmpty();
-    assertThatThrownBy(() -> github.logWork(link(Map.of()), "acme/api#1", Instant.EPOCH,
-        Duration.ofMinutes(5), null)).isInstanceOf(TrackerException.class);
+    assertThat(options.offers()).isEqualTo(new RunSettings.Offers(true));
+    assertThat(options.startStatus()).isEqualTo("In progress");
+    assertThat(github.statuses(link(Map.of()))).containsExactly("Open", "In progress", "In Review", "Done");
     assertThat(server.requests()).isEmpty();
   }
 

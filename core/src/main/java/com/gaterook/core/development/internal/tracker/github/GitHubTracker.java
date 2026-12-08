@@ -5,7 +5,6 @@ import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
@@ -89,16 +88,18 @@ public class GitHubTracker implements IssueTracker {
       new RunSettings.Part(RunOptions.LABELS, "Labels", "labels", true),
       new RunSettings.Part(RunOptions.LINKED, "Titles of linked issues and pull requests", "linked issues", false)),
       "You are working on GitHub issue {key}: {title}.\n{description}\n{labels}\n{comments}\n{linked issues}\n"
-          + RunOptions.CLOSING, new RunSettings.Offers(false, false, true), null, null);
+          + RunOptions.CLOSING, new RunSettings.Offers(true), "In progress");
 
   private final TrackerHttp http;
   private final TrackerCursors cursors;
   private final JsonMapper json;
+  private final GitHubIssueWorkflow workflow;
 
-  public GitHubTracker(TrackerHttp http, TrackerCursors cursors, JsonMapper json) {
+  public GitHubTracker(TrackerHttp http, TrackerCursors cursors, JsonMapper json, GitHubIssueWorkflow workflow) {
     this.http = http;
     this.cursors = cursors;
     this.json = json;
+    this.workflow = workflow;
   }
 
   @Override
@@ -120,9 +121,7 @@ public class GitHubTracker implements IssueTracker {
   public ConnectForm connectForm() {
     return new ConnectForm("Leave empty for github.com, or the address of your GitHub Enterprise Server", false,
         List.of(new ConnectForm.Field("token", "Fine-grained personal access token", "secret",
-            "Issues: read and write, on the repositories you use", true),
-            new ConnectForm.Field("handOffLabel", "Label to add at hand-off (optional)", "text",
-                "For example in-review", false)));
+            "Issues: read and write, on the repositories you use", true)));
   }
 
   /** github.com when empty; otherwise the Enterprise Server's address, whose API is {@code /api/v3}. */
@@ -255,6 +254,10 @@ public class GitHubTracker implements IssueTracker {
 
   @Override
   public Issue get(Link link, String key) {
+    return requiredRow(link, readIssue(link, key));
+  }
+
+  private JsonNode readIssue(Link link, String key) {
     Matcher m = key(key);
     JsonNode body = http.tree(http.require(fetch(link, uri(link, "/repos/" + m.group(1) + "/" + m.group(2)
         + "/issues/" + m.group(3))), "read the issue"));
@@ -265,6 +268,10 @@ public class GitHubTracker implements IssueTracker {
     if (!"open".equals(state) && !"closed".equals(state)) {
       throw new TrackerException(Kind.INVALID, "GitHub did not return the issue's current state.");
     }
+    return body;
+  }
+
+  private Issue requiredRow(Link link, JsonNode body) {
     return row(link, body, true).orElseThrow(() -> new TrackerException(Kind.INVALID,
         "GitHub answered with an issue GateRook can't read."));
   }
@@ -282,18 +289,28 @@ public class GitHubTracker implements IssueTracker {
       return Optional.empty();
     }
     String state = n.path("state").asString("open");
-    String reason = n.path("state_reason").asString("");
-    String status = "closed".equals(state) ? "not_planned".equals(reason) ? "Closed as not planned" : "Closed" : "Open";
+    String key = repo + "#" + number;
+    long issueId = n.path("id").asLong(0);
+    String status = "closed".equals(state) ? "Done" : "Open";
+    if (issueId > 0) {
+      if ("open".equals(state)) {
+        String local = workflow.status(link.connectionId(), issueId);
+        if (local != null) status = local;
+      } else if ("closed".equals(state) && withBody) {
+        workflow.set(link.connectionId(), issueId, "Done");
+      }
+    }
     JsonNode assigned = n.path("assignee");
     String assignee = assigned.path("login").asString("");
     JsonNode assignees = n.path("assignees");
     boolean openAndUnassigned = n.path("state").asString("").equals("open") && assigned.isNull()
         && (assignees.isMissingNode() || assignees.isArray() && assignees.isEmpty());
-    // The repository is the project; GitHub's issue types aren't read, and open is new while closed is done.
-    return Optional.of(new Issue(link.connectionId(), repo + "#" + number, cut(n.path("title").asString(""), 512),
+    // The repository is the project and the workflow supplies the issue status.
+    return Optional.of(new Issue(link.connectionId(), key, cut(n.path("title").asString(""), 512),
         status, null, assignee.isEmpty() ? null : assignee, web(link) + "/" + repo + "/issues/" + number,
         instant(n.path("updated_at").asString("")), withBody ? cut(n.path("body").asString(""), 20_000) : null, repo,
-        repo, null, "closed".equals(state) ? "done" : "new", instant(n.path("created_at").asString("")), List.of(),
+        repo, null, "Done".equals(status) ? "done" : "Open".equals(status) ? "new" : "indeterminate",
+        instant(n.path("created_at").asString("")), List.of(),
         assignee.isBlank() ? null : http.avatars().github(link, assigned.path("avatar_url").asString("")),
         openAndUnassigned));
   }
@@ -361,7 +378,7 @@ public class GitHubTracker implements IssueTracker {
     }
   }
 
-  // ── Create, comment, hand-off ───────────────────────────────────────────────────────────────────────────────
+  // ── Create and comment ───────────────────────────────────────────────────────────────────────────────
 
   @Override
   public CreateResult create(Link link, CreateRequest request) {
@@ -476,23 +493,44 @@ public class GitHubTracker implements IssueTracker {
   }
 
   @Override
-  public StatusChoices statusChoices(Link link, String key) {
-    Issue issue = currentIssue(link, key);
-    IssueTransition choice = "done".equals(issue.statusCategory())
-        ? new IssueTransition("reopen", "Reopen", "Open", "new")
-        : new IssueTransition("close", "Close as completed", "Closed", "done");
-    return new StatusChoices(issue.key(), issue.status(), List.of(choice));
+  public List<String> statuses(Link link) {
+    return List.of("Open", "In progress", "In Review", "Done");
   }
 
   @Override
-  public void applyStatus(Link link, String target, IssueTransition transition) {
-    Matcher m = key(target);
+  public StatusChoices statusChoices(Link link, String key) {
+    JsonNode body = readIssue(link, key);
+    Issue issue = requiredRow(link, body);
+    long issueId = body.path("id").asLong(0);
+    if (issueId <= 0) throw new TrackerException(Kind.INVALID, "GitHub did not return the issue ID.");
+    if (!issue.key().equalsIgnoreCase(key)) {
+      throw new TrackerException(Kind.INVALID, "GitHub returned a different issue. Refresh the task.");
+    }
+    List<IssueTransition> choices = "done".equals(issue.statusCategory())
+        ? List.of(new IssueTransition("reopen", "Reopen on GitHub", "Open", "new"))
+        : List.of(new IssueTransition("open", "Open", "Open", "new"),
+            new IssueTransition("in-progress", "In progress", "In progress", "indeterminate"),
+            new IssueTransition("in-review", "In Review", "In Review", "indeterminate"),
+            new IssueTransition("close", "Close as completed on GitHub", "Done", "done"));
+    return new StatusChoices(new StatusTarget(issue.key(), Long.toString(issueId)), issue.status(), choices.stream()
+        .filter(choice -> !choice.status().equals(issue.status())).toList());
+  }
+
+  @Override
+  public void applyStatus(Link link, StatusTarget target, IssueTransition transition) {
+    Matcher m = key(target.address());
+    long issueId = Long.parseLong(target.identity());
+    if (Set.of("open", "in-progress", "in-review").contains(transition.id())) {
+      workflow.set(link.connectionId(), issueId, transition.status());
+      return;
+    }
     String path = "/repos/" + m.group(1) + "/" + m.group(2) + "/issues/" + m.group(3);
     JsonNode updated = http.tree(setIssueState(link, path, transition.id()));
     String expected = "close".equals(transition.id()) ? "closed" : "open";
-    if (!expected.equals(updated.path("state").asString(""))) {
+    if (!expected.equals(updated.path("state").asString("")) || updated.path("id").asLong(0) != issueId) {
       throw new TrackerException(Kind.UNCERTAIN, "GitHub did not confirm the selected state. Refresh the task list.");
     }
+    workflow.set(link.connectionId(), issueId, transition.status());
   }
 
   private Reply setIssueState(Link link, String path, String id) {
@@ -502,40 +540,6 @@ public class GitHubTracker implements IssueTracker {
       default -> throw new TrackerException(Kind.INVALID, "Choose an available issue state.");
     };
     return http.require(send(link, "PATCH", uri(link, path), body), "change the issue state");
-  }
-
-  @Override
-  public List<HandOffMove> handOffMoves(Link link, String key) {
-    key(key);
-    List<HandOffMove> moves = new ArrayList<>();
-    moves.add(new HandOffMove("leave", "Leave open (the pull request closes it)", true));
-    moves.add(new HandOffMove("close", "Close as completed", false));
-    String label = handOffLabel(link);
-    if (label != null) {
-      moves.add(new HandOffMove("label:" + label, "Add label " + label, false));
-    }
-    return moves;
-  }
-
-  @Override
-  public void applyMove(Link link, String key, String moveId) {
-    Matcher m = key(key);
-    String issue = "/repos/" + m.group(1) + "/" + m.group(2) + "/issues/" + m.group(3);
-    if ("leave".equals(moveId)) {
-      return;
-    }
-    if ("close".equals(moveId)) {
-      setIssueState(link, issue, moveId);
-      return;
-    }
-    String label = handOffLabel(link);
-    if (label != null && ("label:" + label).equals(moveId)) {
-      ObjectNode body = json.createObjectNode();
-      body.putArray("labels").add(label);
-      http.require(send(link, "POST", uri(link, issue + "/labels"), body), "add the label");
-      return;
-    }
-    throw new TrackerException(Kind.INVALID, "That is not a move of this issue.");
   }
 
   // ── Runs: what an agent gets ────────────────────────────────────────────────────────────────────────────────
@@ -722,11 +726,6 @@ public class GitHubTracker implements IssueTracker {
   }
 
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
-
-  private static String handOffLabel(Link link) {
-    String label = link.settings().get("handOffLabel");
-    return label != null && LABEL.matcher(label).matches() ? label : null;
-  }
 
   private Reply fetch(Link link, URI uri) {
     return send(link, "GET", uri, null);

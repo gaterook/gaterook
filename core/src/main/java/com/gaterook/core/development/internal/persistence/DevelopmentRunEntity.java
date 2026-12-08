@@ -67,7 +67,7 @@ public class DevelopmentRunEntity {
   @Column(name = "branch", length = 255, nullable = false, updatable = false)
   private String branch;
 
-  @Column(name = "base_branch", length = 255, nullable = false, updatable = false)
+  @Column(name = "base_branch", length = 255, nullable = false)
   private String baseBranch;
 
   @Column(name = "base_sha", length = 64)
@@ -143,7 +143,6 @@ public class DevelopmentRunEntity {
   private Boolean profilePolicy;
 
   public Boolean getProfilePolicy() { return profilePolicy; }
-  public void requireProfilePolicy() { profilePolicy = true; }
 
   @Version
   @Column(name = "version", nullable = false)
@@ -260,6 +259,10 @@ public class DevelopmentRunEntity {
     return baseBranch;
   }
 
+  public void setBaseBranch(String baseBranch) {
+    this.baseBranch = Objects.requireNonNull(baseBranch);
+  }
+
   public String getBaseSha() {
     return baseSha;
   }
@@ -369,16 +372,8 @@ public class DevelopmentRunEntity {
     return prUrl;
   }
 
-  public void setPrUrl(String prUrl) {
-    this.prUrl = prUrl;
-  }
-
   public String getHandoff() {
     return handoff;
-  }
-
-  public void setHandoff(String handoff) {
-    this.handoff = handoff;
   }
 
   public Instant getCreatedAt() {

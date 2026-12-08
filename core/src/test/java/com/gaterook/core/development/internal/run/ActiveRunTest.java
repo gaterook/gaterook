@@ -38,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import com.gaterook.core.development.internal.session.WorktreeGit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,6 +70,8 @@ class ActiveRunTest {
   private PermissionBroker broker;
   private ActiveRun run;
   private boolean closing;
+  private volatile String gitRevision = "old";
+  private volatile boolean targetsCurrent;
 
   @BeforeEach
   void run() {
@@ -85,6 +88,12 @@ class ActiveRunTest {
     run = new ActiveRun("dr_1", items, broker, new ActiveRun.Host() {
       @Override
       public boolean coreStopping() { return closing; }
+
+      @Override
+      public String gitRevision(ActiveRun r, WorktreeGit git) { return gitRevision; }
+
+      @Override
+      public boolean reviewedTargetsCurrent(ActiveRun r) { return targetsCurrent; }
 
       @Override
       public void changed(ActiveRun r) {}
@@ -148,6 +157,41 @@ class ActiveRunTest {
   }
 
   @Test
+  void staleGitApprovalsCannotReleaseANativeCommand() throws Exception {
+    WorktreeGit git = WorktreeGit.commands(dir, List.of("develop")).getFirst();
+    PermissionAsk ask = new PermissionAsk("git", RunItem.ToolKind.EXECUTE, "Run Git", git.command(),
+        List.of(dir.toString()), List.of(new PermissionOption("allow", "Allow", Kind.ALLOW_ONCE),
+        new PermissionOption("deny", "Deny", Kind.REJECT_ONCE)));
+    broker.mode(Mode.EDIT);
+    CompletableFuture<PermissionDecision> decided = CompletableFuture.supplyAsync(() -> run.gitPermission(git, ask));
+    for (int i = 0; i < 500 && !broker.waiting("perm:git"); i++) Thread.sleep(10);
+    gitRevision = "new";
+    broker.answer("perm:git", "allow");
+    assertThat(decided.get(5, TimeUnit.SECONDS).allowed()).isFalse();
+    assertThat(stored("perm:git").get("state").asString()).isEqualTo("denied");
+    gitRevision = "";
+    assertThat(run.gitPermission(git, ask).allowed()).isFalse();
+    gitRevision = "unchanged";
+    broker.mode(Mode.ASK);
+    assertThat(run.gitPermission(git, ask).allowed()).isFalse();
+  }
+
+  @Test
+  void aReviewedGitCommandNeedsCurrentTargetsOnBothSidesOfApproval() throws Exception {
+    PermissionAsk ask = new PermissionAsk("merge", RunItem.ToolKind.EXECUTE, "Merge", "git merge --ff-only task",
+        List.of("/workspace/shop"), List.of(new PermissionOption("allow", "Allow", Kind.ALLOW_ONCE)));
+    broker.mode(Mode.BYPASS);
+    assertThat(run.reviewedCommand(ask).allowed()).isFalse();
+    targetsCurrent = true;
+    var result = CompletableFuture.supplyAsync(() -> run.reviewedCommand(ask));
+    for (int i = 0; i < 500 && !broker.waiting("perm:merge"); i++) Thread.sleep(10);
+    assertThat(broker.waiting("perm:merge")).isTrue();
+    targetsCurrent = false;
+    broker.answer("perm:merge", "allow");
+    assertThat(result.get(5, TimeUnit.SECONDS).allowed()).isFalse();
+  }
+
+  @Test
   void thePageIsOfferedOnlyTheOneTimeAnswers() throws Exception {
     PermissionAsk ask = new PermissionAsk("toolu_1", RunItem.ToolKind.EDIT, "Edit app.js", null, List.of("app.js"),
         List.of(new PermissionOption("allow", "Allow", Kind.ALLOW_ONCE),
@@ -181,7 +225,7 @@ class ActiveRunTest {
     }
 
     assertThat(stored("perm:toolu_5").get("detail").asString()).isEqualTo("@@ -1 +1 @@\n-a\n+b");
-    broker.answer("perm:toolu_5", "deny", "Keep a", chosen -> {});
+    broker.answer("perm:toolu_5", "deny", "Keep a");
     assertThat(decided.get(5, TimeUnit.SECONDS).message()).endsWith("Keep a");
     JsonNode ended = stored("perm:toolu_5");
     assertThat(ended.get("message").asString()).isEqualTo("Keep a");

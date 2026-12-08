@@ -43,10 +43,10 @@ import {
   startChoices,
 } from '../task/task.data';
 import { GwAgentsAtWork, RunCard, planLine, runCard } from './agents-at-work';
-import { groupIssues, inTaskList, issueKind, priorityMark } from './issues.data';
+import { groupIssues, inTaskList, issueKind, priorityMark, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
+import { EventStream } from '../../core/events/event-stream';
 import { GwIssueAssignee } from './issue-assignee';
-import { GwIssueStatus } from './issue-status';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 import { appAnchor } from '../clients/clients-view';
 
@@ -93,7 +93,7 @@ const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 /** Tasks groups current work by sprint and lists released tickets in tracker search order. */
 @Component({
   selector: 'gw-tasks-page',
-  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwIssueStatus, GwAgentsAtWork],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwAgentsAtWork],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './tasks.page.html',
@@ -130,6 +130,7 @@ export class TasksPage {
   protected readonly time = inject(TimeService);
   /** Where a working run is, on its issue's row: "Writing the brief". */
   protected readonly plan = planLine;
+  protected readonly statusTone = statusTone;
   /** An agent's row on AI apps, where its accounts are. */
   protected readonly appAnchor = appAnchor;
   private readonly api = inject(DevelopmentApi);
@@ -302,6 +303,10 @@ export class TasksPage {
   );
 
   constructor() {
+    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => {
+      const connection = this.connectionId();
+      if (this.inUse() && (!connection || connection === event.connectionId)) void this.load(this.request());
+    }));
     this.destroy.onDestroy(() => {
       clearTimeout(this.typing);
       ++this.reads;
@@ -352,37 +357,6 @@ export class TasksPage {
 
   protected onCreated(): void {
     void this.load(this.request());
-  }
-
-  protected async onStatusChanged(change: Promise<Issue | null>, row: HTMLTableRowElement): Promise<void> {
-    const updated = await change;
-    if (!updated || this.destroy.destroyed) return;
-    if (!row.isConnected) {
-      // The write finished after the user switched lists or collapsed the originating sprint.
-      if (this.inUse()) await this.load(this.request());
-      return;
-    }
-    const doc = row.ownerDocument;
-    const hadFocus = row.contains(doc.activeElement);
-    this.page.update(page => page && ({
-      ...page,
-      items: page.items.map(issue => issue.connectionId === updated.connectionId && issue.key === updated.key
-        ? { ...issue, status: updated.status, statusCategory: updated.statusCategory }
-        : issue),
-    }));
-    const scope = this.scope();
-    // The tracker evaluates resolution, assignment, the saved JQL and any side effects of the transition.
-    const reevaluate = (scope === 'mine' || scope === 'unassigned') && inTaskList(updated, scope);
-    if (this.loading() || reevaluate) {
-      await this.load(this.request());
-    }
-    if (hadFocus && this.host.isConnected) {
-      afterNextRender(() => {
-        if (!row.isConnected && doc.activeElement === doc.body) {
-          this.host.querySelector<HTMLInputElement>('input[name="tk-scope"]:checked')?.focus();
-        }
-      }, { injector: this.injector });
-    }
   }
 
   private runCard(run: Run): RunCard {

@@ -10,9 +10,6 @@ import java.util.List;
  * What a run's mode answers to a permission request on its own, and what it leaves to the person.
  *
  * <ul>
- *   <li>Plan only: reads in the worktree and the attached folders go ahead; changes and commands are refused; the
- *       rest is asked. A read or search that names no path is asked, except Claude's search of its working folder
- *       ({@link PermissionAsk#wholeWorktree()}).</li>
  *   <li>Ask me: everything is asked.</li>
  *   <li>Edit in its worktree: reads in the worktree and attached folders and changes inside the worktree go ahead; a
  *       change to an attached folder is refused; a change to a protected place of the worktree (what configures git
@@ -63,16 +60,6 @@ public record ModeProfile(Mode mode) {
     return switch (mode) {
       case BYPASS -> Decision.allow();
       case ASK -> Decision.ask(guarded);
-      case PLAN -> {
-        if (readsHere) {
-          yield Decision.allow();
-        }
-        if (changing || kind == ToolKind.EXECUTE) {
-          yield Decision.deny("This run is in Plan only mode: it changes nothing and runs no commands. Describe the "
-              + "change in your plan instead.");
-        }
-        yield Decision.ask();
-      }
       case EDIT -> {
         if (readsHere) {
           yield Decision.allow();

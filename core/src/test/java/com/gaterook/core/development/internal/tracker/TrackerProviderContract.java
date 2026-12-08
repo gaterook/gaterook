@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.TrackerHarness;
@@ -215,7 +214,7 @@ abstract class TrackerProviderContract {
           TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.INVALID));
       assertThatThrownBy(() -> tracker.comment(link(), key, "text")).as("comment " + key)
           .isInstanceOf(TrackerException.class);
-      assertThatThrownBy(() -> tracker.applyMove(link(), key, "leave")).as("move " + key)
+      assertThatThrownBy(() -> tracker.statusChoices(link(), key)).as("status " + key)
           .isInstanceOf(TrackerException.class);
     }
     assertThat(server.requests()).hasSize(before);
@@ -283,17 +282,6 @@ abstract class TrackerProviderContract {
     tracker.comment(link(), goodKey(), "Done in pull request.");
 
     assertThatThrownBy(() -> tracker.comment(link(), goodKey(), "  ")).isInstanceOf(TrackerException.class);
-  }
-
-  @Test
-  void aHandOffHasOnePreferredMoveAndRefusesOthers() {
-    List<HandOffMove> moves = tracker.handOffMoves(link(), goodKey());
-
-    assertThat(moves).isNotEmpty();
-    assertThat(moves.stream().filter(HandOffMove::preferred)).hasSize(1);
-    tracker.applyMove(link(), goodKey(), moves.stream().filter(HandOffMove::preferred).findFirst().orElseThrow().id());
-    assertThatThrownBy(() -> tracker.applyMove(link(), goodKey(), "no-such-move")).isInstanceOfSatisfying(
-        TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.INVALID));
   }
 
   // ── The registry ────────────────────────────────────────────────────────────────────────────────────────────

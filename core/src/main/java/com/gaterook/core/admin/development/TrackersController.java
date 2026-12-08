@@ -127,14 +127,13 @@ class TrackersController {
   }
 
   /**
-   * {@code {parts?, template?, startStatus?, handOffComment?, handOffStatus?, worklog?, fixes?}}: what it names
+   * {@code {parts?, template?, startStatus?}}: what it names
    * changes, the rest stays; {@code parts} maps part ids to true or false, a null or blank {@code template} is the
    * tracker's again, a null status is no move.
    */
   @PutMapping("/api/development/connections/{id}/settings")
   RunSettings saveRunSettings(@PathVariable String id, @RequestBody JsonNode body) {
-    return trackers.saveRunSettings(id, StrictBody.object(body, Set.of("parts", "template", "startStatus",
-        "handOffComment", "handOffStatus", "worklog", "fixes")));
+    return trackers.saveRunSettings(id, StrictBody.object(body, Set.of("parts", "template", "startStatus")));
   }
 
   @DeleteMapping("/api/development/connections/{id}")

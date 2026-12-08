@@ -100,8 +100,8 @@ public final class ItemWriter {
     return generation == 0 ? storedId(raw) : generation + "@" + storedId(raw);
   }
 
-  /** An item of the agent; one with an id seen before updates it. */
-  public synchronized void write(RunItem item) {
+  /** Merge an agent item. Returns true when a shell command finishes, including a partial or failed command. */
+  public synchronized boolean write(RunItem item) {
     switch (item) {
       case RunItem.AgentText t -> text(agentId(t.itemId()), "text", t.delta(), t.done());
       case RunItem.UserText u -> {
@@ -113,6 +113,7 @@ public final class ItemWriter {
       case RunItem.Thinking t -> text(agentId(t.itemId()), "thinking", t.delta(), t.done());
       case RunItem.ToolCall t -> {
         Entry e = entry(agentId(t.itemId()), "tool");
+        boolean wasDone = e.done;
         if (t.kind() != null) {
           e.raw.put("kind", t.kind().name().toLowerCase(Locale.ROOT));
         }
@@ -132,6 +133,7 @@ public final class ItemWriter {
         }
         putText(e.raw, "output", t.output());
         changed(e);
+        return !wasDone && e.done && "execute".equals(e.raw.path("kind").asString(""));
       }
       case RunItem.Plan p -> {
         Entry e = entry(agentId(p.itemId()), "plan");
@@ -165,6 +167,7 @@ public final class ItemWriter {
       }
       case RunItem.Notice n -> notice(agentId(n.itemId()), n.level(), n.text());
     }
+    return false;
   }
 
   /** A notice of GateRook's own: a warning, an error, a change of mode. */
@@ -319,25 +322,7 @@ public final class ItemWriter {
       e.truncated |= length < delta.length();
     }
     e.done |= done;
-    if (done && !e.truncated && kind.equals("text") && ReviewReply.standalone(e.text)) linkReview(e);
     changed(e);
-  }
-
-  /** A provider can deliver the final paragraph and its fenced suggestions as adjacent assistant text blocks. */
-  private void linkReview(Entry block) {
-    ObjectNode payload = JSON.createObjectNode();
-    if (!ReviewReply.extract(block.text.toString(), true, payload, this::mask).isEmpty()
-        || !payload.has("reviewActions")) return;
-    Entry previous = null;
-    for (Entry entry : entries.values()) {
-      if (entry == block) break;
-      if (!entry.kind.equals("usage") && !entry.kind.equals("notice")) previous = entry;
-    }
-    if (previous != null && previous.kind.equals("text") && previous.done && !previous.truncated
-        && !previous.text.isEmpty()) {
-      previous.raw.set("reviewActions", payload.get("reviewActions"));
-      changed(previous);
-    }
   }
 
   /** The caller supplies a GateRook item id or one normalized by agentId. */
@@ -361,7 +346,6 @@ public final class ItemWriter {
     ObjectNode out = JsonNodeFactory.instance.objectNode().put("type", e.kind);
     if (e.kind.equals("text") || e.kind.equals("thinking")) {
       String text = e.done ? e.text.toString() : wholeWords(e.text);
-      if (e.kind.equals("text")) text = ReviewReply.extract(text, e.done && !e.truncated, out, this::mask);
       out.put("text", mask(text));
     }
     for (Map.Entry<String, JsonNode> f : e.raw.properties()) {
@@ -411,6 +395,11 @@ public final class ItemWriter {
       end--;
     }
     return text.subSequence(0, end).toString();
+  }
+
+  /** A person can authorize an external command only when the conversation can show its exact value. */
+  boolean visibleInFull(String text) {
+    return text != null && text.length() <= MAX_TEXT && text.equals(mask(text));
   }
 
   private String mask(String text) {

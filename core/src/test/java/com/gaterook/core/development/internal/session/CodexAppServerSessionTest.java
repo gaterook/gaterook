@@ -103,7 +103,7 @@ class CodexAppServerSessionTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void taskThreadsDiscoverSkillsOnDemandAndDelegateOnlyTicketToolsToGateRook(boolean resume) throws Exception {
-    AgentSession.Spec base = fake.spec("codex", Mode.PLAN, resume ? "th-old" : null);
+    AgentSession.Spec base = fake.spec("codex", Mode.ASK, resume ? "th-old" : null);
     AgentSession.Endpoint tickets = AgentSession.Endpoint.tickets("http://127.0.0.1:9/mcp/run/tickets", "ticket-token");
     AgentSession.Spec spec = new AgentSession.Spec(base.runId(), base.agent(), base.program(), base.worktree(),
         base.runDir(), base.accountEnv(), base.settings(), List.of(FakeAgents.ENDPOINT, tickets), List.of(),
@@ -121,9 +121,7 @@ class CodexAppServerSessionTest {
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer ticket-token");
     JsonNode tools = server.get("tools");
     assertThat(tools.propertyNames()).containsExactlyInAnyOrder("list_tickets", "get_ticket", "add_comment",
-        "list_skills", "get_skill", "merge_branch", "update_from_branch", "report_brief", "report_plan",
-        "report_plan_review", "report_test_plan", "report_work", "report_check", "report_environment", "report_retro",
-        "list_changes", "get_diff");
+        "list_skills", "get_skill", "apply_issue_status", "update_plan");
     tools.forEach(tool -> assertThat(tool.path("approval_mode").asString()).isEqualTo("approve"));
     assertThat(config.get("mcp_servers.dev-db").has("tools")).isFalse();
   }
@@ -296,7 +294,7 @@ class CodexAppServerSessionTest {
     session.prompt(new Prompt("Go", List.of()));
     Prompt message = new Prompt("Review without editing", List.of(), "user-2");
     assertThat(session.modePending()).isFalse();
-    assertThat(session.configure(new Settings(Mode.PLAN, "model-a", "high"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, "model-a", "high"))).isTrue();
     assertThat(session.modePending()).isTrue();
     assertThat(session.steer(message)).isFalse();
     assertThat(fake.sent().stream().map(m -> m.path("method").asString(""))).doesNotContain("turn/steer");
@@ -314,7 +312,7 @@ class CodexAppServerSessionTest {
   void anExplicitInterruptWhileTheTurnStartsIsSentOnceToThatTurn() throws Exception {
     fake.script(INIT, START, "{'expect':'turn/start'}",
         "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
-            + "'turnId':'tu-1','itemId':'c1','command':'make build'}}}",
+            + "'turnId':'tu-1','itemId':'c1','command':'make build','cwd':'/w'}}}",
         "{'awaitResponse':'a1'}", "{'reply':'turn/start','result':{'turn':{'id':'tu-1','status':'inProgress'}}}",
         note("turn/started", "'turn':{'id':'tu-1','status':'inProgress'}"),
         "{'expect':'turn/interrupt'},{'reply':'turn/interrupt','result':{}}",
@@ -374,6 +372,43 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void editUsesSingleCommandApprovalsToIntegrateAndRecordALocalBase() throws Exception {
+    String tree = fake.worktree().toString();
+    String merge = "git -C " + tree + " merge --ff-only refs/heads/develop";
+    String upstream = "git -C " + tree + " symbolic-ref refs/worktree/gaterook-base refs/heads/develop";
+    fake.script(INIT, START, TURN, commandApproval("merge", merge, tree), "{'awaitResponse':'merge'}",
+        commandApproval("upstream", upstream, tree), "{'awaitResponse':'upstream'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Use develop as the base", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(sink.asks).extracting(SessionSink.PermissionAsk::command).containsExactly(merge, upstream);
+    assertThat(fake.answer("merge").at("/result/decision").asString()).isEqualTo("accept");
+    assertThat(fake.answer("upstream").at("/result/decision").asString()).isEqualTo("accept");
+    assertThat(fake.sent("turn/start").at("/params/approvalPolicy").asString()).isEqualTo("on-request");
+    assertThat(fake.sent("turn/start").at("/params/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
+  }
+
+  @Test
+  void theReviewedTurnChecksItsTargetForEscalationEvenInBypass() throws Exception {
+    String tree = fake.worktree().toString();
+    String command = "git -C " + tree + " merge --ff-only task";
+    fake.script(INIT, START, TURN, commandApproval("merge", command, tree), "{'awaitResponse':'merge'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.BYPASS).open();
+    session.prompt(new Prompt("Merge the reviewed work", List.of(), "trusted-action", true));
+    sink.awaitTurnEnd(1);
+    assertThat(sink.reviewedCommands).extracting(SessionSink.PermissionAsk::command).containsExactly(command);
+    assertThat(fake.sent("turn/start").at("/params/approvalPolicy").asString()).isEqualTo("untrusted");
+    assertThat(fake.sent("turn/start").at("/params/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
+  }
+
+  private static String commandApproval(String id, String command, String cwd) {
+    return "{'send':{'id':'" + id + "','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+        + "'turnId':'tu-1','itemId':'" + id + "','command':'" + command + "','cwd':'" + cwd + "'}}}";
+  }
+
+  @Test
   void approvalsGoToTheSinkAndTheirDecisionsGoBack() throws Exception {
     fake.script(INIT, START, TURN,
         note("item/started", "'turnId':'tu-1','item':{'type':'fileChange','id':'f1','status':'inProgress',"
@@ -386,6 +421,10 @@ class CodexAppServerSessionTest {
         "{'send':{'id':'a3','method':'item/permissions/requestApproval','params':{'threadId':'th-1',"
             + "'turnId':'tu-1','itemId':'x1','permissions':{'network':{'enabled':true}}}}}", "{'awaitResponse':'a3'}",
         "{'send':{'id':'a4','method':'item/tool/call','params':{}}}", "{'awaitResponse':'a4'}",
+        "{'send':{'id':'missing-cwd','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c2','command':'git status'}}}", "{'awaitResponse':'missing-cwd'}",
+        "{'send':{'id':'missing-command','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c3','cwd':'/w'}}}", "{'awaitResponse':'missing-command'}",
         note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
     sink.decide = ask -> ask.kind() == ToolKind.EXECUTE ? PermissionDecision.allow("accept")
         : PermissionDecision.deny("decline", "Outside the worktree");
@@ -411,6 +450,9 @@ class CodexAppServerSessionTest {
     assertThat(fake.answer("a3").at("/result/permissions").isEmpty()).isTrue();
     assertThat(sink.items(Notice.class)).anyMatch(n -> n.level() == Notice.Level.WARNING);
     assertThat(fake.answer("a4").at("/error/code").asInt()).isEqualTo(-32601);
+    for (String id : List.of("missing-cwd", "missing-command")) {
+      assertThat(fake.answer(id).at("/result/decision").asString()).isEqualTo("decline");
+    }
     assertThat(sink.asks).hasSize(2);
   }
 
@@ -453,7 +495,7 @@ class CodexAppServerSessionTest {
   void stoppingTheRunAnswersAWaitingApprovalCancelAndInterruptsTheTurn() throws Exception {
     fake.script(INIT, START, TURN,
         "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
-            + "'turnId':'tu-1','itemId':'c1','startedAtMs':1,'command':'make deploy'}}}",
+            + "'turnId':'tu-1','itemId':'c1','startedAtMs':1,'command':'make deploy','cwd':'/w'}}}",
         "{'awaitResponse':'a1'}", "{'expect':'turn/interrupt'}", "{'reply':'turn/interrupt','result':{}}",
         note("turn/completed", "'turn':{'id':'tu-1','status':'interrupted','items':[]}"));
     CountDownLatch never = new CountDownLatch(1);
@@ -564,7 +606,7 @@ class CodexAppServerSessionTest {
             + "'cwd':'/w','status':'inProgress','commandActions':[]}"),
         child("item/completed", "'turnId':'tu-9','item':{'type':'agentMessage','id':'m9','text':'Its own words'}"),
         "{'send':{'id':'a9','method':'item/commandExecution/requestApproval','params':{'threadId':'th-2',"
-            + "'turnId':'tu-9','itemId':'c9','startedAtMs':1,'command':'rg retry'}}}", "{'awaitResponse':'a9'}",
+            + "'turnId':'tu-9','itemId':'c9','startedAtMs':1,'command':'rg retry','cwd':'/w'}}}", "{'awaitResponse':'a9'}",
         "{'send':{'id':'a8','method':'item/commandExecution/requestApproval','params':{'threadId':'th-7',"
             + "'turnId':'tu-7','itemId':'c7','startedAtMs':1,'command':'rm -rf /'}}}", "{'awaitResponse':'a8'}",
         "{'expect':'turn/interrupt'}", "{'reply':'turn/interrupt','result':{}}",
@@ -619,11 +661,11 @@ class CodexAppServerSessionTest {
             + "'items':[]}}}", note("turn/completed", "'turn':{'id':'tu-2','status':'completed','items':[]}"),
         "{'expect':'turn/start'},{'reply':'turn/start','result':{'turn':{'id':'tu-3','status':'inProgress',"
             + "'items':[]}}}", note("turn/completed", "'turn':{'id':'tu-3','status':'completed','items':[]}"));
-    session(Mode.PLAN).open();
+    session(Mode.EDIT).open();
 
     JsonNode start = fake.sent("thread/start").get("params");
-    assertThat(start.get("approvalPolicy").asString()).isEqualTo("never");
-    assertThat(start.get("sandbox").asString()).isEqualTo("read-only");
+    assertThat(start.get("approvalPolicy").asString()).isEqualTo("on-request");
+    assertThat(start.get("sandbox").asString()).isEqualTo("workspace-write");
     session.prompt(new Prompt("Plan it", List.of()));
     sink.awaitTurnEnd(1);
     assertThat(session.configure(new Settings(Mode.ASK, "gpt-5.5-mini", "low"))).isTrue();
@@ -635,8 +677,8 @@ class CodexAppServerSessionTest {
 
     List<JsonNode> turns = fake.sent().stream().filter(m -> "turn/start".equals(m.path("method").asString("")))
         .map(m -> m.get("params")).toList();
-    assertThat(turns.get(0).at("/sandboxPolicy/type").asString()).isEqualTo("readOnly");
-    assertThat(turns.get(0).get("approvalPolicy").asString()).isEqualTo("never");
+    assertThat(turns.get(0).at("/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
+    assertThat(turns.get(0).get("approvalPolicy").asString()).isEqualTo("on-request");
     assertThat(turns.get(1).at("/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
     assertThat(turns.get(1).get("approvalPolicy").asString()).isEqualTo("untrusted");
     assertThat(turns.get(1).get("model").asString()).isEqualTo("gpt-5.5-mini");

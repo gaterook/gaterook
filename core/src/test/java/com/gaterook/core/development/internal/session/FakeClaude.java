@@ -247,6 +247,15 @@ public final class FakeClaude {
           }
           result(last(), allowed ? "File created" : answer.get("message").asString(), !allowed);
         }
+        case "git-base" -> {
+          String target = "refs/heads/" + rest;
+          List<String> argv = List.of("git", "symbolic-ref", "refs/worktree/gaterook-base", target);
+          JsonNode answer = tool("Bash", object().put("command", String.join(" ", argv)), null);
+          if (answer == null) { cancelled(); return; }
+          boolean allowed = "allow".equals(answer.get("behavior").asString());
+          boolean ok = allowed && new ProcessBuilder(argv).start().waitFor() == 0;
+          result(last(), ok ? "Recorded the base" : "Base update failed", !ok);
+        }
         case "bash", "bashfail", "read", "grep" -> {
           boolean shell = cmd.startsWith("bash");
           ObjectNode input = shell ? object().put("command", rest).put("description", "Run " + rest)

@@ -24,11 +24,4 @@ class AgentPublicationTest {
             "\"task/web\"", web.reviewedHead(), "\"main\"", web.targetSha())
         .doesNotContain("push only the existing target branch");
   }
-
-  @Test
-  void aTurnTellsTheRequestFromThePersonsOtherMessages() {
-    assertThat(AgentPublication.isRequest(AgentPublication.message("WEB-42", List.of(API)))).isTrue();
-    assertThat(AgentPublication.isRequest("Create a pull request when the tests pass")).isFalse();
-    assertThat(AgentPublication.isRequest("say Create a pull request into each selected target branch.")).isFalse();
-  }
 }

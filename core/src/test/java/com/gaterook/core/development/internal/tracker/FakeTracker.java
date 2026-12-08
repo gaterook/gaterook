@@ -5,7 +5,6 @@ import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
-import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueSort;
@@ -150,20 +149,6 @@ public final class FakeTracker implements IssueTracker {
       throw new TrackerException(Kind.INVALID, "The comment needs text.");
     }
     comments.put(checked(key), markdown);
-  }
-
-  @Override
-  public List<HandOffMove> handOffMoves(Link link, String key) {
-    checked(key);
-    return List.of(new HandOffMove("leave", "Leave it", true), new HandOffMove("done", "Done", false));
-  }
-
-  @Override
-  public void applyMove(Link link, String key, String moveId) {
-    checked(key);
-    if (!"leave".equals(moveId) && !"done".equals(moveId)) {
-      throw new TrackerException(Kind.INVALID, "That is not a move of this issue.");
-    }
   }
 
   private static String checked(String key) {

@@ -79,7 +79,10 @@ abstract class JsonRpcAgentSession implements AgentSession {
     final AtomicBoolean done = new AtomicBoolean();
     volatile boolean cancelled;
 
-    Turn(int number) {
+    final boolean reviewedBranchAction;
+
+    Turn(int number, boolean reviewedBranchAction) {
+      this.reviewedBranchAction = reviewedBranchAction;
       this.number = number;
     }
   }
@@ -303,7 +306,7 @@ abstract class JsonRpcAgentSession implements AgentSession {
   // ── Turns ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Opens the next turn; one at a time. */
-  protected final Turn beginTurn() throws SessionException {
+  protected final Turn beginTurn(boolean reviewedBranchAction) throws SessionException {
     if (!alive()) {
       throw new SessionException(name() + " isn't running.");
     }
@@ -311,7 +314,7 @@ abstract class JsonRpcAgentSession implements AgentSession {
     if (t != null) {
       throw new SessionException("A turn is still running: stop it or wait for its end.");
     }
-    t = new Turn(turns.incrementAndGet());
+    t = new Turn(turns.incrementAndGet(), reviewedBranchAction);
     turn = t;
     return t;
   }
@@ -360,6 +363,13 @@ abstract class JsonRpcAgentSession implements AgentSession {
         unTainted(a.command()), a.paths().stream().map(this::unTainted).toList(), a.options().stream()
             .map(o -> new SessionSink.PermissionOption(o.id(), unTainted(o.label()), o.kind())).toList(),
         a.wholeWorktree(), unTainted(a.detail()));
+    Turn owner = currentTurn();
+    if (owner == null || owner.cancelled || owner.done.get()) return null;
+    if (owner.reviewedBranchAction && a.kind() == RunItem.ToolKind.EXECUTE) {
+      if (a.command() == null || !a.command().equals(shown.command()) || !a.paths().equals(shown.paths())) return null;
+      SessionSink.PermissionDecision answer = ask(key, () -> sink.reviewedCommand(shown));
+      return currentTurn() == owner && !owner.cancelled && !owner.done.get() ? answer : null;
+    }
     return ask(key, () -> sink.permission(shown));
   }
 

@@ -36,6 +36,19 @@ public interface SessionSink {
    */
   PermissionDecision permission(PermissionAsk ask);
 
+  /** Exact host Git invocations available to a primary session. Secondary sessions have no such capability. */
+  default List<WorktreeGit> worktreeGit() { return List.of(); }
+
+  /** Obtain a one-time decision for an exact Git invocation in the current task. */
+  default PermissionDecision gitPermission(WorktreeGit git, PermissionAsk ask) {
+    return PermissionDecision.deny(null, "This session cannot change the task's Git metadata.");
+  }
+
+  /** A foreground native command in a host-initiated branch action always needs an individual decision. */
+  default PermissionDecision reviewedCommand(PermissionAsk ask) {
+    return PermissionDecision.deny(null, "This session has no reviewed branch action.");
+  }
+
   /** The agent asks the person something. Blocks; returns the answer, or {@code null} when the run stopped first. */
   String question(Question question);
 
@@ -48,19 +61,9 @@ public interface SessionSink {
    */
   void exited(Integer exitCode, List<String> lastLines);
 
-  /**
-   * One answer the agent offers. GateRook never picks an "always" option on its own: those can change its rules.
-   *
-   * @param mode the run's mode the person switches to with this answer, set only by GateRook's own session for an
-   *             approved plan; {@code null} for every answer an agent offers
-   */
-  record PermissionOption(String id, String label, Kind kind, AgentSession.Mode mode) {
-
+  /** One answer offered by the agent. The run only accepts one-time options. */
+  record PermissionOption(String id, String label, Kind kind) {
     public enum Kind { ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE, REJECT_ALWAYS }
-
-    public PermissionOption(String id, String label, Kind kind) {
-      this(id, label, kind, null);
-    }
   }
 
   /**

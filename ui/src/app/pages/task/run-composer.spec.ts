@@ -9,7 +9,7 @@ import { DialogStack } from '../../kit/dialog';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunComposer, Refusal } from './run-composer';
-import { HANDED_OFF, afterWork, handedOff, run } from './task.fixtures';
+import { run } from './task.fixtures';
 
 @Component({
   imports: [GwRunComposer],
@@ -473,7 +473,7 @@ describe('Message box', () => {
 
   it('while a request waits, refuses it with your note on what to do instead', async () => {
     const { el, box, type, click, host, settle, lastToast } = await render((h) =>
-      h.refusal.set({ itemId: 'it_8', optionId: 'deny', plan: false }),
+      h.refusal.set({ itemId: 'it_8', optionId: 'deny' }),
     );
     expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
       'Tell Claude Code what to do instead',
@@ -489,15 +489,7 @@ describe('Message box', () => {
       body: 'Claude Code gets your note.',
     });
 
-    host.refusal.set({ itemId: 'it_9', optionId: 'keep-planning', plan: true });
-    await settle();
-    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
-      'Tell Claude Code what to change in its plan',
-    );
-    // A question that waits too is answered first.
-    host.question.set('it_7');
-    await settle();
-    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
+
   });
 
   it('in a review asks for changes on the window’s edge and keeps the text when sending fails', async () => {
@@ -518,19 +510,8 @@ describe('Message box', () => {
     await click(el.querySelector('button[type="submit"]'));
     expect(lastToast()).toMatchObject({
       title: 'Message sent',
-      body: 'Claude Code continues PAY-311 with your message. The task is back in Work.',
+      body: 'Claude Code goes on with your message.',
     });
-  });
-
-  it('asks for changes once the work is reported, and messages the agent again after the hand-off', async () => {
-    const { el, host, settle } = await render((h) => h.run.set(run({ state: 'idle', pipeline: afterWork('hand-off') })));
-    const label = () => el.querySelector('form')!.getAttribute('aria-label');
-    expect(label()).toBe('Ask Claude Code for changes');
-    // Handed off, the message box continues the run as any message does (kit task.html), on Close too.
-    host.run.set(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }));
-    await settle();
-    expect(label()).toBe('Message Claude Code');
-    expect(el.querySelector<HTMLTextAreaElement>('textarea')!.placeholder).toBe('Message Claude Code');
   });
 
   it('applies the attachment limit to the message and keeps its draft while replying to the agent', async () => {
@@ -558,7 +539,7 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
 
     host.run.update((r) => ({ ...r, version: r.version + 1 }));
-    host.refusal.set({ itemId: 'p', optionId: 'deny', plan: false });
+    host.refusal.set({ itemId: 'p', optionId: 'deny' });
     await settle();
     expect(box.value).toBe('');
     expect(el.querySelector('.gw-composer__added')).toBeNull();

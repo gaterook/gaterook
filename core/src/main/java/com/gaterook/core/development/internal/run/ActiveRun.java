@@ -4,6 +4,7 @@ import com.gaterook.core.development.internal.broker.PermissionBroker;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
+import com.gaterook.core.development.internal.session.WorktreeGit;
 import com.gaterook.core.platform.ProblemException;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,9 +18,9 @@ import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -56,8 +57,18 @@ public final class ActiveRun implements SessionSink {
 
     default boolean coreStopping() { return false; }
 
+    default List<WorktreeGit> worktreeGit(ActiveRun run) { return List.of(); }
+
+    /** Check the trusted branch-action snapshot at the point an external command asks and again before release. */
+    default boolean reviewedTargetsCurrent(ActiveRun run) { return false; }
+
+    /** An empty revision means that the operation cannot be authorized. */
+    default String gitRevision(ActiveRun run, WorktreeGit invocation) { return ""; }
+
     default void usage(ActiveRun run, String source, String id, RunItem.ModelUsage usage, boolean cumulative,
         boolean resumed) {}
+
+    default void commandFinished(ActiveRun run) {}
 
     /** The state, what the run waits for or its error changed. */
     void changed(ActiveRun run);
@@ -90,10 +101,15 @@ public final class ActiveRun implements SessionSink {
    * message waits for the end of the turn in progress and is never offered to that turn.
    */
   public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
-      boolean later, boolean gateRook) {
+      boolean later, boolean gateRook, boolean reviewedBranchAction) {
 
     public Queued {
       attachments = List.copyOf(attachments);
+    }
+
+    public Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
+        boolean later, boolean gateRook) {
+      this(id, text, attachments, at, afterSeq, later, gateRook, false);
     }
 
     public Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
@@ -114,12 +130,12 @@ public final class ActiveRun implements SessionSink {
     }
 
     public AgentSession.Prompt prompt() {
-      return new AgentSession.Prompt(text, attachments, id);
+      return new AgentSession.Prompt(text, attachments, id, reviewedBranchAction);
     }
 
     /** Agents read a slash command only at the start of a message. */
     boolean command() {
-      return text.stripLeading().startsWith("/");
+      return reviewedBranchAction || text.stripLeading().startsWith("/");
     }
 
     /**
@@ -169,8 +185,6 @@ public final class ActiveRun implements SessionSink {
   private boolean anotherOpportunity;
   /** The turn ended during a steering request. Its outcome determines which message can start the next turn. */
   private TurnEnd deferredEnd;
-  /** A person's plan approval is waiting for the provider to finish its read-only turn. */
-  private boolean finishingPlanningTurn;
   private volatile AgentSession session;
   private volatile String state = STARTING;
   private volatile String error;
@@ -253,37 +267,6 @@ public final class ActiveRun implements SessionSink {
     return IDLE.equals(state) || deferredEnd != null;
   }
 
-  public synchronized boolean finishingPlanningTurn() {
-    return finishingPlanningTurn;
-  }
-
-  /** Holds queued messages until the approving caller can recheck the saved plan and start a fresh turn. */
-  public synchronized void finishPlanningTurn() {
-    if (finishingPlanningTurn || session == null || ending() || !WORKING.equals(state)) {
-      throw ProblemException.conflict("Planning turn changed", "Read the current plan before starting implementation.");
-    }
-    finishingPlanningTurn = true;
-    try {
-      if (deferredEnd == null) {
-        endWaits("The person chose to start implementation from the saved plan.");
-        session.cancel();
-      }
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      long left;
-      while (!ending() && WORKING.equals(state) && (left = deadline - System.nanoTime()) > 0) {
-        TimeUnit.NANOSECONDS.timedWait(this, left);
-      }
-      if (ending() || !IDLE.equals(state) || lastTurnFailed) {
-        throw ProblemException.conflict("Planning turn did not finish", "Check the run and try starting implementation again.");
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw ProblemException.conflict("Plan approval interrupted", "Check the run and try starting implementation again.");
-    } finally {
-      finishingPlanningTurn = false;
-    }
-  }
-
   /** Whether GateRook is ending the run (stopped by the person, or the core stops). */
   public boolean ending() {
     return endState != null || exited;
@@ -332,7 +315,7 @@ public final class ActiveRun implements SessionSink {
 
   /** The agent's turn in progress takes the person's messages now: it reads them at its next step. */
   public synchronized boolean takesInput() {
-    return !ending() && !finishingPlanningTurn && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
+    return !ending() && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
         && session.supportsSteering();
   }
 
@@ -448,7 +431,7 @@ public final class ActiveRun implements SessionSink {
   public synchronized boolean promote(Queued message) {
     if (!takesInput()) return false;
     queue.addFirst(message.later() ? new Queued(message.id(), message.text(), message.attachments(), message.at(),
-        message.afterSeq(), false, message.gateRook()) : message);
+        message.afterSeq(), false, message.gateRook(), message.reviewedBranchAction()) : message);
     steerable();
     return true;
   }
@@ -502,7 +485,6 @@ public final class ActiveRun implements SessionSink {
   /** GateRook ends the run; the program's end then moves it to {@code endState}. */
   public synchronized void end(String endState) {
     this.endState = endState;
-    if (finishingPlanningTurn) notifyAll();
     if (STOPPED.equals(endState)) items.stopSubagents();
     endWaits(STOPPED.equals(endState) ? "The person stopped the run." : "GateRook stopped.");
   }
@@ -522,9 +504,11 @@ public final class ActiveRun implements SessionSink {
   public void item(RunItem item) {
     if (item instanceof RunItem.AgentText || item instanceof RunItem.Thinking || item instanceof RunItem.ToolCall
         || item instanceof RunItem.Plan) answering = true;
+    boolean commandFinished;
     synchronized (items) {
-      if (!ending()) items.write(item);
+      commandFinished = !ending() && items.write(item);
     }
+    if (commandFinished) host.commandFinished(this);
   }
 
   @Override
@@ -552,7 +536,39 @@ public final class ActiveRun implements SessionSink {
   }
 
   @Override
+  public List<WorktreeGit> worktreeGit() {
+    return ending() ? List.of() : host.worktreeGit(this);
+  }
+
+  @Override
+  public PermissionDecision gitPermission(WorktreeGit git, PermissionAsk ask) {
+    if (!git.command().equals(ask.command()) || ending() || broker.mode() != AgentSession.Mode.EDIT) {
+      return PermissionDecision.deny(null, "The Git request no longer belongs to the active worktree session.");
+    }
+    String before = host.gitRevision(this, git);
+    if (before.isEmpty()) return PermissionDecision.deny(null, "The task checkout or Git target could not be verified.");
+    return permission(ask, () -> !ending() && broker.mode() == AgentSession.Mode.EDIT && before.equals(host.gitRevision(this, git))
+        ? null : "The task checkout or Git target changed while the request was waiting. Inspect it and ask again.");
+  }
+
+  @Override
   public PermissionDecision permission(PermissionAsk offered) {
+    return permission(offered, null);
+  }
+
+  @Override
+  public PermissionDecision reviewedCommand(PermissionAsk ask) {
+    AgentSession.Mode mode = broker.mode();
+    if (ending() || mode == null || ask.command() == null || ask.command().isBlank()
+        || !items.visibleInFull(ask.command()) || ask.paths().stream().anyMatch(path -> !items.visibleInFull(path))
+        || !host.reviewedTargetsCurrent(this)) {
+      return PermissionDecision.deny(null, "Refresh the branch review before running this command.");
+    }
+    return permission(ask, () -> !ending() && broker.mode() == mode && host.reviewedTargetsCurrent(this)
+        ? null : "The run or its selected target changed while the command was waiting.");
+  }
+
+  private PermissionDecision permission(PermissionAsk offered, Supplier<String> staleReason) {
     answering = true;
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
@@ -574,7 +590,7 @@ public final class ActiveRun implements SessionSink {
     Optional<PermissionDecision> auto = ending() ? Optional.of(PermissionDecision.deny(rejectOnce(ask),
         "The run is ending.")) : ask.options().isEmpty() ? Optional.of(PermissionDecision.deny(null, "GateRook "
             + "answers a request once, and this one offered no one-time answer.")) : broker.auto(ask);
-    if (auto.isPresent()) {
+    if (auto.isPresent() && (staleReason == null || !auto.get().allowed())) {
       if (!auto.get().allowed()) {
         // What the mode refused shows in the conversation; what it allowed shows as the tool call itself.
         items.put(itemId, "permission", fields.put("state", "denied").put("by", "mode")
@@ -601,10 +617,18 @@ public final class ActiveRun implements SessionSink {
     if (answer.note() != null) {
       end.put("message", answer.note());
     }
+    PermissionDecision decision = answer.decision();
+    if (decision.allowed() && staleReason != null) {
+      String stale = staleReason.get();
+      if (stale != null) {
+        decision = PermissionDecision.deny(null, stale);
+        end.put("state", "denied").put("by", "run").put("reason", stale);
+      }
+    }
     items.put(itemId, "permission", end, true);
     items.flush();
     host.changed(this);
-    return answer.decision();
+    return decision;
   }
 
   @Override
@@ -689,12 +713,6 @@ public final class ActiveRun implements SessionSink {
   /** A message asked for now starts the next turn on its own; a turn that ended on its own sends what waited. */
   private void nextTurn(TurnEnd end) {
     if (ending()) return;
-    if (finishingPlanningTurn) {
-      sendNow = null;
-      state(IDLE, null);
-      notifyAll();
-      return;
-    }
     List<Queued> next = sendNow != null && !queue.isEmpty() ? List.of(queue.removeFirst())
         : "end_turn".equals(end.stopReason()) ? takeTurn() : List.of();
     sendNow = null;
@@ -705,7 +723,6 @@ public final class ActiveRun implements SessionSink {
   @Override
   public synchronized void exited(Integer exitCode, List<String> lastLines) {
     exited = true;
-    if (finishingPlanningTurn) notifyAll();
     try {
       if (host.coreStopping()) endForShutdown();
       endWaits("The agent's program ended.");

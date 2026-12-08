@@ -44,9 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code can_use_tool} requests through the sink (on a virtual thread of their own, so the reader keeps reading), and
  * stops a turn with an {@code interrupt} request. Answers allow or refuse once: {@code permission_suggestions} (new
  * rules, more folders) are never applied. {@code AskUserQuestion} reaches the person as questions and returns their
- * answers. A new mode or model applies from the next turn: between Plan only and Ask me, and for the model, through
- * control requests; any other change relaunches the program on the same conversation ({@code --resume}), because the
- * sandbox and the bypass permission are fixed at launch.
+ * answers. Model changes use control requests. Changes to the permission mode or effort reopen the same
+ * conversation with the new launch settings.
  */
 public final class ClaudeStreamSession implements AgentSession {
 
@@ -60,13 +59,6 @@ public final class ClaudeStreamSession implements AgentSession {
   private static final List<PermissionOption> OPTIONS = List.of(
       new PermissionOption("allow", "Allow", PermissionOption.Kind.ALLOW_ONCE),
       new PermissionOption("deny", "Deny", PermissionOption.Kind.REJECT_ONCE));
-  /** Claude Desktop's answers to a plan: approving switches the run's mode first, as the person chooses. */
-  private static final List<PermissionOption> PLAN_OPTIONS = List.of(
-      new PermissionOption("approve-edit", "Approve, edit in its worktree", PermissionOption.Kind.ALLOW_ONCE,
-          Mode.EDIT),
-      new PermissionOption("approve-ask", "Approve, ask me first", PermissionOption.Kind.ALLOW_ONCE, Mode.ASK),
-      new PermissionOption("keep-planning", "Keep planning", PermissionOption.Kind.REJECT_ONCE));
-
   /** Makes Claude Code sessions; {@code sandbox} says whether Claude's sandbox works on this computer. */
   public static final class Factory implements AgentSession.Factory {
 
@@ -109,6 +101,7 @@ public final class ClaudeStreamSession implements AgentSession {
 
   private final Spec spec;
   private final SessionSink sink;
+  private volatile List<WorktreeGit> worktreeGit = List.of();
   private final AgentProcessLauncher launcher;
   private final boolean sandbox;
   /** Pictures Claude takes inline, up to its size for one image; the rest are named as files. */
@@ -133,6 +126,7 @@ public final class ClaudeStreamSession implements AgentSession {
   private volatile Program program;
   private volatile boolean turn;
   private volatile boolean interrupted;
+  private volatile boolean reviewedBranchTurn;
   private volatile boolean closing;
   private volatile Settings next;
   /** What Claude runs with now; read by the threads that answer its requests. */
@@ -166,7 +160,11 @@ public final class ClaudeStreamSession implements AgentSession {
     if (turn) {
       throw new SessionException("Claude Code is still working on the last message.");
     }
-    apply(next);
+    Settings selected = next;
+    reviewedBranchTurn = prompt.reviewedBranchAction();
+    // A reviewed publication can need a different checkout and the network. The CLI asks before each command in
+    // manual mode. Keep the selected settings in next so the next ordinary turn resumes the normal sandbox.
+    apply(reviewedBranchTurn ? new Settings(Mode.ASK, selected.model(), selected.effort()) : selected);
     ObjectNode frame = userFrame(prompt);
     synchronized (turns) {
       firstUuid = frame.path("uuid").asString();
@@ -195,19 +193,19 @@ public final class ClaudeStreamSession implements AgentSession {
 
   @Override
   public boolean supportsSteering() {
-    return steering && turn && !interrupted && !closing && Settings.takesFollowUp(current, next);
+    return steering && !reviewedBranchTurn && turn && !interrupted && !closing && Settings.takesFollowUp(current, next);
   }
 
   @Override
   public boolean modePending() {
     Settings now = current;
     Settings chosen = next;
-    return turn && !closing && now != null && chosen != null && now.mode() != chosen.mode();
+    return turn && !closing && now != null && chosen != null && !reviewedBranchTurn && now.mode() != chosen.mode();
   }
 
   @Override
   public boolean steer(Prompt prompt) throws SessionException {
-    if (!supportsSteering()) return false;
+    if (prompt.reviewedBranchAction() || !supportsSteering()) return false;
     ObjectNode frame = userFrame(prompt).put("priority", "next");
     frame.putObject("origin").put("kind", "human");
     String uuid = frame.path("uuid").asString();
@@ -357,7 +355,8 @@ public final class ClaudeStreamSession implements AgentSession {
         spec.scratch());
     List<String> args;
     try {
-      args = ClaudeLaunch.prepare(launch, sessionId, sandbox);
+      worktreeGit = sandbox && settings.mode() == Mode.EDIT ? sink.worktreeGit() : List.of();
+      args = ClaudeLaunch.prepare(launch, sessionId, sandbox, worktreeGit);
     } catch (IOException e) {
       throw new SessionException("GateRook could not write the run's settings: " + e.getMessage(), e);
     }
@@ -394,8 +393,7 @@ public final class ClaudeStreamSession implements AgentSession {
     if (target.equals(current)) {
       return;
     }
-    boolean asking = light(target.mode()) && light(current.mode());
-    if (!Objects.equals(target.effort(), current.effort()) || (target.mode() != current.mode() && !asking)) {
+    if (!Objects.equals(target.effort(), current.effort()) || target.mode() != current.mode()) {
       Program old = program;
       old.replaced = true;
       old.process.stop();
@@ -416,16 +414,7 @@ public final class ClaudeStreamSession implements AgentSession {
       control(object().put("subtype", "set_model").put("model", target.model()), CONTROL);
       current = new Settings(current.mode(), target.model(), current.effort());
     }
-    if (target.mode() != current.mode()) {
-      control(object().put("subtype", "set_permission_mode").put("mode", ClaudeLaunch.permissionMode(target.mode())),
-          CONTROL);
-    }
     current = target;
-  }
-
-  /** Plan only and Ask me share their launch: no sandbox of commands, no bypass. */
-  private static boolean light(Mode mode) {
-    return mode == Mode.PLAN || mode == Mode.ASK;
   }
 
   // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -657,11 +646,36 @@ public final class ClaudeStreamSession implements AgentSession {
     if (title == null) {
       title = ClaudeTools.text(request, "description");
     }
-    PermissionDecision d = sink.permission(new PermissionAsk(itemId, ClaudeTools.kind(tool),
-        title == null ? ClaudeTools.title(tool, input) : title, ClaudeTools.command(tool, input), paths,
-        // Only a plan made in Plan only may switch the mode: elsewhere it is allowed or refused like any request.
-        ClaudeTools.EXIT_PLAN.equals(tool) && current.mode() == Mode.PLAN ? PLAN_OPTIONS : OPTIONS,
-        paths.isEmpty() && ClaudeTools.wholeWorktree(tool, input), ClaudeTools.change(tool, input)));
+    String command = ClaudeTools.command(tool, input);
+    if (reviewedBranchTurn && (!turn || interrupted || closing
+        || "Monitor".equals(tool) || ClaudeTools.kind(tool) == RunItem.ToolKind.AGENT
+        || input.path("run_in_background").asBoolean(false))) {
+      return deny("Run the reviewed branch action in the foreground of the current turn.");
+    }
+    if ("Bash".equals(tool) || "PowerShell".equals(tool) || "Monitor".equals(tool) && input.has("command")) {
+      if (command == null || command.isBlank()) return deny("The shell command was missing.");
+      for (WorktreeGit git : worktreeGit) {
+        if (command.equals(git.command())) {
+          if (!"Bash".equals(tool) || input.path("run_in_background").asBoolean(false)) {
+            return deny("Run the Git command in the foreground with Bash.");
+          }
+          PermissionAsk ask = new PermissionAsk(itemId, RunItem.ToolKind.EXECUTE, "Run Git in the task worktree",
+              command, List.of(git.tree().toString()), OPTIONS);
+          PermissionDecision decision = sink.gitPermission(git, ask);
+          return decision != null && decision.allowed() ? allow(input)
+              : deny(decision == null || decision.message() == null ? "Git permission was declined." : decision.message());
+        }
+      }
+      if (worktreeGit.stream().anyMatch(git -> command.contains(git.command()))) {
+        return deny("Run each Git command on its own.");
+      }
+    }
+    PermissionAsk ask = new PermissionAsk(itemId, ClaudeTools.kind(tool),
+        title == null ? ClaudeTools.title(tool, input) : title, command, paths,
+        OPTIONS,
+        paths.isEmpty() && ClaudeTools.wholeWorktree(tool, input), ClaudeTools.change(tool, input));
+    PermissionDecision d = reviewedBranchTurn && ask.kind() == RunItem.ToolKind.EXECUTE ? sink.reviewedCommand(ask)
+        : sink.permission(ask);
     return d != null && d.allowed() ? allow(input) : deny(d == null || d.message() == null
         ? "The person refused this." : d.message());
   }

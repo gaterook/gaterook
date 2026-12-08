@@ -55,13 +55,6 @@ const GITHUB: TrackerKind = {
         required: true,
       },
       {
-        id: 'handOffLabel',
-        label: 'Label to add at hand-off (optional)',
-        kind: 'text',
-        hint: null,
-        required: false,
-      },
-      {
         id: 'org',
         label: 'Organization',
         kind: 'text',

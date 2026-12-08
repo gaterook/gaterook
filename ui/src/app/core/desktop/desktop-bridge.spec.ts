@@ -204,9 +204,6 @@ describe('DesktopBridge: runs in other apps', () => {
       await expect(b.openWorktree('dr_abc123def456', 'cursor')).rejects.toThrow(
         'from the GateRook desktop app',
       );
-      await expect(b.openCompareUrl('dr_abc123def456')).rejects.toThrow(
-        'from the GateRook desktop app',
-      );
     }
   });
 
@@ -224,17 +221,11 @@ describe('DesktopBridge: runs in other apps', () => {
         asked.push(['openWorktree', ...args]);
         return Promise.resolve();
       },
-      openCompareUrl: (...args: unknown[]) => {
-        asked.push(['openCompareUrl', ...args]);
-        return Promise.resolve();
-      },
     });
     expect(await b.listOpenInApps()).toEqual(apps);
     await b.openWorktree('dr_abc123def456', 'terminal');
-    await b.openCompareUrl('dr_abc123def456');
     expect(asked).toEqual([
       ['openWorktree', 'dr_abc123def456', 'terminal'],
-      ['openCompareUrl', 'dr_abc123def456'],
     ]);
   });
 
@@ -247,29 +238,16 @@ describe('DesktopBridge: runs in other apps', () => {
             "Error invoking remote method 'gw:open-worktree': Error: Windsurf isn’t installed on this computer.",
           ),
         ),
-      openCompareUrl: () =>
-        Promise.reject(
-          new Error(
-            "Error invoking remote method 'gw:open-compare-url': Error: GateRook opens only an https page to compare a run’s changes.",
-          ),
-        ),
     });
     await expect(refused.openWorktree('dr_abc123def456', 'windsurf')).rejects.toThrow(
       /^Windsurf isn’t installed on this computer\.$/,
     );
-    await expect(refused.openCompareUrl('dr_abc123def456')).rejects.toThrow(
-      /^GateRook opens only an https page to compare a run’s changes\.$/,
-    );
     const silent = bridge({
       platform: 'darwin',
       openWorktree: () => Promise.reject('?'),
-      openCompareUrl: () => Promise.reject('?'),
     });
     await expect(silent.openWorktree('dr_abc123def456', 'cursor')).rejects.toThrow(
       'GateRook could not open the worktree. Try again.',
-    );
-    await expect(silent.openCompareUrl('dr_abc123def456')).rejects.toThrow(
-      'GateRook could not open the comparison. Try again.',
     );
   });
 });

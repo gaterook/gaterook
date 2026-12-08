@@ -1,18 +1,17 @@
-@for (choice of choices(); track choice.repo.id) {
-  @let field = id() + '-' + $index;
-  @let repo = choice.repo;
-  <div class="gw-field">
-    <gw-search-select [id]="field" [label]="multiple() ? 'Into · ' + repo.folderDisplay : 'Into'" placeholder="Find a branch"
-      icon="git-branch" [options]="choice.options" [selected]="selected()[repo.id] ? [selected()[repo.id]] : []"
-      (selectedChange)="choose(repo.id, $event[0])" (unresolvedChange)="searching.set($event)" [describedBy]="field + '-h'" />
-    <p class="gw-field__hint" [id]="field + '-h'">@if (kind() === 'pr' && !repo.changed) {
-      {{ agent() }} opens the pull request from <span class="gw-mono">{{ repo.branch }}</span> on <span class="gw-mono">{{ repo.repository }}</span>. Outside its worktree it asks you first, unless permissions are bypassed.
-    } @else if (kind() === 'pr') {
-      {{ agent() }} pushes <span class="gw-mono">{{ repo.branch }}</span> to <span class="gw-mono">{{ repo.pushDestinations?.[0] ?? 'origin' }}</span>@if (repo.repository) { and opens the pull request on <span class="gw-mono">{{ repo.repository }}</span>}. Outside its worktree it asks you first, unless permissions are bypassed.
-    } @else {
-      A local branch of <span class="gw-mono">{{ repo.folderDisplay }}</span>. GateRook commits the task's work on <span class="gw-mono">{{ repo.branch }}</span> and merges it into this branch, also when another folder has it checked out; you push it when you want.
-    }</p>
-  </div>
+<button type="button" class="gw-btn" [disabled]="!!blocked()" [attr.aria-describedby]="blocked() ? id() + '-reason' : null"
+  (click)="submit()">{{ actionLabel() }} · {{ agent() }}</button>
+@if (choices().length) {
+  <details>
+    <summary class="gw-text-small">{{ kind() === 'merge' ? 'Merge targets' : 'Pull request targets' }}</summary>
+    @for (choice of choices(); track choice.repo.id) {
+      @let field = id() + '-' + $index;
+      <div class="gw-field">
+        <gw-search-select [id]="field" [label]="multiple() ? 'Into · ' + choice.repo.folderDisplay : 'Into'" placeholder="Find a branch"
+          icon="git-branch" [options]="choice.options" [selected]="selected()[choice.repo.id] ? [selected()[choice.repo.id]] : []"
+          (selectedChange)="choose(choice.repo.id, $event[0])" (unresolvedChange)="search(choice.repo.id, $event)" />
+      </div>
+    }
+  </details>
 }
 @if (blocked(); as reason) {
   <p class="gw-text-small gw-fg-secondary" [id]="id() + '-reason'" role="status">{{ reason }}</p>

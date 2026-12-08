@@ -175,14 +175,14 @@
                     </thead>
                     <tbody>
                       @for (r of group.rows; track r.id) {
-                        <tr #issueRow>
+                        <tr>
                           <th class="gw-table__cell--wrap" scope="row">
                             <div>@if (r.run || r.start) {<a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="r.link">{{ r.issue.key }}</a>} @else {<span class="gw-mono">{{ r.issue.key }}</span>} {{ r.issue.title }}</div>
                             @if (r.chip || r.caption) {
                               <div class="gw-text-caption gw-fg-muted">@if (r.chip; as chip) {<span class="gw-badge gw-badge--sm gw-badge--outline" [attr.title]="chip.host"><svg [lucideIcon]="chip.icon" class="gw-icon gw-badge__icon"></svg>{{ chip.label }}</span> }{{ r.caption }}</div>
                             }
                           </th>
-                          <td><gw-issue-status [issue]="r.issue" [menuId]="'tk-status-' + groupIndex + '-' + $index" (changed)="onStatusChanged($event, issueRow)" /></td>
+                          <td><a [class]="'gw-badge gw-badge--' + statusTone(r.issue)" routerLink="/tasks/task" [queryParams]="r.link" [attr.aria-label]="r.issue.key + ', ' + r.issue.status + '. Open task'">{{ r.issue.status }}</a></td>
                           <td class="gw-table__cell--optional">
                             @let priorityId = 'tk-priority-' + groupIndex + '-' + $index;
                             <span class="gw-tooltip">
@@ -195,9 +195,7 @@
                           <td>
                             @if (r.run; as w) {
                               <div class="gw-text-small"><span [gwClientMark]="w.run.agent" size="sm"></span> {{ w.agent }}@if (w.account) { · {{ w.account }}}</div>
-                              <!-- The run its page opens with, and how many the task has: what waits for you, or the
-                                   stage a working run is on. -->
-                              <div class="gw-text-caption">@if (w.run.pipeline && !w.status.badge && (w.run.state === 'starting' || w.run.state === 'working')) {<span class="gw-fg-muted">{{ plan(w.run) }}</span>} @else {<span [class]="w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted'">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</span>}@if (w.of) {<span class="gw-fg-muted"> · <span class="run-of">{{ w.of }}</span></span>}</div>
+                              <div class="gw-text-caption">@if (w.run.plan?.total && !w.status.badge && (w.run.state === 'starting' || w.run.state === 'working')) {<span class="gw-fg-muted">{{ plan(w.run) }}</span>} @else {<span [class]="w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted'">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</span>}@if (w.of) {<span class="gw-fg-muted"> · <span class="run-of">{{ w.of }}</span></span>}</div>
                             } @else if (r.start; as st) {
                               @if (st.why) {
                                 <div class="gw-text-small gw-fg-muted">Can't start yet</div>
@@ -300,7 +298,7 @@
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="list-todo" class="gw-icon"></svg></span>
         <h2 class="gw-empty__title" id="tk-first-t">Connect a ticket system to see your tickets</h2>
-        <p class="gw-empty__text">GateRook lists the tickets assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook uses your sign-in or token to create tickets, update their status and hand off runs.</p>
+        <p class="gw-empty__text">GateRook lists the tickets assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook uses your sign-in or token to create tickets and apply status changes you request.</p>
       </div>
       <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         @for (k of kinds; track k.id) {

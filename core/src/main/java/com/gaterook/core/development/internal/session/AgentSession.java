@@ -38,7 +38,7 @@ public interface AgentSession extends AutoCloseable {
    * actions, CircleCI, Buildkite, GitLab, Jenkins, Azure Pipelines, Bitbucket Pipelines, Travis CI and Drone), which
    * runs with the repository's secrets once a hand-off pushes the branch. A change there could widen what an agent may
    * do in its next turn or run, or run code on the person's computer or in CI, so it is never allowed on GateRook's
-   * own: Edit in its worktree asks the person, Plan only refuses.
+   * own. Edit in its worktree asks the person.
    */
   List<String> PROTECTED = List.of(".git", ".claude", ".mcp.json", ".cursor", ".codex", ".gemini", ".agents", ".agent",
       ".github/copilot", ".github/agents", ".github/hooks", ".github/skills", ".vscode", ".idea", ".windsurf", ".zed",
@@ -120,8 +120,6 @@ public interface AgentSession extends AutoCloseable {
 
   /** The run's mode, as the person chose it on the task page; from the narrowest to the widest. */
   enum Mode {
-    /** Plan only: the agent reads and proposes; it changes nothing. */
-    PLAN("plan"),
     /** Ask me: every action that needs permission waits for the person. */
     ASK("ask"),
     /** Edit in its worktree: free inside the worktree (sandboxed where the agent has a sandbox), asks for the rest. */
@@ -175,10 +173,9 @@ public interface AgentSession extends AutoCloseable {
 
     /** The underscore keeps this MCP server distinct from every user-configurable endpoint slug. */
     public static final String TICKET_SERVER = "gaterook_tickets";
-    /** The server decides each call itself: by the run's mode, and the report tools by the run's stage. */
+    /** The run's authenticated ticket server enforces the permission for each task tool. */
     static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-        "merge_branch", "update_from_branch", "report_brief", "report_plan", "report_plan_review", "report_test_plan",
-        "get_verification", "run_task_check", "report_work", "report_check", "report_environment", "report_retro", "list_changes", "get_diff");
+        "apply_issue_status", "update_plan");
 
     public static Endpoint tickets(String url, String token) {
       return new Endpoint(TICKET_SERVER, url, token);
@@ -218,7 +215,11 @@ public interface AgentSession extends AutoCloseable {
    * One turn of the person. {@code itemId} is the message's item in the run, or {@code null}: Codex keeps it with the
    * turn, so that a later resume tells the run's own turns from those taken in another app.
    */
-  record Prompt(String text, List<Attachment> attachments, String itemId) {
+  record Prompt(String text, List<Attachment> attachments, String itemId, boolean reviewedBranchAction) {
+
+    public Prompt(String text, List<Attachment> attachments, String itemId) {
+      this(text, attachments, itemId, false);
+    }
 
     public Prompt {
       attachments = List.copyOf(attachments);

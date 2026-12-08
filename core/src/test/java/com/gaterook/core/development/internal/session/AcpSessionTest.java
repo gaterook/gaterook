@@ -222,6 +222,9 @@ class AcpSessionTest {
             + "'toolCall':{'toolCallId':'t4','title':'Read hosts','kind':'read','rawInput':{'path':'/etc/hosts'}},"
             + options + "}}}",
         "{'awaitResponse':'p4'}",
+        "{'send':{'id':'p5','method':'session/request_permission','params':{'sessionId':'s-1',"
+            + "'toolCall':{'toolCallId':'t5','title':'Run','kind':'execute'}," + options + "}}}",
+        "{'awaitResponse':'p5'}",
         "{'reply':'session/prompt','result':{'stopReason':'end_turn'}}");
     sink.decide = ask -> switch (ask.itemId()) {
       case "t1" -> PermissionDecision.allow("allow-once");
@@ -246,6 +249,8 @@ class AcpSessionTest {
     assertThat(fake.answer("p1").at("/result/outcome/optionId").asString()).isEqualTo("allow-once");
     assertThat(fake.answer("p2").at("/result/outcome/optionId").asString()).isEqualTo("reject-once");
     assertThat(fake.answer("p3").at("/result/outcome/outcome").asString()).isEqualTo("cancelled");
+    assertThat(fake.answer("p5").at("/result/outcome/outcome").asString()).isEqualTo("cancelled");
+    assertThat(sink.asks).hasSize(4);
     assertThat(sink.asks.get(3).paths()).as("a path of the agent's raw input, for the broker to place")
         .containsExactly("/etc/hosts");
   }
@@ -304,7 +309,7 @@ class AcpSessionTest {
   void stoppingTheRunAnswersAWaitingPermissionCancelledAndCancelsTheTurn() throws Exception {
     fake.script(INIT, NEW, "{'expect':'session/prompt'}",
         "{'send':{'id':'p1','method':'session/request_permission','params':{'sessionId':'s-1',"
-            + "'toolCall':{'toolCallId':'t1','title':'Run','kind':'execute'},'options':["
+            + "'toolCall':{'toolCallId':'t1','title':'Run','kind':'execute','rawInput':{'command':'git status'}},'options':["
             + "{'optionId':'allow','name':'Allow','kind':'allow_once'},"
             + "{'optionId':'reject','name':'Reject','kind':'reject_once'}]}}}",
         "{'awaitResponse':'p1'}", "{'expect':'session/cancel'}",
@@ -329,19 +334,6 @@ class AcpSessionTest {
     assertThat(fake.sent("session/cancel").at("/params/sessionId").asString()).isEqualTo("s-1");
     // The agent said end_turn after the cancel; the turn still ends as the person stopped it.
     assertThat(end.stopReason()).isEqualTo("cancelled");
-  }
-
-  @Test
-  void plansUseTheAgentsPlanModeAndNoModeEverSwitchesOffAsking() throws Exception {
-    fake.script(INIT, NEW, "{'expect':'session/set_mode'}", "{'reply':'session/set_mode','result':{}}",
-        "{'expect':'session/set_mode'}", "{'reply':'session/set_mode','result':{}}");
-    session("cursor", Mode.PLAN, null).open();
-
-    assertThat(fake.sent("session/set_mode").at("/params/modeId").asString()).isEqualTo("plan");
-    assertThat(session.configure(new Settings(Mode.BYPASS, null, null))).isTrue();
-    until("the second mode change", () -> modeIds().size() == 2);
-    // Bypass is GateRook's broker allowing everything; the agent itself keeps asking.
-    assertThat(modeIds()).containsExactly("plan", "agent");
   }
 
   @Test
@@ -574,7 +566,7 @@ class AcpSessionTest {
 
   @Test
   void cursorQuestionsPlansAndTodosReachTheSink() throws Exception {
-    fake.script(INIT, NEW, "{'expect':'session/set_mode'}", "{'reply':'session/set_mode','result':{}}",
+    fake.script(INIT, NEW,
         "{'expect':'session/prompt'}",
         "{'send':{'id':'q1','method':'cursor/ask_question','params':{'title':'Which DB?','questions':["
             + "{'id':'db','prompt':'Which database should the fix target?','options':["
@@ -592,7 +584,7 @@ class AcpSessionTest {
         "{'awaitResponse':'k1'}",
         "{'reply':'session/prompt','result':{'stopReason':'end_turn'}}");
     sink.answer = q -> "MySQL";
-    session("cursor", Mode.PLAN, null).open();
+    session("cursor", Mode.EDIT, null).open();
     session.prompt(new Prompt("Go", List.of()));
     sink.awaitTurnEnd(1);
 
@@ -615,7 +607,7 @@ class AcpSessionTest {
 
   @Test
   void cursorsSubagentIsItsToolCallAndKeepsItsKindAndTitle() throws Exception {
-    fake.script(INIT, NEW, "{'expect':'session/set_mode'}", "{'reply':'session/set_mode','result':{}}",
+    fake.script(INIT, NEW,
         "{'expect':'session/prompt'}",
         update("{'sessionUpdate':'tool_call','toolCallId':'k1','title':'Task','kind':'other',"
             + "'status':'in_progress'}"),
@@ -626,7 +618,7 @@ class AcpSessionTest {
         "{'send':{'method':'cursor/task','params':{'toolCallId':'k1','description':'Search the tests',"
             + "'durationMs':1200}}}",
         "{'reply':'session/prompt','result':{'stopReason':'end_turn'}}");
-    session("cursor", Mode.PLAN, null).open();
+    session("cursor", Mode.EDIT, null).open();
     session.prompt(new Prompt("Go", List.of()));
     sink.awaitTurnEnd(1);
 

@@ -9,7 +9,7 @@
           @else {What needs doing?}
         </h1>
         @if (noTracker() && !showConnectionSetup()) {
-          <p class="gw-page-header__description">Connect Jira or GitHub and your issues show up here. Pick one or describe a new task, an AI agent starts on it, and you review its changes and hand them off.</p>
+          <p class="gw-page-header__description">Connect Jira or GitHub and your issues show up here. Pick one or describe a new task, an AI agent starts on it, and you follow its progress.</p>
         }
       </div>
     </div>
@@ -152,7 +152,7 @@
           <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted" aria-hidden="true"></svg>
         </li>
       </ul>
-      <p class="gw-text-caption gw-fg-muted">Your sign-in or token stays encrypted on this computer and never reaches an agent. GateRook writes to a ticket system only when you create an issue or start or hand off a run.</p>
+      <p class="gw-text-caption gw-fg-muted">Your sign-in or token stays encrypted on this computer and never reaches an agent. Your agent can apply the status changes you select for a task.</p>
     </div>
   } @else {
     <div class="gw-stack" aria-hidden="true">
@@ -251,8 +251,8 @@
                       </div>
                       @if (row.run; as w) {
                         @let m = moment(w.run, w.status.fragment === 'tk-review');
-                        @let waits = t.id === 'done' ? note(w.run) : null;
-                        <p class="gw-text-caption gw-fg-muted">@if (t.id !== 'done') {{{ plan(w.run) }} · } @else if (waits) {{{ waits }} · }{{ w.agent }}@if (w.account) { · {{ w.account }}} · {{ m.verb }} <time [attr.datetime]="time.iso(m.at)" [attr.title]="time.absolute(m.at)">{{ time.relative(m.at) }}</time>@if (w.of) { · {{ w.of }}}</p>
+                        @let step = plan(w.run);
+                        <p class="gw-text-caption gw-fg-muted">@if (row.caption) {{{ row.caption }} · }@if (step) {{{ step }} · }{{ w.agent }}@if (w.account) { · {{ w.account }}} · {{ m.verb }} <time [attr.datetime]="time.iso(m.at)" [attr.title]="time.absolute(m.at)">{{ time.relative(m.at) }}</time>@if (w.of) { · {{ w.of }}}</p>
                       } @else {
                         <p class="gw-text-caption gw-fg-muted">{{ row.caption }}</p>
                       }
@@ -265,7 +265,7 @@
                           <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link">Open task<span class="gw-sr-only"> {{ row.key }}</span></a>
                         }
                       } @else {
-                        <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ row.key }}</span></a>
+                        <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> {{ t.id === 'done' ? 'Open task' : 'Start agent' }}<span class="gw-sr-only"> on {{ row.key }}</span></a>
                       }
                     </div>
                   </div>
