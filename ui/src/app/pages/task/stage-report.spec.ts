@@ -189,7 +189,7 @@ describe('GwStageReport', () => {
       ],
     }).stages.find((x) => x.id === 'checks')!;
     expect(cells(await report(stage))[0]).toEqual([
-      'Tests, by the test plan', 'Failed Read, not run: No test covers a timeout', 'Passed Read, not run: 3 cases have a test that covers them',
+      'Tests, by the test plan', 'Reviewed by reading No test covers a timeout', 'Reviewed by reading 3 cases have a test that covers them',
     ]);
   });
 

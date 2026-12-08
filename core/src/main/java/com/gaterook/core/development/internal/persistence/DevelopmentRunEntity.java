@@ -139,6 +139,12 @@ public class DevelopmentRunEntity {
   @Column(name = "mac")
   private byte[] mac;
 
+  @Column(name = "profile_policy", updatable = false)
+  private Boolean profilePolicy;
+
+  public Boolean getProfilePolicy() { return profilePolicy; }
+  public void requireProfilePolicy() { profilePolicy = true; }
+
   @Version
   @Column(name = "version", nullable = false)
   private long version;

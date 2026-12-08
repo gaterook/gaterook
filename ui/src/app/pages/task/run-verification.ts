@@ -37,6 +37,11 @@ export function verificationProgress(run: Run | null): VerificationProgress | nu
     const findings = report?.round === round ? report.findings.map(f => f.from ? `${FOUND_BY[f.from]} · ${f.finding}` : f.finding) : [];
     return { target, title: 'Findings need your decision', detail: `Round ${round}`, running: false, findings };
   }
+  if (waiting === 'profile') return null;
+  if (waiting === 'verification') {
+    return {target, title: 'Execution evidence required',
+      detail: 'Open Verification to continue.', running: false, findings: []};
+  }
   if (waiting && waiting !== 'limit' && waiting !== 'check') return null;
   const parts = p.stages.find(s => s.id === 'checks')?.parts ?? [];
   const checks = CHECKS.flatMap(c => {
@@ -47,7 +52,7 @@ export function verificationProgress(run: Run | null): VerificationProgress | nu
   const queued = checks.filter(c => c.part.outcome === 'queued').map(c => c.name.toLowerCase());
   const limited = checks.filter(c => c.part.outcome === 'limited').map(c => c.name.toLowerCase());
   const details = [`Round ${round}`];
-  if (checks.length) details.push(`${checks.filter(c => c.part.outcome === 'done').length} of ${CHECKS.length} checks complete`);
+  if (checks.length) details.push(`${checks.filter(c => c.part.outcome === 'done').length} of ${p.workPolicy?.reviewers.length ?? CHECKS.length} checks complete`);
   if (running.length) details.push(`Running ${checkNames.format(running)}`);
   if (queued.length) details.push(`Waiting to start ${checkNames.format(queued)}`);
   if (limited.length) details.push(`Usage limit reached for ${checkNames.format(limited)}`);

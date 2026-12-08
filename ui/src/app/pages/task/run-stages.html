@@ -87,11 +87,12 @@
           }
         </div>
       </fieldset>
+      @if (policyChanged()) {<p class="gw-field__error" role="status">The workflow changed. Reopen the stage settings to review the current policy.</p>}
       <p class="gw-text-small gw-fg-secondary">Whatever is off, a call that changes your services still waits for your approval.</p>
     </div>
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
-      <button class="gw-btn gw-btn--primary" type="submit">Save</button>
+      <button class="gw-btn gw-btn--primary" type="submit" [disabled]="policyChanged()">Save</button>
     </footer>
   </form>
 </dialog>

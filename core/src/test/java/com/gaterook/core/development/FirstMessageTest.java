@@ -223,7 +223,7 @@ class FirstMessageTest {
 
     String review = FirstMessage.check(RunTickets.Role.CODE_REVIEW, "PAY-311", 1, null, "Steps:\n1. a",
         "Cases:\n1. b", "What changed: c", true);
-    assertThat(review).contains("You review the code. You work in Plan only", "/ecc:code-review",
+    assertThat(review).contains("You review the code. You work in Plan only",
         "/ecc:coding-standards", "list_changes", "a deviation from the plan the report doesn't name",
         "What changed: c").doesNotContain("The test plan:", "There is no test plan", "/ecc:verification-loop");
     assertThat(FirstMessage.check(RunTickets.Role.CODE_REVIEW, "PAY-311", 1, "Goal: refunds", null, null, null, true))

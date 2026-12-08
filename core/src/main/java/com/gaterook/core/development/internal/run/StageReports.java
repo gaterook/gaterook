@@ -118,6 +118,10 @@ public final class StageReports {
         ObjectNode item = cases.putObject("items").put("type", "object").put("additionalProperties", false);
         ObjectNode c = item.putObject("properties");
         text(c, "case", 300, "What the case checks, in one sentence.");
+        text(c, "expected", 500, "Required for TDD: observable success or expected failing assertion.");
+        text(c, "procedure", 500, "Required for TDD: the reviewed command with selector or manual steps.");
+        text(c, "repository", 160, "The repository this case covers.");
+        list(c, "capabilities", 0, 12, 100, "Prerequisites for this check.");
         c.putObject("criteria").put("type", "array").put("maxItems", 20).put("description", "The numbers of the "
             + "acceptance criteria it checks, from 1.").putObject("items").put("type", "integer").put("minimum", 1)
             .put("maximum", 20);
@@ -160,6 +164,13 @@ public final class StageReports {
             + "missing) or implementation (the code is).").putArray("enum");
         CAUSES.forEach(s -> causes.add(s.id()));
         text(f, "evidence", 600, "What shows it: a failing test, a file and line, a command and its output.");
+        text(f, "criterion", 160, "The agreed criterion or repository rule this finding concerns.");
+        text(f, "invariant", 160, "A specific behavior that must hold, worded consistently across rounds.");
+        text(f, "location", 240, "A repository-relative file and symbol or test selector, stable across line edits.");
+        text(f, "resolution", 400, "How to verify that this finding has been resolved.");
+        f.putObject("severity").put("type", "string").put("description",
+            "Blocking for a defect or violated requirement. Advisory for an optional improvement.")
+            .putArray("enum").add("blocking").add("advisory");
         item.putArray("required").add("finding").add("cause");
         list(p, "evidence", 1, 20, 600, "What your verdict rests on: the commands you ran with their results, the files "
             + "and cases you read.");
@@ -226,6 +237,10 @@ public final class StageReports {
         for (JsonNode c : args.path("cases")) {
           ObjectNode one = F.objectNode();
           copyText(c, one, "case", mask, true);
+          copyText(c, one, "expected", mask, false);
+          copyText(c, one, "procedure", mask, false);
+          copyText(c, one, "repository", mask, false);
+          copyList(c, one, "capabilities", mask, false);
           ArrayNode criteria = one.putArray("criteria");
           c.path("criteria").forEach(n -> criteria.add(n.asInt()));
           one.put("where", c.path("where").asString()).put("kind", c.path("kind").asString());
@@ -259,6 +274,9 @@ public final class StageReports {
           copyText(f, one, "finding", mask, true);
           one.put("cause", f.path("cause").asString());
           copyText(f, one, "evidence", mask, false);
+          for (String field : List.of("criterion", "invariant", "location", "resolution", "severity")) {
+            copyText(f, one, field, mask, false);
+          }
           findings.add(one);
         }
         copyList(args, out, "evidence", mask, true);
@@ -496,6 +514,10 @@ public final class StageReports {
           out.append(++n).append(". ").append(c.path("case").asString()).append(" (").append(c.path("kind")
               .asString()).append(", ").append(c.path("where").asString()).append(criteria.isEmpty() ? ""
               : ", criteria " + String.join(", ", criteria)).append(")\n");
+          line(out, "Expected", c.path("expected"));
+          line(out, "Procedure", c.path("procedure"));
+          line(out, "Repository", c.path("repository"));
+          items(out, "Capabilities", c.path("capabilities"), false);
         }
       }
       case IMPLEMENTATION -> {

@@ -504,7 +504,7 @@
         [attr.aria-busy]="skipping() ? 'true' : null" (click)="skipVerification.emit(v.target)">
         @if (skipping()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
         @else {<svg lucideIcon="skip-forward" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>}
-        Skip {{ v.target.stage }} and continue to hand-off
+        @if (run().pipeline?.workPolicy) {Review hand-off exceptions} @else {Skip {{ v.target.stage }} and continue to hand-off}
       </button>
     </div>
   </li>

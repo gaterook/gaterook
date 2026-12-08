@@ -209,6 +209,110 @@ class RunStagesIT {
     return api.ok("/api/development/runs/" + id);
   }
 
+  @Test
+  void quickFixChecksTheActualLinkAndStatusDoesNotReopenImplementation() throws IOException {
+    String root = "/api/development/runs";
+    JsonNode preview = api.expect(200, HttpMethod.POST, root + "/preview", Map.of("connection", connection,
+        "key", "PAY-311", "agent", "claude-code", "workProfile", "quick"));
+    assertThat(preview.at("/workPolicy/reviewers")).isEmpty();
+    JsonNode started = api.expect(201, HttpMethod.POST, root, Map.of("previewId", preview.path("previewId").asString(),
+        "mode", "edit", "workProfile", "quick", "message", "say Hello."));
+    String id = started.at("/run/id").asString();
+    Path tree = Path.of(awaitRun(id, r -> waits(r, "work"), "the work's first turn").get("worktree").asString());
+    Files.writeString(tree.resolve("note.md"), "[Project](README.md)\n");
+    say(id, WORK);
+    JsonNode ready = awaitRun(id, r -> idle(r) && waits(r, "verification"), "the executable check");
+    String url = root + "/" + id;
+    say(id, "What is the status?");
+    assertThat(run(id).at("/pipeline/round")).isEqualTo(ready.at("/pipeline/round"));
+    assertThat(run(id).at("/pipeline/waiting").asString()).isEqualTo("verification");
+    JsonNode available = api.ok(url + "/verification");
+    String snapshot = available.path("tree").asString();
+    JsonNode prepared = api.expect(200, HttpMethod.POST, url + "/verification/prepare", Map.of("tree", snapshot,
+        "repository", available.at("/repositories/0/id").asString(), "criterion", available.at("/criteria/0").asString(),
+        "recipe", "markdown-links", "selector", "note.md", "phase", "check"));
+    api.expect(200, HttpMethod.POST, url + "/verification/" + prepared.path("id").asString() + "/execute",
+        Map.of("tree", snapshot));
+    awaitStage(id, "hand-off");
+    assertThat(api.ok(url + "/verification").at("/checks/0/passed").asInt()).isEqualTo(1);
+    assertThat(stageItems(id)).doesNotContain("Back to Implementation with your message");
+    assertThat(runDir(id + "-code-review")).doesNotExist();
+    api.expect(409, HttpMethod.POST, url + "/stages/request-changes",
+        Map.of("stage", "checks", "round", 1, "text", "Change the link."));
+    api.expect(200, HttpMethod.POST, url + "/stages/request-changes",
+        Map.of("stage", "hand-off", "round", 1, "text", "Update the link label."));
+    awaitStage(id, "implementation");
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "GATEROOK_TEST_PROFILE_EXECUTOR", matches = "true")
+  void standardRunsTheTargetedRegressionAndOneCodeReviewer() throws Exception {
+    checksPass();
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"workProfile\":\"standard\"").at("/run/id").asString();
+    Path repo = Path.of(awaitRun(id, r -> waits(r, "work") && idle(r), "the approved plan").path("worktree").asString());
+    Files.writeString(repo.resolve("round.cjs"), "exports.cents=x=>Math.round(x*100);");
+    writeRoundingTest(repo);
+    say(id, WORK);
+    awaitRun(id, r -> waits(r, "verification") && idle(r), "the targeted regression");
+    assertThat(verifyRounding(id, "check").path("outcome").asString()).isEqualTo("passed");
+    awaitStage(id, "hand-off");
+    assertThat(runDir(id + "-code-review")).exists();
+    assertThat(runDir(id + "-security")).doesNotExist();
+    assertThat(runDir(id + "-tests")).doesNotExist();
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "GATEROOK_TEST_PROFILE_EXECUTOR", matches = "true")
+  void tddPassesTheSameTestOnTheImplementedBehaviorBeforeHandOff() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    checksPass();
+    stageFile("test-plan.json", """
+        {"cases":[{"case":"Half cents round up","criteria":[1],"kind":"main","where":"local",
+        "expected":"A half cent becomes a cent","procedure":"node --test round.test.cjs"}]}""");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"workProfile\":\"tdd\"").at("/run/id").asString();
+    Path repo = Path.of(awaitRun(id, r -> waits(r, "red") && idle(r), "the first TDD slice").path("worktree").asString());
+    assertThat(verifyRounding(id, "baseline").path("outcome").asString()).isEqualTo("baseline-captured");
+    writeRoundingTest(repo);
+    var red = verifyRounding(id, "red");
+    assertThat(red.path("outcome").asString()).as(red.path("diagnostic").asString()).isEqualTo("expected-red");
+    assertThat(red.path("reconstructed").asBoolean()).isFalse();
+    Files.writeString(repo.resolve("round.cjs"), "exports.cents=x=>Math.round(x*100);");
+    var green = verifyRounding(id, "green");
+    assertThat(green.path("outcome").asString()).as(green.path("diagnostic").asString()).isEqualTo("passed");
+    assertThat(green.path("assertionCase")).isEqualTo(red.path("assertionCase"));
+    awaitRun(id, RunStagesIT::idle, "the authorized implementation turn");
+    say(id, WORK);
+    awaitStage(id, "hand-off");
+    assertThat(runDir(id + "-code-review")).exists();
+  }
+
+  private static void writeRoundingTest(Path repo) throws IOException {
+    Files.writeString(repo.resolve("round.test.cjs"), """
+        const test = require('node:test'), assert = require('node:assert/strict');
+        const cents = require('node:fs').existsSync(__dirname + '/round.cjs') ? require('./round.cjs').cents : () => 0;
+        test('rounds half a cent', () => assert.equal(cents(0.005), 1, 'round half cents'));
+        """);
+  }
+
+  private static JsonNode verifyRounding(String id, String phase) {
+    String route = "/api/development/runs/" + id + "/verification";
+    var target = api.ok(route);
+    var request = new java.util.HashMap<String, String>();
+    request.put("tree", target.path("tree").asString());
+    request.put("repository", target.at("/repositories/0/id").asString());
+    request.put("criterion", target.at("/criteria/0").asString());
+    request.put("recipe", "node-test");
+    request.put("selector", "round.test.cjs");
+    request.put("phase", phase);
+    if (!phase.equals("check")) {
+      request.put("testFile", "round.test.cjs");
+      request.put("expectedFailure", "round half cents");
+    }
+    var check = api.expect(200, HttpMethod.POST, route + "/prepare", request);
+    return api.expect(200, HttpMethod.POST, route + "/" + check.path("id").asString() + "/execute",
+        Map.of("tree", request.get("tree")));
+  }
+
   /** How many runs wait for the person, as the sidebar's counter on Tasks says. */
   private static int attention() {
     return api.ok("/api/development/summary").get("attention").asInt();
@@ -330,6 +434,70 @@ class RunStagesIT {
     // Put back as it was signed, the row holds again.
     core.jdbc().update("update development_run_pipeline set stages_off = '' where run_id = ?", id);
     assertThat(run(id).at("/pipeline/skipped").asInt()).isZero();
+  }
+
+  @Test
+  void aQuickWorkReportWaitsForObservedVerificationWithoutLaunchingReviewers() throws Exception {
+    JsonNode preview = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", Map.of(
+        "connection", connection, "key", "PAY-311", "agent", "claude-code", "workProfile", "quick"));
+    assertThat(preview.at("/workPolicy/reviewers").isEmpty()).isTrue();
+    assertThat(preview.at("/workPolicy/stages").toString()).doesNotContain("test-plan", "plan-review");
+    String previewId = preview.path("previewId").asString();
+    api.expect(422, HttpMethod.POST, "/api/development/runs", Map.of("previewId", previewId, "workProfile", "quick",
+        "stagesOff", List.of("checks")));
+    String id = api.expect(201, HttpMethod.POST, "/api/development/runs", Map.of("previewId", previewId,
+        "workProfile", "quick", "message", WORK)).at("/run/id").asString();
+    JsonNode run = awaitRun(id, r -> waits(r, "verification") && idle(r), "the executor verification");
+    assertThat(run.at("/pipeline/workPolicy/version").asInt()).isOne();
+    assertThat(run.at("/pipeline/workPolicy/workProfile").asString()).isEqualTo("quick");
+    assertThat(run.at("/pipeline/stage").asString()).isEqualTo("checks");
+    for (String role : CHECKS) assertThat(runDir(id + "-" + role)).doesNotExist();
+    String route = "/api/development/runs/" + id;
+    api.expect(409, HttpMethod.POST, route + "/stages/skip-verification", Map.of("stage", "checks", "round", 1, "tree", "stale"));
+    api.expect(409, HttpMethod.PATCH, route + "/stages", Map.of("stage", "implementation", "round", 1, "stagesOff", List.of()));
+    core.jdbc().update("update development_run_pipeline set work_profile = 'tdd' where run_id = ?", id);
+    assertThat(run(id).path("state").asString()).isEqualTo("changed");
+    core.jdbc().update("update development_run_pipeline set work_profile = 'quick' where run_id = ?", id);
+    core.jdbc().update("delete from development_run_pipeline where run_id = ?", id);
+    assertThat(run(id).path("state").asString()).isEqualTo("changed");
+    api.expect(409, HttpMethod.GET, route + "/handoff/plan", null);
+  }
+
+  @Test
+  void quickReassessesTheActualChangeWithoutWideningPermissions() throws Exception {
+    String id = start("say hello", "ask", ",\"workProfile\":\"quick\"").at("/run/id").asString();
+    awaitRun(id, RunStagesIT::idle, "the editable task");
+    Path path = Path.of(run(id).path("worktree").asString());
+    Files.writeString(path.resolve("permissions.txt"), "Changed access policy");
+    say(id, WORK);
+    JsonNode blocked = awaitRun(id, r -> waits(r, "profile"), "scope reassessment");
+    assertThat(blocked.path("mode").asString()).isEqualTo("ask");
+    String route = "/api/development/runs/" + id + "/stages/profile";
+    api.expect(409, HttpMethod.POST, route, Map.of("workProfile", "standard", "round", 2));
+    JsonNode upgraded = api.expect(200, HttpMethod.POST, route, Map.of("workProfile", "standard", "round", 1));
+    assertThat(upgraded.at("/pipeline/workPolicy/reviewers").toString()).contains("code-review", "security");
+    assertThat(upgraded.at("/pipeline/workMode").asString()).isEqualTo("ask");
+  }
+
+  @Test
+  void theTddImplementationWaitsForAnExecutablePlanAndTheExpectedRed() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    stageFile("test-plan.hold", "");
+    stageFile("test-plan.json", """
+        {"cases":[{"case":"Half cents round up","criteria":[1],"kind":"main","where":"local",
+        "expected":"0.005 rounds to 0.01","procedure":"mvn -Dtest=RefundTest test"}]}""");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"workProfile\":\"tdd\"").at("/run/id").asString();
+    JsonNode planning = awaitStage(id, "test-plan");
+    assertThat(planning.path("mode").asString()).isEqualTo("plan");
+    assertThat(stage(planning.path("pipeline"), "implementation").path("state").asString()).isEqualTo("pending");
+    stageFile("test-plan.hold", null);
+    JsonNode red = awaitRun(id, r -> waits(r, "red") && idle(r), "the first test to reproduce the behavior");
+    assertThat(red.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(stage(red.path("pipeline"), "test-plan").at("/report/cases/0/id").asString()).startsWith("check-");
+    say(id, WORK);
+    awaitRun(id, RunStagesIT::idle, "the refused premature work report");
+    assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(runDir(id + "-tests")).doesNotExist();
   }
 
   // ── Reports, the review of the plan and the person's approval ────────────────────────────────────────────────
@@ -1345,7 +1513,7 @@ class RunStagesIT {
         + "session, round 1 of its checks").contains("You test the work by its test plan.", "/ecc:verification-loop",
         "/ecc:tdd-workflow", "list_changes", "get_diff", "report_check", "A refund of 0.005 refunds 0.01",
         "What changed: Refunds of half a cent round up");
-    assertThat(sent(runDir(id + "-code-review")).getFirst()).contains("You review the code.", "/ecc:code-review",
+    assertThat(sent(runDir(id + "-code-review")).getFirst()).contains("You review the code.",
         "/ecc:coding-standards", "Refunds of half a cent round up").doesNotContain("The test plan:");
     assertThat(sent(runDir(id + "-security")).getFirst()).contains("You review the security of the changes.",
         "/ecc:security-review");

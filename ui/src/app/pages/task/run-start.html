@@ -96,8 +96,20 @@
     </div>
   </div>
   <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-    <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-mode" role="listbox" aria-label="Mode" hidden (picked)="pickMode($any($event.value))">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="profileMenu" [disabled]="starting()">
+      Work profile · {{ profileLabel(workProfile()) }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+    </button>
+    <div class="gw-menu gw-menu--wide" gwMenu #profileMenu="gwMenu" id="tk-work-profile" role="listbox" aria-label="Work profile" hidden (picked)="chooseProfile.emit($any($event.value))">
+      @for (p of profiles; track p.id) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="workProfile() === p.id" [attr.data-value]="p.id">
+          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ p.label }}<span class="gw-menu__hint">{{ p.hint }}</span></span>
+        </button>
+      }
+    </div>
+  </div>
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Permissions: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-mode" role="listbox" aria-label="Permissions" hidden (picked)="pickMode($any($event.value))">
       <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
       @for (m of modes; track m.id) {
         <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}<span class="gw-menu__hint">{{ m.hint }}</span></span></button>
@@ -165,8 +177,21 @@
     </div>
   </section>
 
-  <!-- The stages the run will go through, all on unless the person turns one off: the start takes them. -->
-  <section gwRunStages id="tk-start-stages" [off]="stagesOff() ?? []" (changed)="setStages($event)"></section>
+  @if (pv.workPolicy; as policy) {
+    <section class="gw-card" aria-labelledby="tk-policy-title">
+      <header class="gw-card__header"><h2 id="tk-policy-title" class="gw-card__title">{{ profileLabel(policy.workProfile) }} requirements</h2></header>
+      <div class="gw-card__body gw-stack gw-stack--sm">
+        <ul>@for (requirement of policy.requirements; track requirement) {<li>{{ requirement }}</li>}</ul>
+        @if (policy.reviewers.length) {
+          <p>Independent review · @for (role of policy.reviewers; track role; let last = $last) {<span>{{ reviewerLabel(role) }}{{ last ? '' : ', ' }}</span>}</p>
+        }
+        <p class="gw-text-caption gw-fg-muted">Policy version {{ policy.version }}</p>
+      </div>
+    </section>
+    <section gwRunStages id="tk-start-stages" [off]="effectiveOff()" [policy]="policy" (changed)="setStages($event)"></section>
+  } @else {
+    <p class="gw-field__error" role="alert">The work profile is unavailable. Refresh the run preview.</p>
+  }
 
   <dialog class="gw-drawer gw-drawer--lg" gwDialog #optionsDlg="gwDialog" id="tk-options" aria-labelledby="tk-options-t" aria-describedby="tk-options-d"
     (opened)="optionsOpen.set(true)" (closed)="optionsOpen.set(false)">

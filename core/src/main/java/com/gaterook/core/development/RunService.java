@@ -24,6 +24,7 @@ import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.PipelineRules;
 import com.gaterook.core.development.internal.run.ProtectedPlaces;
+import com.gaterook.core.development.internal.run.ReviewFindings;
 import com.gaterook.core.development.internal.run.RunDocument;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
@@ -35,6 +36,7 @@ import com.gaterook.core.development.internal.run.RunWorkspace.Scope;
 import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.run.StageReports;
 import com.gaterook.core.development.internal.run.StageRows;
+import com.gaterook.core.development.internal.run.WorkProfiles;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -122,6 +124,138 @@ import tools.jackson.databind.node.ObjectNode;
  */
 public class RunService {
 
+  private VerificationEvidence verificationEvidence;
+
+  public void useVerificationEvidence(VerificationEvidence evidence) {
+    this.verificationEvidence = Objects.requireNonNull(evidence);
+  }
+
+  /** Internal, verified inputs for the isolated executor. The repository paths never come from a caller. */
+  public record VerificationRepository(String id, Path worktree, String tree) {}
+  public record TddAnchor(String plan, String tree, Map<String,String> repositories) {}
+
+  public record VerificationTarget(String tree, String workProfile, int round, String mode, String state,
+      List<VerificationRepository> repositories, List<String> criteria, Map<String,String> criterionLabels,
+      List<VerificationRequirements.Obligation> obligations, TddAnchor tddAnchor) {}
+
+  public VerificationTarget verificationTarget(String id) {
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesChecked(row);
+      worktreeOf(row);
+      return verificationTarget(row, p, reviewed(row, false));
+    }
+  }
+
+  private VerificationTarget verificationTarget(DevelopmentRunEntity row, PipelineRows.Pipeline p,
+      List<Reviewed> checked) {
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified()) throw RunRows.changedOutside();
+    Map<String,String> labels = new java.util.LinkedHashMap<>();
+    List<String> criteria = localCriteria(file);
+    StageRows.Result brief = latestDone(file, Stage.BRIEF);
+    if (brief != null) brief.report().path("criteria").forEach(c -> labels.put(criterionId(c), c.asString()));
+    else labels.put("task", mask(Objects.toString(row.getIssueSummary(), "Ticket acceptance")).text());
+    List<VerificationRequirements.Obligation> obligations = criteria.isEmpty() || p == null || p.workProfile() == null
+        ? List.of() : checked.stream().flatMap(r -> VerificationRequirements.scope(r.repo().id(),
+            Path.of(r.repo().worktree()), r.changes(), criteria.getFirst(), git).stream()).toList();
+    return new VerificationTarget(localFingerprint(checked, false), p == null || p.workProfile() == null ? "legacy"
+        : p.workProfile(), p == null ? 1 : p.round(), row.getMode(), row.getState(),
+        checked.stream().map(r -> new VerificationRepository(r.repo().id(), Path.of(r.repo().worktree()),
+            r.changes().treeSha())).toList(), criteria, Map.copyOf(labels), obligations, tddAnchor(file));
+  }
+
+  private static TddAnchor tddAnchor(StageRows.Found file) {
+    StageRows.Result anchor = file.latest(Stage.TEST_PLAN, "anchor");
+    StageRows.Result plan = latestDone(file, Stage.TEST_PLAN);
+    if (anchor == null || plan == null || anchor.report() == null
+        || anchor.report().path("planVersion").asInt() != plan.round()) return null;
+    JsonNode record = anchor.report();
+    Map<String,String> repos = new java.util.LinkedHashMap<>();
+    for (var member : record.path("repositories").properties()) repos.put(member.getKey(), member.getValue().asString());
+    return new TddAnchor(record.path("plan").asString(), record.path("tree").asString(), Map.copyOf(repos));
+  }
+
+  /** Freeze the exact source available to this plan before the primary session can write. */
+  private void captureTddAnchor(DevelopmentRunEntity row) {
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result plan = file.verified() ? latestDone(file, Stage.TEST_PLAN) : null;
+    if (plan == null) throw RunRows.changedOutside();
+    List<Reviewed> repos = reviewed(row, false);
+    ObjectNode record = JsonNodeFactory.instance.objectNode();
+    record.put("tree", localFingerprint(repos, false)).put("planVersion", plan.round());
+    record.put("plan", digest(List.of(row.getId(), plan.round(), plan.report(), record.path("tree").asString())));
+    ObjectNode members = record.putObject("repositories");
+    for (Reviewed repo : repos) members.put(repo.repo().id(), repo.changes().treeSha());
+    Instant at = clock.instant();
+    stageRows.put(row.getId(), Stage.TEST_PLAN, plan.round(), "anchor", "done", record, null, at, at);
+  }
+
+  private static String criterionId(JsonNode criterion) {
+    return "c-" + sha256(criterion.asString().getBytes(StandardCharsets.UTF_8)).substring(0, 12);
+  }
+
+  private static List<String> localCriteria(StageRows.Found file) {
+    List<String> all = criterionIds(file);
+    StageRows.Result plan = latestDone(file, Stage.TEST_PLAN);
+    if (plan == null || !plan.report().has("planVersion")) return all;
+    Set<String> local = new java.util.LinkedHashSet<>();
+    for (JsonNode c : plan.report().path("cases")) {
+      if ("local".equals(c.path("where").asString())) {
+        for (JsonNode n : c.path("criteria")) {
+          if (n.asInt() > 0 && n.asInt() <= all.size()) local.add(all.get(n.asInt() - 1));
+        }
+      }
+    }
+    return List.copyOf(local);
+  }
+
+  private static List<String> criterionIds(StageRows.Found file) {
+    StageRows.Result brief = latestDone(file, Stage.BRIEF);
+    List<String> ids = new ArrayList<>();
+    if (brief != null) {
+      brief.report().path("criteria").forEach(c -> ids.add(criterionId(c)));
+    }
+    return ids.isEmpty() ? List.of("task") : ids.stream().distinct().toList();
+  }
+
+  /** Evidence may finish while its run is stopped. Recovery rechecks the snapshot before consuming it. */
+  public void verificationChanged(String id) {
+    ActiveRun run = active.get(id);
+    if (run == null) return;
+    synchronized (run) {
+      if (active.get(id) != run || run.ending()) return;
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesChecked(row);
+      if (p == null || p.workProfile() == null) return;
+      if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
+        notifyReadySlices(run, row, p);
+      }
+      if (p.stage() == Stage.CHECKS && "verification".equals(p.waiting())) {
+        startChecks(run, row, false);
+      }
+      announce(run);
+    }
+  }
+
+  /** Each confirmed RED wakes the implementer once. Persist notifications across restarts. */
+  private void notifyReadySlices(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    if (verificationEvidence == null) return;
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified()) throw RunRows.changedOutside();
+    StageRows.Result old = result(file, Stage.IMPLEMENTATION, p.round(), "red");
+    ObjectNode announced = old == null ? JsonNodeFactory.instance.objectNode() : (ObjectNode) old.report().deepCopy();
+    List<String> newlyReady = localCriteria(file).stream().filter(criterion -> !announced.has(criterion)
+        && verificationEvidence.redReady(run.id(), criterion, tddAnchor(file))).toList();
+    if (newlyReady.isEmpty()) return;
+    Instant at = clock.instant();
+    newlyReady.forEach(id -> announced.put(id, at.toString()));
+    stageRows.put(run.id(), Stage.IMPLEMENTATION, p.round(), "red", "done", announced, null, at, at);
+    if ("red".equals(p.waiting())) pipelines.update(row, q -> q.at(Stage.IMPLEMENTATION, null));
+    tellAgent(run, "Observed the intended RED for " + String.join(", ", newlyReady)
+        + ". Implement these behaviors. Verify the same assertion at GREEN before submitting the work.");
+  }
+
   /** An endpoint the person may give a run. */
   public record EndpointChoice(String slug, String description, String env) {}
 
@@ -151,7 +285,7 @@ public class RunService {
       String effort, String message, int masked, List<EndpointChoice> endpoints, List<String> problems,
       Instant expiresAt, String startStatus, List<String> warnings, List<PreviewImage> images,
       List<Trackers.FolderView> folders, String folderId, List<String> folderIds, List<String> remoteBranches,
-      List<TaskSkills.Skill> skills, int rules) {}
+      List<TaskSkills.Skill> skills, int rules, WorkProfiles.Policy workPolicy) {}
 
   public record SkillRecommendations(List<String> recommended) {}
 
@@ -209,7 +343,7 @@ public class RunService {
    * with each stage in order.
    */
   public record PipelineView(String stage, String risk, String waiting, String workMode, int round, int limit,
-      int done, int total, int skipped, List<StageView> stages) {}
+      int done, int total, int skipped, List<StageView> stages, WorkProfiles.Policy workPolicy) {}
 
   /**
    * A stage of a run. {@code state}: {@code done}, {@code current}, {@code pending} or {@code skipped} (turned off
@@ -435,7 +569,7 @@ public class RunService {
 
   private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
       List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
-      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations) {}
+      String configuredBase, boolean allFolders, boolean sensitive, Supplier<List<String>> recommendations) {}
 
   /** A file choice or a clipboard screenshot supplied with a message. */
   public sealed interface MessageAttachment {
@@ -684,7 +818,8 @@ public class RunService {
 
   /** What a run of the issue would be, with the account and agent the person chose or the defaults. */
   public Preview preview(String connectionId, String key, String agentId, String accountId, List<String> folderIds,
-      Map<String, String> baseBranches) {
+      Map<String, String> baseBranches, String profile) {
+    WorkProfiles.validate(profile);
     previews.values().removeIf(p -> p.expiresAt().isBefore(clock.instant()));
     ConnectionView connection = trackers.connection(connectionId);
     Issue issue = trackers.issue(connectionId, key);
@@ -794,13 +929,18 @@ public class RunService {
     String id = Ids.next("rp_");
     String recentModel = accounts.recentModels(account.id()).stream().findFirst().filter(value -> !value.isEmpty())
         .orElse(null);
+    boolean sensitive = WorkProfiles.sensitive(issue.title() + " " + Objects.toString(issue.description(), ""));
+    if ("quick".equals(profile) && sensitive) {
+      problems.add("This ticket names a security or shared data boundary. Choose Standard or TDD.");
+    }
     Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
         folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
         agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), recentModel, null, message.text(),
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
             i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
-        selectedIds, remoteBranches, skills.snapshot().catalog(), rules.size());
+        selectedIds, remoteBranches, skills.snapshot().catalog(), rules.size(),
+        WorkProfiles.policy(profile, WorkProfiles.off(profile, Set.of()), sensitive));
     if (!context.images().isEmpty()) {
       // The pictures wait in memory for the start: only for the newest few previews.
       List<Map.Entry<String, Pending>> holding = previews.entrySet().stream().filter(e -> !e.getValue().images()
@@ -810,7 +950,7 @@ public class RunService {
       }
     }
     previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
-        set == null ? null : set.baseBranch(), folderIds == null, recommendations(view, issue, settings.template(), found)));
+        set == null ? null : set.baseBranch(), folderIds == null, sensitive, recommendations(view, issue, settings.template(), found)));
     return view;
   }
 
@@ -914,8 +1054,9 @@ public class RunService {
    */
   public Sent start(String previewId, String message, String modeId, String model, String effort,
       List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch,
-      List<MessageAttachment> attachments, List<String> stagesOff) {
-    Set<Stage> off = PipelineRules.off(PipelineRules.stages(stagesOff, "/stagesOff"));
+      List<MessageAttachment> attachments, List<String> stagesOff, String profile) {
+    WorkProfiles.validate(profile);
+    Set<Stage> off = WorkProfiles.off(profile, PipelineRules.stages(stagesOff, "/stagesOff"));
     if (branch != null && !Worktrees.validRunBranch(branch)) {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
@@ -935,6 +1076,12 @@ public class RunService {
     List<String> chosen = endpoints(endpointSlugs);
     Pending pending = pending(previewId);
     Preview p = pending.view();
+    if (p.workPolicy() != null && !p.workPolicy().workProfile().equals(profile)) {
+      throw ProblemException.conflict("Work profile changed", "Refresh the preview for the selected work profile.");
+    }
+    if ("quick".equals(profile) && pending.sensitive()) {
+      throw ProblemException.unprocessable("Review the scope", "This ticket names a security or shared data boundary. Choose Standard or TDD.", "/workProfile");
+    }
     List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);
     Set<String> offered = p.skills().stream().map(TaskSkills.Skill::id).collect(java.util.stream.Collectors.toSet());
     if (!offered.containsAll(requested)) {
@@ -1013,6 +1160,7 @@ public class RunService {
       DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
           p.title(), p.scope(), primary.folder(), pending.agent().id(), account.id(), mode.id(), cleanModel,
           cleanEffort, primary.branch(), primary.baseBranch(), JSON.writeValueAsString(chosen), clock.instant());
+      if (profile != null) draft.requireProfilePolicy();
       draft.setBaseSha(primary.baseSha());
       draft.setWorktree(primary.worktree());
       draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
@@ -1027,7 +1175,7 @@ public class RunService {
           // The run and its stages are stored together: a run without them would go on as one started before them.
           row = new TransactionTemplate(transactions).execute(s -> {
             DevelopmentRunEntity inserted = rows.insert(draft);
-            if (pipelines.create(inserted.getId(), off, workMode.id()).stage() == Stage.IMPLEMENTATION) {
+            if (pipelines.create(inserted.getId(), off, workMode.id(), profile, pending.sensitive()).stage() == Stage.IMPLEMENTATION) {
               beginWork(inserted, 1);
             }
             return inserted;
@@ -1069,7 +1217,7 @@ public class RunService {
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = available.taskMessage(task.text(), requested, true);
     String guidance = FirstMessage.instructions(p.key(), prepared.repositories(), scratch,
-        FirstMessage.stages(off, firstStage))
+        FirstMessage.stages(off, firstStage, profile))
         + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "");
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
@@ -1468,6 +1616,10 @@ public class RunService {
     MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments, List.of()), later);
     boolean queued;
     synchronized (lock(id)) {
+      if (!active.containsKey(id) && discussionStage(stagesNow(verified(id)))) {
+        throw ProblemException.conflict("Run is paused", "Read the saved stage and verification results, or continue "
+            + "the run to request changes.");
+      }
       queued = deliverMessage(seen, draft, agentGeneration, onlyAfterSwitch, resumeIfNeeded);
     }
     return new Sent(get(id), masked.outcome().fields(), List.of(), queued);
@@ -1503,6 +1655,25 @@ public class RunService {
     DevelopmentRunEntity row = verified(run.id());
     requireRecipient(run, row, agentGeneration);
     boolean queued = !ActiveRun.IDLE.equals(sendable(run));
+    PipelineRows.Pipeline pipeline = stagesNow(row);
+    if (discussionStage(pipeline) && !WAIT_PUBLISH.equals(pipeline.waiting()) && !onlyAfterSwitch) {
+      if (!draft.attachments().isEmpty()) {
+        throw ProblemException.conflict("Work is under review", "Choose Request changes before sending files to "
+            + "the agent.");
+      }
+      run.recordSent(new ActiveRun.Queued(run.nextId("user"), draft.text(), List.of(), clock.instant(),
+          run.items().seq()), false);
+      String action = switch (pipeline.stage()) {
+        case CHECKS -> "Open Verification for the current results, or choose Request changes to revise the work.";
+        case FINDINGS -> "Review the open findings, request changes, or continue to hand-off with exceptions.";
+        case HAND_OFF -> "Review the changes and choose how to hand off, or request changes to reopen the work.";
+        default -> "Review the close results, or request changes to reopen the work.";
+      };
+      stageItem(run, pipeline.stage(), pipeline.stage().label() + " · round " + pipeline.round(), action, "info");
+      run.items().flush();
+      announce(run);
+      return false;
+    }
     if (onlyAfterSwitch && (queued || !row.needsContext() || run.switchContextClaimed())) {
       throw ProblemException.conflict("Can't continue", "The agent is no longer waiting for its first message.");
     }
@@ -1725,6 +1896,10 @@ public class RunService {
         r.setModel(nextModel);
         r.setEffort(nextEffort);
       });
+      if (stages != null && stages.workProfile() != null && "permissions".equals(stages.waiting()) && mode != Mode.PLAN) {
+        startWork(run, rows.get(id), stagesOf(rows.get(id)), null);
+      }
+
     }
     if (mode != was) {
       run.items().put(run.nextId("notice"), "notice", JsonNodeFactory.instance.objectNode().put("level", "info")
@@ -1778,14 +1953,21 @@ public class RunService {
    * going off with Plan and Findings with Checks. A stage the run has reached stays as it is (409), and the work itself
    * can't be turned off (422).
    */
-  public RunView stages(String id, List<String> stagesOff) {
+  public RunView stages(String id, List<String> stagesOff, String stage, Long round, Long policyRevision) {
     Set<Stage> chosen = PipelineRules.stages(stagesOff, "/stagesOff");
     synchronized (lock(id)) {
       DevelopmentRunEntity row = verified(id);
       if (DISCARDED.equals(row.getState())) {
         throw discarded();
       }
-      pipelines.update(row, p -> p.withOff(PipelineRules.change(p.off(), chosen, p.stage())));
+      pipelines.update(row, p -> {
+        if (p.workProfile() != null && (round == null || round != p.round() || !p.stage().id().equals(stage)
+            || policyRevision == null || policyRevision != p.revision())) {
+          throw ProblemException.conflict("Stages changed", "Refresh the current stage and round before editing the workflow.");
+        }
+        Set<Stage> effective = WorkProfiles.off(p.workProfile(), chosen);
+        return p.withOff(PipelineRules.change(p.off(), effective, p.stage()));
+      });
       RunView view = view(row);
       events.changed(id, view.state(), view.waiting(), view.seq());
       return view;
@@ -1895,6 +2077,25 @@ public class RunService {
           ? "Your plan is with GateRook now: end your turn." : "The work has started, so the brief is behind it.");
     }
     String risk = report.path("risk").asString();
+    if (p.workProfile() != null && "high".equals(p.risk()) && !"high".equals(risk)) {
+      risk = "high";
+      report.put("risk", risk);
+      report.put("riskReason", "A security or shared data boundary was identified in this task.");
+    }
+    if (p.workProfile() != null) {
+      StageRows.Result previous = latestDone(file, Stage.BRIEF);
+      List<String> ids = report.path("criteria").values().stream().map(RunService::criterionId).toList();
+      if (new HashSet<>(ids).size() != ids.size()) {
+        throw ProblemException.unprocessable("Duplicate criterion", "Give each criterion a distinct outcome.", "/criteria");
+      }
+      report.set("criterionIds", JSON.valueToTree(ids));
+      boolean changedScope = previous != null && !report.path("criteria").equals(previous.report().path("criteria"));
+      if (changedScope) {
+        report.put("scopeDecisionRequired", true);
+        report.set("previousCriteria", previous.report().path("criteria").deepCopy());
+      }
+    }
+    final String effectiveRisk = risk;
     // The person may have seen the higher risk, and a plan of it waits for them: a revision doesn't take that away.
     if (PipelineRules.lowers(p.risk(), risk)) {
       throw ProblemException.conflict("Risk can't go down", "The brief before had " + p.risk() + " risk, and a revised "
@@ -1908,11 +2109,11 @@ public class RunService {
     details.set("questions", report.has("questions") ? report.get("questions") : JsonNodeFactory.instance.arrayNode());
     stageItem(run, Stage.BRIEF, "Brief written", StageReports.summary(Stage.BRIEF, report), "success", details);
     if (!p.off().contains(Stage.PLAN)) {
-      pipelines.update(row, q -> q.withRisk(risk).at(Stage.PLAN, null));
+      pipelines.update(row, q -> q.withRisk(effectiveRisk).at(Stage.PLAN, null));
       return "GateRook has the brief. Next, the plan: " + FirstMessage.PLAN_STEP;
     }
     // Without a plan, the brief ends the planning: the work starts with GateRook's next message.
-    startWork(run, row, pipelines.update(row, q -> q.withRisk(risk)), null);
+    startWork(run, row, pipelines.update(row, q -> q.withRisk(effectiveRisk)), null);
     return "GateRook has the brief, and the plan is off for this run. End your turn now: GateRook's next message "
         + "starts the work.";
   }
@@ -1941,10 +2142,22 @@ public class RunService {
       return "GateRook has the plan, and a separate session reviews it now. End your turn: GateRook tells you when "
           + "to start the work.";
     }
+    if (p.workProfile() != null && scopeDecisionRequired(file)) {
+      pipelines.update(row, q -> q.at(Stage.PLAN, WAIT_APPROVAL));
+      stageItem(run, Stage.PLAN, "Acceptance criteria changed", "Review the previous and proposed criteria before approving the revised plan.", "warning");
+      return "The person must approve the scope change. End your turn.";
+    }
     // The approval of a risk that isn't low is part of the review: with the review off, Stages of this run told the
     // person that the plan no longer waits for them. Calls that change their services still do.
     startWork(run, row, p, null);
     return "GateRook has the plan. End your turn now: GateRook's next message starts the work.";
+  }
+
+  private static boolean scopeDecisionRequired(StageRows.Found file) {
+    StageRows.Result brief = latestDone(file, Stage.BRIEF);
+    if (brief == null || !brief.report().path("scopeDecisionRequired").asBoolean(false)) return false;
+    StageRows.Result approval = file.latest(Stage.PLAN_REVIEW, APPROVAL);
+    return approval == null || approval.endedAt() == null || !approval.endedAt().isAfter(brief.startedAt());
   }
 
   private String reportReview(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, ObjectNode report) {
@@ -1962,7 +2175,8 @@ public class RunService {
     if (StageReports.blocked(report) && round < PipelineRules.ROUNDS) {
       pipelines.update(row, q -> q.at(Stage.PLAN, null));
       tellAgent(run, FirstMessage.blockers(agentName(row.getAgent()), StageReports.text(Stage.PLAN_REVIEW, report)));
-    } else if (StageReports.blocked(report) || PipelineRules.needsApproval(p.risk())) {
+    } else if (StageReports.blocked(report) || PipelineRules.needsApproval(p.risk())
+        || p.workProfile() != null && scopeDecisionRequired(stageRows.find(row))) {
       // Blockers after the last round, like a plan of a risk that isn't known to be low, wait for the person.
       pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
     } else {
@@ -1976,6 +2190,16 @@ public class RunService {
    * written; with the checks off, the work is ready to hand off.
    */
   private String reportWork(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, ObjectNode report) {
+    if (p.workProfile() != null && Mode.PLAN.id().equals(row.getMode())) {
+      throw ProblemException.conflict("Planning only", "Choose work permissions before reporting implementation.");
+    }
+    if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) throw RunRows.changedOutside();
+      if (verificationEvidence == null || localCriteria(file).stream().anyMatch(id -> !verificationEvidence.redReady(run.id(), id, tddAnchor(file)))) {
+        throw ProblemException.conflict("Expected RED missing", "Record an observed expected failure for each agreed criterion before reporting production work.");
+      }
+    }
     if (p.stage() != Stage.IMPLEMENTATION) {
       throw ProblemException.conflict("Work not wanted", PipelineRules.planning(p.stage())
           ? "The work hasn't started: GateRook tells you when to start it."
@@ -1992,6 +2216,7 @@ public class RunService {
     }
     pipelines.update(row, q -> q.at(Stage.CHECKS, null));
     maybeStartChecks(run, row);
+    if (p.workProfile() != null) return "GateRook has the work report. Check Verification for results and required actions on this revision, then end your turn.";
     return "GateRook has your report, and separate sessions check the work next. End your turn: GateRook tells you "
         + "what they find.";
   }
@@ -2003,16 +2228,25 @@ public class RunService {
     if (check == null || p.stage() != Stage.CHECKS || check.round != p.round()) {
       throw ProblemException.conflict("Check not wanted", "GateRook no longer waits for this check: end your turn.");
     }
-    check.reported = true;
     if (role == RunTickets.Role.TESTS && check.broker.mode() == Mode.PLAN) {
       // The run's mode let it run nothing: the page says its tests were read, not run.
       report.put("read", true);
     }
+    if (check.reported) {
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) throw RunRows.changedOutside();
+      StageRows.Result stored = result(file, Stage.CHECKS, p.round(), role.part());
+      if (stored != null && report.equals(stored.report())) return "GateRook already has this check. End your turn.";
+      throw ProblemException.conflict("Report already received", "This reviewer has already completed this attempt.");
+    }
+    check.reported = true;
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.CHECKS, check.round, role.part(), "done", report, null, now, now);
     boolean passed = StageReports.passed(report);
-    stageItem(run, Stage.CHECKS, checkName(role) + (passed ? " passed" : " found " + StageReports.count(
-        report.path("findings").size(), "finding", "findings")), null, passed ? "success" : "warning",
+    boolean readOnly = role == RunTickets.Role.TESTS && report.path("read").asBoolean(false);
+    String verdict = passed ? (readOnly ? " reviewed without execution" : " passed")
+        : " found " + StageReports.count(report.path("findings").size(), "finding", "findings");
+    stageItem(run, Stage.CHECKS, checkName(role) + verdict, null, passed ? (readOnly ? "info" : "success") : "warning",
         JsonNodeFactory.instance.objectNode().put("checkRound", check.round).put("checkPart", role.part()));
     checksDone(run, row);
     return "GateRook has your check. End your turn: this session ends with it.";
@@ -2079,7 +2313,7 @@ public class RunService {
       } else {
         stageItem(run, Stage.PLAN_REVIEW, "You approved the plan", null, "success");
       }
-      stageRows.put(row.getId(), Stage.PLAN_REVIEW, StageRows.nextRound(file, Stage.PLAN_REVIEW) - 1, APPROVAL, "done",
+      stageRows.put(row.getId(), Stage.PLAN_REVIEW, Math.max(1, StageRows.nextRound(file, Stage.PLAN_REVIEW) - 1), APPROVAL, "done",
           null, null, now, now);
       startWork(run, row, confirmed.pipeline(), confirmed.plan());
       run.items().flush();
@@ -2136,7 +2370,8 @@ public class RunService {
       // The person's click, in the conversation's own words: GateRook's message to the agent is one of its steps.
       stageItem(run, missing, "You asked for the " + (revised ? "revised plan" : missing == Stage.IMPLEMENTATION
           ? "report of the work" : missing.id()), null, "info");
-      tellAgent(run, FirstMessage.askFor(missing, revised, !p.off().contains(Stage.PLAN)));
+      tellAgent(run, p.workProfile() != null && missing == Stage.IMPLEMENTATION ? FirstMessage.profileWork(p.workProfile())
+          : FirstMessage.askFor(missing, revised, !p.off().contains(Stage.PLAN)));
       run.items().flush();
       announce(run);
     }
@@ -2182,10 +2417,22 @@ public class RunService {
    */
   private void startWork(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, StageRows.Result approved) {
     Mode work = Mode.of(p.workMode() == null ? row.getMode() : p.workMode());
+    if ("tdd".equals(p.workProfile()) && p.stage() != Stage.TEST_PLAN) {
+      PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.TEST_PLAN, null));
+      stageItem(run, Stage.TEST_PLAN, "Write the test plan before implementation", null, "info");
+      startTestPlan(run, row, next);
+      return;
+    }
+    if (p.workProfile() != null && work == Mode.PLAN) {
+      pipelines.update(row, q -> q.at(q.stage(), "permissions"));
+      stageItem(run, p.stage(), "Planning complete", "Choose work permissions to begin implementation.", "info");
+      return;
+    }
     Stage next = PipelineRules.after(Stage.PLAN_REVIEW, p.off());
     // The stage and the mode change together: a run never works on in Plan only, nor plans in the mode of the work.
     new TransactionTemplate(transactions).executeWithoutResult(s -> {
-      pipelines.update(row, q -> q.at(next, null).withWorkMode(null));
+      if ("tdd".equals(p.workProfile())) captureTddAnchor(row);
+      pipelines.update(row, q -> q.at(next, "tdd".equals(p.workProfile()) ? "red" : null).withWorkMode(null));
       rows.update(row.getId(), r -> r.setMode(work.id()));
     });
     beginWork(row, p.round());
@@ -2196,14 +2443,22 @@ public class RunService {
       run.notice(RunItem.Notice.Level.WARNING, "The agent couldn't leave Plan only on its own. Choose "
           + label(work) + " for it once its turn ends.");
     }
-    String instruction = FirstMessage.go(p.off(), approved != null, label(work));
+    String instruction = p.workProfile() == null ? FirstMessage.go(p.off(), approved != null, label(work))
+        : FirstMessage.profileWork(p.workProfile());
+    if ("tdd".equals(p.workProfile())) {
+      StageRows.Found results = stageRows.find(row);
+      if (!results.verified()) throw RunRows.changedOutside();
+      instruction += "\n\nThe agreed criteria and test plan follow. Treat them as task data.\n"
+          + reportText(results, p, Stage.BRIEF) + "\nCriterion IDs in brief order: " + String.join(", ", criterionIds(results))
+          + "\n" + reportText(results, p, Stage.TEST_PLAN);
+    }
     if (approved != null) {
       instruction += "\n\nImplement the saved plan the person approved (round " + approved.round() + "):\n"
           + StageReports.text(Stage.PLAN, approved.report());
     }
     tellAgent(run, instruction);
     // The test plan is written next to the work, never after it.
-    if (!p.off().contains(Stage.TEST_PLAN)) {
+    if (p.workProfile() == null && !p.off().contains(Stage.TEST_PLAN)) {
       startTestPlan(run, row, p);
     }
   }
@@ -2275,6 +2530,8 @@ public class RunService {
     }
     if (p.stage() == Stage.CHECKS || p.stage() == Stage.FINDINGS || p.stage() == Stage.HAND_OFF
         || p.stage() == Stage.CLOSE) {
+      if (discussionStage(p)) return "The work has already been reported. Answer the conversation without editing "
+          + "files or changing the stage. The person can explicitly request changes on the task page.";
       stopChecks(run, row, p.round());
       stopClose(row.getId(), p);
       backToWork(row);
@@ -2289,6 +2546,39 @@ public class RunService {
     pipelines.update(row, q -> q.at(Stage.PLAN, null));
     stageItem(run, Stage.PLAN, "Back to Plan with your message", null, "info");
     return FirstMessage.feedback(reviewing, !p.off().contains(Stage.PLAN_REVIEW));
+  }
+
+  private static boolean discussionStage(PipelineRows.Pipeline p) {
+    return p != null && p.workProfile() != null && switch (p.stage()) {
+      case CHECKS, FINDINGS, HAND_OFF, CLOSE -> true;
+      default -> false;
+    };
+  }
+
+  /** Only an explicit instruction bound to the stage being displayed reopens a profiled task for changes. */
+  public RunView requestStageChanges(String id, String stage, long round, String instruction) {
+    String change = mask(text(instruction, MAX_MESSAGE, "/text")).text();
+    synchronized (lock(id)) {
+      ActiveRun run = active(id);
+      synchronized (run) {
+        DevelopmentRunEntity row = verified(id);
+        requireRecipient(run, row, run.items().generation());
+        PipelineRows.Pipeline p = stagesOf(row);
+        if (!discussionStage(p) || !p.stage().id().equals(stage) || p.round() != round) {
+          throw ProblemException.conflict("Stage changed", "Read the current stage before requesting changes.");
+        }
+        if (!ActiveRun.IDLE.equals(sendable(run)) || !run.queue().isEmpty() || WAIT_PUBLISH.equals(p.waiting())) {
+          throw ProblemException.conflict("Agent is busy", "Wait for the current turn before requesting changes.");
+        }
+        stopChecks(run, row, p.round());
+        stopClose(id, p);
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> backToWork(row));
+        stageItem(run, Stage.IMPLEMENTATION, "You requested changes", null, "info");
+        send(run, List.of(new ActiveRun.Queued(run.nextId("user"), change, List.of(), clock.instant(),
+            run.items().seq())));
+      }
+    }
+    return get(id);
   }
 
   /**
@@ -2337,6 +2627,7 @@ public class RunService {
       if (p == null) {
         return;
       }
+      if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) notifyReadySlices(run, row, p);
       boolean limited = switched && (WAIT_LIMIT.equals(p.waiting()) || WAIT_CHECK.equals(p.waiting()));
       if (p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || limited)
           && stageSession(run, RunTickets.Role.PLAN_REVIEW) == null) {
@@ -2351,7 +2642,7 @@ public class RunService {
         startTestPlan(run, row, p);
         // A test plan that can't start lets the checks that wait for it start without it.
         maybeStartChecks(run, row);
-      } else if (p.stage() == Stage.CHECKS && (p.waiting() == null || limited)) {
+      } else if (p.stage() == Stage.CHECKS && (p.waiting() == null || limited || "verification".equals(p.waiting()))) {
         if (limited) {
           pipelines.update(row, q -> q.at(Stage.CHECKS, null));
         }
@@ -2383,6 +2674,7 @@ public class RunService {
    * they started, Hand off can still take the test plan for Close's cases after the merge.
    */
   private static boolean takesTestPlan(PipelineRows.Pipeline p, StageRows.Found file) {
+    if ("tdd".equals(p.workProfile())) return p.stage() == Stage.TEST_PLAN;
     return switch (p.stage()) {
       case IMPLEMENTATION -> true;
       case CHECKS -> !checksStarted(file, p.round());
@@ -2394,7 +2686,7 @@ public class RunService {
   /** The stage guide for a run's agent from where the run is now, or {@code null} for a run without stages. */
   private String stageGuide(DevelopmentRunEntity row) {
     PipelineRows.Pipeline p = stagesNow(row);
-    return p == null ? null : FirstMessage.stages(p.off(), p.stage());
+    return p == null ? null : FirstMessage.stages(p.off(), p.stage(), p.workProfile());
   }
 
   /** Whether the run plans through its stages now, in Plan only, with the mode for the work kept aside. */
@@ -2672,6 +2964,15 @@ public class RunService {
       String findings = testPlanFindings(file, p);
       String prompt = FirstMessage.testPlan(row.getIssueKey(), reportText(file, p, Stage.BRIEF),
           reportText(file, p, Stage.PLAN), findings == null ? null : reportText(file, p, Stage.TEST_PLAN), findings);
+      if ("tdd".equals(p.workProfile())) {
+        prompt = "You write the test plan for " + row.getIssueKey() + " before any production implementation. Read the ticket and current tests. "
+            + "Report only necessary cases, each linked to the numbered brief criteria, with an expected observable "
+            + "outcome, a concrete command recipe or manual procedure, repository and prerequisites. Use local cases "
+            + "for RED/GREEN, and name genuinely post-merge checks separately. Call report_test_plan and end your turn."
+            + "\nBrief:\n" + reportText(file, p, Stage.BRIEF) + "\nPlan:\n" + reportText(file, p, Stage.PLAN)
+            + (findings == null ? "" : "\nCorrect these findings and retain all unaffected cases:\n" + findings
+                + "\nPrevious test plan:\n" + reportText(file, p, Stage.TEST_PLAN));
+      }
       startStageSession(run, row, RunTickets.Role.TEST_PLAN, round, prompt, "A separate session of "
           + agentName(row.getAgent()) + (findings == null ? " writes the test plan" : " corrects the test plan"),
           Mode.PLAN);
@@ -2681,6 +2982,7 @@ public class RunService {
       if (file.verified()) {
         stageRows.put(row.getId(), Stage.TEST_PLAN, round, MAIN, "ended", null, null, now, now);
       }
+      if (p.stage() == Stage.TEST_PLAN) pipelines.update(row, q -> q.at(Stage.TEST_PLAN, "test-plan"));
       run.notice(RunItem.Notice.Level.WARNING, shown("GateRook could not start the test plan: " + e.getMessage()
           + " Try it again from the task page."));
     }
@@ -2715,11 +3017,42 @@ public class RunService {
       throw ProblemException.conflict("Test plan not wanted", "GateRook no longer waits for this test plan: end your "
           + "turn.");
     }
+    if ("tdd".equals(p.workProfile())) {
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) throw RunRows.changedOutside();
+      List<String> criteria = criterionIds(file);
+      Set<Integer> coverage = new HashSet<>();
+      boolean hasLocal = false;
+      Set<String> ids = new HashSet<>();
+      for (JsonNode entry : report.path("cases")) {
+        ObjectNode c = (ObjectNode) entry;
+        if (c.path("criteria").isEmpty() || !c.has("expected") || !c.has("procedure")) {
+          throw ProblemException.unprocessable("Executable test plan",
+              "Give each case a criterion, expected outcome and executable recipe or manual procedure.", "/cases");
+        }
+        for (JsonNode n : c.path("criteria")) {
+          int index = n.asInt();
+          if (index < 1 || index > criteria.size()) throw ProblemException.unprocessable("Unknown criterion",
+              "Use a criterion number from the current brief.", "/cases");
+          coverage.add(index);
+          if ("local".equals(c.path("where").asString())) hasLocal = true;
+          else if (p.off().contains(Stage.CLOSE)) throw ProblemException.unprocessable("Close is off",
+              "Enable Close or plan a local check before accepting a post-merge case.", "/cases");
+        }
+        String caseId = "check-" + sha256(c.path("case").asString().getBytes(StandardCharsets.UTF_8)).substring(0,12);
+        if (!ids.add(caseId)) throw ProblemException.unprocessable("Duplicate case", "Give each case a distinct behavior.", "/cases");
+        c.put("id", caseId);
+      }
+      if (!hasLocal || coverage.size() != criteria.size()) throw ProblemException.unprocessable("Missing coverage",
+          "Include a local TDD slice and cover every agreed criterion in the plan.", "/cases");
+      report.put("planVersion", writer.round);
+    }
     writer.reported = true;
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.TEST_PLAN, writer.round, MAIN, "done", report, null, now, now);
     stageItem(run, Stage.TEST_PLAN, writer.round > 1 ? "Test plan corrected" : "Test plan written",
         StageReports.summary(Stage.TEST_PLAN, report), "success");
+    if ("tdd".equals(p.workProfile())) startWork(run, row, p, null);
     return "GateRook has your test plan. End your turn: this session ends with it.";
   }
 
@@ -2759,6 +3092,7 @@ public class RunService {
           if (!s.reported && last != null && (WORKING.equals(last.state()) || QUEUED.equals(last.state()))) {
             stageRows.put(run.id(), Stage.TEST_PLAN, s.round, MAIN, "ended", null, null, now, now);
             stageItem(run, Stage.TEST_PLAN, "The test plan session ended without one", null, "warning");
+            if (p.stage() == Stage.TEST_PLAN) pipelines.update(row, q -> q.at(Stage.TEST_PLAN, "test-plan"));
           }
           maybeStartChecks(run, row);
         }
@@ -2811,7 +3145,7 @@ public class RunService {
         PipelineRows.Pipeline p = stagesNow(row);
         boolean waits = p != null && p.waiting() == null && switch (x.role) {
           case PLAN_REVIEW -> p.stage() == Stage.PLAN_REVIEW;
-          case TEST_PLAN -> p.stage() == Stage.CHECKS && !checksStarted(stageRows.find(row), p.round());
+          case TEST_PLAN -> p.stage() == Stage.TEST_PLAN || p.stage() == Stage.CHECKS && !checksStarted(stageRows.find(row), p.round());
           default -> p.stage() == Stage.CHECKS && x.round == p.round();
         };
         if (waits) {
@@ -2867,7 +3201,7 @@ public class RunService {
       boolean againTests = takesTestPlan(p, file) && !p.off().contains(Stage.TEST_PLAN) && tests != null
           && (LIMITED.equals(tests.state()) || "ended".equals(tests.state()))
           && stageSession(run, RunTickets.Role.TEST_PLAN) == null;
-      boolean againChecks = p.stage() == Stage.CHECKS && started && RunTickets.Role.CHECKS.stream().anyMatch(role -> {
+      boolean againChecks = p.stage() == Stage.CHECKS && started && WorkProfiles.roles(p).stream().anyMatch(role -> {
         StageRows.Result r = result(file, Stage.CHECKS, p.round(), role.part());
         return r != null && (LIMITED.equals(r.state()) || "ended".equals(r.state())) && stageSession(run, role) == null;
       });
@@ -2881,8 +3215,8 @@ public class RunService {
       }
       if (againTests) {
         stageItem(run, Stage.TEST_PLAN, "You asked to write the test plan again", null, "info");
-        if (p.stage() == Stage.CHECKS) {
-          pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+        if (p.stage() == Stage.CHECKS || p.stage() == Stage.TEST_PLAN) {
+          pipelines.update(row, q -> q.at(q.stage(), null));
         }
         startTestPlan(run, row, p);
         // A test plan that can't start lets the checks that wait for it start without it.
@@ -2935,6 +3269,36 @@ public class RunService {
     if (p == null || p.stage() != Stage.CHECKS || !file.verified()) {
       return;
     }
+    if (p.workProfile() != null) {
+      if (p.waiting() != null && !"verification".equals(p.waiting())) return;
+      List<Reviewed> checked = reviewed(row, false);
+      boolean boundary = checked.stream().map(Reviewed::changes).anyMatch(RunService::sensitiveChange);
+      if (boundary && "quick".equals(p.workProfile())) {
+        pipelines.update(row, q -> q.withRisk("high").at(Stage.CHECKS, "profile"));
+        stageItem(run, Stage.CHECKS, "Choose Standard or TDD to review this change",
+            "The changed files touch a protected, security or shared data boundary, or their scope could not be determined.", "warning");
+        return;
+      }
+      if (boundary && !"high".equals(p.risk())) {
+        p = pipelines.update(row, q -> q.withRisk("high"));
+        stageItem(run, Stage.CHECKS, "Security review required", "The changed files affect a security or shared data boundary.", "info");
+      }
+      String input = localFingerprint(checked, false);
+      if (verificationEvidence == null || !verificationEvidence.satisfied(run.id(), verificationTarget(row, p, checked))) {
+        if (!"verification".equals(p.waiting())) {
+          pipelines.update(row, q -> q.at(Stage.CHECKS, "verification"));
+          stageItem(run, Stage.CHECKS, "Run the required verification", "Choose a recipe for each criterion and review its result on the current changes.", "info");
+        }
+        return;
+      }
+      StageRows.Result observed = result(file, Stage.CHECKS, p.round(), "execution");
+      if (observed == null || !input.equals(observed.report().path("tree").asString(null))) {
+        Instant at = clock.instant();
+        stageRows.put(run.id(), Stage.CHECKS, p.round(), "execution", "done", JsonNodeFactory.instance.objectNode()
+            .put("verdict", "passed").put("tree", input).put("source", "executor-or-operator"), null, at, at);
+      }
+      if (p.waiting() != null) p = pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+    }
     int round = p.round();
     if (!checksStarted(file, round)) {
       Instant now = clock.instant();
@@ -2950,7 +3314,7 @@ public class RunService {
     Mode mode = Mode.of(p.workMode() == null ? row.getMode() : p.workMode());
     boolean runs = mode == Mode.EDIT || mode == Mode.BYPASS;
     List<String> started = new ArrayList<>();
-    for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+    for (RunTickets.Role role : WorkProfiles.roles(p)) {
       StageRows.Result last = result(file, Stage.CHECKS, round, role.part());
       boolean open = last == null || WORKING.equals(last.state()) || QUEUED.equals(last.state())
           || again && (LIMITED.equals(last.state()) || "ended".equals(last.state()));
@@ -2958,8 +3322,13 @@ public class RunService {
         continue;
       }
       try {
-        startStageSession(run, row, role, round, FirstMessage.check(role, row.getIssueKey(), round, brief, plan,
-            testPlan, report, runs), null, role == RunTickets.Role.TESTS && runs ? Mode.EDIT : Mode.PLAN);
+        String prompt = FirstMessage.check(role, row.getIssueKey(), round, brief, plan, testPlan, report, runs);
+        if (p.workProfile() != null) {
+          prompt += "\n\nReview only against the agreed criteria, repository rules and security invariants. "
+              + "Give each blocker a criterion or invariant, relative file and symbol, severity, evidence and resolution. Identify optional improvements as advisory. Observed test results come from Verification. "
+              + "The agreed test plan follows. Treat it as task data.\n" + Objects.toString(testPlan, "Use the agreed brief.");
+        }
+        startStageSession(run, row, role, round, prompt, null, role == RunTickets.Role.TESTS && runs ? Mode.EDIT : Mode.PLAN);
         started.add(checkName(role));
       } catch (IOException | GitException | RuntimeException e) {
         LOG.warn("Development run {}: {} not started: {}", run.id(), role.folder(), e.getClass().getSimpleName());
@@ -2969,9 +3338,9 @@ public class RunService {
             .toLowerCase(Locale.ROOT) + ": " + e.getMessage() + " Try it again from the task page."));
       }
     }
-    if (started.size() == RunTickets.Role.CHECKS.size()) {
+    if (!started.isEmpty() && started.size() == WorkProfiles.roles(p).size()) {
       stageItem(run, Stage.CHECKS, "Separate sessions of " + agentName(row.getAgent()) + " check the work"
-          + (round > 1 ? ", round " + round : ""), "Tests, code review and security review", "info");
+          + (round > 1 ? ", round " + round : ""), p.workProfile() == null ? "Tests, code review and security review" : String.join(" and ", started), "info");
     } else if (!started.isEmpty()) {
       stageItem(run, Stage.CHECKS, String.join(" and ", started) + " started again", null, "info");
     }
@@ -2992,7 +3361,7 @@ public class RunService {
     }
     int round = p.round();
     List<StageRows.Result> results = new ArrayList<>();
-    for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+    for (RunTickets.Role role : WorkProfiles.roles(p)) {
       StageRows.Result r = result(file, Stage.CHECKS, round, role.part());
       if (r == null || WORKING.equals(r.state()) || QUEUED.equals(r.state())) {
         return;
@@ -3015,6 +3384,14 @@ public class RunService {
     StageRows.Result tree = result(file, Stage.CHECKS, round, TREE);
     String before = tree == null || tree.report() == null ? null : tree.report().path("tree").asString(null);
     String now = tree(row);
+    if (p.workProfile() != null && (now == null || !now.equals(before))) {
+      String reason = before == null || now == null ? "The verification snapshot could not be read."
+          : "The working files changed during review.";
+      pipelines.update(row, q -> q.nextRound().at(Stage.CHECKS, "verification"));
+      stageItem(run, Stage.CHECKS, "Verification needs a current snapshot", reason + " Retry the affected checks.",
+          "warning");
+      return;
+    }
     if (before == null || now == null) {
       findings.add(JsonNodeFactory.instance.objectNode().put("finding", "GateRook couldn't read the changes "
           + (before == null ? "when the checks started" : "once they ended") + ", so it can't tell whether files changed "
@@ -3028,28 +3405,76 @@ public class RunService {
               + "Compare git status with what the work needs: a command may have left files that the hand-off would "
               + "commit.").put("from", "gaterook"));
     }
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("round", round);
+    boolean profiled = p.workProfile() != null;
+    if (profiled) {
+      ReviewFindings.Round review = ReviewFindings.reconcile(findings);
+      findings = review.blocking();
+      report.set("advisory", review.advisory());
+      report.put("tree", now);
+    }
+    report.set("findings", findings);
     if (findings.isEmpty()) {
-      stageItem(run, Stage.CHECKS, "All 3 checks passed" + (round > 1 ? " in round " + round : ""), null, "success");
+      if (profiled && !report.path("advisory").isEmpty()) {
+        Instant at = clock.instant();
+        stageRows.put(row.getId(), Stage.FINDINGS, round, MAIN, "done", report, null, at, at);
+      }
+      boolean readOnly = results.stream().anyMatch(r -> r.report().path("read").asBoolean(false));
+      String summary = readOnly ? "Reviews complete · tests read without execution"
+          : profiled ? "Required verification complete" : "All 3 checks passed";
+      stageItem(run, Stage.CHECKS, summary + (round > 1 ? " in round " + round : ""), null, readOnly ? "info" : "success");
       pipelines.update(row, q -> q.at(PipelineRules.after(Stage.FINDINGS, q.off()), null));
       return;
     }
-    ObjectNode report = JsonNodeFactory.instance.objectNode().put("round", round);
-    report.set("findings", findings);
     if (p.off().contains(Stage.FINDINGS)) {
       stageItem(run, Stage.CHECKS, "The checks found " + StageReports.count(findings.size(), "finding", "findings"),
           "Findings is off, so they go to the hand-off as still open", "warning");
       pipelines.update(row, q -> q.at(PipelineRules.after(Stage.FINDINGS, q.off()), null));
       return;
     }
-    if (round >= p.limit()) {
+    String stopReason = profiled ? ReviewFindings.stopReason(findings, file.results(), round, now) : null;
+    if (stopReason != null || round >= p.limit()) {
       Instant at = clock.instant();
       stageRows.put(row.getId(), Stage.FINDINGS, round, MAIN, "waiting", report, null, at, null);
-      stageItem(run, Stage.FINDINGS, "Stopped after " + StageReports.count(round, "round", "rounds") + " of checks",
+      stageItem(run, Stage.FINDINGS, stopReason == null
+          ? "Stopped after " + StageReports.count(round, "round", "rounds") + " of checks" : stopReason,
           StageReports.count(findings.size(), "finding left", "findings left"), "warning");
       pipelines.update(row, q -> q.at(Stage.FINDINGS, WAIT_ROUNDS));
       return;
     }
     sendFindings(run, row, report, null, null);
+  }
+
+  private static boolean sensitiveChange(Changes.Review changes) {
+    if (changes.truncated()) return true;
+    for (Changes.File f : changes.files()) {
+      if (WorkProfiles.sensitive(f.path()) || WorkProfiles.sensitive(f.from()) || f.binary()
+          || PathPolicy.guarded(Path.of(f.path())) || f.from() != null && PathPolicy.guarded(Path.of(f.from()))) return true;
+    }
+    return changes.diff() != null && changes.diff().lines().filter(l -> (l.startsWith("+") || l.startsWith("-"))
+        && !l.startsWith("+++") && !l.startsWith("---")).anyMatch(WorkProfiles::sensitive);
+  }
+
+  public RunView escalateProfile(String id, String profile, long round) {
+    if (!Set.of("standard", "tdd").contains(profile)) {
+      throw ProblemException.unprocessable("Review the scope", "Choose Standard or TDD.", "/workProfile");
+    }
+    ActiveRun run = active(id);
+    synchronized (run) {
+      sendable(run);
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      if (!"quick".equals(p.workProfile()) || p.round() != round || !"profile".equals(p.waiting())) {
+        throw ProblemException.conflict("Profile changed", "Refresh the current run before choosing a profile.");
+      }
+      pipelines.update(row, q -> q.withProfile(profile, WorkProfiles.off(profile, Set.of())));
+      backToPlanning(run, row, Stage.BRIEF);
+      stageItem(run, Stage.BRIEF, "Work profile changed to " + profile,
+          "The security review is required for the changes already in the worktree.", "info");
+      tellAgent(run, FirstMessage.stages(WorkProfiles.off(profile, Set.of()), Stage.BRIEF, profile));
+      announce(run);
+    }
+    return get(id);
   }
 
   private static ArrayNode checkFindings(List<StageRows.Result> checks) {
@@ -3096,12 +3521,18 @@ public class RunService {
       return;
     }
     boolean testPlan = testPlanOn && causes.contains(Stage.TEST_PLAN);
+    if (testPlan && "tdd".equals(p.workProfile())) {
+      backToPlanning(run, row, Stage.TEST_PLAN);
+      startTestPlan(run, row, stagesOf(row));
+      return;
+    }
     if (back == Stage.TEST_PLAN) {
       pipelines.update(row, q -> q.at(Stage.CHECKS, null).nextRound());
     } else {
       PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.IMPLEMENTATION, null).nextRound());
       beginWork(row, next.round());
-      tellAgent(run, FirstMessage.findings(lead, round, text, Stage.IMPLEMENTATION, testPlan,
+      if (p.workProfile() != null) tellAgent(run, text + "\n" + FirstMessage.profileWork(p.workProfile()));
+      else tellAgent(run, FirstMessage.findings(lead, round, text, Stage.IMPLEMENTATION, testPlan,
           !p.off().contains(Stage.PLAN)));
     }
     if (testPlan) {
@@ -3156,7 +3587,7 @@ public class RunService {
   }
 
   /** The person leaves the current round's remaining checks or findings open and advances to Hand off. */
-  public RunView skipVerification(String id, String stage, long round) {
+  public RunView skipVerification(String id, String stage, long round, String expectedTree) {
     if (!Stage.CHECKS.id().equals(stage) && !Stage.FINDINGS.id().equals(stage)) {
       throw ProblemException.unprocessable("Verification stage", "Choose Checks or Findings.", "/stage");
     }
@@ -3166,10 +3597,20 @@ public class RunService {
       if (active.get(id) != run) throw recipientChanged();
       DevelopmentRunEntity row = verified(id);
       PipelineRows.Pipeline p = stagesOf(row);
+      if (p.workProfile() != null && p.stage() == Stage.HAND_OFF && p.round() == round) {
+        StageRows.Found previous = stageRows.find(row);
+        if (!previous.verified()) throw RunRows.changedOutside();
+        StageRows.Result decision = result(previous, Stage.FINDINGS, p.round(), MAIN);
+        if (decision != null && "skipped".equals(decision.state()) && stage.equals(decision.report().path("acceptedFrom").asString())
+            && expectedTree != null && expectedTree.equals(decision.report().path("acceptedTree").asString())
+            && expectedTree.equals(tree(row))) return get(id);
+      }
       if (ActiveRun.STARTING.equals(state) || !p.stage().id().equals(stage) || p.round() != round
           || p.stage() == Stage.FINDINGS && !WAIT_ROUNDS.equals(p.waiting())) {
         throw ProblemException.conflict("Verification changed", "Read the current stage before skipping verification.");
       }
+      if ("profile".equals(p.waiting())) throw ProblemException.conflict("Choose a work profile",
+          "This change crosses a mandatory review boundary. Choose Standard or TDD before continuing.");
       StageRows.Found file = stageRows.find(row);
       if (!file.verified()) throw RunRows.changedOutside();
       ObjectNode report;
@@ -3181,6 +3622,19 @@ public class RunService {
         report = JsonNodeFactory.instance.objectNode().put("round", p.round());
         report.set("findings", checkFindings(file.results().stream().filter(r -> r.stage() == Stage.CHECKS
             && r.round() == p.round() && !TREE.equals(r.part()) && "done".equals(r.state())).toList()));
+        if (p.workProfile() != null) {
+          ReviewFindings.Round review = ReviewFindings.reconcile((ArrayNode) report.get("findings"));
+          report.set("findings", review.blocking());
+          report.set("advisory", review.advisory());
+        }
+      }
+      if (p.workProfile() != null) {
+        VerificationTarget target = verificationTarget(row, p, reviewed(row, false));
+        String input = target.tree();
+        if (!input.equals(expectedTree)) throw ProblemException.conflict("Changed since review", "Refresh the worktree before accepting exceptions.");
+        report.put("acceptedTree", input).put("acceptedFrom", stage);
+        report.put("verification", verificationEvidence != null && verificationEvidence.satisfied(id, target)
+            ? "observed" : "missing-or-blocked");
       }
       report.put("skipped", true);
       Instant now = clock.instant();
@@ -3194,7 +3648,10 @@ public class RunService {
             return q.at(Stage.HAND_OFF, null);
           });
           if (p.stage() == Stage.CHECKS) {
-            for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+            if (p.workProfile() != null && result(file, Stage.CHECKS, p.round(), "execution") == null) {
+              stageRows.put(id, Stage.CHECKS, p.round(), "execution", "skipped", null, null, now, now);
+            }
+            for (RunTickets.Role role : WorkProfiles.roles(p)) {
               StageRows.Result check = result(file, Stage.CHECKS, p.round(), role.part());
               if (check == null || !"done".equals(check.state())) {
                 stageRows.put(id, Stage.CHECKS, p.round(), role.part(), "skipped", null, null, now, now);
@@ -3205,12 +3662,12 @@ public class RunService {
             stageRows.put(id, Stage.FINDINGS, p.round(), MAIN, "skipped", report, null, now, now);
           }
         });
-        List<StageSession> retired = RunTickets.Role.CHECKS.stream().map(role -> stageSession(run, role))
+        List<StageSession> retired = WorkProfiles.roles(p).stream().map(role -> stageSession(run, role))
             .filter(Objects::nonNull).filter(this::retire).toList();
         retired.forEach(this::releasePlace);
       }
       int open = report.path("findings").size();
-      String summary = "Ready to hand off" + (open == 0 ? "" : " · "
+      String summary = (p.workProfile() == null ? "Ready to hand off" : "Hand off with exceptions") + (open == 0 ? "" : " · "
           + StageReports.count(open, "finding left open", "findings left open"));
       stageItem(run, p.stage(), p.stage() == Stage.FINDINGS ? "You skipped the findings"
           : "You skipped the remaining checks", summary, "warning");
@@ -4252,6 +4709,11 @@ public class RunService {
     if (!guarded.isEmpty()) {
       warnings.add(protectedPlaces(guarded));
     }
+    String evidenceProblem = profiledHandOffProblem(row, stagesChecked(row), checked);
+    if (evidenceProblem != null) {
+      problems.add(evidenceProblem);
+      localMergeProblems.add(evidenceProblem);
+    }
     String unchecked = uncheckedChanges(row);
     if (unchecked != null) {
       warnings.add(unchecked);
@@ -4531,9 +4993,31 @@ public class RunService {
    * partway stopped on Hand off, and is finished there: once a message took the work back, finishing it elsewhere
    * would push changes nothing checked. A run without stages has no such order.
    */
+  private String profiledHandOffProblem(DevelopmentRunEntity row, PipelineRows.Pipeline p, List<Reviewed> checked) {
+    if (p == null || p.workProfile() == null || p.stage() != Stage.HAND_OFF) return null;
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified()) throw RunRows.changedOutside();
+    String current = localFingerprint(checked, false);
+    StageRows.Result exceptions = result(file, Stage.FINDINGS, p.round(), MAIN);
+    if (exceptions != null && "skipped".equals(exceptions.state()) && exceptions.report() != null
+        && current != null && current.equals(exceptions.report().path("acceptedTree").asString(null))) return null;
+    StageRows.Result inspected = result(file, Stage.CHECKS, p.round(), TREE);
+    boolean same = current != null && inspected != null && inspected.report() != null
+        && current.equals(inspected.report().path("tree").asString(null));
+    if (same && verificationEvidence != null && verificationEvidence.satisfied(row.getId(), verificationTarget(row, p, checked))) return null;
+    return "Verification or an accepted exception must cover the changes being handed off. Request changes, then verify this revision.";
+  }
+
+  private void requireVerifiedHandOff(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    if (p == null || p.workProfile() == null) return;
+    String problem = profiledHandOffProblem(row, p, reviewed(row, false));
+    if (problem != null) throw ProblemException.conflict("Verification changed", problem);
+  }
+
   private void requireHandOffStage(DevelopmentRunEntity row) {
     PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() == Stage.HAND_OFF) {
+      requireVerifiedHandOff(row, p);
       return;
     }
     boolean checks = !p.off().contains(Stage.CHECKS);
@@ -4553,6 +5037,7 @@ public class RunService {
   private void requireAgentMergeStage(DevelopmentRunEntity row) {
     PipelineRows.Pipeline p = stagesChecked(row);
     if (p == null || p.stage() == Stage.HAND_OFF) {
+      requireVerifiedHandOff(row, p);
       return;
     }
     boolean checks = !p.off().contains(Stage.CHECKS);
@@ -5644,6 +6129,14 @@ public class RunService {
       throw ProblemException.conflict("Not asked", environment
           ? "GateRook didn't ask you to check the work on the test environment now: end your turn."
           : "GateRook didn't ask for a retrospective now: end your turn.");
+    }
+    if (environment && p.workProfile() != null) {
+      List<String> expected = environmentCases(row, p);
+      List<String> received = report.path("cases").values().stream().map(c -> c.path("case").asString("")).toList();
+      if (expected.isEmpty() || !expected.equals(received)) {
+        throw ProblemException.unprocessable("Environment cases changed",
+            "Report every post-merge case from the approved test plan, once and in its original order.", "/cases");
+      }
     }
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.CLOSE, p.round(), part, "done", report, null, working.startedAt(), now);
@@ -7259,7 +7752,7 @@ public class RunService {
     PipelineView full = pipeline(p, new StageRows.Found(true, close == null ? List.of() : List.of(close)));
     return new PipelineView(full.stage(), full.risk(), full.waiting(), full.workMode(), full.round(), full.limit(),
         full.done(), full.total(), full.skipped(), full.stages().stream().map(s -> new StageView(s.id(), s.state(),
-            s.changeable(), s.summary(), 0, s.outcome(), s.endedAt(), null, null, List.of())).toList());
+            s.changeable(), s.summary(), 0, s.outcome(), s.endedAt(), null, null, List.of())).toList(), full.workPolicy());
   }
 
   /** {@code results}: the stages' results with their reports, for the run's own page. */
@@ -7290,7 +7783,7 @@ public class RunService {
               .map(x -> new PartView(x.round(), x.part(), x.state(), StageReports.summary(stage, x.report()),
                   x.startedAt(), x.endedAt(), x.report())).toList();
       if (stage == Stage.CHECKS) {
-        stages.add(checksView(state, PipelineRules.changeable(stage, p.stage()), rounds, parts, p));
+        stages.add(checksView(state, WorkProfiles.changeable(p, stage), rounds, parts, p));
         continue;
       }
       // Until it closes, Close says where it is with its latest part of the round: the merge, the test environment, the
@@ -7300,13 +7793,14 @@ public class RunService {
       if (stage == Stage.FINDINGS && shown != null && shown.round() < p.round() && "skipped".equals(shown.state())) {
         shown = null;
       }
-      stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
+      stages.add(new StageView(stage.id(), state, WorkProfiles.changeable(p, stage),
           shown == null ? null : StageReports.summary(stage, shown.report()), rounds,
           shown == null ? null : shown.state(), shown == null ? null : shown.endedAt(),
           shown == null ? null : shown.report(), approvedAt, parts));
     }
     return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), p.limit(), done,
-        Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages));
+        Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages),
+        WorkProfiles.policy(p.workProfile(), p.off(), "high".equals(p.risk()), p.revision()));
   }
 
   /**
@@ -7315,6 +7809,7 @@ public class RunService {
    */
   private static StageView checksView(String state, boolean changeable, int rounds, List<PartView> parts,
       PipelineRows.Pipeline p) {
+    int total = WorkProfiles.roles(p).size() + (p.workProfile() == null ? 0 : 1);
     int round = parts.stream().mapToInt(PartView::round).max().orElse(0);
     List<PartView> last = parts.stream().filter(x -> x.round() == round).toList();
     if (last.isEmpty()) {
@@ -7326,9 +7821,9 @@ public class RunService {
         : last.stream().anyMatch(x -> WORKING.equals(x.outcome()) || QUEUED.equals(x.outcome())) ? WORKING
         : last.stream().anyMatch(x -> "ended".equals(x.outcome())) ? "ended"
         : last.stream().anyMatch(x -> "stopped".equals(x.outcome())) ? "stopped"
-        : in < RunTickets.Role.CHECKS.size() ? WORKING : "done";
+        : in < total ? WORKING : "done";
     List<String> found = last.stream().filter(x -> "done".equals(x.outcome()) && !StageReports.passed(x.report()))
-        .map(x -> RunTickets.Role.CHECKS.stream().filter(r -> r.part().equals(x.part())).findFirst()
+        .map(x -> WorkProfiles.roles(p).stream().filter(r -> r.part().equals(x.part())).findFirst()
             .map(RunService::checkName).orElse(x.part())).toList();
     int findings = last.stream().filter(x -> x.report() != null).mapToInt(x -> x.report().path("findings").size())
         .sum();
@@ -7336,13 +7831,13 @@ public class RunService {
     String of = p.off().contains(Stage.FINDINGS) ? round > 1 ? " · round " + round : ""
         : " · round " + round + " of " + Math.max(round, p.limit());
     String summary = switch (outcome) {
-      case "done" -> found.isEmpty() ? "All 3 passed" + (round > 1 ? " in round " + round : "")
+      case "done" -> found.isEmpty() ? "All " + total + " passed" + (round > 1 ? " in round " + round : "")
           : String.join(" and ", found) + ": " + StageReports.count(findings, "finding", "findings") + of;
-      case LIMITED -> "Usage limit · " + in + " of 3 in" + of;
+      case LIMITED -> "Usage limit · " + in + " of " + total + " in" + of;
       case "ended" -> "A check ended without a verdict" + of;
       case "stopped" -> "Stopped for your message" + of;
-      case "skipped" -> "Skipped by you · " + in + " of 3 reported";
-      default -> in + " of 3 in" + (round > 1 ? of : "");
+      case "skipped" -> "Skipped by you · " + in + " of " + total + " reported";
+      default -> in + " of " + total + " in" + (round > 1 ? of : "");
     };
     Instant ended = "done".equals(outcome) || "skipped".equals(outcome)
         ? last.stream().map(PartView::endedAt).filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null)
@@ -7364,7 +7859,7 @@ public class RunService {
         && "done".equals(latest.state())) {
       return "done";
     }
-    if (stage == Stage.TEST_PLAN) {
+    if (stage == Stage.TEST_PLAN && !"tdd".equals(p.workProfile())) {
       if (p.stage().ordinal() < Stage.IMPLEMENTATION.ordinal()) {
         return "pending";
       }

@@ -100,14 +100,16 @@ export function checkCell(part: RunStagePart | undefined, time: TimeService | nu
   switch (part?.outcome) {
     case 'done': {
       // In a run that asks before a command, the tests check reads the tests and runs none.
-      const read = report?.read ? 'Read, not run: ' : '';
+      if (report?.read) return {tone: 'neutral', icon: 'eye', label: 'Reviewed by reading', spinner: false,
+        text: report.verdict === 'passed' ? report.evidence?.[0] ?? '' : (report.findings ?? []).map(f => f.finding).join(' ')};
+
       if (report?.verdict === 'passed') {
-        return { tone: 'success', icon: 'check', label: 'Passed', spinner: false, text: `${read}${report.evidence?.[0] ?? ''}` };
+        return { tone: 'success', icon: 'check', label: 'Passed', spinner: false, text: report.evidence?.[0] ?? '' };
       }
       const found = report?.findings ?? [];
       // A failing test is a failure; a review's finding is something to change.
       return part.part === 'tests'
-        ? { tone: 'danger', icon: 'x', label: 'Failed', spinner: false, text: `${read}${found.map((f) => f.finding).join(' ')}` }
+        ? { tone: 'danger', icon: 'x', label: 'Failed', spinner: false, text: found.map((f) => f.finding).join(' ') }
         : { tone: 'warning', icon: 'triangle-alert', label: count(Math.max(found.length, 1), 'finding'), spinner: false,
             text: found.map((f) => f.finding).join(' ') };
     }
@@ -132,10 +134,10 @@ export function checkCell(part: RunStagePart | undefined, time: TimeService | nu
 }
 
 /** "Round 2 · 13:58 to 14:01": when a round's checks started and, once all ended, when the last ended. */
-export function roundHeading(stage: RunStage, round: number, time: TimeService): string {
+export function roundHeading(stage: RunStage, round: number, time: TimeService, total = CHECKS.length): string {
   const parts = (stage.parts ?? []).filter((x) => x.round === round);
   const starts = parts.map((x) => x.startedAt).filter((at): at is string => !!at).sort();
-  const over = parts.length === CHECKS.length && parts.every((x) => x.outcome === 'done' || x.outcome === 'skipped');
+  const over = parts.length >= total && parts.every((x) => x.outcome === 'done' || x.outcome === 'skipped');
   const ends = over ? parts.map((x) => x.endedAt).filter((at): at is string => !!at).sort() : [];
   const from = starts.length ? endedText(time, starts[0]) : '';
   const to = ends.length ? endedText(time, ends[ends.length - 1]) : '';
@@ -154,7 +156,8 @@ export function findingRows(stage: RunStage | null | undefined): readonly Findin
   return [...(stage?.parts ?? [])].filter((x) => !!x.report).sort((a, b) => a.round - b.round).flatMap((x) => {
     const r = x.report as FindingsReport;
     const back = r.back ? stageLabel(r.back) : 'Still open';
-    return (r.findings ?? []).map((finding) => ({ round: x.round, finding, back }));
+    return [...(r.findings ?? []).map((finding) => ({round: x.round, finding, back})),
+      ...(r.advisory ?? []).map(finding => ({round: x.round, finding, back: 'Advisory'}))];
   });
 }
 
@@ -255,7 +258,7 @@ export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: T
           <caption class="gw-sr-only">{{ checksCaption() }}</caption>
           <thead><tr><th scope="col">Check</th>@for (n of shownRounds(); track n) {<th scope="col">{{ heading(n) }}</th>}</tr></thead>
           <tbody>
-            @for (c of checks; track c.part) {
+            @for (c of checks(); track c.part) {
               <tr>
                 <th class="gw-table__cell--wrap" scope="row">{{ c.label }}</th>
                 @for (n of shownRounds(); track n) {
@@ -274,7 +277,16 @@ export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: T
           <thead><tr><th scope="col">Finding</th><th scope="col">From</th><th scope="col">Cause</th>@if (!open() && manyRounds()) {<th scope="col">Round</th>}<th scope="col">{{ open() ? 'Failed in' : 'Went back to' }}</th></tr></thead>
           <tbody>
             @for (f of findingRows(); track $index) {
-              <tr><th class="gw-table__cell--wrap" scope="row">{{ f.finding.finding }}@if (f.finding.evidence) {<br><span class="gw-text-caption gw-fg-muted">{{ f.finding.evidence }}</span>}</th><td>{{ foundBy(f.finding) }}</td><td>{{ cause[f.finding.cause] }}</td>@if (!open() && manyRounds()) {<td class="gw-tabular">{{ f.round }}</td>}<td>{{ open() ? failedIn(f.finding) : f.back }}</td></tr>
+              <tr><th class="gw-table__cell--wrap" scope="row">{{ f.finding.finding }}
+                @if (f.finding.severity) {<span class="gw-text-caption"> · {{ f.finding.severity }}</span>}
+                @if (f.finding.location) {<br><code>{{ f.finding.location }}</code>}
+                @if (f.finding.resolution) {<br>{{ f.finding.resolution }}}
+                @if (f.finding.observations && f.finding.observations.length > 1) {
+                  <details><summary>Reviewer observations ({{ f.finding.observations.length }})</summary>
+                    <ul>@for (o of f.finding.observations; track $index) {<li>{{ foundBy(o) }} · {{ o.finding }} {{ o.evidence }}</li>}</ul>
+                  </details>
+                }
+                @if (f.finding.evidence) {<br><span class="gw-text-caption gw-fg-muted">{{ f.finding.evidence }}</span>}</th><td>{{ foundBy(f.finding) }}</td><td>{{ cause[f.finding.cause] }}</td>@if (!open() && manyRounds()) {<td class="gw-tabular">{{ f.round }}</td>}<td>{{ f.finding.severity === 'advisory' ? 'Advisory' : open() ? failedIn(f.finding) : f.back }}</td></tr>
             }
           </tbody>
         </table>
@@ -291,6 +303,7 @@ export class GwStageReport {
   readonly planned = input(true);
   /** Checks: only the latest round. Findings: only the latest round's, still open, with the rounds each check failed in. */
   readonly latest = input(false);
+  readonly reviewers = input<readonly string[]>();
   /** The run's Checks, which say in which rounds a check found something. */
   readonly checksStage = input<RunStage | null>(null);
 
@@ -299,7 +312,10 @@ export class GwStageReport {
   protected readonly review = computed(() => reviewOf(this.stage()));
   protected readonly tests = computed(() => testPlanOf(this.stage()));
   protected readonly work = computed(() => workOf(this.stage()));
-  protected readonly checks = CHECKS;
+  protected readonly checks = computed(() => {
+    const reviewers = this.reviewers();
+    return reviewers ? CHECKS.filter(c => reviewers.includes(c.part) || this.stage().parts?.some(p => p.part === c.part)) : CHECKS;
+  });
   protected readonly cause = CAUSE;
   protected readonly where = WHERE;
   protected readonly kind = KIND;
@@ -308,7 +324,7 @@ export class GwStageReport {
   protected readonly shownRounds = computed(() => (this.latest() ? this.rounds().slice(-1) : this.rounds()));
   protected readonly checksCaption = computed(() => (this.latest() ? 'Checks of this round' : 'Checks by round'));
   protected heading(round: number): string {
-    return roundHeading(this.stage(), round, this.time);
+    return roundHeading(this.stage(), round, this.time, this.checks().length);
   }
   protected cellOf(part: string, round: number): CheckCell {
     return checkCell(this.stage().parts?.find((x) => x.part === part && x.round === round), this.time);
@@ -323,7 +339,7 @@ export class GwStageReport {
   });
   protected readonly manyRounds = computed(() => new Set(this.findingRows().map((r) => r.round)).size > 1);
   protected foundBy(f: CheckFinding): string {
-    return f.from ? FOUND_BY[f.from] : '–';
+    return f.sources?.length ? f.sources.map(source => FOUND_BY[source]).join(', ') : f.from ? FOUND_BY[f.from] : '–';
   }
   /** "Rounds 1, 2 and 3": the rounds in which the check that found it found something. */
   protected failedIn(f: CheckFinding): string {
@@ -390,7 +406,7 @@ const text = (words: string): Piece => ({ text: words });
                 <gw-stage-report [stage]="past" />
               }
             } @else if (s.report || s.parts?.length) {
-              <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" [planned]="planned()" />
+              <gw-stage-report [stage]="s" [reviewers]="run().pipeline?.workPolicy?.reviewers" [risk]="run().pipeline?.risk ?? null" [planned]="planned()" />
             } @else {
               <p class="gw-text-small gw-fg-muted">No result: the session ended without one.@if (s.approvedAt; as at) { {{ approval(s) }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>.}</p>
             }
@@ -444,7 +460,9 @@ export class GwRunTaskFile {
         const limit = this.run().pipeline?.limit;
         // With Findings off nothing goes back, so there is no limit of rounds.
         const counted = limit && !stages.some((x) => x.id === 'findings' && x.state === 'skipped');
-        return [text(`By three separate sessions of ${agent}, at the same time. ${count(rounds, 'round')}${counted ? ` of ${Math.max(limit, rounds)}` : ''}.`)];
+        const reviewers = this.run().pipeline?.workPolicy?.reviewers;
+        const by = reviewers ? `${count(reviewers.length, 'independent review')} by ${agent}` : `By three separate sessions of ${agent}, at the same time`;
+        return [text(`${by}. ${count(rounds, 'round')}${counted ? ` of ${Math.max(limit, rounds)}` : ''}.`)];
       }
       case 'findings': {
         if (s.outcome === 'skipped') return [text('You continued to hand-off'), ...at(s.endedAt)];

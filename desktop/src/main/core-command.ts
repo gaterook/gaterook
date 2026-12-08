@@ -94,6 +94,13 @@ export function coreEnv(source: NodeJS.ProcessEnv, dev: boolean, options?: Pick<
     const value = source[name];
     if (typeof value === 'string' && value !== '') env[name] = value;
   }
+  // Only the core reads these local image references; child sign-in and service processes do not inherit them.
+  if (options?.home) {
+    for (const name of ['GATEROOK_VERIFICATION_NODE_IMAGE', 'GATEROOK_VERIFICATION_MAVEN_IMAGE']) {
+      const reference = source[name];
+      if (reference && /^[a-zA-Z0-9][a-zA-Z0-9.:/@_-]{0,220}$/.test(reference)) env[name] = reference;
+    }
+  }
   // A GUI app on macOS starts with a bare PATH; the core finds node/java for MCP servers through $SHELL itself.
   if (!env['PATH']) env['PATH'] = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin:/usr/sbin:/sbin';
   if (!env['LANG'] && process.platform !== 'win32') env['LANG'] = 'en_US.UTF-8';

@@ -122,6 +122,37 @@ final class FirstMessage {
    * GateRook's part of the first message for a run with stages, from {@code from} on: what the agent does in the
    * stages it works in, how it reports them, and the ECC skills that fit each one.
    */
+  static String stages(Set<Stage> off, Stage from, String profile) {
+    if (profile == null) return stages(off, from);
+    String phases = Arrays.stream(Stage.values()).filter(s -> !off.contains(s)).map(Stage::label)
+        .collect(Collectors.joining(", "));
+    return "The person chose the " + profile + " work profile. The active stages are " + phases + ". "
+        + "Use this profile for the scope of all selected skills. Repository rules apply. GateRook handles Git "
+        + "checkpoints and hand-off; no coverage quota is implied. Current stage: " + from.label() + ". "
+        + switch (from) {
+          case BRIEF -> BRIEF_STEP + " Then " + PLAN_STEP;
+          case PLAN -> PLAN_STEP;
+          case IMPLEMENTATION -> profileWork(profile);
+          default -> "Observe this stage and wait for GateRook to request the next action.";
+        };
+  }
+
+  static String profileWork(String profile) {
+    String scope = switch (profile) {
+      case "quick" -> "Identify the ticket criterion, make the smallest correction, and select the narrowest existing "
+          + "check that demonstrates it. Add a focused regression only when current coverage misses the behavior. "
+          + "A content or rendering check is sufficient for a copy change.";
+      case "standard" -> "Implement the agreed criteria. Select affected suites and the build or type check required "
+          + "by the repository. Write a regression for changed behavior when existing tests leave a gap.";
+      default -> "Implement one agreed criterion at a time. Capture its baseline in Verification before changing "
+          + "production code. First add the focused test, record its expected assertion at RED, then make it pass. "
+          + "Use the same selector for GREEN and after refactoring. Wait for observed RED before writing each fix.";
+    };
+    return scope + " Use the run's Verification controls for observed results. Tell the person which criterion, "
+        + "repository and recipe need verification. Keep remaining gaps explicit. When finished, call report_work "
+        + "with what changed and the checks actually performed, then end your turn.";
+  }
+
   static String stages(Set<Stage> off, Stage from) {
     boolean planning = PipelineRules.planning(from);
     boolean brief = !off.contains(Stage.BRIEF) && from.ordinal() <= Stage.BRIEF.ordinal();
@@ -388,7 +419,7 @@ final class FirstMessage {
       case CODE_REVIEW -> "You review the code. You work in Plan only: read, and change nothing. Look for bugs, "
           + "acceptance criteria the changes don't meet, missing or weak tests, "
           + (planned ? "a deviation from the plan the report doesn't name, " : "") + "unclear or dead code, and code "
-          + "that breaks the project's own conventions. Skills: /ecc:code-review and /ecc:coding-standards.";
+          + "that breaks the project's own conventions. Skill: /ecc:coding-standards.";
       case SECURITY -> "You review the security of the changes. You work in Plan only: read, and change nothing. Look "
           + "for input that reaches SQL, a shell, a file path, a URL or a template unchecked; a secret in the code, a "
           + "log or a message; a missing or weaker authorization check; unsafe defaults; and a new or changed "

@@ -3,7 +3,7 @@ import { Component, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
-import { AgentModelList, DevelopmentApi, Run, RunPreview } from '../../core/api/development.api';
+import { AgentModelList, DevelopmentApi, Run, RunPreview, WorkProfile } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -50,6 +50,8 @@ const CHOICES: StartChoice[] = [
     gwRunStart
     [preview]="preview()"
     [choices]="choices"
+    [workProfile]="workProfile()"
+    (chooseProfile)="workProfile.set($event)"
     host="github.com"
     [confirmBypass]="confirm"
     (choose)="chosen = $event"
@@ -61,6 +63,7 @@ const CHOICES: StartChoice[] = [
 class Host {
   readonly start = viewChild(GwRunStart);
   readonly preview = signal<RunPreview>(preview());
+  readonly workProfile = signal<WorkProfile>('standard');
   readonly choices = CHOICES;
   readonly confirm = vi.fn().mockResolvedValue(false);
   chosen: StartChoice | null = null;
@@ -380,31 +383,30 @@ describe('Start review', () => {
     expect(form.querySelector('gw-run-base-branch')).toBeNull();
   });
 
-  it('names the stages the run will go through and starts with the ones turned off', async () => {
-    const { el, fixture, submit } = await render();
-    const card = el.querySelector('#tk-start-stages')!;
-    const count = () => card.querySelector('.gw-card__description')?.textContent?.trim();
-    expect(count()).toBe('All 9 are on');
-    // The nine stages, named in their four phases.
-    expect(card.querySelectorAll('.gw-timeline__item')).toHaveLength(4);
-    expect(card.querySelectorAll('[data-stage]')).toHaveLength(9);
-    // Every stage on: the start says nothing of them.
+  it('chooses the work profile independently and waits for its resolved policy before starting', async () => {
+    const { el, fixture, host, submit } = await render();
+    expect(selected(el, 'tk-work-profile')).toBe('standard');
+    expect(el.querySelector('#tk-start-stages .gw-card__description')?.textContent).toContain('6 of 9');
+    expect(el.querySelector('#tk-policy-title')?.textContent).toBe('Standard requirements');
+    await pick(el, 'tk-work-profile', 'tdd');
     await submit();
-    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('stagesOff');
-
+    expect(api.startRun).not.toHaveBeenCalled();
+    expect(selected(el, 'tk-mode')).toBe('edit');
+    const stages = ['brief','plan','plan-review','test-plan','implementation','checks','findings','hand-off','close'] as const;
+    host.preview.set(preview({previewId: 'feature-preview', workPolicy: {workProfile: 'tdd', version: 1, revision: 0, stages,
+      requiredStages: stages.filter(s => s !== 'close'), reviewers: ['code-review'], requirements: ['Establish the expected RED.']}}));
+    await fixture.whenStable();
+    expect(el.querySelector('#tk-policy-title')?.textContent).toBe('Feature with TDD requirements');
+    const card = el.querySelector('#tk-start-stages')!;
     card.querySelector<HTMLButtonElement>('.gw-card__actions button')!.click();
     await fixture.whenStable();
-    el.querySelector<HTMLInputElement>('#tk-start-stages-plan-review')!.click();
+    expect(el.querySelector<HTMLInputElement>('#tk-start-stages-plan-review')!.disabled).toBe(true);
+    el.querySelector<HTMLInputElement>('#tk-start-stages-close')!.click();
     await fixture.whenStable();
     card.querySelector('dialog')!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     await fixture.whenStable();
-    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
-      title: 'Stages saved',
-      body: 'Plan review is off for this run.',
-    });
-    expect(count()).toBe('8 of 9 are on');
     await submit();
-    expect(api.startRun.mock.lastCall?.[0].stagesOff).toEqual(['plan-review']);
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({previewId: 'feature-preview', mode: 'edit', workProfile: 'tdd', stagesOff: ['close']});
   });
 
   it('previews a custom branch in the suggested first message and validates the name before starting', async () => {
@@ -547,7 +549,7 @@ describe('Start review', () => {
     await fixture.whenStable();
     await submit();
     expect(api.startRun).toHaveBeenCalledWith({
-      previewId: 'pv_1',
+      workProfile: 'standard', previewId: 'pv_1',
       mode: 'ask',
       model: 'sonnet',
       effort: 'high',
@@ -575,7 +577,7 @@ describe('Start review', () => {
     host.preview.set({ ...refreshed, endpoints: [...refreshed.endpoints, { slug: 'new', env: 'dev', description: null }] });
     await fixture.whenStable();
     await submit();
-    expect(api.startRun).toHaveBeenCalledWith({ previewId: 'pv_web', mode: 'ask', endpoints: ['default'], skills: [] });
+    expect(api.startRun).toHaveBeenCalledWith({ workProfile: 'standard', previewId: 'pv_web', mode: 'ask', endpoints: ['default'], skills: [] });
   });
 
   it('takes Bypass permissions only once the person confirms it, and puts the mode back if not', async () => {

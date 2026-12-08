@@ -261,7 +261,7 @@ export interface RunStatus {
   /** A badge for what waits for the person; a status dot for the rest. */
   readonly badge: boolean;
   /** Where its task page takes the person first: the request, the answer, what a stage asks, the review. */
-  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-asked' | 'tk-review' | null;
+  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-asked' | 'tk-review' | 'tk-evidence-title' | null;
   readonly rank: number;
 }
 
@@ -285,6 +285,14 @@ export function runStatus(run: RunState): RunStatus {
       rank: 1,
     };
   const waits = stageWait(run);
+  if (waits === 'permissions' || waits === 'red') return {
+    label: waits === 'red' ? 'Expected RED required' : 'Waiting for editing permissions',
+    tone: 'warning', icon: 'hourglass', badge: true, fragment: 'tk-evidence-title', rank: 1,
+  };
+  if (waits === 'verification' || waits === 'profile' || waits === 'test-plan') {
+    return {label: waits === 'verification' ? 'Execution evidence required' : waits === 'profile' ? 'Work profile needs review'
+      : 'Waiting for the executable test plan', tone: 'warning', icon: 'hourglass', badge: true, fragment: 'tk-evidence-title', rank: 1};
+  }
   if (waits === 'approval')
     return {
       label: 'Plan waits for your approval',

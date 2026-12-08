@@ -409,6 +409,11 @@ export const ITEMS: readonly RunItem[] = [
 
 export const preview = (more: Partial<RunPreview> = {}): RunPreview => ({
   previewId: 'pv_1',
+  workPolicy: {
+    workProfile: 'standard', version: 1, revision: 0, reviewers: ['code-review'], requirements: ['Run the affected suite.'],
+    stages: ['brief', 'plan', 'implementation', 'checks', 'findings', 'hand-off'],
+    requiredStages: ['brief', 'plan', 'implementation', 'checks', 'findings', 'hand-off'],
+  },
   connectionId: 'tc_1',
   trackerKind: 'jira',
   key: 'PAY-311',

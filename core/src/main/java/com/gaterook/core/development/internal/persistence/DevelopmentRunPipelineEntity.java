@@ -44,6 +44,17 @@ public class DevelopmentRunPipelineEntity {
   @Column(name = "work_mode", length = 16)
   private String workMode;
 
+  @Column(name = "work_profile", length = 12)
+  private String workProfile;
+
+  @Column(name = "policy_version")
+  private Integer policyVersion;
+
+  public String getWorkProfile() { return workProfile; }
+  public void setWorkProfile(String value) { this.workProfile = value; }
+  public Integer getPolicyVersion() { return policyVersion; }
+  public void setPolicyVersion(Integer value) { this.policyVersion = value; }
+
   /** HMAC of the row ({@code platform.RowMac}); written after the flush that settled {@code version}. */
   @OptimisticLock(excluded = true)
   @Column(name = "mac")

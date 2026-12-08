@@ -2249,7 +2249,7 @@ describe('Task: several runs', () => {
     // The start again: the stages it will go through stand beside it, and the header has nothing to do yet.
     expect(steps()).toEqual([]);
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
-    expect(squash(el.querySelector('aside #tk-start-stages .gw-card__description')?.textContent)).toBe('All 9 are on');
+    expect(squash(el.querySelector('aside #tk-start-stages .gw-card__description')?.textContent)).toBe('6 of 9 are on');
     // Clicked again, it keeps the start being prepared.
     await click(el.querySelector('#tk-run-new'));
     expect(api['previewRun']).toHaveBeenCalledOnce();
@@ -2365,8 +2365,8 @@ describe('Task: not started', () => {
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
     const aside = el.querySelector('aside')!;
     expect([...aside.querySelectorAll(':scope > section')].map((s) => s.getAttribute('aria-labelledby')))
-      .toEqual(['tk-setup-t', 'tk-start-stages-t']);
-    expect(text('#tk-start-stages .gw-card__description')).toBe('All 9 are on');
+      .toEqual(['tk-setup-t', 'tk-policy-title', 'tk-start-stages-t']);
+    expect(text('#tk-start-stages .gw-card__description')).toBe('6 of 9 are on');
   });
 
   it('renders a numbered Jira checklist between the original paragraphs', async () => {
@@ -3656,6 +3656,29 @@ describe('Task: the stages of a run', () => {
     expect(text('#tk-stage-t')).toBe('Hand off');
     expect(chat.textContent).not.toContain(`Skip ${stage}`);
     expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(false);
+    expect(api['handOff']).not.toHaveBeenCalled();
+  });
+
+  it('binds an exception decision to the snapshot the person reviewed and keeps cancellation side-effect free', async () => {
+    const current = run({state: 'idle', pipeline: {...stuck(), workPolicy: preview().workPolicy}});
+    const next = run({state: 'idle', pipeline: afterWork('hand-off')});
+    api['runs'].mockResolvedValue([current]);
+    api['verificationRecord'] = vi.fn().mockResolvedValue({tree: 'snapshot-one', repositories: [{id: 'repo'}], criteria: ['storage'],
+      criterionLabels: {storage: 'Recall a stored record'}, checks: [], workProfile: 'standard', round: 3, mode: 'edit'});
+    api['skipVerification'] = vi.fn().mockResolvedValue(next);
+    const {el, button, click} = await open();
+    const chat = el.querySelector('[aria-labelledby="tk-chat-t"]')!;
+    await click(chat.querySelector('[aria-controls="tk-chat"]'));
+    await click(button('Review hand-off exceptions', chat));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-exceptions')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('Recall a stored record · missing passing evidence');
+    expect(dialog.textContent).toContain('snapshot-one');
+    await click(button('Cancel', dialog));
+    expect(api['skipVerification']).not.toHaveBeenCalled();
+    await click(button('Review hand-off exceptions', chat));
+    await click(button('Hand off with exceptions', dialog));
+    expect(api['skipVerification']).toHaveBeenCalledExactlyOnceWith(current.id, 'findings', 3, 'snapshot-one');
     expect(api['handOff']).not.toHaveBeenCalled();
   });
 

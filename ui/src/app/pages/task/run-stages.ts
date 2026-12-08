@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
-import { CheckReport, HandOffReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import { CheckReport, HandOffReport, Run, RunPipeline, RunStage, RunStageId, WorkPolicy } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -100,7 +100,7 @@ const active = (run: Pick<Run, 'state'>): boolean => run.state === 'starting' ||
 const QUEUED: Look = { tone: '', icon: 'clock', sr: ', queued', meta: 'Queued: this account already runs 3 sessions' };
 
 /** What the agent does on the stage it is on, in the page's words. */
-function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): string {
+function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan' | 'pipeline'>): string {
   switch (stage) {
     case 'brief':
       return `${agent} is writing it`;
@@ -109,13 +109,13 @@ function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): stri
     case 'plan-review':
       return 'A separate session is checking it';
     case 'test-plan':
-      return 'Alongside the work';
+      return run.pipeline?.workPolicy?.workProfile === 'tdd' ? 'Before implementing the feature' : 'Alongside the work';
     case 'implementation': {
       const plan = run.plan;
       return plan?.total ? `Step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}` : `${agent} is working on it`;
     }
     case 'checks':
-      return 'Three checks at the same time';
+      return run.pipeline?.workPolicy ? 'Independent reviews in progress' : 'Three checks at the same time';
     case 'findings':
       return `${agent} is fixing what was found`;
     case 'hand-off':
@@ -152,18 +152,18 @@ function verdict(review: RunStage | undefined): string {
 function checksNow(p: RunPipeline, time: TimeService | null): Look {
   const checks = p.stages.find((s) => s.id === 'checks');
   const round = (checks?.parts ?? []).filter((x) => x.round === p.round);
-  const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: checks?.summary ?? 'Three checks at the same time' };
+  const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: checks?.summary ?? (p.workPolicy ? 'Independent reviews in progress' : 'Three checks at the same time') };
   if (!round.length) {
     if (p.waiting === 'limit')
       return { tone: 'warning', icon: 'gauge', sr: ', waits for the test plan', meta: 'Waits for the test plan · waits for you' };
     const writing = p.stages.find((s) => s.id === 'test-plan')?.state === 'current';
-    return { ...going, meta: writing ? 'Waits for the test plan' : 'Starting the three checks' };
+    return { ...going, meta: writing ? 'Waits for the test plan' : p.workPolicy ? 'Preparing verification' : 'Starting the three checks' };
   }
   if (p.waiting === 'limit') {
     const at = round.find((x) => x.outcome === 'limited')?.endedAt;
     const back = at && time ? `Usage limit, back ${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : 'Usage limit reached';
     const done = round.filter((x) => x.outcome === 'done').length;
-    return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${back} · ${done} of 3 in · waits for you` };
+    return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${back} · ${done} of ${p.workPolicy?.reviewers.length ?? 3} in · waits for you` };
   }
   if (p.waiting === 'check')
     return { tone: 'warning', icon: 'triangle-alert', sr: ', a check ended without a verdict', meta: `${checks?.summary ?? 'A check ended without a verdict'} · waits for you` };
@@ -489,6 +489,7 @@ export function stageBoxes(rows: readonly StageRow[], checked: ReadonlySet<RunSt
 export class GwRunStages {
   /** Where the run is; null before the start, when `off` says which stages the person turned off. */
   readonly pipeline = input<RunPipeline | null>(null);
+  readonly policy = input<WorkPolicy | null>(null);
   readonly off = input<readonly RunStageId[]>([]);
   readonly run = input<Run | null>(null);
   readonly agent = input('');
@@ -520,7 +521,7 @@ export class GwRunStages {
   protected readonly changeable = computed(() => {
     const r = this.run();
     if (r && (r.state === 'discarded' || r.state === 'changed')) return false;
-    return this.rows().some((row) => row.changeable);
+    return this.boxes().some(box => !box.fixed);
   });
   protected readonly runControl = computed(() => {
     const r = this.run();
@@ -540,10 +541,27 @@ export class GwRunStages {
 
   /** The dialog's boxes that are checked. */
   protected readonly checked = signal<ReadonlySet<RunStageId>>(new Set());
-  protected readonly boxes = computed(() => stageBoxes(this.rows(), this.checked()));
+  protected readonly boxes = computed(() => {
+    const policy = this.pipeline()?.workPolicy ?? this.policy();
+    return stageBoxes(this.rows(), this.checked()).map(box => {
+      if (!policy) return box;
+      if (policy.requiredStages.includes(box.id)) return {...box, fixed: true, hint: 'Required by this work profile.'};
+      if (!policy.stages.includes(box.id) && !(policy.workProfile === 'tdd' && box.id === 'close'))
+        return {...box, fixed: true, hint: 'Outside this work profile.'};
+      return box;
+    });
+  });
+
+  private readonly reviewed = signal<RunPipeline | null>(null);
+  protected readonly policyChanged = computed(() => {
+    const prior = this.reviewed(), current = this.pipeline();
+    return !!prior?.workPolicy && (prior.workPolicy.revision !== current?.workPolicy?.revision
+      || prior.stage !== current?.stage || prior.round !== current?.round);
+  });
 
   protected open(opener: HTMLElement): void {
     if (this.saving() || this.busy()) return;
+    this.reviewed.set(this.pipeline());
     this.checked.set(new Set(this.rows().filter((r) => r.state !== 'skipped').map((r) => r.id)));
     this.dialog().open(opener);
   }
@@ -559,6 +577,7 @@ export class GwRunStages {
 
   protected save(e: Event): void {
     e.preventDefault();
+    if (this.policyChanged()) return;
     const off = this.boxes().filter((b) => !b.on).map((b) => b.id);
     const before = this.rows().filter((r) => r.state === 'skipped').map((r) => r.id);
     this.dialog().close('saved');

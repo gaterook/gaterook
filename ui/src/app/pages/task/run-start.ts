@@ -22,6 +22,7 @@ import {
   RunMode,
   RunPreview,
   RunStageId,
+  WorkProfile,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
@@ -36,7 +37,8 @@ import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
-import { GwRunStages, stagesSaved } from './run-stages';
+import { WORK_PROFILES, reviewerLabel, workProfileLabel } from './work-profile';
+import { GwRunStages, STAGES, stagesSaved } from './run-stages';
 import { EFFORTS, MODES, StartChoice, effortLabel, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
@@ -86,6 +88,11 @@ export class GwRunStart {
     undefined,
     () => this.handoff.take(this.preview().connectionId, this.preview().key),
   );
+  readonly workProfile = input<WorkProfile>('standard');
+  readonly chooseProfile = output<WorkProfile>();
+  protected readonly profiles = WORK_PROFILES;
+  protected readonly profileLabel = workProfileLabel;
+  protected readonly reviewerLabel = reviewerLabel;
   readonly choices = input<readonly StartChoice[]>([]);
   /** The tracker's host, for a clone found by its remote: `github.com`. */
   readonly host = input('');
@@ -178,7 +185,13 @@ export class GwRunStart {
   protected readonly instructions = this.issueDraft<string>();
   protected readonly editedBranch = this.issueDraft<string>();
   /** The stages the person turned off in Stages of this run, kept for this issue's start; none while all are on. */
-  protected readonly stagesOff = this.issueDraft<readonly RunStageId[]>();
+  protected readonly stagesOff = linkedSignal({
+    source: () => [this.issueKey(), this.workProfile()] as const,
+    computation: (current, previous): readonly RunStageId[] | null =>
+      previous?.source[0] === current[0] && previous.source[1] === current[1] ? previous.value : null,
+  });
+  protected readonly effectiveOff = computed(() => this.stagesOff() ?? STAGES.filter(s =>
+    !this.preview().workPolicy?.stages.includes(s.id)).map(s => s.id));
   protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
   protected readonly branchError = computed(() => {
     const branch = this.branch();
@@ -209,6 +222,7 @@ export class GwRunStart {
       this.tooManyFiles() ||
       this.reading() ||
       this.previewFailed() ||
+      this.preview().workPolicy?.workProfile !== this.workProfile() ||
       this.waitingForModel() ||
       this.missingFolder() ||
       this.unresolvedBase() ||
@@ -351,12 +365,15 @@ export class GwRunStart {
     const p = this.preview();
     const extra = this.instructions()?.trim();
     const files = this.files.items();
-    const off = this.stagesOff() ?? [];
+    const off = this.stagesOff();
+    const policy = p.workPolicy;
+    if (!policy) return;
     try {
       const sent = await this.api.startRun({
         previewId: p.previewId,
+        workProfile: policy.workProfile,
         ...(files.length ? { attachments: files.map(file => file.attachment) } : {}),
-        ...(off.length ? { stagesOff: off } : {}),
+        ...(off !== null ? { stagesOff: off } : {}),
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),

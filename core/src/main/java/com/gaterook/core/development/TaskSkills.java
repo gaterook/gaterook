@@ -36,6 +36,7 @@ public final class TaskSkills {
 
   private static final String HOST_GUIDE = """
       ECC skills run within the current GateRook task and its permissions. Use the workflow for the requested scope.
+      The selected work profile controls the checks. Coverage targets apply when required by the repository.
       Use available tools or perform phases directly. Examples of helpers, paths, services, commands or scripts
       describe the upstream environment. The GateRook bundle provides Markdown instructions and references.
       Read other bundled skills through get_skill using /ecc:<skill-name>. GateRook handles commits, pushes and

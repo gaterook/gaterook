@@ -76,6 +76,7 @@ class GatewaySchemaTest {
     var databaseTables = new java.util.HashSet<>(TABLES);
     databaseTables.add("team_host_archive"); // The opaque owner manifest is stored directly by JDBC.
     databaseTables.add("tracker_issue_cache"); // Signed ticket lists are stored directly by JDBC.
+    databaseTables.add("development_verification");
     databaseTables.add("development_usage_sample");
     databaseTables.add("development_usage_counter");
     assertThat(tables).containsExactlyInAnyOrderElementsOf(databaseTables);

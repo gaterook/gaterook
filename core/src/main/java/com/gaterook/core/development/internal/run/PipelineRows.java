@@ -30,31 +30,39 @@ public final class PipelineRows {
    * {@code null} once the work started in it.
    */
   public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, int limit,
-      String waiting, String workMode) {
+      String waiting, String workMode, String workProfile, long revision) {
+    public Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, int limit, String waiting,
+        String workMode) {
+      this(runId, off, stage, risk, round, limit, waiting, workMode, null, 0);
+    }
+
+    public Pipeline withProfile(String next, Set<Stage> nextOff) {
+      return new Pipeline(runId, nextOff, stage, risk, round, limit, waiting, workMode, next, revision);
+    }
 
     public Pipeline withOff(Set<Stage> next) {
-      return new Pipeline(runId, next, stage, risk, round, limit, waiting, workMode);
+      return new Pipeline(runId, next, stage, risk, round, limit, waiting, workMode, workProfile, revision);
     }
 
     public Pipeline at(Stage next, String nextWaiting) {
-      return new Pipeline(runId, off, next, risk, round, limit, nextWaiting, workMode);
+      return new Pipeline(runId, off, next, risk, round, limit, nextWaiting, workMode, workProfile, revision);
     }
 
     public Pipeline withRisk(String nextRisk) {
-      return new Pipeline(runId, off, stage, nextRisk, round, limit, waiting, workMode);
+      return new Pipeline(runId, off, stage, nextRisk, round, limit, waiting, workMode, workProfile, revision);
     }
 
     public Pipeline withWorkMode(String next) {
-      return new Pipeline(runId, off, stage, risk, round, limit, waiting, next);
+      return new Pipeline(runId, off, stage, risk, round, limit, waiting, next, workProfile, revision);
     }
 
     /** The next round of checks, with at least that round allowed. */
     public Pipeline nextRound() {
-      return new Pipeline(runId, off, stage, risk, round + 1, Math.max(limit, round + 1), waiting, workMode);
+      return new Pipeline(runId, off, stage, risk, round + 1, Math.max(limit, round + 1), waiting, workMode, workProfile, revision);
     }
 
     public Pipeline withLimit(int next) {
-      return new Pipeline(runId, off, stage, risk, round, next, waiting, workMode);
+      return new Pipeline(runId, off, stage, risk, round, next, waiting, workMode, workProfile, revision);
     }
   }
 
@@ -81,9 +89,12 @@ public final class PipelineRows {
    * A new run's stages, on the first stage of its main line that is on; joins the caller's transaction. A run that
    * starts by planning keeps {@code workMode}, the mode the person chose, for the work.
    */
-  public Pipeline create(String runId, Set<Stage> off, String workMode) {
+  public Pipeline create(String runId, Set<Stage> off, String workMode, String profile, boolean sensitive) {
     DevelopmentRunPipelineEntity row = new DevelopmentRunPipelineEntity(runId, PipelineRules.encode(off),
         PipelineRules.first(off).id(), PipelineRules.ROUNDS);
+    row.setWorkProfile(profile);
+    if (profile != null && sensitive) row.setRisk("high");
+    row.setPolicyVersion(profile == null ? null : WorkProfiles.VERSION);
     row.setWorkMode(PipelineRules.planning(PipelineRules.first(off)) ? workMode : null);
     return tx.execute(s -> pipeline(saveSigned(row)));
   }
@@ -92,6 +103,10 @@ public final class PipelineRows {
   public Found find(DevelopmentRunEntity run) {
     DevelopmentRunPipelineEntity row = readTx.execute(s -> pipelines.findById(run.getId()).orElse(null));
     if (row == null) {
+      if (Boolean.TRUE.equals(run.getProfilePolicy())) {
+        alerts.report("development-run", run.getId(), run.getIssueKey(), "missing work profile");
+        return new Found(false, null);
+      }
       return new Found(true, null);
     }
     if (!verified(run, row)) {
@@ -132,12 +147,15 @@ public final class PipelineRows {
       row.setRoundLimit(next.limit());
       row.setWaiting(next.waiting());
       row.setWorkMode(next.workMode());
+      row.setWorkProfile(next.workProfile());
+      row.setPolicyVersion(next.workProfile() == null ? null : WorkProfiles.VERSION);
       return pipeline(saveSigned(row));
     });
   }
 
   private boolean verified(DevelopmentRunEntity run, DevelopmentRunPipelineEntity row) {
-    boolean ok = mac.verify(TABLE, row.getRunId(), row.getVersion(), fields(row), row.getMac()) && readable(row);
+    boolean ok = mac.verify(TABLE, row.getRunId(), row.getVersion(), fields(row), row.getMac()) && readable(row)
+        && (row.getWorkProfile() != null) == Boolean.TRUE.equals(run.getProfilePolicy());
     if (!ok) {
       alerts.report("development-run", run.getId(), run.getIssueKey() + " (" + run.getAgent() + ")",
           "development run stages");
@@ -149,6 +167,9 @@ public final class PipelineRows {
   private static boolean readable(DevelopmentRunPipelineEntity row) {
     try {
       PipelineRules.decode(row.getStagesOff());
+      if (row.getWorkProfile() == null ? row.getPolicyVersion() != null
+          : !Set.of("quick", "standard", "tdd").contains(row.getWorkProfile())
+              || !Integer.valueOf(WorkProfiles.VERSION).equals(row.getPolicyVersion())) return false;
       return Stage.of(row.getStage()).isPresent() && row.getRound() >= 1 && row.getRoundLimit() >= 1
           && (row.getWorkMode() == null || AgentSession.Mode.of(row.getWorkMode()) != null);
     } catch (IllegalArgumentException e) {
@@ -158,7 +179,7 @@ public final class PipelineRows {
 
   private static Pipeline pipeline(DevelopmentRunPipelineEntity row) {
     return new Pipeline(row.getRunId(), PipelineRules.decode(row.getStagesOff()), Stage.of(row.getStage())
-        .orElseThrow(), row.getRisk(), row.getRound(), row.getRoundLimit(), row.getWaiting(), row.getWorkMode());
+        .orElseThrow(), row.getRisk(), row.getRound(), row.getRoundLimit(), row.getWaiting(), row.getWorkMode(), row.getWorkProfile(), row.getVersion());
   }
 
   private DevelopmentRunPipelineEntity saveSigned(DevelopmentRunPipelineEntity row) {
@@ -168,8 +189,12 @@ public final class PipelineRows {
   }
 
   private JsonNode fields(DevelopmentRunPipelineEntity row) {
-    return mac.fields().put("stagesOff", row.getStagesOff()).put("stage", row.getStage()).put("risk", row.getRisk())
+    var fields = mac.fields().put("stagesOff", row.getStagesOff()).put("stage", row.getStage()).put("risk", row.getRisk())
         .put("round", row.getRound()).put("limit", row.getRoundLimit()).put("waiting", row.getWaiting())
         .put("workMode", row.getWorkMode());
+    if (row.getWorkProfile() != null || row.getPolicyVersion() != null) {
+      fields.put("workProfile", row.getWorkProfile()).put("policyVersion", row.getPolicyVersion());
+    }
+    return fields;
   }
 }

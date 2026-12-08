@@ -7,6 +7,7 @@ import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunBrowser;
 import com.gaterook.core.development.RunCloseWatch;
 import com.gaterook.core.development.RunService;
+import com.gaterook.core.development.VerificationEvidence;
 import com.gaterook.core.development.TaskUsageLedger;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
@@ -138,15 +139,17 @@ class RunsConfiguration {
       RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
-      RunBrowser browser, TaskUsageLedger usageLedger,
+      RunBrowser browser, TaskUsageLedger usageLedger, VerificationEvidence evidence,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
-    return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
+    RunService service = new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
         pullRequests, factories, rows, pipelines, stageRows, items, endpoints::list, tokens, tickets, grants, settings,
         masker,
         events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
         restartWindow, usageLedger);
+    service.useVerificationEvidence(evidence);
+    return service;
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")

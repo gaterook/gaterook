@@ -220,6 +220,7 @@
           <form gwRunStart [preview]="p" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
             [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
             [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
+            [workProfile]="workProfile()" (chooseProfile)="chooseWorkProfile($event)"
             [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
             (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
         } @else if (!previewError()) {
@@ -375,6 +376,10 @@
 
         @if (subagents().length) {
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
+
+        @if (r.pipeline?.workPolicy || r.state === 'stopped') {
+          <section gwTaskVerification [run]="r" (changed)="messageChanged($event)" (refresh)="store.refreshRuns()"></section>
         }
 
         <!-- Where the run is: its stages, then what is read once about it. -->
@@ -557,7 +562,7 @@
       <div class="gw-card__body">
         <ol gwRunTimeline [run]="chatRun" [agent]="agentName()" [entries]="[]" [working]="working()" [reviewingPlan]="reviewingPlan()"
           [verification]="verification()" [actionBusy]="!!busy() || savingStages()" [skipping]="busy() === 'skip-verification'"
-          (skipVerification)="skipVerification($event)" aria-label="Current work"></ol>
+          (skipVerification)="reviewExceptions($event)" aria-label="Current work"></ol>
       </div>
     }
     @if (fold ? n > 0 : itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
@@ -567,7 +572,7 @@
         }
         <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="collapsed ? null : working()" [reviewingPlan]="!collapsed && reviewingPlan()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="true" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           [verification]="collapsed ? null : verification()" [actionBusy]="!!busy() || savingStages()" [skipping]="busy() === 'skip-verification'"
-          (skipVerification)="skipVerification($event)"
+          (skipVerification)="reviewExceptions($event)"
           [canReply]="canCompose() && !replyTarget()" (replyToQuestion)="replyToBrief($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
@@ -685,6 +690,27 @@
       <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="switchBlocked() ? 'true' : null" [attr.aria-busy]="busy() === 'switch' ? 'true' : null" (click)="switchAgent()">Switch agent</button>
     </footer>
   }
+</dialog>
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--warning" gwDialog #exceptionDlg="gwDialog" id="tk-exceptions" aria-labelledby="tk-exceptions-t" (closed)="exceptions.set(null)">
+  <header class="gw-dialog__header"><h2 id="tk-exceptions-t" class="gw-dialog__title">Hand off with exceptions?</h2>
+    <p class="gw-dialog__description">Accept unresolved verification for this snapshot and open hand-off. Publishing remains a separate action.</p>
+  </header>
+  <div class="gw-dialog__body">
+    @if (exceptions(); as e) {
+      @if (e.error) {<p role="alert">{{ e.error }}</p>}
+      @else if (!e.tree) {<p role="status">Reading the worktree and recorded evidence…</p>}
+      @else {
+        <p class="gw-text-caption">Snapshot <code>{{ e.tree }}</code> · round {{ e.target.round }}</p>
+        <ul>@for (item of e.items; track $index) {<li>{{ item }}</li>}</ul>
+        <p>Pending reviews and unexecuted checks will remain recorded.</p>
+      }
+    }
+  </div>
+  <footer class="gw-dialog__footer">
+    <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+    <button class="gw-btn gw-btn--primary" type="button" [disabled]="!exceptions()?.tree || !!busy()" (click)="acceptExceptions()">Hand off with exceptions</button>
+  </footer>
 </dialog>
 
 <dialog class="gw-dialog gw-dialog--sm gw-dialog--warning" gwDialog #bypassDlg="gwDialog" id="tk-bypass" aria-labelledby="tk-bypass-t" aria-describedby="tk-bypass-d" (closed)="bypassClosed($event)">

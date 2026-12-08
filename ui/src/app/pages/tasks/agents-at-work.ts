@@ -119,6 +119,11 @@ export function runMoment(run: Run, review: boolean): { readonly verb: string; r
 function waitLine(p: RunPipeline): string {
   if (closeWait(p.waiting)) return closeWaitLine(p, p.waiting);
   switch (p.waiting) {
+    case 'permissions': return 'Waiting for editing permissions';
+    case 'red': return 'Expected RED required';
+    case 'verification': return 'Execution evidence required';
+    case 'profile': return 'Work profile needs review';
+    case 'test-plan': return 'Waiting for the executable test plan';
     case 'publish':
       return 'Waits for the agent’s pull request';
     case 'approval':
@@ -156,7 +161,7 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
     case 'implementation':
       return steps ? `Implementation${round}, ${steps}` : `Implementation${round}`;
     case 'checks':
-      return going ? `Running the 3 checks${round}` : `Checks${round}`;
+      return going ? `Running ${p.workPolicy ? 'the required checks' : 'the 3 checks'}${round}` : `Checks${round}`;
     case 'findings':
       return going ? `Fixing what the checks found${round}` : `Findings${round}`;
     case 'hand-off': {
@@ -164,7 +169,13 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
       // may have found something: the task page says what.
       const checks = p.stages.find((s) => s.id === 'checks')?.state === 'done';
       const sorted = p.stages.find((s) => s.id === 'findings')?.state !== 'skipped';
+      if (p.workPolicy) return p.stages.some(s => (s.id === 'findings' || s.id === 'checks') && s.outcome === 'skipped')
+        ? 'Hand off with exceptions' : 'Ready to hand off';
       if (!checks) return 'Ready to hand off';
+      const recorded = p.stages.find(s => s.id === 'checks');
+      if (recorded?.summary?.includes('read without execution')
+        || recorded?.parts?.some(part => part.round === p.round && part.report && 'read' in part.report && part.report.read))
+        return 'Reviews complete · tests read without execution';
       return sorted ? `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` : 'Checks done · ready to hand off';
     }
     case 'close': {

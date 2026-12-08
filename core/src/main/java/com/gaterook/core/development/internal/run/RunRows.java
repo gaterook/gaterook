@@ -358,6 +358,7 @@ public final class RunRows {
 
   private JsonNode fields(DevelopmentRunEntity r) {
     ObjectNode f = mac.fields();
+    if (r.getProfilePolicy() != null) f.put("profilePolicy", r.getProfilePolicy());
     f.put("connectionId", r.getConnectionId());
     f.put("trackerKind", r.getTrackerKind());
     f.put("issueKey", r.getIssueKey());

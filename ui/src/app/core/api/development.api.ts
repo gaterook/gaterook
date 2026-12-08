@@ -386,6 +386,76 @@ export interface DevelopmentJob {
 }
 
 /** What a run may do without asking: Plan only, Ask me, Edit in its worktree, Bypass permissions. */
+export type WorkProfile = 'quick' | 'standard' | 'tdd';
+
+export interface WorkPolicy {
+  readonly revision: number;
+  readonly workProfile: WorkProfile;
+  readonly version: number;
+  readonly stages: readonly RunStageId[];
+  readonly requiredStages: readonly RunStageId[];
+  readonly reviewers: readonly string[];
+  readonly requirements: readonly string[];
+}
+
+export type CheckRecipe = 'node-test' | 'npm-test' | 'npm-build' | 'maven-test' | 'maven-verify' | 'markdown-links' | 'manual-content';
+export type VerificationPhase = 'check' | 'baseline' | 'red' | 'green' | 'refactor';
+
+export interface CheckRequest {
+  readonly tree: string;
+  readonly repository: string;
+  readonly criterion: string;
+  readonly recipe: CheckRecipe;
+  readonly selector: string;
+  readonly phase: VerificationPhase;
+  readonly expectedFailure?: string;
+  readonly testFile?: string;
+}
+
+export interface ObservedCheck extends CheckRequest {
+  readonly id: string;
+  readonly environment: string;
+  readonly mode?: RunMode;
+  readonly runState?: string;
+  readonly round?: number;
+  readonly attempt?: number;
+  readonly command?: string;
+  readonly reconstructed?: boolean;
+  readonly assertionCase?: string;
+  readonly baselineTree?: string;
+  readonly policyVersion?: string;
+  readonly recipeVersion?: string;
+  readonly exitCode?: number | null;
+  readonly outcome: string;
+  readonly diagnostic: string;
+  readonly startedAt?: string | null;
+  readonly endedAt?: string | null;
+  readonly discovered: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly skipped: number;
+}
+
+export interface CheckObligation {
+  readonly repository: string;
+  readonly criterion: string;
+  readonly recipe: CheckRecipe;
+  readonly selector: string;
+  readonly reason: string;
+}
+
+export interface VerificationRecord {
+  readonly obligations?: readonly CheckObligation[];
+  readonly tree: string;
+  readonly workProfile: WorkProfile | 'legacy' | null;
+  readonly criterionLabels?: Readonly<Record<string, string>>;
+  readonly round: number;
+  readonly mode: RunMode;
+  readonly repositories: readonly {readonly id: string}[];
+  readonly criteria: readonly string[];
+  readonly checks: readonly ObservedCheck[];
+}
+
 export type RunMode = 'plan' | 'ask' | 'edit' | 'bypass';
 
 /** The confirmation a Bypass permissions run needs, on start and on a switch to it. */
@@ -429,6 +499,7 @@ export interface SkillSet {
  * the run from starting now; `startStatus` is the status starting moves the issue to, if any.
  */
 export interface RunPreview {
+  readonly workPolicy?: WorkPolicy | null;
   readonly previewId: string;
   readonly connectionId: string;
   readonly trackerKind: string;
@@ -548,6 +619,14 @@ export type FindingSource = 'tests' | 'code-review' | 'security' | 'gaterook';
  * findings, who found it.
  */
 export interface CheckFinding {
+  readonly id?: string;
+  readonly criterion?: string;
+  readonly invariant?: string;
+  readonly location?: string;
+  readonly resolution?: string;
+  readonly severity?: 'blocking' | 'advisory';
+  readonly sources?: readonly FindingSource[];
+  readonly observations?: readonly CheckFinding[];
   readonly finding: string;
   readonly cause: 'brief' | 'plan' | 'test-plan' | 'implementation';
   readonly evidence?: string;
@@ -567,6 +646,8 @@ export interface CheckReport {
  * A round's findings. `back` identifies the stage responsible for fixing them. Open findings have no destination.
  */
 export interface FindingsReport {
+  readonly advisory?: readonly CheckFinding[];
+  readonly reason?: string;
   readonly round: number;
   readonly findings: readonly CheckFinding[];
   readonly back?: RunStageId;
@@ -725,6 +806,11 @@ export interface RunStage {
 
 /** What a run with stages waits for: see `RunPipeline`. */
 export type RunStageWait =
+  | 'permissions'
+  | 'red'
+  | 'verification'
+  | 'profile'
+  | 'test-plan'
   | 'brief'
   | 'plan'
   | 'work'
@@ -752,6 +838,7 @@ export type RunStageWait =
  * how many it goes through (nine less those turned off) and how many are off.
  */
 export interface RunPipeline {
+  readonly workPolicy?: WorkPolicy | null;
   readonly stage: RunStageId;
   readonly risk: 'low' | 'medium' | 'high' | null;
   readonly waiting: RunStageWait | null;
@@ -878,6 +965,7 @@ export interface ActiveTask {
 }
 
 export interface StartRun {
+  readonly workProfile?: WorkProfile;
   readonly previewId: string;
   readonly branch?: string;
   /** The first message as edited; absent sends the suggested one. */
@@ -1420,8 +1508,10 @@ export class DevelopmentApi {
     accountId?: string,
     folderIds?: readonly string[],
     baseBranches?: Readonly<Record<string, string>>,
+    workProfile: WorkProfile = 'standard',
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
+      workProfile,
       connection,
       key,
       ...(agent ? { agent } : {}),
@@ -1561,8 +1651,8 @@ export class DevelopmentApi {
   }
 
   /** Turns stages on or off: `stagesOff` lists every stage that is to be off, the others go on. */
-  setRunStages(id: string, stagesOff: readonly RunStageId[]): Promise<Run> {
-    return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff });
+  setRunStages(id: string, stagesOff: readonly RunStageId[], cursor?: Pick<RunPipeline, 'stage' | 'round' | 'workPolicy'>): Promise<Run> {
+    return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff, ...(cursor && {stage: cursor.stage, round: cursor.round, policyRevision: cursor.workPolicy?.revision}) });
   }
 
   /**
@@ -1578,8 +1668,32 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-plan-review`, { planRound, afterBlockers });
   }
 
-  skipVerification(id: string, stage: 'checks' | 'findings', round: number): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-verification`, { stage, round });
+  skipVerification(id: string, stage: 'checks' | 'findings', round: number, tree?: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/skip-verification`, { stage, round, ...(tree && {tree}) });
+  }
+
+  changeWorkProfile(id: string, workProfile: WorkProfile, round: number): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/profile`, {workProfile, round});
+  }
+
+  requestWorkChanges(id: string, text: string, stage: RunStageId, round: number): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/request-changes`, {text, stage, round});
+  }
+
+  verificationRecord(id: string): Promise<VerificationRecord> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/verification`);
+  }
+
+  prepareCheck(id: string, request: CheckRequest): Promise<ObservedCheck> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/prepare`, request);
+  }
+
+  executeCheck(id: string, checkId: string, tree: string): Promise<ObservedCheck> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/execute`, {tree});
+  }
+
+  revokeCheck(id: string, checkId: string): Promise<ObservedCheck> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/revoke`, {});
   }
 
   /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */

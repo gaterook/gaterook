@@ -62,7 +62,7 @@ class RunsController {
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
-        "baseBranches"));
+        "baseBranches", "workProfile"));
     String legacyId = optional(b, "folderId");
     List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
     if (legacyId != null) {
@@ -72,7 +72,7 @@ class RunsController {
       ids = List.of(legacyId);
     }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"));
+        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"), optional(b, "workProfile"));
   }
 
   private static Map<String, String> branchChoices(JsonNode body, String field) {
@@ -99,11 +99,11 @@ class RunsController {
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch", "attachments", "stagesOff"));
+        "images", "confirm", "skills", "branch", "attachments", "stagesOff", "workProfile"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b), texts(b, "stagesOff")));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b), texts(b, "stagesOff"), optional(b, "workProfile")));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")
@@ -199,11 +199,18 @@ class RunsController {
   /** {@code {stagesOff}}: every stage the person wants off, the others on. */
   @PatchMapping("/api/development/runs/{id}/stages")
   RunService.RunView stages(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("stagesOff"));
+    JsonNode b = StrictBody.object(body, Set.of("stagesOff", "stage", "round", "policyRevision"));
     if (!b.has("stagesOff")) {
       throw ProblemException.unprocessable("Field stagesOff", "stagesOff is a list of texts.", "/stagesOff");
     }
-    return runs.stages(id, texts(b, "stagesOff"));
+    return runs.stages(id, texts(b, "stagesOff"), optional(b, "stage"), b.has("round") ? StrictBody.number(b, "round") : null,
+        b.has("policyRevision") ? StrictBody.number(b, "policyRevision") : null);
+  }
+
+  @PostMapping("/api/development/runs/{id}/stages/profile")
+  RunService.RunView profile(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("workProfile", "round"));
+    return runs.escalateProfile(id, StrictBody.text(b, "workProfile"), StrictBody.number(b, "round"));
   }
 
   /**
@@ -239,14 +246,21 @@ class RunsController {
 
   @PostMapping("/api/development/runs/{id}/stages/skip-verification")
   RunService.RunView skipVerification(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("stage", "round"));
-    return runs.skipVerification(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"));
+    JsonNode b = StrictBody.object(body, Set.of("stage", "round", "tree"));
+    return runs.skipVerification(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"), optional(b, "tree"));
   }
 
   /** A run stopped after its rounds of checks goes back to Plan with its findings. */
   @PostMapping("/api/development/runs/{id}/stages/send-back")
   RunService.RunView sendBackToPlan(@PathVariable String id) {
     return runs.sendBackToPlan(id);
+  }
+
+  @PostMapping("/api/development/runs/{id}/stages/request-changes")
+  RunService.RunView requestStageChanges(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("stage", "round", "text"));
+    return runs.requestStageChanges(id, StrictBody.text(b, "stage"), StrictBody.number(b, "round"),
+        StrictBody.text(b, "text"));
   }
 
   /** A run stopped after its rounds of checks gets one more: the agent fixes the findings, then the checks run. */

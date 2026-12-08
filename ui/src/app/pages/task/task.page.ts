@@ -32,6 +32,7 @@ import {
   RunItem,
   RunPreview,
   RunStageId,
+  WorkProfile,
   SwitchContext,
 } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
@@ -68,6 +69,7 @@ import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
 import { AgentAsk, GwRunAsks } from './run-asks';
 import { GwRunStart } from './run-start';
+import { GwTaskVerification } from './task-verification-card';
 import { GwRunTimeline } from './run-timeline';
 import { verificationProgress, VerificationTarget } from './run-verification';
 import { GwRunBrowser } from './run-browser-panel';
@@ -179,6 +181,7 @@ interface ReplyTarget {
     GwRunDiff,
     GwRunSubagents,
     GwRunStages,
+    GwTaskVerification,
     GwRunStageCard,
     GwRunTaskFile,
     GwTicketDescription,
@@ -236,6 +239,8 @@ export class TaskPage {
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
+  private readonly exceptionDialog = viewChild.required<GwDialog>('exceptionDlg');
+  protected readonly exceptions = signal<{target: VerificationTarget; tree: string; items: readonly string[]; error?: string} | null>(null);
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   private readonly handoffDialog = viewChild.required<GwDialog>('handoffDlg');
   private readonly composer = viewChild(GwRunComposer);
@@ -322,6 +327,7 @@ export class TaskPage {
   /** The folded conversation was open at the last auto-scroll: opening it is no new entry to follow. */
   private chatShown = false;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
+  protected readonly workProfile = signal<WorkProfile>('standard');
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
   protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
@@ -1051,18 +1057,22 @@ export class TaskPage {
     const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
     const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
     const folders = folderIds?.length ? folderIds : undefined;
+    const profile = this.workProfile();
+    const load = (selectedAgent?: string, selectedAccount?: string) => profile === 'standard'
+      ? this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases)
+      : this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases, profile);
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);
     try {
       let preview: RunPreview;
       try {
-        preview = await this.api.previewRun(c, k, agent, account, folders, bases);
+        preview = await load(agent, account);
       } catch (e) {
         const first = this.choices().find((x) => !x.unavailable);
         if (agent || !first || !isApiError(e) || (e.field !== '/agent' && e.kind !== 'conflict'))
           throw e;
-        preview = await this.api.previewRun(c, k, first.agent, first.accountId, folders, bases);
+        preview = await load(first.agent, first.accountId);
       }
       if (read === this.previewReads) this.preview.set(preview);
     } catch (e) {
@@ -1070,6 +1080,12 @@ export class TaskPage {
     } finally {
       if (read === this.previewReads) this.reading.set(false);
     }
+  }
+
+  protected chooseWorkProfile(profile: WorkProfile): void {
+    if (this.workProfile() === profile) return;
+    this.workProfile.set(profile);
+    this.retryPreview();
   }
 
   protected chooseAccount(c: StartChoice): void {
@@ -1151,6 +1167,7 @@ export class TaskPage {
 
   /** Forgets the start review, and any read of it under way. */
   private resetPreview(): void {
+    this.workProfile.set('standard');
     ++this.previewReads;
     this.previewRequest.set({});
     this.baseBranches.set({});
@@ -1446,11 +1463,47 @@ export class TaskPage {
     }
   }
 
-  protected async skipVerification(choice: VerificationTarget): Promise<void> {
+  protected async reviewExceptions(choice: VerificationTarget): Promise<void> {
+    const run = this.run();
+    if (!run || run.id !== choice.runId || this.busy()) return;
+    if (!run.pipeline?.workPolicy) return this.skipVerification(choice);
+    this.exceptions.set({target: choice, tree: '', items: []});
+    this.exceptionDialog().open();
+    try {
+      const record = await this.api.verificationRecord(run.id);
+      if (this.exceptions()?.target !== choice || this.run()?.id !== choice.runId) return;
+      const items = [...(this.verification()?.findings ?? [])];
+      const current = record.checks.filter(check => check.tree === record.tree);
+      const last = new Map(current.map(check => [JSON.stringify([check.repository, check.criterion, check.recipe, check.selector, check.phase]), check]));
+      for (const check of last.values()) if (!['passed','build-passed','manual-passed','expected-red','baseline-captured'].includes(check.outcome)) {
+        items.push(`${record.criterionLabels?.[check.criterion] ?? check.criterion} · ${check.recipe} · ${check.outcome}`);
+      }
+      for (const criterion of record.criteria) if (!current.some(c => c.criterion === criterion && ['passed','manual-passed'].includes(c.outcome)))
+        items.push(`${record.criterionLabels?.[criterion] ?? criterion} · missing passing evidence`);
+      for (const o of record.obligations ?? []) {
+        const matching = current.filter(c => c.repository === o.repository && c.criterion === o.criterion && c.recipe === o.recipe
+          && (!o.selector || c.selector === o.selector));
+        if (!matching.length) items.push(`${o.repository} · ${o.recipe} ${o.selector} · ${o.reason}`);
+      }
+      if (!current.length && !record.criteria.length) items.push('No execution evidence on this snapshot.');
+      this.exceptions.set({target: choice, tree: record.tree, items});
+    } catch (e) {
+      if (this.exceptions()?.target === choice) this.exceptions.set({target: choice, tree: '', items: [], error: problem(e, 'Could not review exceptions').detail});
+    }
+  }
+
+  protected async acceptExceptions(): Promise<void> {
+    const review = this.exceptions();
+    if (!review?.tree) return;
+    await this.skipVerification(review.target, review.tree);
+    this.exceptionDialog().close();
+  }
+
+  protected async skipVerification(choice: VerificationTarget, tree?: string): Promise<void> {
     const target = this.verification()?.target;
     if (!target || target.runId !== choice.runId || target.stage !== choice.stage || target.round !== choice.round
       || this.busy() || this.savingStages()) return;
-    const next = await this.act('skip-verification', () => this.api.skipVerification(choice.runId, choice.stage, choice.round),
+    const next = await this.act('skip-verification', () => tree ? this.api.skipVerification(choice.runId, choice.stage, choice.round, tree) : this.api.skipVerification(choice.runId, choice.stage, choice.round),
       'The verification step wasn’t skipped');
     const current = this.run();
     if (next?.pipeline?.stage === 'hand-off' && current?.id === choice.runId && current.pipeline?.stage === 'hand-off') {
@@ -1551,7 +1604,7 @@ export class TaskPage {
         failed: 'The run wasn’t sent back to Implementation',
         toast: {
           title: 'Sent back to Implementation',
-          body: `${agent} fixes what failed${checks ? ', then all three checks run again' : ''}.`,
+          body: `${agent} fixes what failed${checks ? ', then ' + (p?.workPolicy ? 'the affected' : 'all three') + ' checks run again' : ''}.`,
         },
       },
       'close-anyway': {
@@ -1640,7 +1693,7 @@ export class TaskPage {
     if (await this.act('allow-round', () => this.api.allowRound(r.id), 'One more round wasn’t allowed')) {
       this.toasts.show({
         title: `Round ${round} allowed`,
-        body: `${this.agentName()} fixes the findings once more, then all three checks run again.`,
+        body: `${this.agentName()} fixes the findings once more, then ${r.pipeline?.workPolicy ? 'the affected' : 'all three'} checks run again.`,
       });
     }
   }
@@ -1697,7 +1750,7 @@ export class TaskPage {
     const before = r.pipeline ?? null;
     this.savingStages.set(true);
     try {
-      this.store.setRun(await this.api.setRunStages(r.id, off));
+      this.store.setRun(before?.workPolicy ? await this.api.setRunStages(r.id, off, before) : await this.api.setRunStages(r.id, off));
       this.toasts.show({ title: 'Stages saved', body: stagesSaved(off, before) });
     } catch (e) {
       const p = problem(e, 'The stages weren’t saved');

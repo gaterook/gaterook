@@ -1,0 +1,123 @@
+<header class="gw-card__header">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title" id="tk-evidence-title" tabindex="-1">Verification</h2>
+    @if (run().pipeline?.workPolicy; as p) {<p class="gw-card__description">{{ profileLabel(p.workProfile) }} · policy {{ p.version }}</p>}
+  </div>
+  @if (!run().pipeline?.workPolicy && !inspectLegacy()) {
+    <button type="button" class="gw-btn gw-btn--sm" (click)="inspectLegacy.set(true)">Verify stopped worktree</button>
+  } @else {
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [disabled]="!!busy() || state.isLoading()" (click)="state.reload()">Refresh status</button>
+  }
+</header>
+<div class="gw-card__body gw-stack">
+  @if (run().pipeline?.waiting === 'profile') {
+    <div class="gw-alert gw-alert--warning">
+      <div class="gw-alert__content"><p class="gw-alert__title">The change needs a broader work profile</p>
+        @for (reason of run().pipeline?.workPolicy?.requirements; track reason) {<p>{{ reason }}</p>}
+        <div class="gw-alert__actions">
+          <button class="gw-btn gw-btn--sm" [disabled]="!!busy()" (click)="escalate('standard')">Continue under Standard</button>
+          <button class="gw-btn gw-btn--sm" [disabled]="!!busy()" (click)="escalate('tdd')">Continue with TDD</button>
+        </div>
+      </div>
+    </div>
+  }
+  @if (run().pipeline?.waiting === 'red') {
+    <p role="status">Record the expected RED for this behavior before implementing the fix.</p>
+  }
+  @if (run().pipeline?.waiting === 'verification') {
+    <p role="status">The work is waiting for execution evidence on the current snapshot.</p>
+  }
+  @if (!run().pipeline?.workPolicy && !inspectLegacy()) {
+    <p>Inspect the current worktree and record a new check alongside the stopped run’s history.</p>
+  }
+  @if (fault()) {<p class="gw-field__error" role="alert">{{ fault() }}</p>}
+  @if (state.error(); as e) {<p class="gw-field__error" role="alert">{{ errorMessage(e) }}</p>}
+  @else if (state.isLoading()) {<p role="status">Reading verification results…</p>}
+  @if (record(); as r) {
+    @if (r.obligations?.length) {
+      <section aria-label="Required checks" class="gw-stack gw-stack--sm">
+        <h3 class="gw-text-h3">Required checks</h3>
+        <ul>@for (o of r.obligations; track $index) {
+          <li>{{ criterionLabel(o.criterion) }} · {{ o.recipe }} {{ o.selector }} · {{ o.reason }}
+            @if (canExecute()) {<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="applyObligation(o)">Use this check</button>}
+          </li>
+        }</ul>
+      </section>
+    }
+    @if (r.checks.length) {
+      <ol class="gw-stack" aria-label="Recorded attempts">
+        @for (c of r.checks; track c.id) {
+          <li class="gw-stack gw-stack--sm">
+            <strong>{{ criterionLabel(c.criterion) }} · {{ outcomeLabel(c.outcome) }}</strong>
+            @if (c.attempt) {<span class="gw-text-caption">Attempt {{ c.attempt }}</span>}
+            <span>{{ c.phase.toUpperCase() }} · {{ c.recipe }} {{ c.selector }} · {{ c.repository }}</span>
+            <span class="gw-text-caption gw-fg-muted">Snapshot <code>{{ c.tree }}</code> · {{ c.environment }}</span>
+            @if (c.command) {<code class="gw-wrap-anywhere">{{ c.command }}</code>}
+            @if (c.reconstructed) {<p>RED reconstructed on the saved baseline.</p>}
+            @if (c.assertionCase) {<p>Assertion · {{ c.assertionCase }}</p>}
+            @if (c.exitCode != null) {<span class="gw-text-caption">Exit code {{ c.exitCode }}</span>}
+            @if (c.endedAt && c.exitCode != null) {
+              <span>Discovered {{ c.discovered }} · Passed {{ c.passed }} · Failed {{ c.failed }} · Skipped {{ c.skipped }}</span>
+            }
+            @if (c.diagnostic) {<pre class="gw-text-small gw-wrap-anywhere">{{ c.diagnostic }}</pre>}
+            @if (c.outcome === 'awaiting-approval') {
+              <div class="gw-row">
+                <button type="button" class="gw-btn gw-btn--primary gw-btn--sm" [disabled]="!!busy() || !currentApproval(c)" (click)="approve(c)">
+                  {{ c.recipe === 'manual-content' ? 'Confirm inspected content' : 'Approve and execute' }}
+                </button>
+                <button type="button" class="gw-btn gw-btn--sm" [disabled]="!!busy()" (click)="revoke(c)">Revoke approval</button>
+              </div>
+              @if (!currentApproval(c)) {<span>Review the current snapshot and permissions before preparing a new check.</span>}
+            } @else if (canExecute()) {
+              @if (c.outcome === 'baseline-captured') {
+                <button type="button" class="gw-btn gw-btn--sm" (click)="reuse(c, 'red')">Prepare expected RED</button>
+              } @else if (c.outcome === 'expected-red') {
+                <button type="button" class="gw-btn gw-btn--sm" (click)="reuse(c, 'green')">Prepare GREEN for this test</button>
+              } @else if (c.phase === 'green' && c.outcome === 'passed') {
+                <button type="button" class="gw-btn gw-btn--sm" (click)="reuse(c, 'refactor')">Check the refactor</button>
+              }
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [disabled]="!!busy()" (click)="reuse(c)">Use settings for another attempt</button>
+            }
+          </li>
+        }
+      </ol>
+    } @else {<p>No execution evidence recorded.</p>}
+    @if (r.mode === 'plan') {
+      <p>Plan only allows review. Choose editing permissions to execute a check.</p>
+    } @else if (canExecute()) {
+      <form class="gw-stack gw-stack--sm" (submit)="$event.preventDefault(); prepare()">
+        <label class="gw-field">Repository<select class="gw-select" [value]="repository()" (change)="repository.set($any($event.target).value)">
+          @for (repo of r.repositories; track repo.id) {<option [value]="repo.id">{{ repo.id }}</option>}
+        </select></label>
+        <label class="gw-field">Acceptance criterion
+          @if (r.criteria.length) {
+            <select class="gw-select" [value]="criterion()" (change)="criterion.set($any($event.target).value)">
+              @for (item of r.criteria; track item) {<option [value]="item">{{ criterionLabel(item) }}</option>}
+            </select>
+          } @else {
+            <input class="gw-input" [value]="criterion()" (input)="criterion.set($any($event.target).value)" required>
+          }
+        </label>
+        @if (r.workProfile === 'tdd') {
+          <label class="gw-field">Test phase<select class="gw-select" [value]="phase()" (change)="phase.set($any($event.target).value)">
+            <option value="baseline">Capture baseline</option><option value="red">Expected failure (RED)</option>
+            <option value="green">Passing fix (GREEN)</option><option value="refactor">Refactor check</option><option value="check">Final verification</option>
+          </select></label>
+        }
+        <label class="gw-field">Check recipe<select class="gw-select" [value]="recipe()" (change)="recipe.set($any($event.target).value)">
+          @for (rec of recipes(); track rec.id) {<option [value]="rec.id">{{ rec.label }}</option>}
+        </select></label>
+        <label class="gw-field">{{ selectorLabel() }}<input class="gw-input" maxlength="250" [value]="selector()" (input)="selector.set($any($event.target).value)"></label>
+        @if (isTdd()) {
+          <label class="gw-field">Test file in this repository<input class="gw-input" [value]="testFile()" (input)="testFile.set($any($event.target).value)" required></label>
+          <label class="gw-field">Expected assertion failure<input class="gw-input" maxlength="160" [value]="expected()" (input)="expected.set($any($event.target).value)" required></label>
+        }
+        <button type="submit" class="gw-btn gw-btn--sm" [disabled]="!canPrepare() || !!busy()">Prepare check for approval</button>
+      </form>
+    }
+  }
+  @if (showChangeRequest()) {
+    <label class="gw-field">Changes to request<textarea class="gw-input" rows="2" [value]="changes()" (input)="changes.set($any($event.target).value)"></textarea></label>
+    <button type="button" class="gw-btn gw-btn--sm" [disabled]="!changes().trim() || !!busy()" (click)="requestChanges()">Reopen implementation with these changes</button>
+  }
+</div>

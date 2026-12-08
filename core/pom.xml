@@ -85,6 +85,12 @@
     </dependency>
 
     <!-- ── Libraries of the core modules (ARCHITECTURE.md §1) ── -->
+    <!-- Parse Git's source archives without extracting repository-supplied paths on the host. -->
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+      <version>1.28.0</version>
+    </dependency>
     <!-- secrets: envelope encryption (A14); protobuf-java comes with it at the Boot-managed 4.36.2. -->
     <dependency>
       <groupId>com.google.crypto.tink</groupId>

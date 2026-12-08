@@ -87,7 +87,7 @@ public final class GitRunner {
   }
 
   /** The same program keeping only {@code bytes} of each output, to test what happens when an output is cut. */
-  GitRunner withMaxOutput(int bytes) {
+  public GitRunner withMaxOutput(int bytes) {
     return new GitRunner(git, coreEnv, bytes);
   }
 

@@ -1,3 +1,4 @@
+import { reviewerLabel } from './work-profile';
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import {
@@ -123,8 +124,9 @@ const checkSubject = (parts: readonly RunStagePart[]): string =>
   (parts.length === 1 && CHECK_NOUN[parts[0].part]) || 'the checks';
 
 /** "None of the 3 checks is in", "1 of 3 checks is in", "2 of 3 checks are in". */
-const inText = (done: number): string =>
-  done === 0 ? 'None of the 3 checks is in' : `${done} of 3 checks ${done === 1 ? 'is' : 'are'} in`;
+const inText = (done: number, total: number): string =>
+  total === 1 ? (done ? 'The review is in' : 'The review is pending')
+  : done === 0 ? `None of the ${total} checks is in` : `${done} of ${total} checks ${done === 1 ? 'is' : 'are'} in`;
 
 /**
  * The alert for a run whose stages wait for the person between turns, else null. `time` says when a limit resets;
@@ -143,6 +145,12 @@ export function stageAsk(
     if (!between(run)) return null;
     // The agent's turn that opens the pull request is over: GateRook looks for it on the run's branch.
     return p.waiting === 'publish' ? agentPullAsk(run, p, agent) : handOffAsk(run, p);
+  }
+  if (wait === 'profile' || wait === 'verification' || wait === 'permissions' || wait === 'red') return null;
+  if (wait === 'test-plan') {
+    return {wait, limited: false, other: null, subject: 'the test plan', primary: true, tone: 'warning',
+      icon: 'hourglass', title: 'The executable test plan is pending', body: 'Implementation begins after the test plan is ready.',
+      action: 'Retry test plan', actionIcon: 'rotate-cw', answer: 'retry', caption: ''};
   }
   if (closeWait(wait)) return closeAsk(run, p, wait, agent, project);
   const find = (id: RunStageId): RunStage | undefined => p.stages.find((s) => s.id === id);
@@ -168,7 +176,7 @@ export function stageAsk(
     return {
       ...plain, wait, limited: true, icon: 'gauge',
       title: `The checks stopped at ${agent}’s usage limit`,
-      body: `${back ? `Usage resets ${back}. ` : ''}${inText(done)}: ${checkNames(stopped)} can’t run until then.`,
+      body: `${back ? `Usage resets ${back}. ` : ''}${inText(done, p.workPolicy?.reviewers.length ?? 3)}: ${checkNames(stopped)} can’t run until then.`,
       action: 'Try again', actionIcon: 'rotate-cw', answer: 'retry', subject: checkSubject(stopped),
       caption: 'or write what to change below',
     };
@@ -192,7 +200,7 @@ export function stageAsk(
     return {
       ...plain, wait, icon: 'triangle-alert',
       title: `${which} ended without a verdict`,
-      body: `${inText(done)}, so the round can’t end. Try ${ended.length > 1 || subject === 'the tests' ? 'them' : 'it'} again.`,
+      body: `${inText(done, p.workPolicy?.reviewers.length ?? 3)}, so the round can’t end. Try ${ended.length > 1 || subject === 'the tests' ? 'them' : 'it'} again.`,
       action: 'Try again', actionIcon: 'rotate-cw', answer: 'retry', subject,
       caption: 'or write what to change below',
     };
@@ -300,9 +308,12 @@ function checkedText(p: RunPipeline): { readonly tone: 'success' | 'warning' | '
     if (p.stages.find(s => s.id === 'findings')?.outcome === 'skipped') return { tone: 'warning', text: capital(open) };
     return { tone: 'warning', text: `Findings is off for this run, so ${count(n, 'finding')} from the checks ${n === 1 ? 'is' : 'are'} still open` };
   }
-  if (!CHECKS.every(c => parts.some(x => x.part === c.part && (x.report as CheckReport | null)?.verdict === 'passed'))) {
+  const reviewers = p.workPolicy ? CHECKS.filter(c => p.workPolicy!.reviewers.includes(c.part)) : CHECKS;
+  if (!reviewers.every(c => parts.some(x => x.part === c.part && (x.report as CheckReport | null)?.verdict === 'passed'))) {
     return { tone: 'neutral', text: 'Full check results are unavailable' };
   }
+  if (p.workPolicy) return {tone: 'neutral', text: reviewers.length ? `${count(reviewers.length, 'independent review')} complete` : 'Verification results are recorded in Verification'};
+  if (parts.some(x => (x.report as CheckReport | null)?.read)) return {tone: 'neutral', text: 'Reviews complete. The test reviewer inspected the tests by reading'};
   return { tone: 'success', text: `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` };
 }
 
@@ -332,7 +343,9 @@ function handOffAsk(run: Run, p: RunPipeline): StageAsk {
     tone: warning ? 'warning' : 'success',
     limited: false,
     icon: warning ? 'triangle-alert' : 'circle-check',
-    title: partial ? 'Hand-off incomplete' : handOffFindings(p).length ? 'Ready for review, with open findings' : 'Ready for review',
+    title: partial ? 'Hand-off incomplete'
+      : p.workPolicy ? (warning ? 'Hand off with exceptions' : 'Ready to hand off')
+      : handOffFindings(p).length ? 'Ready for review, with open findings' : 'Ready for review',
     body: partial
       ? 'Part of the hand-off is done already. Review what is left and finish it.'
       : `${checked.text}. ${handedBefore(run.handoff) ?? 'Nothing has left this computer'}.`,
@@ -440,7 +453,7 @@ function closeAsk(run: Run, p: RunPipeline, wait: CloseWait, agent: string, proj
       return {
         ...base, tone: 'warning', icon: 'triangle-alert',
         title: what.replace(/\.$/, ''),
-        body: `Back on Implementation, ${agent} gets what failed and fixes it${checks ? ', and all three checks run again' : ''}.`
+        body: `Back on Implementation, ${agent} gets what failed and fixes it${checks ? (p.workPolicy ? ', and the affected checks run again' : ', and all three checks run again') : ''}.`
           + (onEnvironment ? '' : byItself(merge)),
         action: 'Send back to Implementation', actionIcon: 'undo-2', answer: 'close-back',
         other: { label: 'Close anyway', icon: null, answer: 'close-anyway' },
@@ -711,7 +724,7 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
         @case ('checks') {
           @if (checksStage(); as c) {
             @if (roundStarted()) {
-              <gw-stage-report [stage]="c" [latest]="true" />
+              <gw-stage-report [stage]="c" [latest]="true" [reviewers]="pipeline().workPolicy?.reviewers" />
             } @else {
               <p class="gw-text-small gw-fg-muted">{{ checksStart() }}</p>
             }
@@ -724,7 +737,7 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           @if (findingsStage(); as f) {
             <gw-stage-report [stage]="f" [latest]="true" [checksStage]="checksStage()" />
           }
-          <p class="gw-text-caption gw-fg-muted">A finding goes back to the stage that caused it, and after a fix all three checks run again.</p>
+          <p class="gw-text-caption gw-fg-muted">A finding goes back to the stage that caused it, and after a fix the affected checks run again.</p>
         }
         @case ('hand-off') {
           @if (handedOff() || local()) {
@@ -1005,6 +1018,10 @@ export class GwRunStageCard {
    * them where the run's mode lets no command run without the person.
    */
   protected readonly checksStart = computed(() => {
+    const policy = this.pipeline().workPolicy;
+    if (policy) return policy.reviewers.length
+      ? `Independent reviews · ${policy.reviewers.map(reviewerLabel).join(', ')}. Execution evidence appears in Verification.`
+      : 'Review the focused check in Verification.';
     // The core goes by the mode the work runs in, which a reviewed plan sets.
     const read = ['ask', 'plan'].includes(this.pipeline().workMode ?? this.run().mode)
       ? ' In this run’s mode no command runs without you, so the tests check reads the tests and runs none.'
@@ -1109,7 +1126,8 @@ export class GwRunStageCard {
       case 'checks':
         if (!this.roundStarted())
           return `Round ${p.round}${this.ofRounds()} · ${this.testPlanWriting() ? 'waits for the test plan' : 'starting'}`;
-        return `Three separate sessions of ${agent}, at the same time · round ${p.round}${this.ofRounds()}`;
+        return p.workPolicy ? `${count(p.workPolicy.reviewers.length, 'independent review')} · round ${p.round}`
+          : `Three separate sessions of ${agent}, at the same time · round ${p.round}${this.ofRounds()}`;
       case 'findings': {
         const f = findingsOf(this.findingsStage());
         const stopped = this.stoppedAt();
