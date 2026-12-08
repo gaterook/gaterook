@@ -185,11 +185,20 @@ class VerificationEvidenceTest {
     Files.writeString(repo.resolve("pom.xml"), """
         <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
         <groupId>fixture</groupId><artifactId>verification</artifactId><version>1</version>
-        <properties><maven.compiler.release>25</maven.compiler.release></properties>
+        <properties><maven.compiler.release>25</maven.compiler.release><junit.version>5.12.2</junit.version>
+        <surefire.version>3.5.3</surefire.version></properties>
+        <profiles><profile><id>project-cache</id><activation><file>
+        <exists>/opt/gaterook-m2/repository/org/junit/jupiter/junit-jupiter/6.0.3/junit-jupiter-6.0.3.pom</exists>
+        </file></activation><properties><junit.version>6.0.3</junit.version><surefire.version>3.5.6</surefire.version></properties>
+        <build><plugins>
+        <plugin><artifactId>maven-resources-plugin</artifactId><version>3.5.0</version></plugin>
+        <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.15.0</version></plugin>
+        <plugin><artifactId>maven-jar-plugin</artifactId><version>3.5.1</version></plugin>
+        </plugins></build></profile></profiles>
         <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
-        <version>5.12.2</version><scope>test</scope></dependency></dependencies><build><plugins>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.5.3</version>
+        <version>${junit.version}</version><scope>test</scope></dependency></dependencies><build><plugins>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>${surefire.version}</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>${surefire.version}</version>
         <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions></plugin>
         </plugins></build></project>
         """);
