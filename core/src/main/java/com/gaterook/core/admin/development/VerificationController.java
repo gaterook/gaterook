@@ -34,7 +34,11 @@ final class VerificationController {
 
   @PostMapping(BASE + "/{check}/execute")
   VerificationEvidence.Check execute(@PathVariable String id, @PathVariable String check, @RequestBody JsonNode body) {
-    return evidence.execute(id, check, StrictBody.text(StrictBody.object(body, Set.of("tree")), "tree"));
+    var b = StrictBody.object(body, Set.of("tree", "background"));
+    if (b.has("background") && !b.path("background").isBoolean()) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Background", "Use a boolean.", "/background");
+    }
+    return evidence.execute(id, check, StrictBody.text(b, "tree"), b.path("background").asBoolean(false));
   }
 
   @PostMapping(BASE + "/{check}/revoke")

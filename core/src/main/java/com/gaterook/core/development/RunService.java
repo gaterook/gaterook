@@ -136,7 +136,7 @@ public class RunService {
 
   public record VerificationTarget(String tree, String workProfile, int round, String mode, String state,
       List<VerificationRepository> repositories, List<String> criteria, Map<String,String> criterionLabels,
-      List<VerificationRequirements.Obligation> obligations, TddAnchor tddAnchor) {}
+      List<VerificationRequirements.Obligation> obligations, TddAnchor tddAnchor, List<VerificationPlanCase> plannedChecks) {}
 
   public VerificationTarget verificationTarget(String id) {
     synchronized (lock(id)) {
@@ -156,13 +156,18 @@ public class RunService {
     StageRows.Result brief = latestDone(file, Stage.BRIEF);
     if (brief != null) brief.report().path("criteria").forEach(c -> labels.put(criterionId(c), c.asString()));
     else labels.put("task", mask(Objects.toString(row.getIssueSummary(), "Ticket acceptance")).text());
+    List<VerificationPlanCase> planned = plannedChecks(file);
+    for (VerificationPlanCase c : planned) {
+      String subject = c.criteria().stream().map(labels::get).filter(Objects::nonNull).collect(java.util.stream.Collectors.joining(", "));
+      labels.put(c.id(), subject.isEmpty() ? c.label() : c.label() + " — " + subject);
+    }
     List<VerificationRequirements.Obligation> obligations = criteria.isEmpty() || p == null || p.workProfile() == null
         ? List.of() : checked.stream().flatMap(r -> VerificationRequirements.scope(r.repo().id(),
             Path.of(r.repo().worktree()), r.changes(), criteria.getFirst(), git).stream()).toList();
     return new VerificationTarget(localFingerprint(checked, false), p == null || p.workProfile() == null ? "legacy"
         : p.workProfile(), p == null ? 1 : p.round(), row.getMode(), row.getState(),
         checked.stream().map(r -> new VerificationRepository(r.repo().id(), Path.of(r.repo().worktree()),
-            r.changes().treeSha())).toList(), criteria, Map.copyOf(labels), obligations, tddAnchor(file));
+            r.changes().treeSha())).toList(), criteria, Map.copyOf(labels), obligations, tddAnchor(file), planned);
   }
 
   private static TddAnchor tddAnchor(StageRows.Found file) {
@@ -195,7 +200,20 @@ public class RunService {
     return "c-" + sha256(criterion.asString().getBytes(StandardCharsets.UTF_8)).substring(0, 12);
   }
 
+  private static List<VerificationPlanCase> plannedChecks(StageRows.Found file) {
+    StageRows.Result plan = latestDone(file, Stage.TEST_PLAN);
+    return VerificationPlanCase.local(plan == null ? null : plan.report(), criterionIds(file));
+  }
+
+  private static List<String> tddSlices(StageRows.Found file) {
+    List<VerificationPlanCase> cases = plannedChecks(file);
+    return cases.isEmpty() ? localCriteria(file) : cases.stream().filter(c -> "tdd".equals(c.method()))
+        .map(VerificationPlanCase::id).toList();
+  }
+
   private static List<String> localCriteria(StageRows.Found file) {
+    List<VerificationPlanCase> cases = plannedChecks(file);
+    if (!cases.isEmpty()) return cases.stream().map(VerificationPlanCase::id).toList();
     List<String> all = criterionIds(file);
     StageRows.Result plan = latestDone(file, Stage.TEST_PLAN);
     if (plan == null || !plan.report().has("planVersion")) return all;
@@ -245,7 +263,7 @@ public class RunService {
     if (!file.verified()) throw RunRows.changedOutside();
     StageRows.Result old = result(file, Stage.IMPLEMENTATION, p.round(), "red");
     ObjectNode announced = old == null ? JsonNodeFactory.instance.objectNode() : (ObjectNode) old.report().deepCopy();
-    List<String> newlyReady = localCriteria(file).stream().filter(criterion -> !announced.has(criterion)
+    List<String> newlyReady = tddSlices(file).stream().filter(criterion -> !announced.has(criterion)
         && verificationEvidence.redReady(run.id(), criterion, tddAnchor(file))).toList();
     if (newlyReady.isEmpty()) return;
     Instant at = clock.instant();
@@ -1961,6 +1979,9 @@ public class RunService {
         throw discarded();
       }
       pipelines.update(row, p -> {
+        if (p.workProfile() == null && (stage != null || round != null || policyRevision != null)) {
+          throw ProblemException.unprocessable("Legacy stages", "Send only stagesOff for this run.", "/stagesOff");
+        }
         if (p.workProfile() != null && (round == null || round != p.round() || !p.stage().id().equals(stage)
             || policyRevision == null || policyRevision != p.revision())) {
           throw ProblemException.conflict("Stages changed", "Refresh the current stage and round before editing the workflow.");
@@ -2196,7 +2217,7 @@ public class RunService {
     if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
       StageRows.Found file = stageRows.find(row);
       if (!file.verified()) throw RunRows.changedOutside();
-      if (verificationEvidence == null || localCriteria(file).stream().anyMatch(id -> !verificationEvidence.redReady(run.id(), id, tddAnchor(file)))) {
+      if (verificationEvidence == null || tddSlices(file).stream().anyMatch(id -> !verificationEvidence.redReady(run.id(), id, tddAnchor(file)))) {
         throw ProblemException.conflict("Expected RED missing", "Record an observed expected failure for each agreed criterion before reporting production work.");
       }
     }
@@ -2968,7 +2989,10 @@ public class RunService {
         prompt = "You write the test plan for " + row.getIssueKey() + " before any production implementation. Read the ticket and current tests. "
             + "Report only necessary cases, each linked to the numbered brief criteria, with an expected observable "
             + "outcome, a concrete command recipe or manual procedure, repository and prerequisites. Use local cases "
-            + "for RED/GREEN, and name genuinely post-merge checks separately. Call report_test_plan and end your turn."
+            + "for RED/GREEN (method tdd). Use method check for final regression and integration cases that already pass. "
+            + "Choose optional exact recipe, selector, testFile and expectedFailure when known. Otherwise the operator "
+            + "will choose a recipe for the specific case. Repository IDs: " + String.join(", ", repositories(row).stream()
+                .map(RunRepository::id).toList()) + ". Name genuinely post-merge checks separately. Call report_test_plan and end your turn."
             + "\nBrief:\n" + reportText(file, p, Stage.BRIEF) + "\nPlan:\n" + reportText(file, p, Stage.PLAN)
             + (findings == null ? "" : "\nCorrect these findings and retain all unaffected cases:\n" + findings
                 + "\nPrevious test plan:\n" + reportText(file, p, Stage.TEST_PLAN));
@@ -3023,29 +3047,30 @@ public class RunService {
       List<String> criteria = criterionIds(file);
       Set<Integer> coverage = new HashSet<>();
       boolean hasLocal = false;
-      Set<String> ids = new HashSet<>();
+      List<String> repoIds = repositories(row).stream().map(RunRepository::id).toList();
       for (JsonNode entry : report.path("cases")) {
         ObjectNode c = (ObjectNode) entry;
         if (c.path("criteria").isEmpty() || !c.has("expected") || !c.has("procedure")) {
           throw ProblemException.unprocessable("Executable test plan",
               "Give each case a criterion, expected outcome and executable recipe or manual procedure.", "/cases");
         }
+        VerificationPlanCase.bind(c, repoIds);
+        ArrayNode references = c.putArray("criterionIds");
         for (JsonNode n : c.path("criteria")) {
           int index = n.asInt();
           if (index < 1 || index > criteria.size()) throw ProblemException.unprocessable("Unknown criterion",
               "Use a criterion number from the current brief.", "/cases");
           coverage.add(index);
-          if ("local".equals(c.path("where").asString())) hasLocal = true;
-          else if (p.off().contains(Stage.CLOSE)) throw ProblemException.unprocessable("Close is off",
-              "Enable Close or plan a local check before accepting a post-merge case.", "/cases");
+          references.add(criteria.get(index - 1));
         }
-        String caseId = "check-" + sha256(c.path("case").asString().getBytes(StandardCharsets.UTF_8)).substring(0,12);
-        if (!ids.add(caseId)) throw ProblemException.unprocessable("Duplicate case", "Give each case a distinct behavior.", "/cases");
-        c.put("id", caseId);
+        if ("local".equals(c.path("where").asString())) {
+          hasLocal |= "tdd".equals(c.path("method").asString());
+        } else if (p.off().contains(Stage.CLOSE)) throw ProblemException.unprocessable("Close is off",
+            "Enable Close or plan a local check before accepting a post-merge case.", "/cases");
       }
       if (!hasLocal || coverage.size() != criteria.size()) throw ProblemException.unprocessable("Missing coverage",
           "Include a local TDD slice and cover every agreed criterion in the plan.", "/cases");
-      report.put("planVersion", writer.round);
+      report.put("planVersion", writer.round).put("bindCases", true);
     }
     writer.reported = true;
     Instant now = clock.instant();
@@ -4552,7 +4577,7 @@ public class RunService {
     return r.baseSha().equals(target.repo().baseSha()) ? r.treeSha() : digest(List.of(r.baseSha(), r.treeSha()));
   }
 
-  private static String digest(List<?> identities) {
+  static String digest(List<?> identities) {
     return sha256(JSON.writeValueAsBytes(identities));
   }
 

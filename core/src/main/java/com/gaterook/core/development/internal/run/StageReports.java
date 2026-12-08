@@ -121,6 +121,11 @@ public final class StageReports {
         text(c, "expected", 500, "Required for TDD: observable success or expected failing assertion.");
         text(c, "procedure", 500, "Required for TDD: the reviewed command with selector or manual steps.");
         text(c, "repository", 160, "The repository this case covers.");
+        c.putObject("method").put("type", "string").putArray("enum").add("tdd").add("check");
+        text(c, "recipe", 32, "Optional exact verification recipe, such as node-test or maven-test.");
+        c.putObject("selector").put("type", "string").put("maxLength", 250).put("description", "Exact selector for the recipe.");
+        text(c, "testFile", 250, "Optional test file relative to the repository for a TDD recipe.");
+        text(c, "expectedFailure", 160, "Optional exact marker identifying the expected failing assertion.");
         list(c, "capabilities", 0, 12, 100, "Prerequisites for this check.");
         c.putObject("criteria").put("type", "array").put("maxItems", 20).put("description", "The numbers of the "
             + "acceptance criteria it checks, from 1.").putObject("items").put("type", "integer").put("minimum", 1)
@@ -240,6 +245,12 @@ public final class StageReports {
           copyText(c, one, "expected", mask, false);
           copyText(c, one, "procedure", mask, false);
           copyText(c, one, "repository", mask, false);
+          copyText(c, one, "method", mask, false);
+          copyText(c, one, "recipe", mask, false);
+          if (c.path("selector").isString() && c.path("selector").asString().isEmpty()) one.put("selector", "");
+          else copyText(c, one, "selector", mask, false);
+          copyText(c, one, "testFile", mask, false);
+          copyText(c, one, "expectedFailure", mask, false);
           copyList(c, one, "capabilities", mask, false);
           ArrayNode criteria = one.putArray("criteria");
           c.path("criteria").forEach(n -> criteria.add(n.asInt()));
@@ -517,6 +528,12 @@ public final class StageReports {
           line(out, "Expected", c.path("expected"));
           line(out, "Procedure", c.path("procedure"));
           line(out, "Repository", c.path("repository"));
+          line(out, "Verification case ID", c.path("id"));
+          line(out, "Method", c.path("method"));
+          line(out, "Recipe", c.path("recipe"));
+          line(out, "Selector", c.path("selector"));
+          line(out, "Test file", c.path("testFile"));
+          line(out, "RED assertion marker", c.path("expectedFailure"));
           items(out, "Capabilities", c.path("capabilities"), false);
         }
       }

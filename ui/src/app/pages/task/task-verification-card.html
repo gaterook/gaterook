@@ -34,6 +34,19 @@
   @if (state.error(); as e) {<p class="gw-field__error" role="alert">{{ errorMessage(e) }}</p>}
   @else if (state.isLoading()) {<p role="status">Reading verification results…</p>}
   @if (record(); as r) {
+    @if (r.plannedChecks?.length) {
+      <section class="gw-stack gw-stack--sm" aria-label="Approved test cases">
+        <h3 class="gw-text-h3">Approved test cases</h3>
+        <ul>@for (item of r.plannedChecks; track item.id) {
+          <li><strong>{{ criterionLabel(item.id) }}</strong> · {{ item.method === 'tdd' ? 'RED and GREEN' : 'Final verification' }}
+            @if (item.procedure) {<p>{{ item.procedure }}</p>}
+            @if (item.expected) {<p>Expected outcome · {{ item.expected }}</p>}
+            @if (item.recipe) {<p><code>{{ item.recipe }} {{ item.selector }}</code></p>}
+            @if (canExecute()) {<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="applyCase(item)">Use this case</button>}
+          </li>
+        }</ul>
+      </section>
+    }
     @if (r.obligations?.length) {
       <section aria-label="Required checks" class="gw-stack gw-stack--sm">
         <h3 class="gw-text-h3">Required checks</h3>
@@ -68,6 +81,8 @@
                 <button type="button" class="gw-btn gw-btn--sm" [disabled]="!!busy()" (click)="revoke(c)">Revoke approval</button>
               </div>
               @if (!currentApproval(c)) {<span>Review the current snapshot and permissions before preparing a new check.</span>}
+            } @else if (c.outcome === 'running') {
+              <button type="button" class="gw-btn gw-btn--sm" [disabled]="!!busy()" (click)="revoke(c)">Cancel running check</button>
             } @else if (canExecute()) {
               @if (c.outcome === 'baseline-captured') {
                 <button type="button" class="gw-btn gw-btn--sm" (click)="reuse(c, 'red')">Prepare expected RED</button>
@@ -91,7 +106,7 @@
         </select></label>
         <label class="gw-field">Acceptance criterion
           @if (r.criteria.length) {
-            <select class="gw-select" [value]="criterion()" (change)="criterion.set($any($event.target).value)">
+            <select class="gw-select" [value]="criterion()" (change)="selectCase($any($event.target).value)">
               @for (item of r.criteria; track item) {<option [value]="item">{{ criterionLabel(item) }}</option>}
             </select>
           } @else {

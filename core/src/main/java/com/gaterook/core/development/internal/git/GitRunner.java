@@ -17,6 +17,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Runs git for Development: an argv (never a shell line) as {@code git -C <folder> …}, no standard input, and the
@@ -133,8 +135,23 @@ public final class GitRunner {
     return start(argv, dir, timeout, env, git.getFileName() + " " + args[0]);
   }
 
+  /** Streams complete lines to a trusted parser, discarding the remainder on either byte limit. */
+  public Result execLines(Path dir, Duration timeout, Map<String, String> env, int lineBytes, long totalBytes,
+      Consumer<String> accept, String... args) throws GitException {
+    if (lineBytes < 1 || totalBytes < lineBytes) throw new IllegalArgumentException("Invalid stream limits");
+    List<String> argv = new ArrayList<>(List.of(git.toString()));
+    argv.addAll(List.of(args));
+    return start(argv, dir, timeout, env, git.getFileName() + " " + args[0],
+        in -> lines(in, lineBytes, totalBytes, accept));
+  }
+
   private Result start(List<String> argv, Path dir, Duration timeout, Map<String, String> extra, String what)
       throws GitException {
+    return start(argv, dir, timeout, extra, what, in -> read(in, maxOutput));
+  }
+
+  private Result start(List<String> argv, Path dir, Duration timeout, Map<String, String> extra, String what,
+      Function<InputStream, CompletableFuture<Output>> stdout) throws GitException {
     ProcessBuilder pb = new ProcessBuilder(argv).directory(dir.toFile());
     Map<String, String> env = pb.environment();
     env.clear();
@@ -155,7 +172,7 @@ public final class GitRunner {
     }
     try {
       p.getOutputStream().close();
-      CompletableFuture<Output> out = read(p.getInputStream(), maxOutput);
+      CompletableFuture<Output> out = stdout.apply(p.getInputStream());
       CompletableFuture<Output> err = read(p.getErrorStream(), maxOutput);
       if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
         throw new GitException(what + " took longer than " + timeout.toSeconds() + " s and was stopped.");
@@ -177,6 +194,40 @@ public final class GitRunner {
 
   /** What a stream held: its first bytes as text, and whether there was more. */
   private record Output(String text, boolean cut) {}
+
+  private static CompletableFuture<Output> lines(InputStream in, int lineBytes, long totalBytes, Consumer<String> accept) {
+    CompletableFuture<Output> done = new CompletableFuture<>();
+    Thread.ofVirtual().start(() -> {
+      try (in) {
+        byte[] buffer = new byte[8192];
+        var line = new ByteArrayOutputStream();
+        long total = 0;
+        boolean cut = false;
+        for (int n; (n = in.read(buffer)) != -1; ) {
+          total += n;
+          cut |= total > totalBytes;
+          for (int start = 0; !cut && start < n; ) {
+            int end = start;
+            while (end < n && buffer[end] != '\n') end++;
+            if (end - start > lineBytes - line.size()) {
+              cut = true;
+              break;
+            }
+            line.write(buffer, start, end - start);
+            if (end < n) {
+              accept.accept(line.toString(StandardCharsets.UTF_8));
+              line.reset();
+            }
+            start = end + 1;
+          }
+        }
+        done.complete(new Output("", cut || line.size() != 0));
+      } catch (IOException | RuntimeException failed) {
+        done.completeExceptionally(failed);
+      }
+    });
+    return done;
+  }
 
   /** Reads a stream to its end on a virtual thread, keeping the first {@code max} bytes. */
   private static CompletableFuture<Output> read(InputStream in, int max) {

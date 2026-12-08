@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, output, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, output, resource, signal } from '@angular/core';
 import {
-  CheckObligation, CheckRecipe, CheckRequest, DevelopmentApi, ObservedCheck, Run, VerificationPhase, WorkProfile,
+  CheckObligation, CheckRecipe, CheckRequest, DevelopmentApi, ObservedCheck, PlannedCheck, Run, VerificationPhase, WorkProfile,
 } from '../../core/api/development.api';
 import { problem } from '../tasks/trackers.data';
 import { workProfileLabel } from './work-profile';
@@ -47,6 +47,14 @@ export class GwTaskVerification {
     loader: ({params}) => this.api.verificationRecord((JSON.parse(params) as string[])[0]),
   });
   protected readonly record = computed(() => this.state.hasValue() ? this.state.value() : null);
+  constructor() {
+    effect(onCleanup => {
+      if (!this.record()?.checks.some(check => check.outcome === 'running')) return;
+      const timer = setTimeout(() => this.state.reload(), 5000);
+      onCleanup(() => clearTimeout(timer));
+    });
+  }
+
   protected criterionLabel(id: string): string {
     return this.record()?.criterionLabels?.[id] ?? (id === 'task' ? this.run().title : null) ?? id;
   }
@@ -130,6 +138,22 @@ export class GwTaskVerification {
     this.selector.set(o.selector);
     this.testFile.set('');
     this.expected.set('');
+  }
+
+  protected selectCase(id: string): void {
+    this.criterion.set(id);
+    const planned = this.record()?.plannedChecks?.find(item => item.id === id);
+    if (planned) this.applyCase(planned);
+  }
+
+  protected applyCase(planned: PlannedCheck): void {
+    this.criterion.set(planned.id);
+    this.phase.set(planned.method === 'tdd' ? 'baseline' : 'check');
+    if (planned.repository) this.repository.set(planned.repository);
+    this.recipe.set(planned.recipe ?? (planned.method === 'tdd' ? 'node-test' : 'markdown-links'));
+    this.selector.set(planned.selector ?? '');
+    this.testFile.set(planned.testFile ?? '');
+    this.expected.set(planned.expectedFailure ?? '');
   }
 
   protected reuse(c: ObservedCheck, phase = c.phase): void {

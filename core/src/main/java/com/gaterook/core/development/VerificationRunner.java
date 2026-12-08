@@ -37,7 +37,7 @@ final class VerificationRunner {
   VerificationRunner(Path temp, GitRunner git, GitRunner docker) {
     this.temp = temp;
     this.git = git == null ? null : git.withMaxOutput(8 * 1024 * 1024);
-    this.docker = docker == null ? null : docker.withMaxOutput(16 * 1024 * 1024);
+    this.docker = docker;
   }
 
   /** The image must already exist locally. It may include an offline dependency cache but no private credentials. */
@@ -144,7 +144,7 @@ final class VerificationRunner {
     try {
       folder = Files.createTempDirectory(temp, "verification-");
       Path archive = folder.resolve("source.tar");
-      if (!archive(repo, base, "", archive)) return VerificationReports.Result.outcome("inconclusive", "The approved source archive was unavailable or exceeded the size limit.");
+      if (!archive(repo, base, "", archive)) return VerificationReports.Result.outcome("inconclusive", "Git could not export the approved tree exactly within the size limit. Check source size, export attributes and submodule entries.");
       List<String> args = new ArrayList<>(List.of("create", "--name", container(check.id()), "--rm", "--pull=never",
           "--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
           "--pids-limit=512", "--cpus=2", "--memory=8g", "--log-driver=none",
@@ -157,17 +157,26 @@ final class VerificationRunner {
         if (!archive(repo, check.repositoryTree(), check.testFile(), test)) return VerificationReports.Result.outcome("inconclusive", "The approved test could not be added to the baseline archive.");
         args.addAll(List.of("--mount", mount(test, "/test.tar")));
       }
-      args.addAll(List.of(check.environment().substring("docker-linux/".length()), "-ec", SCRIPT, "verify", check.recipe(), check.selector()));
+      boolean wholeSuite = check.recipe().startsWith("npm-") || check.recipe().startsWith("maven-")
+          && (check.selector().isEmpty() || check.selector().endsWith(":"));
+      int seconds = wholeSuite ? 1800 : 600;
+      // The outer deadline includes offline installation and report collection, even after a core crash.
+      args.addAll(List.of(check.environment().substring("docker-linux/".length()), "-ec",
+          "exec timeout -s KILL \"$1\" /bin/sh -ec \"$2\" verify \"$3\" \"$4\" \"$5\"", "verify",
+          Integer.toString(seconds + 180), SCRIPT, check.recipe(), check.selector(), Integer.toString(seconds)));
       var created = docker(folder, folder, Duration.ofSeconds(30), args);
       if (!created.ok()) return VerificationReports.Result.outcome("environment-blocked",
           "The local daemon could not create the isolated container. Check its image and resource limits.");
       // The container now exists and revoke can remove it, including between this last check and start.
       if (!authorized.getAsBoolean()) return VerificationReports.Result.outcome("superseded",
           "Authorization or source changed before dispatch. Prepare a new check.");
-      var result = docker(folder, folder, Duration.ofMinutes(12), List.of("start", "--attach", container(check.id())));
-      if (result.cut()) return VerificationReports.Result.outcome("inconclusive", "JUnit output exceeded the per-attempt limit. Select a smaller suite.");
+      var reports = new VerificationReports(check.recipe(), check.selector(), check.expectedFailure(), check.assertionCase());
+      var command = dockerArgs(folder, List.of("start", "--attach", container(check.id())));
+      var result = docker.execLines(folder, Duration.ofSeconds(seconds + 210L), Map.of("DOCKER_CLI_HINTS", "false"),
+          16 * 1024 * 1024, 512L * 1024 * 1024, reports::accept, command);
+      if (result.cut()) reports.incomplete();
       if (!result.ok()) return VerificationReports.Result.outcome("environment-blocked", "The isolated runner could not start or finish. Check the daemon, image and memory limits.");
-      return VerificationReports.parse(result.out().lines().toList(), check.recipe(), check.selector(), check.expectedFailure(), check.assertionCase());
+      return reports.result();
     } catch (IOException | GitException | IllegalArgumentException refused) {
       return VerificationReports.Result.outcome("environment-blocked", "The isolated check could not complete. Verify Git, the local image and runner resources, then retry.");
     } finally {
@@ -253,10 +262,14 @@ final class VerificationRunner {
   }
 
   private GitRunner.Result docker(Path cwd, Path config, Duration timeout, List<String> args) throws GitException {
+    return docker.exec(cwd, timeout, Map.of("DOCKER_CLI_HINTS", "false"), dockerArgs(config, args));
+  }
+
+  private static String[] dockerArgs(Path config, List<String> args) {
     var command = new ArrayList<>(List.of("--host", "unix:///var/run/docker.sock", "--config",
         config == null ? "/dev/null" : config.toString()));
     command.addAll(args);
-    return docker.exec(cwd, timeout, Map.of("DOCKER_CLI_HINTS", "false"), command.toArray(String[]::new));
+    return command.toArray(String[]::new);
   }
 
   // Static guest program; every user choice is an argv value. No repo paths or scripts execute on the host.
@@ -265,20 +278,25 @@ final class VerificationRunner {
       cd /work/src
       tar -xf /source.tar
       if [ -f /test.tar ]; then tar -xf /test.tar; fi
-      block() { echo ENVIRONMENT; echo 'EXIT 2'; exit 0; }
+      block() { printf 'ENVIRONMENT %s\\n' "$1"; echo 'EXIT 2'; exit 0; }
       recipe=$1
       selector=$2
+      deadline=$3
       if [ "$recipe" = node-test ] || [ "$recipe" = npm-test ] || [ "$recipe" = npm-build ]; then
-        command -v node >/dev/null || block
-        node -e 'const s=require("node:net").createServer();s.on("error",()=>process.exit(1));s.listen(0,"127.0.0.1",()=>s.close())' || block
-        if [ -f .nvmrc ]; then node -e 'const p=require("fs").readFileSync(".nvmrc","utf8").trim().replace(/^v/,"");if(!process.versions.node.startsWith(p+".") && p!==process.versions.node)process.exit(1)' || block; fi
+        command -v node >/dev/null || block node
+        node -e 'const s=require("node:net").createServer();s.on("error",()=>process.exit(1));s.listen(0,"127.0.0.1",()=>s.close())' || block loopback
+        if [ -f .nvmrc ]; then node -e 'const p=require("fs").readFileSync(".nvmrc","utf8").trim().replace(/^v/,"");if(!process.versions.node.startsWith(p+".") && p!==process.versions.node)process.exit(1)' || block node; fi
         if [ "$recipe" = node-test ]; then
           set -- node --test --test-reporter=junit --test-reporter-destination=/work/result.xml -- "$selector"
         else
-          command -v npm >/dev/null || block
+          command -v npm >/dev/null || block npm
+          if [ -f package.json ]; then
+            pinned=$(node -p 'String(JSON.parse(require("fs").readFileSync("package.json")).packageManager || "")' 2>/dev/null) || block npm
+            case "$pinned" in npm@*) required=${pinned#npm@}; required=${required%%+*}; [ "$(npm --version)" = "$required" ] || block npm;; esac
+          fi
           if [ -f package-lock.json ]; then
-            if [ -d /opt/gaterook-npm-cache ]; then cp -R /opt/gaterook-npm-cache /work/home/.npm || block; fi
-            npm ci --offline > /work/install.log 2>&1 || block
+            if [ -d /opt/gaterook-npm-cache ]; then cp -R /opt/gaterook-npm-cache /work/home/.npm || block workspace; fi
+            npm ci --offline > /work/install.log 2>&1 || block npm-cache
           fi
           if [ "$recipe" = npm-build ]; then
             set -- npm --offline run build
@@ -286,7 +304,7 @@ final class VerificationRunner {
           else
             set -- npm pkg get scripts.test
             if [ -n "$selector" ]; then set -- "$@" --workspace "$selector"; fi
-            script=$("$@" 2>/dev/null) || block
+            script=$("$@" 2>/dev/null) || block npm
             set -- npm --offline test
             if [ -n "$selector" ]; then set -- "$@" --workspace "$selector"; fi
             case "$script" in
@@ -297,8 +315,9 @@ final class VerificationRunner {
           fi
         fi
       else
-        command -v mvn >/dev/null && java -version >/dev/null 2>&1 || block
-        if [ -d /opt/gaterook-m2 ]; then cp -R /opt/gaterook-m2 /work/home/.m2 || block; fi
+        command -v mvn >/dev/null && java -version >/dev/null 2>&1 || block maven
+        mvn -version | grep -E 'Apache Maven (3\\.(9|[1-9][0-9])|[4-9]\\.)' >/dev/null || block maven
+        if [ -d /opt/gaterook-m2 ]; then cp -R /opt/gaterook-m2 /work/home/.m2 || block workspace; fi
         find . -type d \\( -name surefire-reports -o -name failsafe-reports \\) -prune -exec rm -rf '{}' +
         set -- mvn -o -B -ntp -Dmaven.repo.local=/work/home/.m2/repository
         case "$selector" in *:*) module=${selector%%:*}; selector=${selector#*:}; set -- "$@" -pl "$module" -am;; esac
@@ -306,14 +325,17 @@ final class VerificationRunner {
           if [ -n "$selector" ]; then set -- "$@" "-Dtest=$selector" -Dsurefire.failIfNoSpecifiedTests=false; fi
           set -- "$@" test
         else
-          if [ -n "$selector" ]; then set -- "$@" "-Dit.test=$selector" -Dfailsafe.failIfNoSpecifiedTests=false; fi
+          if [ -n "$selector" ]; then set -- "$@" '-Dsurefire.excludes=**/*' "-Dit.test=$selector" -Dfailsafe.failIfNoSpecifiedTests=false; fi
           set -- "$@" verify
         fi
       fi
       code=0
-      timeout 600 "$@" </dev/null >/work/command.log 2>&1 || code=$?
+      timeout "$deadline" "$@" </dev/null >/work/command.log 2>&1 || code=$?
       echo "EXIT $code"
-      if [ "$code" = 124 ] || grep -Ei 'cannot access .*offline|offline mode|could not resolve|operation not permitted|permission denied|ERR_MODULE_NOT_FOUND|Cannot find module' /work/command.log >/dev/null; then echo ENVIRONMENT; fi
+      if [ "$code" = 124 ]; then echo 'ENVIRONMENT timeout'
+      elif [ "$code" != 0 ] && grep -Ei 'cannot access .*offline|offline mode|could not resolve' /work/command.log >/dev/null; then echo 'ENVIRONMENT maven-cache'
+      elif [ "$code" != 0 ] && grep -Ei 'ERR_MODULE_NOT_FOUND|Cannot find module' /work/command.log >/dev/null; then echo 'ENVIRONMENT npm-cache'
+      elif [ "$code" != 0 ] && grep -Ei 'operation not permitted|permission denied' /work/command.log >/dev/null; then echo 'ENVIRONMENT process'; fi
       emit() {
         [ -f "$2" ] && [ ! -L "$2" ] || return 0
         printf 'REPORT %s ' "$1"

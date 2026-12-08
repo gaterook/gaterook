@@ -22,7 +22,7 @@ public final class VerificationEvidence {
   public record Repository(String id) {}
   public record View(String tree, String workProfile, int round, String mode, List<Repository> repositories,
       List<String> criteria, java.util.Map<String,String> criterionLabels,
-      List<VerificationRequirements.Obligation> obligations, List<Check> checks) {}
+      List<VerificationRequirements.Obligation> obligations, List<VerificationPlanCase> plannedChecks, List<Check> checks) {}
   public record Request(String tree, String repository, String criterion, String recipe, String selector,
       String phase, String expectedFailure, String testFile) {}
   public record Check(String id, String repository, String criterion, String recipe, String selector, String phase,
@@ -69,7 +69,7 @@ public final class VerificationEvidence {
     var target = runs.getObject().verificationTarget(id);
     var checks = checks(id);
     return new View(target.tree(), target.workProfile(), target.round(), target.mode(),
-        target.repositories().stream().map(r -> new Repository(r.id())).toList(), target.criteria(), target.criterionLabels(), target.obligations(), checks);
+        target.repositories().stream().map(r -> new Repository(r.id())).toList(), target.criteria(), target.criterionLabels(), target.obligations(), target.plannedChecks(), checks);
   }
 
   private Object lock(String id) { return stripes[Math.floorMod(id.hashCode(), stripes.length)]; }
@@ -106,6 +106,13 @@ public final class VerificationEvidence {
     String expected = Objects.requireNonNullElse(request.expectedFailure(), "");
     String test = Objects.requireNonNullElse(request.testFile(), "");
     VerificationRecipe.validate(request.recipe(), request.selector(), request.phase(), expected, test, target.workProfile());
+    var planned = target.plannedChecks().stream().filter(c -> c.id().equals(request.criterion())).findFirst().orElse(null);
+    if (planned != null && (!request.phase().equals("check") || planned.method().equals("check"))) {
+      if (planned.method().equals("check") && !request.phase().equals("check")
+          || !planned.matches(request.repository(), request.recipe(), request.selector(), test, expected)) {
+        throw ProblemException.unprocessable("Planned check", "Use the approved repository, recipe and selector for this case.", "/criterion");
+      }
+    }
     for (String content : List.of(expected, test, request.selector())) {
       if (masker.text(content, new Taint(), MaskPolicy.SECRETS_ONLY).outcome().masked()) {
         throw ProblemException.unprocessable("Verification", "Remove sensitive values from the recipe.", null);
@@ -175,10 +182,15 @@ public final class VerificationEvidence {
   }
 
   public Check execute(String id, String checkId, String tree) {
+    return execute(id, checkId, tree, false);
+  }
+
+  public Check execute(String id, String checkId, String tree, boolean background) {
     var target = runs.getObject().verificationTarget(id);
     authority(target, tree);
     Check approved;
     RunService.VerificationRepository repo;
+    Check running;
     synchronized (lock(id)) {
       var history = checks(id);
       approved = find(history, checkId);
@@ -204,12 +216,29 @@ public final class VerificationEvidence {
           runner.environment(approved.recipe(), repo.worktree(), repo.tree()))) throw stale();
       if (!capacity.tryAcquire()) throw ProblemException.conflict("Executor busy", "Wait for one of the two local check slots.");
       try {
-        update(id, approved.status("running", "Verification started.", null, clock.instant(), session));
+        running = approved.status("running", "Verification started.", null, clock.instant(), session);
+        update(id, running);
       } catch (RuntimeException failed) {
         capacity.release();
         throw failed;
       }
     }
+    if (!background) return finish(id, approved, target, repo);
+    Thread.ofVirtual().name("task-verification-" + checkId).start(() -> {
+      try {
+        finish(id, approved, target, repo);
+      } catch (RuntimeException failure) {
+        // finish stores the interrupted outcome. The operator can inspect and retry it from the task.
+        org.slf4j.LoggerFactory.getLogger(VerificationEvidence.class).warn("Task verification ended ({})",
+            failure.getClass().getSimpleName());
+      }
+    });
+    return running;
+  }
+
+  private Check finish(String id, Check approved, RunService.VerificationTarget target,
+      RunService.VerificationRepository repo) {
+    String checkId = approved.id();
     try {
       var result = approved.phase().equals("baseline")
           ? VerificationReports.Result.outcome("baseline-captured", "The immutable pre-fix Git tree is recorded.")
@@ -275,25 +304,46 @@ public final class VerificationEvidence {
 
   public boolean satisfied(String id, RunService.VerificationTarget target) {
     if (target.workProfile().equals("legacy") || target.repositories().isEmpty()) return false;
-    return satisfied(target, ledger.read(id));
+    var environments = new java.util.HashMap<List<String>, String>();
+    return satisfied(target, ledger.read(id), c -> {
+      var repo = repository(target, c.repository());
+      String active = environments.computeIfAbsent(List.of(repo.id(), c.recipe()),
+          key -> runner.environment(c.recipe(), repo.worktree(), repo.tree()));
+      return active.equals(c.environment());
+    });
   }
 
   static boolean satisfied(RunService.VerificationTarget target, List<Check> history) {
+    return satisfied(target, history, c -> true);
+  }
+
+  private static boolean satisfied(RunService.VerificationTarget target, List<Check> history,
+      java.util.function.Predicate<Check> sameEnvironment) {
     String profile = target.workProfile();
     String policy = policyVersion(target);
     if (policy.isEmpty()) return false;
     var current = new java.util.ArrayList<Check>();
+    var emptyLinkChecks = new java.util.ArrayList<Check>();
     for (var repo : target.repositories()) {
       Set<List<String>> seen = new HashSet<>();
       for (Check c : history.reversed()) {
         if (!c.repository().equals(repo.id()) || !c.repositoryTree().equals(repo.tree())
             || !c.workProfile().equals(profile) || !target.criteria().contains(c.criterion())
             || !c.policyVersion().equals(policy) || !c.recipeVersion().equals(VerificationRecipe.VERSION)) continue;
+        if (Set.of("revoked", "superseded", "awaiting-approval").contains(c.outcome())) continue;
         if (!Set.of("check", "green", "refactor").contains(c.phase())
             || !seen.add(List.of(c.criterion(), c.recipe(), c.selector(), c.phase()))) continue;
-        if (!Set.of("passed", "build-passed", "manual-passed").contains(c.outcome())) return false;
+        if (c.recipe().equals("markdown-links") && c.outcome().equals("inconclusive") && c.discovered() == 0) {
+          emptyLinkChecks.add(c);
+          continue;
+        }
+        if (!Set.of("passed", "build-passed", "manual-passed").contains(c.outcome()) || !sameEnvironment.test(c)) return false;
         current.add(c);
       }
+    }
+    for (var empty : emptyLinkChecks) {
+      if (current.stream().noneMatch(c -> c.recipe().equals("manual-content") && c.repository().equals(empty.repository())
+          && c.criterion().equals(empty.criterion()) && c.selector().equals(empty.selector()))) return false;
     }
     for (var requirement : target.obligations()) {
       if (current.stream().noneMatch(c -> c.repository().equals(requirement.repository())
@@ -301,10 +351,15 @@ public final class VerificationEvidence {
     }
     for (String criterion : target.criteria()) {
       boolean covered = false;
+      var planned = target.plannedChecks().stream().filter(c -> c.id().equals(criterion)).findFirst().orElse(null);
       for (var repo : target.repositories()) {
+        if (planned != null && !planned.repository().equals(repo.id())) continue;
         var scoped = target.obligations().stream().filter(o -> o.repository().equals(repo.id())).toList();
-        if (scoped.isEmpty() && !target.obligations().isEmpty()) continue;
-        if (profile.equals("tdd")) {
+        if (planned == null && scoped.isEmpty() && !target.obligations().isEmpty()) continue;
+        if (planned != null && "check".equals(planned.method())) {
+          covered = current.stream().anyMatch(c -> c.repository().equals(repo.id()) && c.criterion().equals(criterion)
+              && c.phase().equals("check") && planned.matches(c.repository(), c.recipe(), c.selector(), "", ""));
+        } else if (profile.equals("tdd")) {
           var applicable = history.stream().filter(c -> c.repository().equals(repo.id()) && c.criterion().equals(criterion)
               && c.workProfile().equals(profile) && c.policyVersion().equals(policy)
               && c.recipeVersion().equals(VerificationRecipe.VERSION)).toList();

@@ -444,7 +444,20 @@ export interface CheckObligation {
   readonly reason: string;
 }
 
+export interface PlannedCheck {
+  readonly id: string;
+  readonly method: 'tdd' | 'check';
+  readonly repository?: string | null;
+  readonly recipe?: CheckRecipe | null;
+  readonly selector?: string | null;
+  readonly expected?: string | null;
+  readonly procedure?: string | null;
+  readonly testFile?: string | null;
+  readonly expectedFailure?: string | null;
+}
+
 export interface VerificationRecord {
+  readonly plannedChecks?: readonly PlannedCheck[];
   readonly obligations?: readonly CheckObligation[];
   readonly tree: string;
   readonly workProfile: WorkProfile | 'legacy' | null;
@@ -1689,7 +1702,7 @@ export class DevelopmentApi {
   }
 
   executeCheck(id: string, checkId: string, tree: string): Promise<ObservedCheck> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/execute`, {tree});
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/verification/${checkId}/execute`, {tree, background: true});
   }
 
   revokeCheck(id: string, checkId: string): Promise<ObservedCheck> {

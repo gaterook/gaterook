@@ -45,6 +45,15 @@ it('requires a separate approval for the displayed recipe on the current snapsho
   expect(api.executeCheck).toHaveBeenCalledExactlyOnceWith('run_1', 'check-1', 'snapshot-1');
 });
 
+it('allows the operator to cancel a running background check', async () => {
+  const {api, button, fixture} = await render({...record, checks: [{...pending, outcome: 'running'}]});
+  api.verificationRecord.mockResolvedValue({...record, checks: [{...pending, outcome: 'revoked'}]});
+  button('Cancel running check')!.click();
+  await fixture.whenStable();
+  expect(api.revokeCheck).toHaveBeenCalledExactlyOnceWith('run_1', pending.id);
+  expect(button('Cancel running check')).toBeUndefined();
+});
+
 it('keeps stale approvals and plan-only execution disabled', async () => {
   const {api, button} = await render({...record, tree: 'snapshot-2', mode: 'plan', checks: [pending]});
   expect(button('Approve and execute')!.disabled).toBe(true);
@@ -82,6 +91,23 @@ it('uses the same selected RED test and assertion for GREEN against the current 
     repository: red.repository, criterion: red.criterion, recipe: red.recipe, selector: red.selector,
     testFile: red.testFile, expectedFailure: red.expectedFailure});
   expect(api.executeCheck).not.toHaveBeenCalled();
+});
+
+it('prepares a planned TDD baseline with its test and exact failure marker', async () => {
+  const planned = {id: 'case-1', method: 'tdd' as const, repository: 'application', recipe: 'node-test' as const,
+    selector: 'test/value.test.mjs', testFile: 'test/value.test.mjs', expected: 'Returns a stored record',
+    expectedFailure: 'stored value missing', procedure: 'Store a record and read it back.'};
+  const {api, el, button, fixture} = await render({...record, workProfile: 'tdd',
+    criteria: [planned.id], plannedChecks: [planned]});
+  expect(el.textContent).toContain(planned.expected);
+  expect(el.textContent).toContain(planned.procedure);
+  button('Use this case')!.click();
+  await fixture.whenStable();
+  button('Prepare check for approval')!.click();
+  await fixture.whenStable();
+  expect(api.prepareCheck).toHaveBeenCalledExactlyOnceWith('run_1', {tree: record.tree, phase: 'baseline',
+    criterion: planned.id, repository: planned.repository, recipe: planned.recipe, selector: planned.selector,
+    testFile: planned.testFile, expectedFailure: planned.expectedFailure});
 });
 
 it('reads the stopped legacy worktree only after an explicit request', async () => {

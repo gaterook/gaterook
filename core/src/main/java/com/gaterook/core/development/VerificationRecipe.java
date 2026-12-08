@@ -63,20 +63,27 @@ final class VerificationRecipe {
 
   static String command(String recipe, String selector) {
     return switch (recipe) {
-      case "node-test" -> "node --test --test-reporter=junit -- " + selector;
+      case "node-test" -> "node --test --test-reporter=junit --test-reporter-destination=/work/result.xml -- " + quoted(selector);
       case "npm-build" -> "npm --offline run build" + (selector.isEmpty() ? "" : " --workspace " + selector);
       case "npm-test" -> "npm --offline test" + (selector.isEmpty() ? "" : " --workspace " + selector);
       case "maven-test", "maven-verify" -> {
         String[] parts = selector.split(":", -1);
         String name = parts[parts.length - 1];
-        yield "mvn -o -B -ntp" + (parts.length == 2 ? " -pl " + parts[0] + " -am" : "")
-            + (name.isEmpty() ? "" : (recipe.equals("maven-test") ? " -Dtest=" : " -Dit.test=") + name)
+        yield "mvn -o -B -ntp -Dmaven.repo.local=/work/home/.m2/repository"
+            + (parts.length == 2 ? " -pl " + parts[0] + " -am" : "")
+            + (name.isEmpty() ? "" : recipe.equals("maven-test")
+                ? " -Dtest=" + name + " -Dsurefire.failIfNoSpecifiedTests=false"
+                : " '-Dsurefire.excludes=**/*' -Dit.test=" + name + " -Dfailsafe.failIfNoSpecifiedTests=false")
             + " " + (recipe.equals("maven-test") ? "test" : "verify");
       }
       case "markdown-links" -> "Check repository-relative Markdown links in " + selector;
       case "manual-content" -> "Confirm your inspection of " + selector;
       default -> throw invalid("recipe");
     };
+  }
+
+  private static String quoted(String argument) {
+    return argument.matches("[a-zA-Z0-9_./-]+") ? argument : "'" + argument.replace("'", "'\\''") + "'";
   }
 
   private static ProblemException invalid(String field) {

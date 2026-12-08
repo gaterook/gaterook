@@ -124,6 +124,7 @@
     <oracle-jdbc.version>23.26.4.0.0</oracle-jdbc.version>
     <sshd.version>2.20.0</sshd.version>
     <re2j.version>1.8</re2j.version>
+    <commons-compress.version>1.28.0</commons-compress.version>
     <bouncycastle.version>1.86</bouncycastle.version>
     <java-diff-utils.version>4.17</java-diff-utils.version>
     <!-- Google client libraries disagree among themselves (google-auth 1.54.0, google-http-client 2.2.0, Tink):
@@ -510,6 +511,11 @@
         <groupId>org.bouncycastle</groupId>
         <artifactId>bcprov-jdk18on</artifactId>
         <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.commons</groupId>
+        <artifactId>commons-compress</artifactId>
+        <version>${commons-compress.version}</version>
       </dependency>
       <dependency>
         <groupId>com.google.re2j</groupId>

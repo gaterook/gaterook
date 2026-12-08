@@ -246,6 +246,14 @@ class VerificationEvidenceTest {
           }
         }
         """);
+    Files.writeString(test.resolveSibling("UnrelatedTest.java"), """
+        package fixture;
+        class UnrelatedTest {
+          @org.junit.jupiter.api.Test void wouldFailIfTheWholeUnitSuiteRan() {
+            org.junit.jupiter.api.Assertions.fail("Unrelated unit suite must not run for a selected Failsafe case");
+          }
+        }
+        """);
     Path stale = repo.resolve("target/failsafe-reports/TEST-Stale.xml");
     Files.createDirectories(stale.getParent());
     Files.writeString(stale, "<testsuite><testcase classname='Stale' name='fake'/></testsuite>");
@@ -258,6 +266,41 @@ class VerificationEvidenceTest {
     var missing = evidence.execute(RUN,evidence.prepare(RUN,request).id(),tree);
     assertThat(missing.outcome()).as(missing.diagnostic()).isEqualTo("inconclusive");
     assertThat(missing.passed()).isZero();
+  }
+
+  @Test void aGitArchiveThatSilentlyDropsAnApprovedFileCannotEarnAPass() throws Exception {
+    assumeTrue(runner.environment("node-test", repo, tree).startsWith("docker-linux/"), "Local test image unavailable");
+    when(target.workProfile()).thenReturn("standard");
+    Files.writeString(repo.resolve(".gitattributes"), "feature.cjs export-ignore\n");
+    Files.writeString(repo.resolve(FILE), "require('node:test')('unrelated passing assertion',()=>{});");
+    snapshot();
+    var selected = new VerificationEvidence.Request(tree, "fixture", "task", "node-test", FILE, "check", "", "");
+    var check = evidence.execute(RUN, evidence.prepare(RUN,selected).id(), tree);
+    assertThat(check.outcome()).isEqualTo("inconclusive");
+    assertThat(check.discovered()).isZero();
+  }
+
+  @Test void streamingReportTransportBoundsEachLineWithoutTruncatingAValidMultiSuiteRun() throws Exception {
+    var program = new GitRunner(Path.of(System.getProperty("java.home"), "bin",
+        System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java"), Map::of);
+    Path emitter = temp.resolve("Emit.java");
+    Files.writeString(emitter, """
+        class Emit {
+          public static void main(String[] args) {
+            String line = "x".repeat(2048);
+            for (int i = 0; i < 9000; i++) System.out.println(line);
+          }
+        }
+        """);
+    var seen = new java.util.concurrent.atomic.AtomicInteger();
+    var complete = program.execLines(temp, java.time.Duration.ofSeconds(30), Map.of(), 4096, 20 * 1024 * 1024,
+        line -> seen.incrementAndGet(), emitter.toString());
+    assertThat(complete.ok()).isTrue();
+    assertThat(complete.cut()).isFalse();
+    assertThat(seen.get()).isEqualTo(9000);
+    var limited = program.execLines(temp, java.time.Duration.ofSeconds(30), Map.of(), 512, 1024,
+        line -> { throw new AssertionError("An oversized incomplete line reached the parser"); }, emitter.toString());
+    assertThat(limited.cut()).isTrue();
   }
 
   @Test void aBuildBannerAnEmptySelectorSkippedCasesAndAFlakyRerunCannotSatisfyTests() {

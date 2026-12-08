@@ -25,7 +25,7 @@ class VerificationRequirementsTest {
         Set.of("core/pom.xml", "ui/angular.json", "desktop/package.json"));
     var target = new RunService.VerificationTarget("combined", "standard", 1, "ask", "idle",
         List.of(new RunService.VerificationRepository("edited", null, "current"),
-            new RunService.VerificationRepository("untouched", null, "other")), List.of("search", "sort"), java.util.Map.of(), required, null);
+            new RunService.VerificationRepository("untouched", null, "other")), List.of("search", "sort"), java.util.Map.of(), required, null, List.of());
     var one = pass("search", "npm-test", "ui");
     var two = pass("sort", "npm-test", "ui");
     assertThat(VerificationEvidence.satisfied(target, List.of(one, two))).isFalse();

@@ -231,8 +231,9 @@ class RunStagesIT {
     JsonNode prepared = api.expect(200, HttpMethod.POST, url + "/verification/prepare", Map.of("tree", snapshot,
         "repository", available.at("/repositories/0/id").asString(), "criterion", available.at("/criteria/0").asString(),
         "recipe", "markdown-links", "selector", "note.md", "phase", "check"));
-    api.expect(200, HttpMethod.POST, url + "/verification/" + prepared.path("id").asString() + "/execute",
-        Map.of("tree", snapshot));
+    JsonNode running = api.expect(200, HttpMethod.POST, url + "/verification/" + prepared.path("id").asString() + "/execute",
+        Map.of("tree", snapshot, "background", true));
+    assertThat(running.path("outcome").asString()).isEqualTo("running");
     awaitStage(id, "hand-off");
     assertThat(api.ok(url + "/verification").at("/checks/0/passed").asInt()).isEqualTo(1);
     assertThat(stageItems(id)).doesNotContain("Back to Implementation with your message");
@@ -242,6 +243,29 @@ class RunStagesIT {
     api.expect(200, HttpMethod.POST, url + "/stages/request-changes",
         Map.of("stage", "hand-off", "round", 1, "text", "Update the link label."));
     awaitStage(id, "implementation");
+  }
+
+  @Test
+  void stoppedLegacyWorkCanBeVerifiedWithItsUntrackedChangesAndOriginalStageReport() throws Exception {
+    String id = startWorking("say Hello.", "test-plan");
+    JsonNode first = awaitRun(id, RunStagesIT::idle, "the first legacy turn");
+    String route = "/api/development/runs/" + id;
+    Path repo = Path.of(first.path("worktree").asString());
+    Files.writeString(repo.resolve("untracked-note.md"), "[Project](README.md)\n");
+    JsonNode target = api.ok(route + "/verification");
+    assertThat(target.path("workProfile").asString()).isEqualTo("legacy");
+    var request = Map.of("tree", target.path("tree").asString(), "repository", target.at("/repositories/0/id").asString(),
+        "criterion", target.at("/criteria/0").asString(), "recipe", "markdown-links", "selector", "untracked-note.md",
+        "phase", "check");
+    api.expect(409, HttpMethod.POST, route + "/verification/prepare", request);
+    JsonNode stopped = api.expect(200, HttpMethod.POST, route + "/stop", null);
+    var check = api.expect(200, HttpMethod.POST, route + "/verification/prepare", request);
+    var result = api.expect(200, HttpMethod.POST, route + "/verification/" + check.path("id").asString() + "/execute",
+        Map.of("tree", target.path("tree").asString()));
+    assertThat(result.path("outcome").asString()).isEqualTo("passed");
+    assertThat(run(id).path("state").asString()).isEqualTo("stopped");
+    assertThat(run(id).path("pipeline")).isEqualTo(stopped.path("pipeline"));
+    assertThat(Files.readString(repo.resolve("untracked-note.md"))).isEqualTo("[Project](README.md)\n");
   }
 
   @Test
@@ -268,20 +292,47 @@ class RunStagesIT {
     checksPass();
     stageFile("test-plan.json", """
         {"cases":[{"case":"Half cents round up","criteria":[1],"kind":"main","where":"local",
-        "expected":"A half cent becomes a cent","procedure":"node --test round.test.cjs"}]}""");
+        "expected":"A half cent becomes a cent","procedure":"node --test round.test.cjs",
+        "recipe":"node-test","selector":"round.test.cjs","testFile":"round.test.cjs","expectedFailure":"round half cents"},
+        {"case":"Rounding from the caller","criteria":[1],"kind":"edge","where":"local",
+        "expected":"A half cent becomes a cent","procedure":"Run the same rounding assertion",
+        "recipe":"node-test","selector":"round.test.cjs","testFile":"round.test.cjs","expectedFailure":"round half cents"},
+        {"case":"Zero stays zero","criteria":[1],"kind":"edge","where":"local","method":"check",
+        "expected":"Zero cents","procedure":"Run the zero regression","recipe":"node-test","selector":"zero.test.cjs"}]}""");
     String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"workProfile\":\"tdd\"").at("/run/id").asString();
     Path repo = Path.of(awaitRun(id, r -> waits(r, "red") && idle(r), "the first TDD slice").path("worktree").asString());
+    String route = "/api/development/runs/" + id + "/verification";
+    JsonNode target = api.ok(route);
+    assertThat(target.path("criteria")).hasSize(2);
+    assertThat(target.path("plannedChecks")).hasSize(2);
+    assertThat(target.at("/plannedChecks/0/label").asString()).isEqualTo("Half cents round up");
+    assertThat(target.at("/plannedChecks/1/method").asString()).isEqualTo("check");
+    api.expect(422, HttpMethod.POST, route + "/prepare", Map.of("tree", target.path("tree").asString(),
+        "repository", target.at("/repositories/0/id").asString(), "criterion", target.at("/criteria/1").asString(),
+        "recipe", "node-test", "selector", "round.test.cjs", "phase", "check"));
     assertThat(verifyRounding(id, "baseline").path("outcome").asString()).isEqualTo("baseline-captured");
     writeRoundingTest(repo);
     var red = verifyRounding(id, "red");
     assertThat(red.path("outcome").asString()).as(red.path("diagnostic").asString()).isEqualTo("expected-red");
     assertThat(red.path("reconstructed").asBoolean()).isFalse();
     Files.writeString(repo.resolve("round.cjs"), "exports.cents=x=>Math.round(x*100);");
+    Files.writeString(repo.resolve("zero.test.cjs"), """
+        const test = require('node:test'), assert = require('node:assert/strict');
+        test('zero cents', () => assert.equal(require('./round.cjs').cents(0), 0));
+        """);
     var green = verifyRounding(id, "green");
     assertThat(green.path("outcome").asString()).as(green.path("diagnostic").asString()).isEqualTo("passed");
     assertThat(green.path("assertionCase")).isEqualTo(red.path("assertionCase"));
     awaitRun(id, RunStagesIT::idle, "the authorized implementation turn");
     say(id, WORK);
+    awaitRun(id, r -> waits(r, "verification") && idle(r), "the independent zero regression");
+    target = api.ok(route);
+    var finalCheck = api.expect(200, HttpMethod.POST, route + "/prepare", Map.of("tree", target.path("tree").asString(),
+        "repository", target.at("/repositories/0/id").asString(), "criterion", target.at("/criteria/1").asString(),
+        "recipe", "node-test", "selector", "zero.test.cjs", "phase", "check"));
+    var result = api.expect(200, HttpMethod.POST, route + "/" + finalCheck.path("id").asString() + "/execute",
+        Map.of("tree", target.path("tree").asString()));
+    assertThat(result.path("outcome").asString()).isEqualTo("passed");
     awaitStage(id, "hand-off");
     assertThat(runDir(id + "-code-review")).exists();
   }
