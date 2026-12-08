@@ -1,5 +1,6 @@
 <!-- The page's one stage: the question and the box that answers it, or the first step while no ticket system is connected. -->
-<section class="gw-stage gw-stack" aria-labelledby="ov-new-t" [attr.aria-busy]="trackers() === null && !loadError() ? 'true' : null">
+<section class="gw-stage gw-stack" [class.gw-stage--compact]="inUse()" [class.gw-stack--sm]="inUse()"
+  aria-labelledby="ov-new-t" [attr.aria-busy]="trackers() === null && !loadError() ? 'true' : null">
   <header class="gw-page-header">
     <div class="gw-page-header__row">
       <div class="gw-page-header__heading">
@@ -159,6 +160,53 @@
       <span class="gw-skeleton gw-skeleton--text"></span><span class="gw-skeleton gw-skeleton--text"></span>
     </div>
   }
+
+  @let count = connectionCount();
+  @if (inUse() || (count !== null && !firstRun())) {
+    <section class="gw-stack gw-stack--sm" id="ov-connections" aria-labelledby="ov-connections-t">
+      <header class="gw-toolbar">
+        <div class="gw-toolbar__start">
+          <h2 class="gw-text-ui" id="ov-connections-t"><a class="gw-link" routerLink="/connections/map" title="Open connection map">
+            @if (count === null) {Connections} @else if (count === 0) {No connections yet} @else {{{ count }} {{ count === 1 ? 'connection' : 'connections' }}}
+          </a></h2>
+          @if (count && endpointCount() !== null) {
+            <span class="gw-text-caption gw-fg-muted">· {{ endpointCount() }} {{ endpointCount() === 1 ? 'endpoint' : 'endpoints' }}</span>
+          }
+          @if (unreachable()) {<span class="gw-text-caption gw-fg-danger">{{ unreachable() }} unreachable</span>}
+        </div>
+        <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add connection</a>
+      </header>
+      @if (connections.error()) {
+        <p class="gw-text-caption" role="status">Connection statuses couldn’t be refreshed.@if (count) { Showing the last known statuses.}
+          <button type="button" class="gw-btn gw-btn--link" [disabled]="connections.loading()" (click)="connections.load()">Try again</button>
+        </p>
+      } @else if (count === null) {
+        <p class="gw-text-caption gw-fg-muted" role="status">Loading connections…</p>
+      }
+      @if (visibleConnections().length) {
+        <div class="gw-toolbar">
+          <ul class="gw-tag-list" id="ov-connection-list" role="list" aria-label="Connection statuses">
+            @for (c of visibleConnections(); track c.name) {
+              <li class="gw-badge gw-badge--neutral gw-badge--sm gw-badge--wrap" [title]="c.type">
+                @if (c.mark) {
+                  <span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--mark"><img [src]="c.mark" [alt]="c.type"></span>
+                } @else {
+                  <svg [lucideIcon]="c.icon" class="gw-icon gw-icon--sm" aria-hidden="true"></svg><span class="gw-sr-only">{{ c.type }}</span>
+                }
+                <span>{{ c.name }}</span>
+                <span [class]="'gw-status gw-status--' + c.state.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ c.state.label }}</span></span>
+              </li>
+            }
+          </ul>
+          @if (moreConnections(); as more) {
+            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-controls="ov-connection-list" [attr.aria-expanded]="connectionsExpanded()" (click)="connectionsExpanded.set(!connectionsExpanded())">
+              @if (connectionsExpanded()) {Show fewer<span class="gw-sr-only"> connections</span>} @else {+{{ more }} more<span class="gw-sr-only"> {{ more === 1 ? 'connection' : 'connections' }}</span>}
+            </button>
+          }
+        </div>
+      }
+    </section>
+  }
 </section>
 
 <!-- The only thing here that is not a task or a connection: a request stops its agent or AI app until the person decides. -->
@@ -309,27 +357,6 @@
     </div>
     <div class="gw-status-tile__end">
       <a class="gw-btn gw-btn--sm" routerLink="/clients"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add an account</a>
-    </div>
-  </div>
-} @else if (connectionCount() !== null) {
-  <!-- What agents can use, in one row. It opens the connection map; Add connection is the one thing to do here. -->
-  <div class="gw-card gw-card--interactive gw-status-tile" id="ov-connections">
-    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="waypoints" class="gw-icon"></svg></span>
-    <div class="gw-status-tile__main">
-      <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/connections/map">Connections for your agents</a></h2>
-      <p class="gw-text-caption gw-fg-muted">
-        @if (connectionCount()) {
-          {{ connectionCount() }} {{ connectionCount() === 1 ? 'connection' : 'connections' }}@if (endpointCount() !== null) { through {{ endpointCount() }} {{ endpointCount() === 1 ? 'endpoint' : 'endpoints' }}}. The map shows what each AI app can reach.
-        } @else {
-          None yet. Databases, logs, clouds and MCP servers your agents can use.
-        }
-      </p>
-    </div>
-    <div class="gw-status-tile__end">
-      @if (unreachable()) {
-        <span class="gw-status gw-status--danger"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ unreachable() }} unreachable</span></span>
-      }
-      <a class="gw-btn gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add connection</a>
     </div>
   </div>
 }

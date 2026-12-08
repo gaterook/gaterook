@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
+import { ConnectionList, ConnectionRow } from '../../core/api/connections.api';
 import { DevelopmentApi, Issue, Run, TrackerConnection, TrackerScope } from '../../core/api/development.api';
 import { DesktopBridge, PastedAgentFile } from '../../core/desktop/desktop-bridge';
 import { ApprovalsStore } from '../../core/stores/approvals.store';
@@ -11,6 +12,8 @@ import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { kitRows, row } from '../connections/connections.fixtures';
+import { endpoint, kitEndpoints } from '../endpoints/endpoints.fixtures';
 import { AGENTS, JIRA, run } from '../task/task.fixtures';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { DESTINATION_STORAGE_KEY, OverviewPage, taskLists } from './overview.page';
@@ -114,7 +117,7 @@ describe('Overview', () => {
       runsError?: Error;
       issues?: readonly Issue[];
       pending?: number;
-      connections?: number | null;
+      connections?: ConnectionRow[] | null;
     } = {},
   ) {
     api = {
@@ -134,7 +137,12 @@ describe('Overview', () => {
       chooseAgentFiles: vi.fn<DesktopBridge['chooseAgentFiles']>().mockResolvedValue(null),
       pasteAgentFiles: vi.fn<DesktopBridge['pasteAgentFiles']>().mockResolvedValue([]),
     };
-    const total = world.connections ?? 12;
+    const items = world.connections ?? kitRows();
+    const connections = signal<ConnectionList | null>(world.connections === null ? null : {
+      items, total: items.length, facets: { health: {}, env: {}, type: {} },
+    });
+    const connectionError = signal<Error | null>(null);
+    const endpoints = signal(kitEndpoints());
     TestBed.configureTestingModule({
       providers: [
         provideKitIcons(),
@@ -159,11 +167,13 @@ describe('Overview', () => {
         {
           provide: ConnectionsStore,
           useValue: {
-            list: signal(world.connections === null ? null : { items: [], facets: { health: total ? { unreachable: 1 } : {}, env: {}, type: {} }, total }),
-            load: async () => undefined,
+            list: connections,
+            error: connectionError,
+            loading: signal(false),
+            load: vi.fn(async () => undefined),
           },
         },
-        { provide: EndpointsStore, useValue: { list: signal([{}, {}, {}]), load: async () => undefined } },
+        { provide: EndpointsStore, useValue: { list: endpoints, load: async () => undefined } },
         {
           provide: TimeService,
           useValue: { iso: (s: string) => s, absolute: (s: string) => s, relative: () => '6 min ago', clock: () => '16:00', minute: () => 0 },
@@ -188,7 +198,7 @@ describe('Overview', () => {
       await settle(fixture);
     };
     const rows = (tab: string) => [...el.querySelectorAll(`#ov-${tab} li h3 a`)].map((a) => a.textContent!.trim());
-    return { fixture, el, text, counts, click, type, rows, desktop };
+    return { fixture, el, text, counts, click, type, rows, desktop, connections, connectionError, endpoints };
   }
 
   it('shows the box, the waiting approvals, the tasks by whose turn it is and the connections row', async () => {
@@ -203,12 +213,91 @@ describe('Overview', () => {
     expect(el.querySelector('#ov-you .gw-client-card__actions a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
     expect(el.querySelector('#ov-todo li:last-child .gw-client-card__actions a')!.textContent).toContain('Start agent');
     expect(el.querySelector<HTMLElement>('#ov-todo')!.hidden).toBe(true);
-    expect(text('#ov-connections p')).toBe('12 connections through 3 endpoints. The map shows what each AI app can reach.');
-    expect(text('#ov-connections .gw-status')).toBe('1 unreachable');
-    expect(el.querySelector('#ov-connections h2 a')!.getAttribute('href')).toBe('/connections/map');
+    expect(text('.gw-stage #ov-connections h2')).toBe('12 connections');
+    expect(text('#ov-connections')).toContain('3 endpoints');
+    expect(text('#ov-connections header')).toContain('1 unreachable');
+    expect(el.querySelector('#ov-connections h2 a')?.getAttribute('href')).toBe('/connections/map');
+    expect(el.querySelector('#ov-connections a[href="/connections/new"]')).not.toBeNull();
     // The search field waits for "/": nothing takes focus when the page opens.
     expect(document.activeElement).toBe(document.body);
     expect(el.querySelector('#ov-find')!.getAttribute('aria-keyshortcuts')).toBe('/');
+  });
+
+  it('pairs each connection name with its mark and current status, including types without a logo', async () => {
+    const { el, fixture, connections, text, click } = await render({ connections: [
+      row('orders-db'), row('replica-db', { enabled: false }),
+      row('audit-log', { type: 'logs', variant: 'loki', typeName: 'Loki' }),
+      row('custom', { type: 'custom-plugin', typeName: 'Custom plugin', setupRequired: true }),
+    ] });
+    const list = el.querySelector('.gw-stage ul[aria-label="Connection statuses"]');
+    expect(list).not.toBeNull();
+    const entry = (name: string) => Array.from(list!.querySelectorAll('li')).find(li => li.textContent?.includes(name));
+    const toggle = el.querySelector<HTMLButtonElement>('#ov-connections button[aria-expanded]')!;
+    expect(list!.children.length).toBe(3);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(list!.children.length).toBe(4);
+    expect(entry('orders-db')?.textContent).toContain('Healthy');
+    expect(entry('orders-db')?.querySelector('img')?.getAttribute('src')).toBe('assets/integrations/postgresql.svg');
+    expect(entry('replica-db')?.textContent).toContain('Connection off');
+    expect(entry('audit-log')?.querySelector('img')?.getAttribute('src')).toBe('assets/integrations/loki.svg');
+    expect(entry('custom')?.querySelector('svg')).toBeTruthy();
+    expect(entry('custom')?.textContent).toContain('Setup required');
+
+    const current = connections()!;
+    connections.set({ ...current, items: current.items.map(r => r.name === 'orders-db'
+      ? { ...r, health: { ...r.health, state: 'unreachable' } } : r) });
+    await settle(fixture);
+    await click(toggle);
+    expect(list!.children.length).toBe(3);
+    expect(entry('orders-db')?.textContent).toContain('Unreachable');
+    expect(entry('orders-db')?.textContent).not.toContain('Healthy');
+    expect(text('#ov-connections header')).toContain('1 unreachable');
+  });
+
+  it('distinguishes an empty connection list from one still loading while composing a task', async () => {
+    const { el, text, fixture, connections } = await render({ connections: null });
+    expect(text('.gw-stage #ov-connections')).toContain('Loading connections');
+    connections.set({ items: [], total: 0, facets: { health: {}, env: {}, type: {} } });
+    await settle(fixture);
+    expect(text('#ov-connections')).toContain('No connections yet');
+    expect(el.querySelector('#ov-connections button[aria-expanded]')).toBeNull();
+    expect(el.querySelector('#ov-new-text')).not.toBeNull();
+  });
+
+  it('distinguishes service health from the availability of its assigned endpoints', async () => {
+    const { el, fixture, endpoints } = await render({ connections: [
+      row('standalone', { usedBy: [] }), row('limited', { usedBy: ['off', 'blocked'] }),
+      row('shared', { usedBy: ['off', 'dev'] }),
+    ] });
+    endpoints.set([endpoint('dev'), endpoint('off', { status: 'disabled' }), endpoint('blocked', { blockedReason: 'Review required' })]);
+    await settle(fixture);
+    const badges = Array.from(el.querySelectorAll('#ov-connection-list li'));
+    const status = (name: string) => badges.find(li => li.textContent?.includes(name))?.querySelector('.gw-status__label')?.textContent;
+    expect(status('standalone')).toBe('Healthy · No endpoint');
+    expect(status('limited')).toBe('Healthy · No active endpoint');
+    expect(status('shared')).toBe('Healthy');
+  });
+
+  it('keeps the last known statuses and offers a retry after a failed connection refresh', async () => {
+    const { el, text, click, fixture, connectionError } = await render({ connections: [row('orders-db')] });
+    connectionError.set(new Error('Offline'));
+    await settle(fixture);
+    expect(text('#ov-connections [role="status"]')).toContain('Showing the last known statuses.');
+    expect(text('#ov-connection-list')).toContain('Healthy');
+    const store = TestBed.inject(ConnectionsStore);
+    vi.mocked(store.load).mockClear();
+    await click(el.querySelector('#ov-connections [role="status"] button'));
+    expect(store.load).toHaveBeenCalledOnce();
+  });
+
+  it('reserves the submit button’s width when a long prompt fills the composer row', async () => {
+    const { el, type } = await render();
+    const submit = el.querySelector<HTMLButtonElement>('#ov-new button[type="submit"]')!;
+    await type('#ov-new-text', 'a'.repeat(8000));
+    expect(submit.getAttribute('aria-disabled')).toBeNull();
+    expect(getComputedStyle(submit).flexShrink).toBe('0');
   });
 
   it('uses the tracker status to identify completed tasks independently of the conversation', async () => {
@@ -580,8 +669,18 @@ describe('Overview', () => {
     expect(el.querySelector('#ov-first-agents')).toBeNull();
   });
 
+  it('still offers Add connection when the ticket systems fail to load', async () => {
+    const { el, fixture } = await render({ connections: [] });
+    const store = TestBed.inject(DevelopmentStore);
+    store.connections.set(null);
+    store.trackersError.set(new Error('Offline'));
+    await settle(fixture);
+    expect(el.querySelector('.gw-stage [role="alert"]')).not.toBeNull();
+    expect(el.querySelector('.gw-stage a[href="/connections/new"]')).not.toBeNull();
+  });
+
   it('offers service and ticket connections together on first run, then shows local agents', async () => {
-    const { el, text } = await render({ trackers: [], connections: 0, pending: 0 });
+    const { el, text } = await render({ trackers: [], connections: [], pending: 0 });
     expect(text('h1')).toBe('Connect a service or ticket system');
     expect([...el.querySelectorAll('.gw-stage a')].map(link => link.getAttribute('href'))).toEqual([
       '/connections/new', '/tasks/trackers?connect=jira-cloud', '/tasks/trackers?connect=github',

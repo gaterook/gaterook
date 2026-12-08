@@ -5,6 +5,7 @@ import { HealthRow, Overview, OverviewStats } from '../../core/api/overview.api'
 import { TunnelState } from '../../core/api/tunnel.api';
 import { Env } from '../../core/api/types';
 import { duration, formatCount } from '../../core/time/time-format';
+import { connectorMark } from '../../kit/elements/shared/connector-categories';
 import { connectorIcon, connectorName } from '../../kit/elements/shared/connector-icons';
 import { healthLook } from '../../kit/elements/shared/dictionaries';
 import { TileState, TilePart } from '../../kit/elements/status-tile/status-tile';
@@ -53,6 +54,26 @@ export interface ConnectionTile {
 
 const TONE_RANK: Record<string, number> = { danger: 0, warning: 1, success: 2, info: 3, neutral: 4, brand: 5 };
 const ENV_RANK: Record<string, number> = { dev: 0, stage: 1, prod: 2 };
+
+function badgeState(row: ConnectionRow, inactiveEndpoints: ReadonlySet<string>): TileState {
+  if (!row.verified) return { tone: 'warning', label: 'Review required' };
+  if (row.setupRequired) return { tone: 'warning', label: 'Setup required' };
+  if (row.enabled === false) return { tone: 'neutral', label: 'Connection off' };
+
+  const health = tileHealth(row.health);
+  const routing = !row.usedBy.length ? 'No endpoint'
+    : row.usedBy.every(slug => inactiveEndpoints.has(slug)) ? 'No active endpoint' : null;
+  return routing ? { tone: health.tone === 'success' ? 'neutral' : health.tone, label: `${health.label} · ${routing}` } : health;
+}
+
+/** Connection badges in the task prompt show problems first and distinguish services of the same type by name. */
+export function connectionBadges(rows: readonly ConnectionRow[], endpoints: readonly EndpointSummary[] | null) {
+  const inactive = new Set(endpoints?.filter(e => e.status === 'disabled' || e.blockedReason).map(e => e.slug));
+  return rows.map(row => ({
+    name: row.name, type: row.typeLabel || row.typeName, state: badgeState(row, inactive),
+    mark: connectorMark(row.type, row.variant), icon: connectorIcon(row.type),
+  })).sort((a, b) => TONE_RANK[a.state.tone] - TONE_RANK[b.state.tone] || a.name.localeCompare(b.name));
+}
 
 /** The tile's state: "Healthy", "Slow · 1.8 s", "Unreachable", "Not checked yet" (kit tiles name the latency only when slow). */
 export function tileHealth(row: Pick<HealthRow, 'state' | 'latencyMs'>): TileState {

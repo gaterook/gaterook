@@ -21,6 +21,7 @@ import { EventStream } from '../../core/events/event-stream';
 import { RunCard, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
 import { problem, trackerChoices } from '../tasks/trackers.data';
+import { connectionBadges } from './overview-view';
 
 export type TabId = 'you' | 'todo' | 'work' | 'done';
 
@@ -37,6 +38,7 @@ export interface TaskRow {
 
 /** Rows a list shows at once, so the page keeps its height however many tasks there are. */
 export const PAGE = 5;
+const CONNECTION_PREVIEW_SIZE = 3;
 /** The project or repository the box last filed an issue in. */
 export const DESTINATION_STORAGE_KEY = 'gw-overview-destination';
 
@@ -139,8 +141,8 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
 }));
 
 /**
- * Overview, the start page (kit overview-workspace.html): one box that opens an AI task draft, the tasks by
- * whose turn it is, a line while approvals wait, and one row for the connections agents can use. Without a ticket
+ * Overview opens an AI task draft, shows connection statuses under the prompt, and groups the tasks by
+ * whose turn it is. An alert appears while approvals wait. Without a ticket
  * system the stage offers Jira and GitHub. On first run it also offers a service connection and shows local agents.
  */
 @Component({
@@ -156,6 +158,7 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
       max-height: calc(10lh + 2 * var(--gw-space-1-5));
     }
     #ov-new-text:placeholder-shown { height: var(--prompt-min-height); }
+    .gw-composer__row > button { flex-shrink: 0; }
     .gw-composer__options .gw-menu-host,
     .gw-composer__options [aria-haspopup="listbox"] {
       min-width: 0;
@@ -167,7 +170,7 @@ export class OverviewPage {
   private readonly api = inject(DevelopmentApi);
   private readonly store = inject(DevelopmentStore);
   private readonly approvals = inject(ApprovalsStore);
-  private readonly connections = inject(ConnectionsStore);
+  protected readonly connections = inject(ConnectionsStore);
   private readonly endpoints = inject(EndpointsStore);
   private readonly router = inject(Router);
   private readonly draft = inject(TaskDraftStore);
@@ -316,7 +319,12 @@ export class OverviewPage {
   // Connections for your agents.
   protected readonly connectionCount = computed(() => this.connections.list()?.total ?? null);
   protected readonly endpointCount = computed(() => this.endpoints.list()?.length ?? null);
-  protected readonly unreachable = computed(() => this.connections.list()?.facets.health['unreachable'] ?? 0);
+  private readonly badges = computed(() => connectionBadges(this.connections.list()?.items ?? [], this.endpoints.list()));
+  protected readonly unreachable = computed(() => this.badges().filter(c => c.state.tone === 'danger').length);
+  protected readonly connectionsExpanded = signal(false);
+  protected readonly moreConnections = computed(() => Math.max(0, this.badges().length - CONNECTION_PREVIEW_SIZE));
+  protected readonly visibleConnections = computed(() =>
+    this.connectionsExpanded() ? this.badges() : this.badges().slice(0, CONNECTION_PREVIEW_SIZE));
 
   /** The agents found on this computer, for the first run's card. */
   protected readonly foundAgents = computed(() =>
