@@ -682,9 +682,24 @@ describe('Message box', () => {
     ).toBe('Edit in its worktree');
   });
 
-  it('keeps a message for after the turn in progress on ⌘ Enter or from the send menu', async () => {
-    const { el, box, type, click, settle, host } = await render((h) => h.run.set(run({ takesInput: true })));
-    expect(el.querySelector('button[type="submit"]')!.getAttribute('title')).toBe('Claude Code reads it at its next step');
+  it('keeps a single send button beside the draft during a turn', async () => {
+    const { el, box, type, click } = await render(h => {
+      h.run.set(run({ agent: 'codex', takesInput: true }));
+      h.agent.set('Codex');
+    });
+    const submit = el.querySelector('button[type="submit"]')!;
+    expect(box.parentElement!.lastElementChild).toBe(submit);
+    expect(submit.querySelector('svg[lucideIcon="corner-down-left"]')).not.toBeNull();
+    expect(el.querySelector('button[aria-label="More send options"]')).toBeNull();
+    expect(submit.getAttribute('title')).toBe('Codex reads it at its next step');
+    await type('Use the helper');
+    await click(submit);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Use the helper', [], 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: false });
+  });
+
+  it('keeps a message for after the turn in progress on Command+Enter or Control+Enter', async () => {
+    const { box, type, settle } = await render((h) => h.run.set(run({ takesInput: true })));
     await type('Then update the changelog');
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true }));
     await settle();
@@ -692,11 +707,8 @@ describe('Message box', () => {
       { onlyAfterSwitch: false, resumeIfNeeded: false, later: true });
 
     await type('Also the docs');
-    await click(el.querySelector('button[aria-label="More send options"]'));
-    const later = el.querySelector('#tk-reply-send [role="menuitem"]')!;
-    expect(later.getAttribute('aria-keyshortcuts')).toBe('Meta+Enter Control+Enter');
-    expect(later.textContent).toContain('Send after this turn');
-    await click(later);
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }));
+    await settle();
     expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Also the docs', [], 0,
       { onlyAfterSwitch: false, resumeIfNeeded: false, later: true });
 
@@ -705,15 +717,6 @@ describe('Message box', () => {
     await settle();
     expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Use the helper', [], 0,
       { onlyAfterSwitch: false, resumeIfNeeded: false });
-
-    const submit = el.querySelector('button[type="submit"]');
-    await click(el.querySelector('button[aria-label="More send options"]'));
-    expect(el.querySelector<HTMLElement>('#tk-reply-send')!.hidden).toBe(false);
-    host.run.set(run({ state: 'idle' }));
-    await settle();
-    expect(el.querySelector<HTMLElement>('#tk-reply-send')!.hidden, 'the menu leaves with the turn').toBe(true);
-    expect(el.querySelector('button[aria-label="More send options"]')).toBeNull();
-    expect(el.querySelector('button[type="submit"]'), 'the Send button stays the same element').toBe(submit);
   });
 
   it('sends at once on ⌘ Enter when no turn is in progress', async () => {
