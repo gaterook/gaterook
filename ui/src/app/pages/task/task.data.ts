@@ -125,6 +125,11 @@ export function canContinueStage(run: Run): boolean {
   return !!run.pipeline && (run.state === 'stopped' || run.state === 'interrupted');
 }
 
+/** Some saved sessions have a ready agent and an unfinished profiled stage after restart. */
+export function pausedProfile(run: Pick<Run, 'state' | 'pipeline'>): boolean {
+  return run.state === 'ready' && !!run.pipeline?.workPolicy && !['hand-off', 'close'].includes(run.pipeline.stage);
+}
+
 /** Runs shown under Tasks while the agent works or the result awaits review. */
 export function inProgress(run: Pick<Run, 'state'>): boolean {
   return active(run) || run.state === 'ready';
@@ -224,7 +229,7 @@ export function needsYou(run: RunState): boolean {
   const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run) && !following(run)
     && !['publish', 'verification', 'red'].includes(run.pipeline?.waiting ?? '');
   // Close's decisions wait for the person after the hand-off too.
-  return between || closeWait(stageWait(run)) || (active(run) && (run.waiting !== null || !!run.approvals));
+  return pausedProfile(run) || between || closeWait(stageWait(run)) || (active(run) && (run.waiting !== null || !!run.approvals));
 }
 
 /**
@@ -284,6 +289,8 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  if (pausedProfile(run)) return {label: 'Run paused', tone: 'warning', icon: 'hourglass', badge: true,
+    fragment: null, rank: 1};
   const waits = stageWait(run);
   if (waits === 'red' || waits === 'verification') return {
     label: waits === 'red' ? 'Reproducing the failure' : 'Verifying changes',

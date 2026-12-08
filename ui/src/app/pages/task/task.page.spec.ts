@@ -2757,6 +2757,16 @@ describe('Task: the stages of a run', () => {
     await click(card(el).querySelector('dialog button[type="submit"]'));
   };
 
+  it('continues a saved ready agent with unfinished verification after restarting GateRook', async () => {
+    const saved = run({state: 'ready', pipeline: afterWork('checks', [], {waiting: 'verification', workPolicy: preview().workPolicy})});
+    api['runs'].mockResolvedValue([saved]);
+    api['resumeRun'].mockResolvedValue(run({...saved, state: 'working'}));
+    const {el, button, click} = await open();
+    expect(el.querySelector('aside [gwTaskVerification]')).toBeNull();
+    await click(button('Continue run', el.querySelector('.gw-page-header__actions')!));
+    expect(api['resumeRun']).toHaveBeenCalledExactlyOnceWith(saved.id, false);
+  });
+
   it('shows where the run is beside it, in place of the stepper, above the Run card', async () => {
     api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('brief') })]);
     const { el, text, steps } = await open();

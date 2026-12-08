@@ -46,7 +46,7 @@
           @if (r && r.state !== 'changed') {
             @if (ph === 'work' && r.state !== 'ready' && !interruptWhy()) {
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
-            } @else if (ph === 'ended' && resumable(r) && r.state !== 'handed-off') {
+            } @else if ((ph === 'ended' && resumable(r) && r.state !== 'handed-off') || pausedProfile(r)) {
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
             <div class="gw-menu-host">

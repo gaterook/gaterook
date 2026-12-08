@@ -82,6 +82,7 @@ import {
   active,
   canContinueStage,
   canStopRun,
+  pausedProfile,
   conversation,
   filesOf,
   folded,
@@ -336,6 +337,7 @@ export class TaskPage {
   private bypassAnswer: ((yes: boolean) => void) | null = null;
 
   protected readonly resumable = resumable;
+  protected readonly pausedProfile = pausedProfile;
   protected readonly keyText = computed(() => this.key() ?? '');
   /** The issue's runs that aren't discarded, oldest first. */
   protected readonly runs = computed(() => runsOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()));
