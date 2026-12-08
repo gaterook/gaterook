@@ -252,7 +252,7 @@
         </div>
         <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="retryingRuns() ? 'true' : null" (click)="retryRuns()">{{ retryingRuns() ? 'Checking…' : 'Try again' }}</button></div>
       </div>
-    } @else if (!tabs().length) {
+    } @else if (!tabs().length && !issuesError()) {
       <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Checking task status…</span></p>
     }
     @if (issuesError(); as failure) {
@@ -269,7 +269,7 @@
       @if (tabs().length) {
         <div class="gw-tabs__list" role="tablist" aria-labelledby="ov-tasks-t" gwTabs [gwTabsSelected]="'ov-tab-' + tab()" (selectedChange)="onTab($event)">
           @for (t of tabs(); track t.id) {
-            <button class="gw-tabs__tab" type="button" role="tab" [id]="'ov-tab-' + t.id" [attr.aria-selected]="t.id === tab()" [attr.aria-controls]="'ov-' + t.id" [attr.tabindex]="t.id === tab() ? null : -1">{{ t.label }} @if (!runsError()) {<span class="gw-tabs__count">{{ t.hits }}<span class="gw-sr-only"> {{ t.hits === 1 ? 'task' : 'tasks' }}</span></span>}</button>
+            <button class="gw-tabs__tab" type="button" role="tab" [id]="'ov-tab-' + t.id" [attr.aria-selected]="t.id === tab()" [attr.aria-controls]="'ov-' + t.id" [attr.tabindex]="t.id === tab() ? null : -1">{{ t.label }} @if (!taskStatusUncertain()) {<span class="gw-tabs__count">{{ t.hits }}<span class="gw-sr-only"> {{ t.hits === 1 ? 'task' : 'tasks' }}</span></span>}</button>
           }
         </div>
       }
@@ -329,6 +329,8 @@
                 </div>
               </div>
             }
+          } @else if (issuesError()) {
+            <p class="gw-text-caption gw-fg-muted">Task statuses couldn’t be confirmed.</p>
           } @else if (t.total) {
             <p class="gw-text-caption gw-fg-muted">No task in this list matches. <a class="gw-link" routerLink="/tasks">Search all issues</a></p>
           } @else if (runsError()) {

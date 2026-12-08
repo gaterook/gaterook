@@ -3,8 +3,9 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ConnectionList, ConnectionRow } from '../../core/api/connections.api';
-import { DevelopmentApi, Issue, Run, TrackerConnection, TrackerScope } from '../../core/api/development.api';
+import { DevelopmentApi, Issue, IssuePage, Run, TrackerConnection, TrackerScope } from '../../core/api/development.api';
 import { DesktopBridge, PastedAgentFile } from '../../core/desktop/desktop-bridge';
+import { EventStream } from '../../core/events/event-stream';
 import { ApprovalsStore } from '../../core/stores/approvals.store';
 import { ConnectionsStore } from '../../core/stores/connections.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -116,18 +117,20 @@ describe('Overview', () => {
       runs?: readonly Run[] | null;
       runsError?: Error;
       issues?: readonly Issue[];
+      readIssues?: DevelopmentApi['issues'];
+      cachedIssues?: readonly Issue[];
       pending?: number;
       connections?: ConnectionRow[] | null;
     } = {},
   ) {
     api = {
       scopes: vi.fn(world.scopes ?? (async () => [PAY, ORD])),
-      cachedIssues: vi.fn(async () => ({ items: [], syncedAt: null })),
-      issues: vi.fn(async (query: { scope: string }) => ({
+      cachedIssues: vi.fn(async () => ({ items: world.cachedIssues ?? [], syncedAt: world.cachedIssues ? '2026-10-21T12:00:00Z' : null })),
+      issues: vi.fn(world.readIssues ?? (async (query: { scope: string }) => ({
         items: query.scope === 'all' ? [...(world.issues ?? []), issue('ORD-470', 'Paginate the orders API', { status: 'Done', statusCategory: 'done' })]
           : world.issues ?? [issue('ORD-485', 'Cancelled orders still reserve stock')],
         next: null, failed: [],
-      })),
+      }))),
       createMeta: vi.fn(async () => ({ scope: 'PAY', types: [{ id: '10001', name: 'Task', fields: [] }], assignees: [], sprints: [] })),
       createIssue: vi.fn(async () => ({ ref: { connectionId: 'tc_1', key: 'PAY-319' }, url: '', masked: 0, warnings: [] })),
     };
@@ -308,6 +311,106 @@ describe('Overview', () => {
     expect(rows('done')).toEqual(['PAY-311']);
     expect(text('#ov-done li .gw-text-caption')).toContain('Deployed');
     expect(rows('work')).toEqual([]);
+  });
+
+  it.each(['mine', 'all'] as const)('waits for both issue lists when %s arrives last', async (last) => {
+    const closed = issue('PAY-311', 'Refunds', { status: 'Deployed', statusCategory: 'done' });
+    const assigned = issue('PAY-312', 'Review the next refund');
+    let finish!: () => void;
+    const { el, fixture, counts, rows } = await render({
+      runs: [run({ key: closed.key, state: 'idle' })],
+      cachedIssues: [issue(closed.key, closed.title)],
+      readIssues: async ({ scope }) => {
+        if (scope === last) await new Promise<void>(resolve => { finish = resolve; });
+        return { items: scope === 'all' ? [closed] : [assigned], next: null, failed: [] };
+      },
+    });
+    expect(counts()).toEqual([]);
+    expect(el.querySelector('#ov-you')).toBeNull();
+    expect(el.querySelector('.gw-status--checking')).not.toBeNull();
+    finish();
+    await settle(fixture);
+    expect(counts()).toEqual(['0', '1', '0', '1']);
+    expect(rows('done')).toEqual([closed.key]);
+    expect(rows('todo')).toEqual([assigned.key]);
+  });
+
+  it('keeps tasks from reachable trackers and offers a retry for an incomplete first response', async () => {
+    const closed = issue('PAY-311', 'Refunds', { status: 'Deployed', statusCategory: 'done' });
+    const second = { ...JIRA, id: 'tc_2', name: 'other-tracker' };
+    const assigned = issue('ORD-1', 'A task from the other tracker', { connectionId: second.id });
+    const { el, click, counts, rows } = await render({
+      trackers: [JIRA, second],
+      runs: [run({ key: closed.key, state: 'idle' })],
+      readIssues: async ({ scope }) => ({ items: [assigned], next: null, failed: scope === 'all' ? [JIRA.name] : [] }),
+    });
+    expect(counts()).toEqual([]);
+    expect(rows('you')).toEqual([]);
+    expect(rows('todo')).toEqual([assigned.key]);
+    expect(el.querySelector('#ov-you .gw-empty__title')).toBeNull();
+    const retry = el.querySelector('#ov-issues-error button');
+    expect(retry).not.toBeNull();
+    api.issues.mockImplementation(async ({ scope }) => ({ items: scope === 'all' ? [closed] : [assigned], next: null, failed: [] }));
+    await click(retry);
+    expect(el.querySelector('#ov-issues-error')).toBeNull();
+    expect(rows('done')).toEqual([closed.key]);
+  });
+
+  it('keeps the previous task lists through a failed status refresh and applies the retry together', async () => {
+    const { el, fixture, rows, click } = await render({ runs: [run({ key: 'ORD-470', state: 'idle' })] });
+    expect(rows('done')).toEqual(['ORD-470']);
+    const assigned = issue('PAY-312', 'Review the next refund');
+    let fail!: (reason: Error) => void;
+    api.issues.mockImplementation(({ scope }) => scope === 'all'
+      ? new Promise<IssuePage>((_, reject) => { fail = reject; })
+      : Promise.resolve({ items: [assigned], next: null, failed: [] }));
+    TestBed.inject(EventStream).emit('development.issue-status', { connectionId: 'tc_1', key: 'ORD-470' });
+    await settle(fixture);
+    expect(rows('done')).toEqual(['ORD-470']);
+    expect(rows('todo')).toEqual(['ORD-485']);
+
+    fail(new Error('Tracker unavailable'));
+    await settle(fixture);
+    expect(rows('you')).toEqual([]);
+    expect(rows('done')).toEqual(['ORD-470']);
+    expect(rows('todo')).toEqual(['ORD-485']);
+    const retry = el.querySelector('#ov-issues-error button');
+    expect(retry).not.toBeNull();
+
+    api.issues.mockImplementation(async ({ scope }) => ({
+      items: scope === 'all' ? [issue('ORD-470', 'Reopened')] : [assigned], next: null, failed: [],
+    }));
+    await click(retry);
+    expect(el.querySelector('#ov-issues-error')).toBeNull();
+    expect(rows('done')).toEqual([]);
+    expect(rows('you')).toEqual(['ORD-470']);
+    expect(rows('todo')).toEqual([assigned.key]);
+  });
+
+  it.each(['tracker replacement', 'access denial'])('discards the previous list and any late response after %s', async reason => {
+    const previous = issue('PAY-311', 'Previous task');
+    const { el, fixture, rows } = await render({ runs: [], issues: [previous] });
+    expect(rows('todo')).toEqual([previous.key]);
+    const page = { items: [previous], next: null, failed: [] };
+    let finish!: (value: IssuePage) => void;
+    api.issues.mockImplementation(({ scope }) => scope === 'all'
+      ? new Promise<IssuePage>(resolve => { finish = resolve; }) : Promise.resolve(page));
+    const refresh = () => TestBed.inject(EventStream).emit('development.issue-status', { connectionId: JIRA.id, key: previous.key });
+    refresh();
+    await settle(fixture);
+    if (reason === 'tracker replacement') {
+      api.issues.mockRejectedValue(new Error('Tracker unavailable'));
+      TestBed.inject(DevelopmentStore).connections.set([{ ...JIRA, id: 'tc_2' }]);
+    } else {
+      api.issues.mockRejectedValue(new ApiError('bad-request', 403, { title: 'Forbidden' }));
+      refresh();
+    }
+    await settle(fixture);
+    expect(el.querySelector('#ov-todo')).toBeNull();
+    finish(page);
+    await settle(fixture);
+    expect(el.querySelector('#ov-todo')).toBeNull();
+    expect(el.querySelector('#ov-issues-error button')).not.toBeNull();
   });
 
   it('drops the approvals line when nothing waits and says when no task needs you', async () => {

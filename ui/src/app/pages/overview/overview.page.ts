@@ -48,6 +48,12 @@ interface ProjectList {
   readonly failure?: { readonly denied: boolean; readonly detail: string };
 }
 
+interface OverviewIssues {
+  readonly mine: readonly Issue[];
+  readonly recent: readonly Issue[];
+  readonly failedConnections: ReadonlySet<string>;
+}
+
 const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
 
@@ -270,23 +276,30 @@ export class OverviewPage {
     return error ? problem(error, 'Task status couldn’t be checked') : null;
   });
   protected readonly retryingRuns = signal(false);
-  private readonly issues = signal<readonly Issue[]>([]);
-  private readonly recent = signal<readonly Issue[]>([]);
+  private readonly issueTrackers = computed(() => this.trackers() ?? [], {
+    equal: (a, b) => a.length === b.length && a.every((t, i) =>
+      t.id === b[i].id && t.version === b[i].version && t.state === b[i].state),
+  });
+  private readonly issueData = signal<OverviewIssues | null>(null);
   protected readonly issuesError = signal<{ readonly title: string; readonly detail: string } | null>(null);
+  protected readonly taskStatusUncertain = computed(() => !!(this.runsError() || this.issuesError()));
   protected readonly query = signal('');
   protected readonly tab = signal<TabId>('you');
   private readonly pages = signal<Readonly<Partial<Record<TabId, number>>>>({});
   private readonly lists = computed(() => {
     const runs = this.store.runs();
-    // An issue can appear in To do only once the runs say that no agent is working on it.
-    if (!runs) return null;
+    const snapshot = this.issueData();
+    if (!runs || !snapshot) return null;
     const runKeys = new Set(runs.map(r => taskId(r.connectionId, r.key)));
-    const issues = new Map(this.issues().map(i => [taskId(i.connectionId, i.key), i]));
-    for (const i of this.recent()) {
+    const issues = new Map(snapshot.mine.map(i => [taskId(i.connectionId, i.key), i]));
+    for (const i of snapshot.recent) {
       const id = taskId(i.connectionId, i.key);
       if (runKeys.has(id) && !issues.has(id)) issues.set(id, i);
     }
-    return taskLists(runs, [...issues.values()], this.store.agents());
+    // A failed tracker may omit a completed issue. Its run alone cannot tell whether it still needs attention.
+    const knownRuns = runs.filter(r =>
+      !snapshot.failedConnections.has(r.connectionId) || issues.has(taskId(r.connectionId, r.key)));
+    return taskLists(knownRuns, [...issues.values()], this.store.agents());
   });
   protected readonly tabs = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -310,7 +323,7 @@ export class OverviewPage {
   });
   /** "2 tasks match", for the search's live region. */
   protected readonly found = computed(() => {
-    if (!this.query().trim() || !this.lists() || this.runsError()) return '';
+    if (!this.query().trim() || !this.lists() || this.taskStatusUncertain()) return '';
     const n = this.tabs().reduce((sum, t) => sum + t.hits, 0);
     return n === 1 ? '1 task matches' : `${n} tasks match`;
   });
@@ -345,9 +358,10 @@ export class OverviewPage {
     void this.connections.load();
     void this.endpoints.load();
     effect(() => {
-      const trackers = this.trackers() ?? [];
+      const trackers = this.issueTrackers();
       untracked(() => {
-        if (!trackers.length) return;
+        // A different connection, sign-in or configuration needs its own snapshot.
+        this.issueData.set(null);
         void this.loadIssues();
         for (const tracker of trackers) {
           if (this.scopes().get(tracker.id)?.version !== tracker.version) void this.loadScopes(tracker);
@@ -385,23 +399,34 @@ export class OverviewPage {
     }
   }
 
-  /** The person's open issues: the saved list at once, then the ticket systems' own answer. */
+  /** Publish assigned issues and the tracker statuses of recent runs together. */
   protected async loadIssues(): Promise<void> {
     const read = ++this.reads;
-    this.issuesError.set(null);
-    // Recently updated run issues include completed tickets that the assigned-open list omits.
-    void this.api.issues({ scope: 'all' }).then(page => {
-      if (read === this.reads) this.recent.set(page.items);
-    }, () => { if (read === this.reads) this.recent.set([]); });
-    const cached = await this.api.cachedIssues({ scope: 'mine' }).catch(() => null);
-    if (read !== this.reads) return;
-    if (cached?.syncedAt) this.issues.set(cached.items);
+    if (!this.issueData()) this.issuesError.set(null);
+    const trackers = this.issueTrackers();
+    if (!trackers.length) return;
     try {
-      // shortcut: the first page of the person's issues only, read further pages when To do must hold them all
-      const page = await this.api.issues({ scope: 'mine' });
-      if (read === this.reads) this.issues.set(page.items);
+      const [mine, recent] = await Promise.all([
+        this.api.issues({ scope: 'mine' }),
+        this.api.issues({ scope: 'all' }),
+      ]);
+      if (read !== this.reads || trackers !== this.issueTrackers()) return;
+      const failed = new Set([...mine.failed, ...recent.failed]);
+      const failedConnections = new Set(trackers
+        .filter(t => failed.has(t.name) || t.state === 'changed')
+        .map(t => t.id));
+      this.issueData.set({ mine: mine.items, recent: recent.items, failedConnections });
+      this.issuesError.set(failed.size ? {
+        title: 'Some ticket statuses couldn’t be checked',
+        detail: 'Some tasks may be missing or out of date. Check your ticket systems and try again.',
+      } : null);
     } catch (e) {
-      if (read === this.reads) this.issuesError.set(problem(e, 'Your issues didn’t load'));
+      if (read !== this.reads || trackers !== this.issueTrackers()) return;
+      if (isApiError(e) && (e.status === 401 || e.status === 403 || e.kind === 'locked')) this.issueData.set(null);
+      const failure = problem(e, 'Your issues didn’t load');
+      this.issuesError.set(this.issueData()
+        ? { ...failure, detail: `${failure.detail} Showing the last known ticket statuses.` }
+        : failure);
     }
   }
 
