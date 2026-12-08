@@ -204,6 +204,11 @@
           }
         }
       }
+      @if (r?.pipeline?.workPolicy && r; as current) {
+        @if (current.pipeline?.stage === 'implementation' || current.pipeline?.stage === 'checks' || current.pipeline?.stage === 'findings' || current.pipeline?.stage === 'hand-off') {
+          <section gwTaskVerification [run]="current" (changed)="messageChanged($event)" (refresh)="store.refreshRuns()"></section>
+        }
+      }
       @if (conversationRun(); as chatRun) {
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
         @if (r && canCompose()) {
@@ -381,9 +386,6 @@
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
         }
 
-        @if (r.pipeline?.workPolicy || r.state === 'stopped') {
-          <section gwTaskVerification [run]="r" (changed)="messageChanged($event)" (refresh)="store.refreshRuns()"></section>
-        }
 
         <!-- Where the run is: its stages, then what is read once about it. -->
         @if (r.pipeline; as stages) {

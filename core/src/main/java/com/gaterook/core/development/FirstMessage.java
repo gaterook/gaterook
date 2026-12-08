@@ -130,7 +130,7 @@ final class FirstMessage {
         + "Use this profile for the scope of all selected skills. Repository rules apply. GateRook handles Git "
         + "checkpoints and hand-off; no coverage quota is implied. Current stage: " + from.label() + ". "
         + switch (from) {
-          case BRIEF -> BRIEF_STEP + " Then " + PLAN_STEP;
+          case BRIEF -> BRIEF_STEP + " Keep acceptance criteria to observable product behavior. Put review, delivery and other workflow steps in the plan. Then " + PLAN_STEP;
           case PLAN -> PLAN_STEP;
           case IMPLEMENTATION -> profileWork(profile);
           default -> "Observe this stage and wait for GateRook to request the next action.";
@@ -150,8 +150,11 @@ final class FirstMessage {
           + "when they are missing, then call the method and assert its behavior in the same test. "
           + "Use the same selector for GREEN and after refactoring. Wait for observed RED before writing each fix.";
     };
-    return scope + " Use the run's Verification controls for observed results. Tell the person which criterion, "
-        + "repository and recipe need verification. Keep remaining gaps explicit. When finished, call report_work "
+    return scope + " Use get_verification and run_task_check yourself on the gaterook_tickets server. "
+        + "Read the exact current tree, requiredCriteria, obligations and plannedChecks. Run each required recipe on its repository "
+        + "and associate observed checks with the criteria they actually cover. For text-only changes inspect the file and use agent-content "
+        + "when a link check is inapplicable. For TDD call run_task_check for baseline, red and green using the same test file and failure marker. "
+        + "For a running result end your turn. GateRook will notify you when the check finishes. Correct failures and refresh the snapshot. Ask the person only for a missing prerequisite or a genuine decision. When finished, call report_work "
         + "with what changed and the checks actually performed, then end your turn.";
   }
 

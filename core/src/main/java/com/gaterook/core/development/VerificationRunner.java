@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
@@ -42,7 +43,7 @@ final class VerificationRunner {
 
   /** The image must already exist locally. It may include an offline dependency cache but no private credentials. */
   String environment(String recipe, Path repo, String tree) {
-    if (recipe.equals("markdown-links") || recipe.equals("manual-content")) return "local-git";
+    if (Set.of("markdown-links", "manual-content", "agent-content").contains(recipe)) return "local-git";
     if (docker == null || !Files.exists(Path.of("/var/run/docker.sock"))) return "unavailable:local-docker";
     boolean maven = recipe.startsWith("maven-");
     String tag = System.getenv(maven ? "GATEROOK_VERIFICATION_MAVEN_IMAGE" : "GATEROOK_VERIFICATION_NODE_IMAGE");
@@ -134,6 +135,11 @@ final class VerificationRunner {
       return VerificationReports.Result.outcome("environment-blocked", prerequisite(check.environment()));
     }
     if (check.recipe().equals("markdown-links")) return links(repo, check.repositoryTree(), check.selector());
+    if (check.recipe().equals("agent-content")) {
+      return blob(repo, check.repositoryTree(), check.selector()).isBlank()
+          ? VerificationReports.Result.outcome("inconclusive", "The changed document is empty or could not be read.")
+          : VerificationReports.Result.outcome("agent-reviewed", "The implementer reviewed this document on the recorded revision.");
+    }
     if (check.recipe().equals("manual-content")) {
       return fileIdentity(repo, check.repositoryTree(), check.selector()).isEmpty()
           ? VerificationReports.Result.outcome("inconclusive", "The reviewed file is missing from this tree.")

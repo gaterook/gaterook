@@ -5,6 +5,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
+import com.gaterook.core.development.VerificationEvidence;
 import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.mcp.internal.Envelope;
 import com.gaterook.core.mcp.internal.Era;
@@ -86,6 +87,18 @@ class RunTicketController {
     string(update, "target", 255, true);
     string(update, "repository", 255, false);
     List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, merge, update));
+    ObjectNode verification = tool("get_verification", "Read this task's verification requirements, identifiers, approved test cases and observed results.", true);
+    ObjectNode check = tool("run_task_check", "Run one built-in check on the current task snapshot. Call get_verification for its tree, repository and criterion IDs. For a reviewed text file use agent-content only after inspecting its contents. Use the result to correct failures.", false);
+    string(check, "tree", 128, true);
+    string(check, "repository", 128, true);
+    string(check, "criterion", 180, true);
+    string(check, "recipe", 32, true);
+    string(check, "selector", 250, false);
+    string(check, "phase", 16, true);
+    string(check, "testFile", 250, false);
+    string(check, "expectedFailure", 160, false);
+    main.add(verification);
+    main.add(check);
     RunTickets.reportTools(RunTickets.Role.MAIN).forEach(t -> main.add(report(t)));
     Map<RunTickets.Role, List<ObjectNode>> byRole = new java.util.EnumMap<>(RunTickets.Role.class);
     byRole.put(RunTickets.Role.MAIN, List.copyOf(main));
@@ -232,6 +245,12 @@ class RunTicketController {
             runs.mergeForAgent(access, args.path("repository").asString(null), args.get("target").asString()));
         case "update_from_branch" -> brought(runs.bringInForAgent(access, args.path("repository").asString(null),
             args.get("target").asString()));
+        case "get_verification" -> json.valueToTree(runs.verificationForAgent(access));
+        case "run_task_check" -> json.valueToTree(runs.checkForAgent(access,
+            new VerificationEvidence.Request(args.get("tree").asString(),
+                args.get("repository").asString(), args.get("criterion").asString(), args.get("recipe").asString(),
+                args.path("selector").asString(""), args.get("phase").asString(),
+                args.path("expectedFailure").asString(""), args.path("testFile").asString(""))));
         case "list_changes" -> json.valueToTree(runs.changesForCheck(access));
         case "get_diff" -> json.valueToTree(runs.diffForCheck(access, args.get("path").asString(),
             args.path("offset").asInt(0)));

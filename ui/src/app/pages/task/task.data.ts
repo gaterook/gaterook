@@ -222,7 +222,7 @@ const NOT_REPORTED: Readonly<Record<'brief' | 'plan' | 'work', string>> = {
 export function needsYou(run: RunState): boolean {
   // The agent's pull request the person asked for: GateRook looks for it, as it follows a merge.
   const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run) && !following(run)
-    && run.pipeline?.waiting !== 'publish';
+    && !['publish', 'verification', 'red'].includes(run.pipeline?.waiting ?? '');
   // Close's decisions wait for the person after the hand-off too.
   return between || closeWait(stageWait(run)) || (active(run) && (run.waiting !== null || !!run.approvals));
 }
@@ -285,12 +285,12 @@ export function runStatus(run: RunState): RunStatus {
       rank: 1,
     };
   const waits = stageWait(run);
-  if (waits === 'permissions' || waits === 'red') return {
-    label: waits === 'red' ? 'Expected RED required' : 'Waiting for editing permissions',
-    tone: 'warning', icon: 'hourglass', badge: true, fragment: 'tk-evidence-title', rank: 1,
+  if (waits === 'red' || waits === 'verification') return {
+    label: waits === 'red' ? 'Reproducing the failure' : 'Verifying changes',
+    tone: 'info', icon: null, badge: false, fragment: null, rank: 3,
   };
-  if (waits === 'verification' || waits === 'profile' || waits === 'test-plan') {
-    return {label: waits === 'verification' ? 'Execution evidence required' : waits === 'profile' ? 'Work profile needs review'
+  if (waits === 'permissions' || waits === 'profile' || waits === 'test-plan') {
+    return {label: waits === 'permissions' ? 'Waiting for editing permissions' : waits === 'profile' ? 'Work profile needs review'
       : 'Waiting for the executable test plan', tone: 'warning', icon: 'hourglass', badge: true, fragment: 'tk-evidence-title', rank: 1};
   }
   if (waits === 'approval')

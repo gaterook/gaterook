@@ -143,6 +143,16 @@ public final class ActiveRun implements SessionSink {
   private final PermissionBroker broker;
   private final Host host;
   private final Map<String, CompletableFuture<String>> questions = new ConcurrentHashMap<>();
+  private String lastReportReminder;
+
+  /** At most one automatic report reminder for a stage in the current round. */
+  public synchronized boolean remindAboutReport(String stage, int round) {
+    String key = stage + "/" + round;
+    if (key.equals(lastReportReminder)) return false;
+    lastReportReminder = key;
+    return true;
+  }
+
   private final Set<String> endedQuestions = ConcurrentHashMap.newKeySet();
   private final Map<String, Integer> permissionIds = new ConcurrentHashMap<>();
   private final AtomicInteger ids = new AtomicInteger();

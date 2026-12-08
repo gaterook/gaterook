@@ -84,7 +84,10 @@ public final class VerificationRequirements {
     String recipe = check.recipe(), selector = check.selector();
     if (required.recipe().equals("markdown-links")) {
       return required.selector().equals(selector) && (recipe.equals("markdown-links") ||
-          !profile.equals("tdd") && recipe.equals("manual-content"));
+          !profile.equals("tdd") && Set.of("manual-content", "agent-content").contains(recipe));
+    }
+    if (required.recipe().equals("manual-content") && recipe.equals("agent-content")) {
+      return !profile.equals("tdd") && required.selector().equals(selector);
     }
     if (required.recipe().equals("maven-test")) {
       return (recipe.equals("maven-test") || recipe.equals("maven-verify")) &&

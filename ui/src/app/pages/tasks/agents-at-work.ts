@@ -121,8 +121,8 @@ function waitLine(p: RunPipeline): string {
   if (closeWait(p.waiting)) return closeWaitLine(p, p.waiting);
   switch (p.waiting) {
     case 'permissions': return 'Waiting for editing permissions';
-    case 'red': return 'Expected RED required';
-    case 'verification': return 'Execution evidence required';
+    case 'red': return 'Reproducing the failure';
+    case 'verification': return 'Verifying changes';
     case 'profile': return 'Work profile needs review';
     case 'test-plan': return 'Waiting for the executable test plan';
     case 'publish':

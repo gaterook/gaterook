@@ -225,10 +225,10 @@ describe('Agents at work', () => {
     expect(host.querySelector('section')).toBeNull();
   });
 
-  it('links a run waiting for evidence to its verification card', () => {
+  it('opens the task while the agent verifies its changes', () => {
     const host = mount([run({state: 'idle', pipeline: afterWork('checks', [], {waiting: 'verification'})})]);
     const link = host.querySelector('.gw-client-card__actions a');
-    expect(link?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Review verification of PAY-311');
-    expect(link?.getAttribute('href')).toContain('#tk-evidence-title');
+    expect(link?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Open task PAY-311');
+    expect(link?.getAttribute('href')).not.toContain('#tk-evidence-title');
   });
 });

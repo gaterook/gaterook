@@ -147,6 +147,72 @@ public class RunService {
     }
   }
 
+  private DevelopmentRunEntity verificationActor(RunTickets.Access access) {
+    DevelopmentRunEntity row = access.verifiedRun();
+    PipelineRows.Pipeline p = stagesChecked(row);
+    if (access.role() != RunTickets.Role.MAIN || p == null || p.workProfile() == null
+        || !(p.stage() == Stage.IMPLEMENTATION || p.stage() == Stage.CHECKS && "verification".equals(p.waiting()))) {
+      throw ProblemException.conflict("Task verification", "Checks are available to the implementer during implementation and verification.");
+    }
+    return row;
+  }
+
+  public VerificationEvidence.AgentView verificationForAgent(RunTickets.Access access) {
+    synchronized (access.activeRun()) {
+      verificationActor(access);
+      return verificationEvidence.agentView(access.runId());
+    }
+  }
+
+  public VerificationEvidence.Observation checkForAgent(RunTickets.Access access, VerificationEvidence.Request request) {
+    synchronized (access.activeRun()) {
+      var row = verificationActor(access);
+      if (Mode.of(row.getMode()) == Mode.PLAN || "manual-content".equals(request.recipe())) {
+        throw ProblemException.conflict("Task verification", "Use an executable recipe with editing permissions. A human inspection cannot be recorded by an agent.");
+      }
+      if ("agent-content".equals(request.recipe()) && verificationTarget(access.runId()).obligations().stream()
+          .noneMatch(o -> o.repository().equals(request.repository()) && o.selector().equals(request.selector())
+              && Set.of("manual-content", "markdown-links").contains(o.recipe()))) {
+        throw ProblemException.conflict("Text review", "Inspect a changed text document required by this task.");
+      }
+    }
+    var prepared = verificationEvidence.prepareCheck(access.runId(), request, true);
+    access.authorizeVerification(prepared);
+    boolean background = !request.phase().equals("baseline")
+        && (request.recipe().startsWith("maven-") || request.recipe().startsWith("npm-"));
+    var result = verificationEvidence.execute(access.runId(), prepared.id(), prepared.tree(), background, () -> {
+      synchronized (access.activeRun()) {
+        try {
+          return prepared.mode().equals(verificationActor(access).getMode());
+        } catch (ProblemException inactive) {
+          return false;
+        }
+      }
+    }, completed -> agentCheckFinished(access, completed, true));
+    if (!background) agentCheckFinished(access, result, false);
+    return VerificationEvidence.observe(result);
+  }
+
+  private void agentCheckFinished(RunTickets.Access access, VerificationEvidence.Check result, boolean notify) {
+    ActiveRun run = access.activeRun();
+    synchronized (run) {
+      if (active.get(run.id()) != run || run.ending()) return;
+      var row = access.verifiedRun();
+      var p = stagesChecked(row);
+      if (p == null || p.round() != result.round() || p.workProfile() == null) return;
+      boolean checking = p.stage() == Stage.CHECKS && "verification".equals(p.waiting());
+      if (checking && "product-failure".equals(result.outcome()) && !"red".equals(result.phase()) && p.round() < p.limit()) {
+        var next = pipelines.update(row, q -> q.at(Stage.IMPLEMENTATION, null).nextRound());
+        beginWork(row, next.round());
+        stageItem(run, Stage.IMPLEMENTATION, "The agent is correcting a failed check", result.diagnostic(), "warning");
+        tellAgent(run, "Fix the failed check on " + result.selector() + " and rerun it. " + FirstMessage.profileWork(p.workProfile()));
+      } else if (notify && (checking || p.stage() == Stage.IMPLEMENTATION) && !"expected-red".equals(result.outcome())) {
+        tellAgent(run, "The " + result.recipe() + " check finished: " + result.outcome()
+            + ". Read get_verification and continue from the observed result.");
+      }
+    }
+  }
+
   private VerificationTarget verificationTarget(DevelopmentRunEntity row, PipelineRows.Pipeline p,
       List<Reviewed> checked) {
     StageRows.Found file = stageRows.find(row);
@@ -2237,7 +2303,7 @@ public class RunService {
     }
     pipelines.update(row, q -> q.at(Stage.CHECKS, null));
     maybeStartChecks(run, row);
-    if (p.workProfile() != null) return "GateRook has the work report. Check Verification for results and required actions on this revision, then end your turn.";
+    if (p.workProfile() != null) return "GateRook has the work report. Follow its next verification instruction if a check is missing. Otherwise end your turn.";
     return "GateRook has your report, and separate sessions check the work next. End your turn: GateRook tells you "
         + "what they find.";
   }
@@ -2627,6 +2693,12 @@ public class RunService {
         default -> null;
       };
       if (waiting != null) {
+        if (p.workProfile() != null && verificationEvidence != null && verificationEvidence.running(run.id())) return;
+        if (p.workProfile() != null && run.waiting() == null && run.remindAboutReport(p.stage().id(), p.round())) {
+          tellAgent(run, p.stage() == Stage.IMPLEMENTATION ? FirstMessage.profileWork(p.workProfile())
+              : FirstMessage.askFor(p.stage(), false, !p.off().contains(Stage.PLAN)));
+          return;
+        }
         pipelines.update(row, q -> q.at(q.stage(), waiting));
       }
     }
@@ -2648,7 +2720,12 @@ public class RunService {
       if (p == null) {
         return;
       }
-      if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) notifyReadySlices(run, row, p);
+      if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
+        notifyReadySlices(run, row, p);
+        if ("red".equals(p.waiting()) && "red".equals(stagesNow(row).waiting())) {
+          tellAgent(run, FirstMessage.profileWork("tdd"));
+        }
+      }
       boolean limited = switched && (WAIT_LIMIT.equals(p.waiting()) || WAIT_CHECK.equals(p.waiting()));
       if (p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || limited)
           && stageSession(run, RunTickets.Role.PLAN_REVIEW) == null) {
@@ -2668,6 +2745,7 @@ public class RunService {
           pipelines.update(row, q -> q.at(Stage.CHECKS, null));
         }
         startChecks(run, row, switched);
+        if ("verification".equals(p.waiting()) && "verification".equals(stagesNow(row).waiting())) tellAgent(run, VERIFY_WORK);
       }
       run.items().flush();
     }
@@ -2990,8 +3068,8 @@ public class RunService {
             + "Report only necessary cases, each linked to the numbered brief criteria, with an expected observable "
             + "outcome, a concrete command recipe or manual procedure, repository and prerequisites. Use local cases "
             + "for RED/GREEN (method tdd). Use method check for final regression and integration cases that already pass. "
-            + "Choose optional exact recipe, selector, testFile and expectedFailure when known. Otherwise the operator "
-            + "will choose a recipe for the specific case. Repository IDs: " + String.join(", ", repositories(row).stream()
+            + "Choose an exact executable recipe and selector for each local case, with testFile and expectedFailure for TDD. The implementer "
+            + "runs it using run_task_check. Repository IDs: " + String.join(", ", repositories(row).stream()
                 .map(RunRepository::id).toList()) + ". Name genuinely post-merge checks separately. Call report_test_plan and end your turn."
             + "\nBrief:\n" + reportText(file, p, Stage.BRIEF) + "\nPlan:\n" + reportText(file, p, Stage.PLAN)
             + (findings == null ? "" : "\nCorrect these findings and retain all unaffected cases:\n" + findings
@@ -3283,6 +3361,11 @@ public class RunService {
     startChecks(run, row, false);
   }
 
+  private static final String VERIFY_WORK = "Use get_verification, then run_task_check on the gaterook_tickets server for each missing check. "
+      + "Use the recorded criterion IDs and changed-scope requirements. Inspect changed documents yourself for agent-content. "
+      + "Never certify a result you did not observe. When checks pass GateRook starts independent review automatically. "
+      + "If the implementation must change, explain the failure and request a correction.";
+
   /**
    * Starts the checks of the run's round that have no result yet and no session; {@code again}: also those that a usage
    * limit stopped or that ended without a verdict. The round's first start records the changes they check. A check
@@ -3312,7 +3395,8 @@ public class RunService {
       if (verificationEvidence == null || !verificationEvidence.satisfied(run.id(), verificationTarget(row, p, checked))) {
         if (!"verification".equals(p.waiting())) {
           pipelines.update(row, q -> q.at(Stage.CHECKS, "verification"));
-          stageItem(run, Stage.CHECKS, "Run the required verification", "Choose a recipe for each criterion and review its result on the current changes.", "info");
+          stageItem(run, Stage.CHECKS, "The agent is verifying the changes", "GateRook records each check on the current revision.", "info");
+          tellAgent(run, VERIFY_WORK);
         }
         return;
       }

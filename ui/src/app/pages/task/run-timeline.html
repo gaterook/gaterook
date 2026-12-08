@@ -500,12 +500,14 @@
       @if (v.findings.length) {
         <ng-container [ngTemplateOutlet]="findingList" [ngTemplateOutletContext]="{ findings: v.findings }" />
       }
+      @if (!run().pipeline?.workPolicy || run().pipeline?.waiting !== 'verification') {
       <button type="button" class="gw-btn gw-btn--sm verification-skip" [attr.aria-disabled]="actionBusy() || skipping() ? 'true' : null"
         [attr.aria-busy]="skipping() ? 'true' : null" (click)="skipVerification.emit(v.target)">
         @if (skipping()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
         @else {<svg lucideIcon="skip-forward" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>}
         @if (run().pipeline?.workPolicy) {Review hand-off exceptions} @else {Skip {{ v.target.stage }} and continue to hand-off}
       </button>
+      }
     </div>
   </li>
 }

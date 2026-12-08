@@ -1020,8 +1020,8 @@ export class GwRunStageCard {
   protected readonly checksStart = computed(() => {
     const policy = this.pipeline().workPolicy;
     if (policy) return policy.reviewers.length
-      ? `Independent reviews · ${policy.reviewers.map(reviewerLabel).join(', ')}. Execution evidence appears in Verification.`
-      : 'Review the focused check in Verification.';
+      ? `Independent reviews · ${policy.reviewers.map(reviewerLabel).join(', ')}. The agent runs the required checks.`
+      : 'The agent runs a focused check.';
     // The core goes by the mode the work runs in, which a reviewed plan sets.
     const read = ['ask', 'plan'].includes(this.pipeline().workMode ?? this.run().mode)
       ? ' In this run’s mode no command runs without you, so the tests check reads the tests and runs none.'

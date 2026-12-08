@@ -9,7 +9,7 @@ final class VerificationRecipe {
   static final String VERSION = "1";
   static final Set<String> PHASES = Set.of("check", "baseline", "red", "green", "refactor");
   static final Set<String> RECIPES = Set.of("node-test", "npm-test", "npm-build", "maven-test", "maven-verify", "markdown-links",
-      "manual-content");
+      "manual-content", "agent-content");
   private static final Pattern MAVEN = Pattern.compile("(?:(?:[a-zA-Z0-9_][a-zA-Z0-9_/-]{0,100}):)?"
       + "(?:[a-zA-Z_$][a-zA-Z0-9_$.]*(?:#[a-zA-Z_$][a-zA-Z0-9_$]*)?)?");
 
@@ -27,7 +27,7 @@ final class VerificationRecipe {
       default -> {
         if (!file(selector)) throw invalid("selector");
         if (recipe.equals("markdown-links") && !selector.endsWith(".md")) throw invalid("selector");
-        if (recipe.equals("manual-content") && !Set.of("quick", "standard").contains(profile)) throw invalid("recipe");
+        if (Set.of("manual-content", "agent-content").contains(recipe) && !Set.of("quick", "standard").contains(profile)) throw invalid("recipe");
       }
     }
     if (phase.equals("check")) {
@@ -77,6 +77,7 @@ final class VerificationRecipe {
             + " " + (recipe.equals("maven-test") ? "test" : "verify");
       }
       case "markdown-links" -> "Check repository-relative Markdown links in " + selector;
+      case "agent-content" -> "Record the agent’s review of the changed document " + selector;
       case "manual-content" -> "Confirm your inspection of " + selector;
       default -> throw invalid("recipe");
     };

@@ -39,8 +39,8 @@ export function verificationProgress(run: Run | null): VerificationProgress | nu
   }
   if (waiting === 'profile') return null;
   if (waiting === 'verification') {
-    return {target, title: 'Execution evidence required',
-      detail: 'Open Verification to continue.', running: false, findings: []};
+    return {target, title: 'The agent is verifying the changes',
+      detail: 'GateRook will start the required reviews when the checks pass.', running: true, findings: []};
   }
   if (waiting && waiting !== 'limit' && waiting !== 'check') return null;
   const parts = p.stages.find(s => s.id === 'checks')?.parts ?? [];

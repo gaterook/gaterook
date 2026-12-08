@@ -97,6 +97,22 @@ class VerificationEvidenceTest {
     return evidence.execute(RUN, prepare(phase).id(), tree);
   }
 
+  @Test void aRevokedAgentGrantCannotFinishOrBeReusedAsProof() {
+    var baseline = prepare("baseline");
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
+    var done = evidence.execute(RUN, baseline.id(), tree, false, () -> calls.incrementAndGet() == 1, c -> {});
+    assertThat(done.outcome()).isEqualTo("superseded");
+    assertThat(evidence.redReady(RUN, "task", target.tddAnchor())).isFalse();
+  }
+
+  @Test void repeatingAnAgentBaselineKeepsTheSameSliceForThisSnapshot() {
+    var request = new VerificationEvidence.Request(tree, "fixture", "task", "node-test", FILE, "baseline", MARKER, FILE);
+    var baseline = evidence.prepareCheck(RUN, request, true);
+    var done = evidence.execute(RUN, baseline.id(), tree, false, () -> true, c -> {});
+    assertThat(done.outcome()).isEqualTo("baseline-captured");
+    assertThat(evidence.prepareCheck(RUN, request, true).id()).isEqualTo(baseline.id());
+  }
+
   @Test void aDockerFixtureExecutesRedThenTheSameGreenAgainstTheActualListener() throws Exception {
     assumeTrue(runner.environment("node-test", repo, tree).startsWith("docker-linux/"), "Local test image unavailable");
     assertThat(finish("baseline").outcome()).isEqualTo("baseline-captured");

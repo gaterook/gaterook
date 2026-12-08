@@ -240,6 +240,18 @@ public final class RunTickets {
       return row;
     }
 
+    void authorizeVerification(VerificationEvidence.Check check) {
+      Mode mode = Mode.of(verifiedRun().getMode());
+      if (!mode.id().equals(check.mode()) || role != Role.MAIN || mode == Mode.PLAN) throw inactive();
+      if (mode == Mode.ASK) {
+        var decision = run.permission(new PermissionAsk(run.nextId("task-check"), RunItem.ToolKind.MCP,
+            "Run a local task check", check.command(), List.of(), List.of(
+                new PermissionOption("allow", "Run once", PermissionOption.Kind.ALLOW_ONCE),
+                new PermissionOption("deny", "Decline", PermissionOption.Kind.REJECT_ONCE))));
+        if (!decision.allowed()) throw ProblemException.conflict("Check declined", "This check was declined.");
+      }
+    }
+
     private DevelopmentRunEntity scope() {
       DevelopmentRunEntity row = verifiedRun();
       if (row.getScopeKey() == null || row.getScopeKey().isBlank()) throw inactive();

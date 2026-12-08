@@ -398,7 +398,7 @@ export interface WorkPolicy {
   readonly requirements: readonly string[];
 }
 
-export type CheckRecipe = 'node-test' | 'npm-test' | 'npm-build' | 'maven-test' | 'maven-verify' | 'markdown-links' | 'manual-content';
+export type CheckRecipe = 'node-test' | 'npm-test' | 'npm-build' | 'maven-test' | 'maven-verify' | 'markdown-links' | 'manual-content' | 'agent-content';
 export type VerificationPhase = 'check' | 'baseline' | 'red' | 'green' | 'refactor';
 
 export interface CheckRequest {

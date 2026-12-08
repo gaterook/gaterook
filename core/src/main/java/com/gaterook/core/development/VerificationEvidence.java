@@ -13,6 +13,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
@@ -23,6 +25,20 @@ public final class VerificationEvidence {
   public record View(String tree, String workProfile, int round, String mode, List<Repository> repositories,
       List<String> criteria, java.util.Map<String,String> criterionLabels,
       List<VerificationRequirements.Obligation> obligations, List<VerificationPlanCase> plannedChecks, List<Check> checks) {}
+  public record Observation(String criterion, String repository, String recipe, String selector, String phase,
+      String tree, String outcome, String diagnostic, int discovered, int passed, int failed) {}
+  public record AgentView(String tree, List<Repository> repositories, java.util.Map<String,String> criteria,
+      List<String> requiredCriteria, List<VerificationRequirements.Obligation> obligations, List<VerificationPlanCase> plannedChecks,
+      List<Observation> attempts) {}
+  static Observation observe(Check c) {
+    return new Observation(c.criterion(), c.repository(), c.recipe(), c.selector(), c.phase(), c.tree(),
+        c.outcome(), c.diagnostic(), c.discovered(), c.passed(), c.failed());
+  }
+  AgentView agentView(String id) {
+    View v = view(id);
+    return new AgentView(v.tree(), v.repositories(), v.criterionLabels(), v.criteria(), v.obligations(), v.plannedChecks(),
+        v.checks().stream().skip(Math.max(0, v.checks().size() - 50)).map(VerificationEvidence::observe).toList());
+  }
   public record Request(String tree, String repository, String criterion, String recipe, String selector,
       String phase, String expectedFailure, String testFile) {}
   public record Check(String id, String repository, String criterion, String recipe, String selector, String phase,
@@ -97,6 +113,11 @@ public final class VerificationEvidence {
   }
 
   public Check prepare(String id, Request request) {
+    if ("agent-content".equals(request.recipe())) throw ProblemException.conflict("Agent inspection", "Only the task agent can report its document inspection.");
+    return prepareCheck(id, request, false);
+  }
+
+  Check prepareCheck(String id, Request request, boolean agent) {
     var target = runs.getObject().verificationTarget(id);
     authority(target, request.tree());
     String policy = policyVersion(target);
@@ -177,7 +198,8 @@ public final class VerificationEvidence {
           environment, policy, VerificationRecipe.VERSION, command, base, baseRepo, slice, blob, expectedCase, reconstructed,
           session, attempt, clock.instant().toString(), null, null, "awaiting-approval", info, null, 0, 0, 0, 0);
       Check previous = latest(history, check.repository(), check.criterion(), check.phase());
-      if (previous != null && previous.outcome().equals("awaiting-approval") && sameApproval(previous, check)) {
+      if (previous != null && sameApproval(previous, check)
+          && (previous.outcome().equals("awaiting-approval") || agent && Set.of("passed", "build-passed", "baseline-captured", "expected-red", "agent-reviewed").contains(previous.outcome()))) {
         return previous;
       }
       ledger.update(id, entries -> entries.add(check));
@@ -190,6 +212,11 @@ public final class VerificationEvidence {
   }
 
   public Check execute(String id, String checkId, String tree, boolean background) {
+    return execute(id, checkId, tree, background, () -> true, null);
+  }
+
+  Check execute(String id, String checkId, String tree, boolean background, BooleanSupplier grant, Consumer<Check> agentDone) {
+    if (!grant.getAsBoolean()) throw stale();
     var target = runs.getObject().verificationTarget(id);
     authority(target, tree);
     Check approved;
@@ -227,10 +254,11 @@ public final class VerificationEvidence {
         throw failed;
       }
     }
-    if (!background) return finish(id, approved, target, repo);
+    if (!background) return finish(id, approved, target, repo, grant, agentDone != null);
     Thread.ofVirtual().name("task-verification-" + checkId).start(() -> {
       try {
-        finish(id, approved, target, repo);
+        Check done = finish(id, approved, target, repo, grant, agentDone != null);
+        if (agentDone != null) agentDone.accept(done);
       } catch (RuntimeException failure) {
         // finish stores the interrupted outcome. The operator can inspect and retry it from the task.
         org.slf4j.LoggerFactory.getLogger(VerificationEvidence.class).warn("Task verification ended ({})",
@@ -241,12 +269,12 @@ public final class VerificationEvidence {
   }
 
   private Check finish(String id, Check approved, RunService.VerificationTarget target,
-      RunService.VerificationRepository repo) {
+      RunService.VerificationRepository repo, BooleanSupplier grant, boolean agent) {
     String checkId = approved.id();
     try {
       var result = approved.phase().equals("baseline")
           ? VerificationReports.Result.outcome("baseline-captured", "The immutable pre-fix Git tree is recorded.")
-          : runner.execute(approved, repo.worktree(), () -> authorized(id, approved));
+          : runner.execute(approved, repo.worktree(), () -> grant.getAsBoolean() && authorized(id, approved, agent));
       String outcome = result.outcome(), diagnostic = result.diagnostic();
       if (approved.phase().equals("red")) {
         if (result.expectedAssertion()) {
@@ -259,9 +287,9 @@ public final class VerificationEvidence {
         }
       }
       var current = runs.getObject().verificationTarget(id);
-      if (!policyVersion(current).equals(approved.policyVersion()) || !current.tree().equals(target.tree()) || !current.mode().equals(target.mode())
+      if (!grant.getAsBoolean() || !policyVersion(current).equals(approved.policyVersion()) || !current.tree().equals(target.tree()) || !current.mode().equals(target.mode())
           || !current.workProfile().equals(target.workProfile()) || current.round() != target.round()
-          || !current.criteria().equals(target.criteria()) || !current.state().equals(target.state())) {
+          || !current.criteria().equals(target.criteria()) || !sameState(current.state(), target.state(), agent)) {
         outcome = "superseded";
         diagnostic = "The run or its inputs changed during this attempt. Prepare a new check.";
       }
@@ -269,7 +297,7 @@ public final class VerificationEvidence {
       synchronized (lock(id)) {
         var existing = find(ledger.read(id), checkId);
         if (!existing.outcome().equals("running")) return existing;
-        finalCheck = existing.status(outcome, diagnostic, result, clock.instant());
+        finalCheck = existing.status(outcome, masker.text(diagnostic, new Taint(), MaskPolicy.SECRETS_ONLY).text(), result, clock.instant());
         update(id, finalCheck);
       }
       runs.getObject().verificationChanged(id);
@@ -286,10 +314,18 @@ public final class VerificationEvidence {
     }
   }
 
-  private boolean authorized(String id, Check approval) {
+  private static boolean sameState(String a, String b, boolean agent) {
+    return a.equals(b) || agent && Set.of("working", "idle").contains(a) && Set.of("working", "idle").contains(b);
+  }
+
+  boolean running(String id) {
+    return checks(id).stream().anyMatch(c -> "running".equals(c.outcome()));
+  }
+
+  private boolean authorized(String id, Check approval, boolean agent) {
     var t = runs.getObject().verificationTarget(id);
     return approval.policyVersion().equals(policyVersion(t)) && t.tree().equals(approval.tree()) && t.round() == approval.round() && t.mode().equals(approval.mode())
-        && t.state().equals(approval.runState()) && t.workProfile().equals(approval.workProfile())
+        && sameState(t.state(), approval.runState(), agent) && t.workProfile().equals(approval.workProfile())
         && t.criteria().contains(approval.criterion())
         && find(ledger.read(id), approval.id()).outcome().equals("running");
   }
@@ -341,12 +377,12 @@ public final class VerificationEvidence {
           emptyLinkChecks.add(c);
           continue;
         }
-        if (!Set.of("passed", "build-passed", "manual-passed").contains(c.outcome()) || !sameEnvironment.test(c)) return false;
+        if (!Set.of("passed", "build-passed", "manual-passed", "agent-reviewed").contains(c.outcome()) || !sameEnvironment.test(c)) return false;
         current.add(c);
       }
     }
     for (var empty : emptyLinkChecks) {
-      if (current.stream().noneMatch(c -> c.recipe().equals("manual-content") && c.repository().equals(empty.repository())
+      if (current.stream().noneMatch(c -> Set.of("manual-content", "agent-content").contains(c.recipe()) && c.repository().equals(empty.repository())
           && c.criterion().equals(empty.criterion()) && c.selector().equals(empty.selector()))) return false;
     }
     for (var requirement : target.obligations()) {

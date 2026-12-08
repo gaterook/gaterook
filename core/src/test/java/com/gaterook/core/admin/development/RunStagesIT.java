@@ -210,6 +210,26 @@ class RunStagesIT {
   }
 
   @Test
+  void implementerRunsARequiredCheckWithItsOwnLiveTicketGrant() throws Exception {
+    String id = start("say hello", "edit", ",\"workProfile\":\"quick\"").at("/run/id").asString();
+    JsonNode idle = awaitRun(id, r -> waits(r, "work"), "implementation");
+    Files.writeString(Path.of(idle.get("worktree").asString()).resolve("guide.md"), "[Project](README.md)\n");
+    Tickets agent = Tickets.of(runDir(id));
+    JsonNode view = agent.tool("get_verification", "{}");
+    var request = JSON.createObjectNode().put("tree", view.path("tree").asString())
+        .put("criterion", view.at("/requiredCriteria/0").asString()).put("repository", view.at("/repositories/0/id").asString())
+        .put("phase", "check").put("recipe", "markdown-links").put("selector", "guide.md");
+    assertThat(agent.refusal("run_task_check", request.deepCopy().put("recipe", "manual-content").toString()))
+        .contains("human inspection");
+    assertThat(agent.refusal("run_task_check", request.deepCopy().put("tree", "stale").toString())).contains("snapshot");
+    assertThat(agent.refusal("run_task_check", request.deepCopy().put("repository", "another").toString())).contains("snapshot");
+    assertThat(agent.tool("run_task_check", request.toString()).path("outcome").asString()).isEqualTo("passed");
+    say(id, WORK);
+    awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()), "automatic hand-off");
+    assertThat(agent.refusal("run_task_check", request.toString())).contains("during implementation");
+  }
+
+  @Test
   void quickFixChecksTheActualLinkAndStatusDoesNotReopenImplementation() throws IOException {
     String root = "/api/development/runs";
     JsonNode preview = api.expect(200, HttpMethod.POST, root + "/preview", Map.of("connection", connection,
@@ -876,7 +896,7 @@ class RunStagesIT {
     Path folder = runDir(id + "-plan-review");
     awaitRun(id, r -> idle(r) && Files.exists(folder.resolve("stdin.jsonl")), "the separate plan reviewer");
     Tickets tickets = Tickets.of(folder);
-    assertThat(tickets.tools()).contains("report_plan_review");
+    assertThat(tickets.tools()).contains("report_plan_review").doesNotContain("run_task_check", "get_verification");
     assertThat(items(id, "stage").stream().filter(i -> "Brief written".equals(i.at("/payload/text").asString())))
         .extracting(i -> i.at("/payload/questions/0").asString()).containsExactly(question, revised);
     assertThat(stage(run(id).get("pipeline"), "brief").get("parts"))
