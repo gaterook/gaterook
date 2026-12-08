@@ -37,7 +37,7 @@ class GatewaySchemaTest {
       "notify_delivery", "notify_pairing", "manual_client", "team_device", "team_account", "team_pin", "team_share",
       "team_grant", "team_org", "team_org_entry", "team_request", "team_catalog", "team_copy", "team_peer_usage",
       "team_pending_statement", "tracker_connection", "development_scope", "agent_account", "development_run",
-      "development_run_item", "development_run_memory", "development_run_pipeline", "development_run_stage");
+      "development_run_item", "development_run_memory");
 
   @DynamicPropertySource
   static void gateway(DynamicPropertyRegistry registry) {
@@ -76,7 +76,9 @@ class GatewaySchemaTest {
     var databaseTables = new java.util.HashSet<>(TABLES);
     databaseTables.add("team_host_archive"); // The opaque owner manifest is stored directly by JDBC.
     databaseTables.add("tracker_issue_cache"); // Signed ticket lists are stored directly by JDBC.
-    databaseTables.add("development_verification");
+    // Earlier releases wrote stage and verification history to these tables.
+    databaseTables.addAll(List.of("development_run_pipeline", "development_run_stage", "development_verification"));
+    databaseTables.add("github_issue_workflow");
     databaseTables.add("development_usage_sample");
     databaseTables.add("development_usage_counter");
     assertThat(tables).containsExactlyInAnyOrderElementsOf(databaseTables);
@@ -85,7 +87,9 @@ class GatewaySchemaTest {
     // V2 and V3 (M1 range V1–V9): the template row's MAC, the audit's index of approval requests. Later steps add
     // migrations in their own ranges (§4), so the M1 ones are checked by number, not as the latest.
     assertThat(jdbc.queryForList("select version from flyway_schema_history where success = 1", String.class))
-        .contains("1", "2", "3", "88", "103", "107", "110", "111", "112", "113", "114", "119", "120", "121", "122", "123");
+        .contains("1", "2", "3", "88", "103", "107", "110", "111", "112", "113", "114", "119", "120", "121", "122", "123", "126", "127");
+    assertThat(jdbc.queryForList("select name from pragma_table_info('development_run')", String.class))
+        .contains("turbo_concurrency");
     // V30 (notifications, K2): the MACs of linked accounts and of the channels' settings.
     assertThat(jdbc.queryForList("select name from pragma_table_info('notify_link')", String.class)).contains("mac");
     assertThat(jdbc.queryForList("select name from pragma_table_info('notification_channel')", String.class))

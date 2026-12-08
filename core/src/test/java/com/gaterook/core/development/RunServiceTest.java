@@ -86,7 +86,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories) {
     return new RunService(null, null, null, null, null, factories, null, null, null, null, null, null,
-        null, null, null, null, null, null, null, null, null, null, WINDOW, null);
+        null, null, null, null, null, null, null, null, null, null, WINDOW, null, null);
   }
 
   @Test
@@ -197,7 +197,7 @@ class RunServiceTest {
   private RunService service(RunRows rows, TaskUsageLedger ledger) {
     return new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, null, null, null, null,
-        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger);
+        null, null, null, null, null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
   }
 
   @Test
@@ -293,7 +293,7 @@ class RunServiceTest {
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null,
-        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
+        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
@@ -407,7 +407,7 @@ class RunServiceTest {
             mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class),
         null, null,
-        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null);
+        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null);
 
     // Running, its program holds the conversation: nothing to read.
     service.catchUp(row.getId());

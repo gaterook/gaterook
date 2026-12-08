@@ -41,7 +41,7 @@ class RunTicketController {
   private final RequestBudget budget;
   private final JsonMapper json;
   private final SchemaValidator validator;
-  /** The tools of each role: the session that reviews a plan reads tickets and skills and reports its review. */
+  private final List<ObjectNode> turboTools;
   private final List<ObjectNode> tools;
 
   RunTicketController(RunTickets tickets, RunService runs, RequestBudget budget, JsonMapper json,
@@ -98,6 +98,36 @@ class RunTicketController {
     List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, status, plan));
     if (legacyGitTools) main.addAll(List.of(merge, update));
     tools = List.copyOf(main);
+
+    ObjectNode delegate = tool("turbo_delegate", "Queue small independent coding and compilation assignments. "
+        + "Reuse the same keys when retrying a batch. Workers start from the selected task checkout's committed HEAD.", false);
+    ((ObjectNode) delegate.at("/inputSchema/properties")).putObject("parallelism").put("type", "integer")
+        .put("minimum", 1).put("maximum", 25).put("description", "Maximum simultaneous workers for this batch. "
+            + "Choose according to independence, resource needs and the run limit.");
+    var jobs = ((ObjectNode) delegate.at("/inputSchema/properties")).putObject("jobs").put("type", "array")
+        .put("minItems", 1).put("maxItems", 64);
+    var job = jobs.putObject("items").put("type", "object").put("additionalProperties", false);
+    var props = job.putObject("properties");
+    props.putObject("key").put("type", "string").put("pattern", "^[a-zA-Z0-9_-]{1,64}$");
+    props.putObject("title").put("type", "string").put("minLength", 1).put("maxLength", 160);
+    props.putObject("instruction").put("type", "string").put("minLength", 1).put("maxLength", 8000);
+    props.putObject("repository").put("type", "string").put("maxLength", 255);
+    job.putArray("required").add("key").add("title").add("instruction");
+    ((ObjectNode) delegate.get("inputSchema")).putArray("required").add("jobs");
+    ObjectNode results = tool("turbo_results", "List outstanding workers, or read a particular worker's full "
+        + "result, branch and exact commit range by jobId. Set wait to wait briefly for completion.", true);
+    string(results, "jobId", 36, false);
+    ((ObjectNode) results.at("/inputSchema/properties")).putObject("wait").put("type", "boolean");
+    ObjectNode processed = tool("turbo_processed", "Release a worker's worktree after reviewing and processing "
+        + "its result. Supply the revision and headSha from turbo_results. Choose integrated, reviewed or discarded.", false);
+    string(processed, "jobId", 36, true);
+    string(processed, "headSha", 64, false);
+    string(processed, "disposition", 12, true);
+    ((ObjectNode) processed.at("/inputSchema/properties/disposition")).putArray("enum")
+        .add("integrated").add("reviewed").add("discarded");
+    ((ObjectNode) processed.at("/inputSchema/properties")).putObject("revision").put("type", "integer").put("minimum", 1);
+    ((ArrayNode) processed.at("/inputSchema/required")).add("revision");
+    turboTools = List.of(delegate, results, processed);
   }
 
   @PostMapping(RunTickets.PATH)
@@ -128,6 +158,9 @@ class RunTicketController {
     }
     try {
       return McpPostBody.write(json, 200, JsonRpc.result(env.id(), handle(access.get(), env)));
+    } catch (ProblemException e) {
+      // The authenticated session may have expired or lost its verified scope during dispatch.
+      return ResponseEntity.status(403).header(HttpHeaders.CACHE_CONTROL, "no-store").build();
     } catch (McpException e) {
       return McpPostBody.write(json, McpException.status(env.era(), e.code()),
           JsonRpc.error(env.id(), e.code(), e.getMessage(), e.data()));
@@ -147,7 +180,9 @@ class RunTicketController {
       }
       case "tools/list" -> {
         ObjectNode out = json.createObjectNode();
-        tools.forEach(out.putArray("tools")::add);
+        ArrayNode listed = out.putArray("tools");
+        tools.forEach(listed::add);
+        if (access.turboEnabled()) turboTools.forEach(listed::add);
         return ResultWriter.complete(env, out, 0);
       }
       case "tools/call" -> {
@@ -178,7 +213,8 @@ class RunTicketController {
       throw McpException.invalidParams("These tools run synchronously and cannot be requested as tasks.");
     }
     String name = env.params().path("name").asString("");
-    ObjectNode tool = tools.stream().filter(t -> name.equals(t.path("name").asString()))
+    var available = name.startsWith("turbo_") && access.turboEnabled() ? turboTools : tools;
+    ObjectNode tool = available.stream().filter(t -> name.equals(t.path("name").asString()))
         .findFirst().orElseThrow(() -> McpException.invalidParams("Choose one of the listed tools."));
     JsonNode args = env.params().has("arguments") ? env.params().get("arguments") : json.createObjectNode();
     List<SchemaValidator.Violation> violations = validator.validateBounded(tool.get("inputSchema"), args,
@@ -190,6 +226,11 @@ class RunTicketController {
     ObjectNode data;
     try {
       data = switch (name) {
+        case "turbo_delegate" -> runs.turboDelegate(access, args.get("jobs"),
+            args.has("parallelism") ? args.get("parallelism").asInt() : null);
+        case "turbo_results" -> runs.turboResults(access, args.path("jobId").asString(null), args.path("wait").asBoolean(false));
+        case "turbo_processed" -> runs.turboProcessed(access, args.get("jobId").asString(),
+            args.get("revision").asLong(), args.path("headSha").asString(null), args.get("disposition").asString());
         case "list_tickets" -> page(access.list(args.path("query").asString(null), args.path("cursor").asString(null)));
         case "get_ticket" -> ticket(access.get(key));
         case "update_plan" -> json.createObjectNode().put("updated", runs.updatePlan(access, args.get("steps")));

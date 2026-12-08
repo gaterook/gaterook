@@ -142,6 +142,12 @@ public class DevelopmentRunEntity {
   @Column(name = "profile_policy", updatable = false)
   private Boolean profilePolicy;
 
+  @Column(name = "turbo_concurrency", updatable = false)
+  private Integer turboConcurrency;
+
+  public Integer getTurboConcurrency() { return turboConcurrency; }
+  public void setTurboConcurrency(int concurrency) { turboConcurrency = concurrency; }
+
   public Boolean getProfilePolicy() { return profilePolicy; }
 
   @Version

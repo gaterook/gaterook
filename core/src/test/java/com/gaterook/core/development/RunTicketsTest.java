@@ -37,9 +37,9 @@ class RunTicketsTest {
   @Test
   void replacementExpiryAndStopInvalidateEvenAPreviouslyAuthenticatedRequest() {
     when(clock.instant()).thenReturn(start);
-    var first = tickets.endpoints(run, List.of()).getFirst();
+    var first = tickets.endpoints(run, List.of(), false).getFirst();
     var oldAccess = tickets.authenticate(first.token()).orElseThrow();
-    var replacement = tickets.endpoints(run, List.of()).getFirst();
+    var replacement = tickets.endpoints(run, List.of(), false).getFirst();
     assertThat(tickets.authenticate(first.token())).isEmpty();
     assertThatThrownBy(() -> oldAccess.get("PAY-1")).isInstanceOf(ProblemException.class);
     var current = tickets.authenticate(replacement.token()).orElseThrow();
@@ -70,8 +70,8 @@ class RunTicketsTest {
     when(row.getScopeKey()).thenReturn("PAY");
     when(row.getConnectionId()).thenReturn("jira");
     when(row.getMode()).thenReturn("ask");
-    var previous = tickets.authenticate(tickets.endpoints(asking, List.of()).getFirst().token()).orElseThrow();
-    var current = tickets.authenticate(tickets.endpoints(asking, List.of()).getFirst().token()).orElseThrow();
+    var previous = tickets.authenticate(tickets.endpoints(asking, List.of(), false).getFirst().token()).orElseThrow();
+    var current = tickets.authenticate(tickets.endpoints(asking, List.of(), false).getFirst().token()).orElseThrow();
     try {
       var first = CompletableFuture.supplyAsync(() -> current.comment("PAY-1", "Reviewed", "1"));
       awaitPermission(broker, "perm:first");
@@ -103,7 +103,7 @@ class RunTicketsTest {
   @Test
   void changedRunRowsOrAnUnverifiedModeCannotAuthorizeReadsOrWrites() {
     when(clock.instant()).thenReturn(start);
-    var access = tickets.authenticate(tickets.endpoints(run, List.of()).getFirst().token()).orElseThrow();
+    var access = tickets.authenticate(tickets.endpoints(run, List.of(), false).getFirst().token()).orElseThrow();
     var row = mock(DevelopmentRunEntity.class);
     when(rows.get("run")).thenReturn(row);
     when(rows.verified(row)).thenReturn(false);

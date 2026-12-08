@@ -270,6 +270,14 @@ A token's value goes to the agent's session alone: never into the worktree, a lo
 
 Endpoints keep their own tool modes, policies and approvals in every run mode, Bypass permissions included: a call the agent makes goes through the endpoint like any other client's. The run lists its calls that wait for a person on **Approvals** (`GET /api/development/runs/{id}/approvals`, with the action's summary masked), and `approvals` in the run counts them.
 
+### TurboCode
+
+Select **TurboCode** when starting a Codex or Claude Code task. The selected agent stays in charge of planning, integration and testing. The worker limit applies across all batches for this run. The start form accepts a maximum from 1 to 25, with 25 as the default. The coordinator chooses how many assignments to create and how many workers to use for each batch. A batch can contain more jobs than its parallelism limit. Independent assignments run together. Dependent assignments start after the coordinator integrates their prerequisites.
+
+The coordinator calls `turbo_delegate` with small independent assignments. Each assignment names one selected repository and has a stable key so a retried call returns the same job. GateRook selects a Luna model offered by the Codex account or a Haiku model offered by the Claude account. Each worker starts at the committed tip of the coordinator's task branch in its own registered Git worktree. The coordinator commits any prerequisites before dispatch. Workers edit their assigned code, check it and run a focused compilation. They use isolated provider sessions and receive no GateRook endpoint tokens.
+
+The task sidebar follows each worker's state, model and result. The coordinator uses `turbo_results` to collect reports and inspect the checkpointed commits in its own repository. It integrates the changes it accepts, runs the combined tests and calls `turbo_processed` for each reviewed result. GateRook checks the acknowledged revision, commit and checkout before releasing that worktree. An integrated disposition requires the worker checkpoint to be in the task branch history. The coordinator can record a reviewed disposition after manually adapting a change. Reading a result leaves it available for inspection. If a worker is interrupted, its recorded work remains available to the coordinator after resume. A checked-out branch that changed after review requires a fresh review.
+
 ### 6.5 The first message and masking
 
 #### Task skills
@@ -496,6 +504,8 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | V121 | Historical workflow records in `development_run_pipeline` and `development_run_stage`. The current run service reads progress from conversation items. |
 | V122 | `development_scope.rules`: the project's rules for agents in order, each with the task it came from and when it was added, under the scope MAC; a row without rules keeps the MAC input it had |
 | V123 | `development_usage_sample` stores per-run token and USD measurements by agent and model. `development_usage_counter` tracks the last cumulative provider readings across turns and restarts. |
+| V126 | `github_issue_workflow` stores signed intermediate statuses of GitHub issues. |
+| V127 | The run MAC covers the optional TurboCode concurrency ceiling. Signed worker items record assignments, checkpoint commits and coordinator dispositions. |
 
 ## 10. Configuration
 

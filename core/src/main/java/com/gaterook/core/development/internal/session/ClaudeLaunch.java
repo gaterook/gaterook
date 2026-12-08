@@ -122,7 +122,7 @@ final class ClaudeLaunch {
     ArrayNode allow = permissions.putArray("allow");
     for (Endpoint e : spec.endpoints()) {
       if (Endpoint.TICKET_SERVER.equals(e.name())) {
-        Endpoint.TICKET_TOOLS.forEach(name -> allow.add("mcp__" + e.name() + "__" + name));
+        e.ticketTools().forEach(name -> allow.add("mcp__" + e.name() + "__" + name));
       } else if (Endpoint.BROWSER_SERVER.equals(e.name())) {
         Endpoint.BROWSER_TOOLS.forEach(name -> allow.add("mcp__" + e.name() + "__" + name));
       } else if (mode == Mode.EDIT) {

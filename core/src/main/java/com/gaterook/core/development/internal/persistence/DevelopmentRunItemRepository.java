@@ -22,6 +22,8 @@ public interface DevelopmentRunItemRepository
   /** Items of these kinds still open: a permission request or a question that waits. */
   List<DevelopmentRunItemEntity> findByRunIdAndKindInAndDoneFalse(String runId, Collection<String> kinds);
 
+  List<DevelopmentRunItemEntity> findByRunIdAndKindOrderByPositionAsc(String runId, String kind);
+
   /** The most recent item of any of the specified kinds in conversation order. */
   Optional<DevelopmentRunItemEntity> findFirstByRunIdAndKindInOrderByPositionDesc(String runId, Collection<String> kinds);
 

@@ -98,6 +98,57 @@ public final class RunRows {
     return readTx.execute(s -> items.findTop500ByRunIdAndSeqGreaterThanOrderBySeqAsc(id, after));
   }
 
+  /** Worker records belong to the coordinator's account generation. They never enter transferable chat memory. */
+  public List<ObjectNode> workers(String id, long generation) {
+    return readTx.execute(s -> items.findByRunIdAndKindOrderByPositionAsc(id, "turbo_worker").stream()
+        .map(this::worker).filter(job -> job.path("generation").asLong(-1) == generation).toList());
+  }
+
+  public Optional<ObjectNode> worker(String id, long generation, String jobId) {
+    return readTx.execute(s -> items.findById(new DevelopmentRunItemEntity.Key(id, "turbo@" + jobId))
+        .map(this::worker).filter(job -> job.path("generation").asLong(-1) == generation));
+  }
+
+  private ObjectNode worker(DevelopmentRunItemEntity item) {
+    if (!"turbo_worker".equals(item.getKind()) || !mac.verify("development_turbo_worker", item.getRunId(),
+        item.getSeq(), mac.fields().put("item", item.getItemId()).put("payload", item.getPayload()),
+        item.getContextMac())) throw changedOutside();
+    return (ObjectNode) JSON.readTree(item.getPayload());
+  }
+
+  /** Persist the complete dispatch before launching any session. Later transitions compare their prior revision. */
+  public long writeWorkers(String id, long generation, List<ObjectNode> jobs) {
+    return tx.execute(s -> {
+      DevelopmentRunEntity owner = row(id);
+      if (!verified(owner) || owner.getTurboConcurrency() == null || owner.getAgentGeneration() != generation)
+        throw changedOutside();
+      long seq = items.maxSeq(id);
+      for (ObjectNode job : jobs) {
+        String key = "turbo@" + job.get("jobId").asString();
+        var prior = items.findById(new DevelopmentRunItemEntity.Key(id, key)).orElse(null);
+        long revision = job.get("revision").asLong();
+        if ((prior == null ? 0 : worker(prior).path("revision").asLong()) + 1 != revision
+            || generation != job.get("generation").asLong()) throw changedOutside();
+        String payload = JSON.writeValueAsString(job);
+        boolean done = job.get("done").asBoolean();
+        Instant now = clock.instant();
+        seq++;
+        if (prior == null) prior = new DevelopmentRunItemEntity(id, key, seq, "turbo_worker", payload, done, now);
+        else prior.update(seq, payload, done, now);
+        signWorker(prior);
+        items.save(prior);
+      }
+      return seq;
+    });
+  }
+
+  public void verifyWorker(DevelopmentRunItemEntity item) { worker(item); }
+
+  private void signWorker(DevelopmentRunItemEntity item) {
+    item.signWorker(mac.sign("development_turbo_worker", item.getRunId(), item.getSeq(),
+        mac.fields().put("item", item.getItemId()).put("payload", item.getPayload())));
+  }
+
   /** Only a signed selection from the original start form can name skills in the switch preview. */
   public List<String> initialSkills(String id) {
     return readTx.execute(s -> items.findFirstByRunIdAndKindOrderByPositionAsc(id, "user")
@@ -246,6 +297,16 @@ public final class RunRows {
         i.update(++seq, JSON.writeValueAsString(payload), true, now);
         if (trusted) signContextItem(i, generation);
       }
+      if (row.getTurboConcurrency() != null) {
+        for (var item : items.findByRunIdAndKindInAndDoneFalse(id, List.of("turbo_worker"))) {
+          ObjectNode job = worker(item);
+          job.put("done", true).put("status", "cancelled").put("needsRecovery", true)
+              .put("result", "GateRook stopped while this worker was pending. The coordinator can review its checkout.")
+              .put("revision", job.get("revision").asLong() + 1);
+          item.update(++seq, JSON.writeValueAsString(job), true, now);
+          signWorker(item);
+        }
+      }
       boolean idle = ActiveRun.IDLE.equals(row.getState());
       if (!idle) {
         ObjectNode notice = JSON.createObjectNode().put("type", "notice").put("level", "warning")
@@ -326,6 +387,7 @@ public final class RunRows {
 
   private JsonNode fields(DevelopmentRunEntity r) {
     ObjectNode f = mac.fields();
+    if (r.getTurboConcurrency() != null) f.put("turboConcurrency", r.getTurboConcurrency());
     if (r.getProfilePolicy() != null) f.put("profilePolicy", r.getProfilePolicy());
     f.put("connectionId", r.getConnectionId());
     f.put("trackerKind", r.getTrackerKind());

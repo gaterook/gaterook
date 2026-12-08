@@ -13,6 +13,7 @@ import com.gaterook.core.development.internal.git.GitRemotes;
 import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.development.internal.git.Worktrees;
+import com.gaterook.core.development.internal.git.TurboWorktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
@@ -104,8 +105,8 @@ import tools.jackson.databind.node.ObjectNode;
  * (issue, folder, branches, agent and account), makes the worktree, gives the agent a token for each endpoint the
  * person chose, sends the issue as the first message (masked) and then follows the conversation: the person's
  * messages and attachments, the agent's permission requests and questions, a change of mode, model or effort,
- * interrupting a turn, stopping and resuming the run. The person reviews what the run changed and hands it off
- * through GateRook, asks the current agent to merge or open a pull request in chat, or discards it.
+ * interrupting a turn, stopping and resuming the run. The person reviews the changes, asks the current agent to merge or open a pull
+ * request in chat, or discards the run.
  * Everything a request names is an id the core knows or a value it checks; paths come from the core's own records,
  * never from the request.
  */
@@ -162,7 +163,7 @@ public class RunService {
       String worktree, String worktreeDisplay, List<String> endpoints, String error,
       long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
-      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput) {}
+      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput, boolean turboCode, int turboConcurrency) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -369,6 +370,10 @@ public class RunService {
   private final RunDiffSnapshots diffSnapshots = new RunDiffSnapshots();
   private final Map<String, AgentSession.Factory> factories = new ConcurrentHashMap<>();
   private final RunRows rows;
+  private final TurboWorker turboWorker;
+  private final TurboCode turbo;
+  private final Map<ActiveRun, TurboWorker.Prepared> turboModels = new ConcurrentHashMap<>();
+  private final Set<ActiveRun> turboReturns = ConcurrentHashMap.newKeySet();
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
@@ -422,7 +427,7 @@ public class RunService {
       RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
-      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow, TaskUsageLedger usageLedger) {
+      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow, TaskUsageLedger usageLedger, TurboWorker turboWorker) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -436,6 +441,8 @@ public class RunService {
     this.git = git;
     this.changes = git == null ? null : new Changes(git);
     this.rows = rows;
+    this.turboWorker = turboWorker;
+    this.turbo = new TurboCode(rows, new TurboWorktrees(git), turboWorker, text -> mask(text).text());
     this.items = items;
     this.endpoints = endpoints;
     this.tokens = tokens;
@@ -502,6 +509,7 @@ public class RunService {
         }
       }
     }
+    turbo.close();
     events.close();
   }
 
@@ -730,7 +738,9 @@ public class RunService {
 
   public Sent start(String previewId, String message, String modeId, String model, String effort,
       List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch,
-      List<MessageAttachment> attachments) {
+      List<MessageAttachment> attachments, boolean turboCode, long turboConcurrency) {
+    if (turboConcurrency < 1 || turboConcurrency > 25) throw ProblemException.unprocessable("Worker limit",
+        "Choose between 1 and 25 parallel workers.", "/turboConcurrency");
     if (branch != null && !Worktrees.validRunBranch(branch)) {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
@@ -746,6 +756,7 @@ public class RunService {
     List<String> chosen = endpoints(endpointSlugs);
     Pending pending = pending(previewId);
     Preview p = pending.view();
+    if (turboCode) TurboCode.requireProvider(p.agent());
     List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);
     Set<String> offered = p.skills().stream().map(TaskSkills.Skill::id).collect(java.util.stream.Collectors.toSet());
     if (!offered.containsAll(requested)) {
@@ -824,6 +835,7 @@ public class RunService {
       DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
           p.title(), p.scope(), primary.folder(), pending.agent().id(), account.id(), mode.id(), cleanModel,
           cleanEffort, primary.branch(), primary.baseBranch(), JSON.writeValueAsString(chosen), clock.instant());
+      if (turboCode) draft.setTurboConcurrency((int) turboConcurrency);
       draft.setBaseSha(primary.baseSha());
       draft.setWorktree(primary.worktree());
       draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
@@ -872,6 +884,7 @@ public class RunService {
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = available.taskMessage(task.text(), requested, true);
     String guidance = FirstMessage.instructions(p.key(), prepared.repositories(), scratch)
+        + (turboCode ? TurboCode.GUIDANCE : "")
         + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "");
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
@@ -902,7 +915,7 @@ public class RunService {
       }
       AgentSession session = factory.create(new AgentSession.Spec(row.getId(), pending.agent(), found.program(),
           workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
-          servers(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots, scratch), run);
+          servers(run, issued.endpoints(), row.getTurboConcurrency() != null), run.broker().paths().readOnly(), null, roots, scratch), run);
       run.session(session);
       String firstGuidance = p.startStatus() == null ? guidance : guidance + requestStatusAtStart(run, p, warnings);
       run.items().flush();
@@ -961,6 +974,10 @@ public class RunService {
         payload = JSON.readTree(i.getPayload());
       } catch (JacksonException e) {
         payload = JsonNodeFactory.instance.objectNode();
+      }
+      if ("turbo_worker".equals(i.getKind())) {
+        rows.verifyWorker(i);
+        ((ObjectNode) payload).remove(List.of("instruction", "patch", "patchTruncated", "needsRecovery", "reviewedRevision"));
       }
       var attachments = payload.path("attachments");
       if (attachments.isArray() && attachments.valueStream().anyMatch(a -> a.has("preview"))) {
@@ -1134,6 +1151,101 @@ public class RunService {
   }
 
   // ── The conversation ────────────────────────────────────────────────────────────────────────────────────────
+
+  private TurboCode.Context turboContext(RunTickets.Access access) {
+    ActiveRun run = access.activeRun();
+    var row = access.verifiedRun();
+    requireRecipient(run, row, run.items().generation());
+    long epoch = run.workerEpoch();
+    if (row.getTurboConcurrency() == null || !ActiveRun.WORKING.equals(run.state()) || !run.acceptsWorkerGrant(epoch)) {
+      throw ProblemException.conflict("TurboCode", "Use the coordinator tools during an active TurboCode turn.");
+    }
+    long generation = row.getAgentGeneration();
+    return new TurboCode.Context(run, generation, row.getTurboConcurrency(), repositories(row), seq -> {
+      var current = active.get(run.id());
+      if (current != null) current.items().observe(seq);
+      if (!coreStopping) {
+        if (current != null) events.changed(run.id(), current.state(), current.waiting(), current.items().seq());
+        else events.changed(run.id(), rows.get(run.id()).getState(), null, seq);
+      }
+    }, () -> {
+      var current = access.verifiedRun();
+      requireRecipient(run, current, generation);
+      if (coreStopping || !run.acceptsWorkerGrant(epoch) || !row.getMode().equals(current.getMode())) throw recipientChanged();
+    }, () -> {
+      synchronized (run) {
+        if (!run.acceptsWorkerGrant(epoch)) return;
+        turboReturns.add(run);
+        wakeTurbo(run);
+      }
+    });
+  }
+
+  public ObjectNode turboDelegate(RunTickets.Access access, JsonNode jobs, Integer requestedParallelism) {
+    var context = turboContext(access);
+    var entries = turbo.assignments(context, jobs);
+    int parallelism = requestedParallelism == null ? context.concurrency() : requestedParallelism;
+    var row = access.verifiedRun();
+    String details = entries.stream().map(a -> a.key() + " · " + Path.of(a.repo().worktree()).getFileName()
+        + " (" + a.repo().branch() + ")\n" + a.title()
+        + "\n" + a.instruction()).collect(Collectors.joining("\n\n"));
+    if (Mode.ASK == Mode.of(row.getMode()) && details.length() > 12000)
+      throw ProblemException.unprocessable("TurboCode", "Split this batch so every assignment fits in the approval.", "/jobs");
+    allowAgent(access, row, "Delegate " + entries.size() + " TurboCode assignments (up to "
+        + Math.min(entries.size(), Math.min(parallelism, context.concurrency())) + " in parallel)",
+        details, "Allow these workers to edit and compile in their own worktrees", false);
+    context.checkOwner().run();
+    var selected = turboModels.computeIfAbsent(context.run(), unused -> prepareWorkers(row));
+    synchronized (context.run()) {
+      try {
+        turboContext(access);
+        return turbo.delegate(context, selected, entries, parallelism);
+      } finally {
+        if (active.get(context.id()) != context.run()) turboModels.remove(context.run());
+      }
+    }
+  }
+
+  private TurboWorker.Prepared prepareWorkers(DevelopmentRunEntity row) {
+    var spec = AgentCatalog.find(row.getAgent()).orElseThrow();
+    var account = runAccount(spec, row.getAccountId());
+    var program = programs.find(spec);
+    if (!runnable(program)) throw notInstalled(spec);
+    try {
+      return turboWorker.prepare(new TurboWorker.Parent(spec,
+          AgentCatalog.launch(spec, program.program(), accounts.folderFor(account.id()), System.getenv()),
+          runDir(privateFolderId(row.getId(), row.getAgentGeneration()))));
+    } catch (IOException | SessionException e) {
+      throw ProblemException.conflict("TurboCode worker model", shown(e.getMessage()));
+    }
+  }
+
+  public ObjectNode turboResults(RunTickets.Access access, String jobId, boolean wait) {
+    var context = turboContext(access);
+    return turbo.results(context, jobId, wait);
+  }
+
+  public ObjectNode turboProcessed(RunTickets.Access access, String id, long revision, String head, String disposition) {
+    var context = turboContext(access);
+    synchronized (context.run()) {
+      return turbo.processed(context, id, revision, head, disposition);
+    }
+  }
+
+  /** A coordinator that finished its turn while workers were still busy gets their results on a fresh turn. */
+  private void wakeTurbo(ActiveRun run) {
+    synchronized (run) {
+      if (coreStopping || active.get(run.id()) != run || run.ending()) {
+        turboReturns.remove(run);
+        return;
+      }
+      if (!ActiveRun.IDLE.equals(run.state()) || !turboReturns.remove(run)) return;
+      if (!turbo.outstanding(run.id(), run.items().generation())) return;
+      send(run, List.of(ActiveRun.Queued.fromGateRook(run.nextId("user"),
+          "TurboCode worker results are ready. Read turbo_results, review and process the assignments, "
+              + "then run the combined checks in your task checkout.", clock.instant(), run.items().seq())));
+    }
+  }
 
   public boolean updatePlan(RunTickets.Access access, JsonNode steps) {
     ActiveRun run = access.activeRun();
@@ -1315,6 +1427,11 @@ public class RunService {
     run.sendNow(message);
     announce(run);
     // Under the run's lock: the turn in progress can't end and the message's own turn start before the interrupt.
+    synchronized (run) {
+      run.revokeWorkerGrants();
+      turbo.cancel(run);
+      turboReturns.remove(run);
+    }
     run.endWaits("The person interrupted the turn.");
     run.session().cancel();
   }
@@ -1418,6 +1535,11 @@ public class RunService {
           nextEffort))) {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
+      if (mode != was) {
+        run.revokeWorkerGrants();
+        turbo.cancel(run);
+        turboReturns.remove(run);
+      }
       run.broker().mode(mode);
       rows.update(id, r -> {
         if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
@@ -1446,6 +1568,11 @@ public class RunService {
     if (!ActiveRun.WORKING.equals(run.state())) {
       throw ProblemException.conflict("Nothing to interrupt", "The agent isn't working on a turn now.");
     }
+    synchronized (run) {
+      run.revokeWorkerGrants();
+      turbo.cancel(run);
+      turboReturns.remove(run);
+    }
     run.endWaits("The person interrupted the turn.");
     run.session().cancel();
     return get(id);
@@ -1471,6 +1598,13 @@ public class RunService {
   }
 
 
+
+  private void checkWorkersProcessed(DevelopmentRunEntity row) {
+    if (row.getTurboConcurrency() != null && turbo.outstanding(row.getId(), row.getAgentGeneration())) {
+      throw ProblemException.conflict("TurboCode worktrees still in use",
+          "The current coordinator needs to process its worker results before switching agents or discarding the task.");
+    }
+  }
 
   private static String agentName(String agentId) {
     return AgentCatalog.find(agentId).map(AgentSpec::name).orElse(agentId);
@@ -1685,6 +1819,10 @@ public class RunService {
       DevelopmentRunEntity row = verified(id);
       ActiveRun previous = active.get(id);
       if (change != null) {
+        if (row.getTurboConcurrency() != null) {
+          TurboCode.requireProvider(change.agent());
+          checkWorkersProcessed(row);
+        }
         change.check(row);
       }
       if (previous != null && change == null) {
@@ -1740,6 +1878,7 @@ public class RunService {
         if (previous != null) {
           synchronized (previous) {
             DevelopmentRunEntity reviewed = verified(id);
+            checkWorkersProcessed(reviewed);
             change.check(reviewed);
             change.checkLive(previous);
             context = reviewedContext(reviewed, change);
@@ -1800,7 +1939,7 @@ public class RunService {
         }
         AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
             found.program(), worktree, runDir, accountEnv, new AgentSession.Settings(mode, starting.getModel(),
-                starting.getEffort()), servers(run, issued.endpoints()), run.broker().paths().readOnly(),
+                starting.getEffort()), servers(run, issued.endpoints(), starting.getTurboConcurrency() != null), run.broker().paths().readOnly(),
             starting.getSessionId(), roots, scratch), run);
         run.session(session);
         run.items().flush();
@@ -1932,7 +2071,13 @@ public class RunService {
       discardParents();
       ActiveRun run = active.get(id);
       if (run != null) {
-        stopActive(run);
+        synchronized (run) {
+          checkWorkersProcessed(row);
+          run.end(ActiveRun.STOPPED);
+        }
+        closeEndedRun(run, ActiveRun.STOPPED);
+      } else {
+        checkWorkersProcessed(row);
       }
       List<RunRepository> all = repositories(row);
       try {
@@ -2371,7 +2516,7 @@ public class RunService {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
       access.verifiedRun();
-      // The stage can have changed while the person decided.
+      // Revalidate the live run after the permission decision.
       Reviewed now = agentRepository(row, repository);
       String sha = localBranches(now.repo()).get(target);
       if (sha == null) {
@@ -2604,7 +2749,7 @@ public class RunService {
     try {
       dir = runDir(row.getId());
     } catch (IOException e) {
-      throw ProblemException.conflict("Hand-off", shown("GateRook could not use the run's private folder: "
+      throw ProblemException.conflict("Git checkpoint", shown("GateRook could not use the run's private folder: "
           + e.getMessage()));
     }
     Path file = dir.resolve("commit-message.txt");
@@ -2615,9 +2760,9 @@ public class RunService {
     } catch (Changes.Stale e) {
       throw ProblemException.conflict("Changed since the review", shown(e.getMessage()));
     } catch (GitException e) {
-      throw ProblemException.conflict("Hand-off", shown(e.getMessage()));
+      throw ProblemException.conflict("Git checkpoint", shown(e.getMessage()));
     } catch (IOException e) {
-      throw ProblemException.conflict("Hand-off", shown("GateRook could not write the commit message: "
+      throw ProblemException.conflict("Git checkpoint", shown("GateRook could not write the commit message: "
           + e.getMessage()));
     } finally {
       deleteTree(file);
@@ -2685,6 +2830,8 @@ public class RunService {
         if (active.get(run.id()) != run || run.ending()) return;
         var reopened = rows.update(run.id(), r -> r.setSessionId(sessionId));
         if (!reopened.needsContext()) run.requestReviewReminder();
+        if (reopened.getTurboConcurrency() != null && turbo.outstanding(run.id(), reopened.getAgentGeneration()))
+          turboReturns.add(run);
         // The messages the person sent while the agent started are the ones it would wait for.
         List<ActiveRun.Queued> waiting = run.takeTurn();
         if (waiting.isEmpty()) {
@@ -2717,6 +2864,8 @@ public class RunService {
             throw new SessionException("The reviewed summary contains newly protected information. Switch agents "
                 + "and review the updated summary before sharing it.");
           }
+          if (row.getTurboConcurrency() != null) prompt = new AgentSession.Prompt(
+              TurboCode.GUIDANCE + "\n" + prompt.text(), prompt.attachments(), prompt.itemId(), prompt.reviewedBranchAction());
           run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row),
               run.broker().paths().scratch(), summary, prompt));
         } catch (SessionException e) {
@@ -2861,7 +3010,13 @@ public class RunService {
     synchronized (run) {
       run.end(state);
     }
-    // Wait outside the run lock for every program and its children, including a role already closing.
+    closeEndedRun(run, state);
+  }
+
+  private void closeEndedRun(ActiveRun run, String state) {
+    turbo.cancel(run);
+    turboReturns.remove(run);
+    // Closing the program may wait for a callback that takes the run lock.
     AgentSession session = run.session();
     if (session != null) session.close();
     if (active.get(run.id()) == run) {
@@ -3028,6 +3183,13 @@ public class RunService {
 
       @Override
       public void turnEnded(ActiveRun run, String stopReason) {
+        if (!"end_turn".equals(stopReason)) {
+          synchronized (run) {
+            run.revokeWorkerGrants();
+            turbo.cancel(run);
+            turboReturns.remove(run);
+          }
+        }
         RunService.this.turnEnded(run);
       }
 
@@ -3090,18 +3252,22 @@ public class RunService {
         LOG.warn("Development run {}: state {} not stored: {}", run.id(), state, e.getClass().getSimpleName());
       }
       events.changed(run.id(), state, over ? null : waiting, seq);
+      if (ActiveRun.IDLE.equals(state) && turboReturns.contains(run)) Thread.ofVirtual().start(() -> wakeTurbo(run));
     }
   }
 
   /** The endpoints a start of the program gets: the person's selection, the ticket server and the browser. */
-  private List<AgentSession.Endpoint> servers(ActiveRun run, List<AgentSession.Endpoint> selected) {
-    List<AgentSession.Endpoint> all = tickets.endpoints(run, selected);
+  private List<AgentSession.Endpoint> servers(ActiveRun run, List<AgentSession.Endpoint> selected, boolean turboCode) {
+    List<AgentSession.Endpoint> all = tickets.endpoints(run, selected, turboCode);
     return browser == null ? all : browser.endpoints(run, all);
   }
 
   private void ended(ActiveRun run) {
     synchronized (run) {
       if (active.get(run.id()) != run) return;
+      turbo.retire(run);
+      turboModels.remove(run);
+      turboReturns.remove(run);
       tickets.close(run);
       if (browser != null) {
         browser.close(run);
@@ -3497,19 +3663,22 @@ public class RunService {
     if (ActiveRun.IDLE.equals(state)) {
       state = r.getState();
     }
+    long latestSeq = r.getLastSeq();
+    if (verified && r.getTurboConcurrency() != null) latestSeq = Math.max(latestSeq, rows.maxSeq(r.getId()));
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
         run == null ? 0 : approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(), r.getBranch(),
         r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
-        run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
+        run != null ? Math.max(latestSeq, run.items().seq()) : latestSeq, r.getCreatedAt(),
         r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null, r.getAgentGeneration(),
         verified && r.needsContext() && (run == null || !run.switchContextClaimed()),
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
-        run != null && ActiveRun.WORKING.equals(state) && run.takesInput());
+        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), verified && r.getTurboConcurrency() != null,
+        verified && r.getTurboConcurrency() != null ? r.getTurboConcurrency() : 25);
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {

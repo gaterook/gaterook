@@ -526,6 +526,38 @@ describe('Task: the agent at work', () => {
     expect(write.mock.calls.flat()).toEqual(['gaterook/pay-311', 'gaterook/pay-311', 'main']);
   });
 
+  it('shows each TurboCode worker once and updates its model, result and disposition from run events', async () => {
+    api['runs'].mockResolvedValue([run({ turboCode: true, turboConcurrency: 4 })]);
+    const job = (seq: number, id: string, status: string, result = '', disposition = '') => item(seq, 'turbo_worker', {
+      jobId: id, title: id === 'app' ? 'Implement the handler' : 'Check the API build',
+      repository: id, status, model: 'worker-model', result, disposition,
+    });
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 3, items: [
+      job(1, 'app', 'queued'), job(2, 'api', 'queued'), job(3, 'app', 'running'),
+    ], more: false });
+    const { el, emit, settle } = await open();
+    const panel = el.querySelector('[gwTurboWorkers]')!;
+    const rows = () => [...panel.querySelectorAll('li')].map(row => row.textContent?.replace(/\s+/g, ' ').trim());
+    expect(panel.textContent).toContain('Up to 4 in parallel');
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0]).toContain('Running');
+    expect(rows()[0]).toContain('worker-model');
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 7, items: [
+      job(4, 'app', 'completed', 'Compilation succeeded'),
+      job(5, 'app', 'processed', 'Compilation succeeded', 'integrated'),
+      job(6, 'api', 'failed', 'Build error <unsafe-element>'),
+      job(7, 'other', 'cancelled'),
+    ], more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(rows()).toHaveLength(3);
+    expect(rows()[0]).toMatch(/Processed.*Integrated.*Compilation succeeded/);
+    expect(rows()[1]).toMatch(/Failed.*Build error <unsafe-element>/);
+    expect(rows()[2]).toContain('Cancelled');
+    expect(panel.querySelector('unsafe-element')).toBeNull();
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('3 of 3 finished');
+  });
+
   it('updates the base branch of the selected repository in the open Run card', async () => {
     const repository = (id: string) => ({
       id, folder: '/code/' + id, worktree: '/worktrees/' + id,
@@ -1272,6 +1304,16 @@ describe('Task: completed agent turn', () => {
       targets: {app: {branch: 'develop', sha: action === 'merge' ? 'local-tip' : 'remote-tip'}},
       agentGeneration: idle().agentGeneration ?? 0,
     });
+  });
+
+  it('waits for the TurboCode coordinator to process worker results before showing quick actions', async () => {
+    api['runs'].mockResolvedValue([idle({ turboCode: true, turboConcurrency: 25 })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 10, more: false, items: [
+      ...finished, item(10, 'turbo_worker', { jobId: 'test-job', status: 'completed', title: 'Compile', model: 'haiku' }),
+    ] });
+    const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('#tk-review')).toBeNull();
+    expect(el.textContent).toContain('TurboCode workers');
   });
 
   it('keeps quick actions out of an unfinished plan between agent turns', async () => {

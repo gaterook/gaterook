@@ -190,6 +190,11 @@ public final class ItemWriter {
     changed(e);
   }
 
+  /** Include independently committed worker events in subsequent SSE notifications. */
+  public synchronized void observe(long committedSeq) {
+    seq = Math.max(seq, committedSeq);
+  }
+
   /** The run's latest sequence number, written or not. */
   public synchronized long seq() {
     return seq;

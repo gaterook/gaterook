@@ -44,18 +44,7 @@ final class CodexInferenceModel {
 
   private static List<String> args(Path cwd, String model, String instructions, List<CreateRequest.Image> pictures,
       boolean jsonOutput) throws IOException {
-    var catalog = JSON.createObjectNode();
-    var profile = catalog.putArray("models").addObject();
-    profile.put("slug", model).put("display_name", model).put("description", "Tool-free inference")
-        .put("base_instructions", instructions).put("default_reasoning_level", "low").put("shell_type", "disabled")
-        .put("visibility", "list").put("priority", 0).put("supported_in_api", true).put("support_verbosity", false)
-        .put("supports_search_tool", false).put("node_repl_disabled", true);
-    var inputs = profile.putArray("input_modalities").add("text");
-    if (!pictures.isEmpty()) inputs.add("image");
-    profile.putArray("supported_reasoning_levels").addObject().put("effort", "low").put("description", "Low effort");
-    profile.putArray("experimental_supported_tools");
-    profile.putObject("truncation_policy").put("mode", "tokens").put("limit", 10000);
-    Path metadata = Files.writeString(cwd.resolve("classifier-model.json"), catalog.toString());
+    Path metadata = metadata(cwd, model, instructions, !pictures.isEmpty(), false);
     var args = new ArrayList<>(List.of("exec", "--strict-config", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--sandbox",
         "read-only", "--skip-git-repo-check", "--model", model,
         "-c", "model_catalog_json=" + JSON.writeValueAsString(metadata.toString()), "-c", "model_reasoning_effort=\"low\"",
@@ -75,5 +64,24 @@ final class CodexInferenceModel {
     }
     args.addAll(List.of("--", "-"));
     return List.copyOf(args);
+  }
+
+  /** Supply only the native tools needed by the selected provider operation. */
+  static Path metadata(Path cwd, String model, String instructions, boolean images, boolean coding) throws IOException {
+    var catalog = JSON.createObjectNode();
+    var profile = catalog.putArray("models").addObject();
+    profile.put("slug", model).put("display_name", model)
+        .put("description", coding ? "TurboCode worker" : "Tool-free inference")
+        .put("base_instructions", instructions).put("default_reasoning_level", "low")
+        .put("shell_type", coding ? "unified_exec" : "disabled")
+        .put("visibility", "list").put("priority", 0).put("supported_in_api", true).put("support_verbosity", false)
+        .put("supports_search_tool", false).put("node_repl_disabled", true);
+    var inputs = profile.putArray("input_modalities").add("text");
+    if (images) inputs.add("image");
+    profile.putArray("supported_reasoning_levels").addObject().put("effort", "low").put("description", "Low effort");
+    profile.putArray("experimental_supported_tools");
+    profile.putObject("truncation_policy").put("mode", "tokens").put("limit", 10000);
+    Path file = cwd.resolve(coding ? "worker-model.json" : "classifier-model.json");
+    return Files.writeString(file, catalog.toString(), StandardOpenOption.CREATE_NEW);
   }
 }

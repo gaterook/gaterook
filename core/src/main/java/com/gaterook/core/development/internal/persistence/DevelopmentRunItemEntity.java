@@ -98,6 +98,10 @@ public class DevelopmentRunItemEntity {
   public Long getContextGeneration() { return contextGeneration; }
   public byte[] getContextMac() { return contextMac; }
 
+  public void signWorker(byte[] signature) {
+    this.contextMac = signature;
+  }
+
   public void signContext(long generation, byte[] mac) {
     contextGeneration = generation;
     contextMac = mac;

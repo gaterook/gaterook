@@ -42,3 +42,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+.turbo-toggle { margin-inline: var(--gw-space-2); }
+.turbo-options { margin-block: var(--gw-space-2); }
+.turbo-options input { max-inline-size: 8ch; }

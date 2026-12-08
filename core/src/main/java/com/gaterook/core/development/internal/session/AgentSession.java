@@ -169,13 +169,22 @@ public interface AgentSession extends AutoCloseable {
   }
 
   /** A GateRook endpoint over MCP with the run's bearer token for it; the token never shows in {@link #toString}. */
-  record Endpoint(String name, String url, String token) {
+  record Endpoint(String name, String url, String token, boolean turboCode) {
+
+    public Endpoint(String name, String url, String token) {
+      this(name, url, token, false);
+    }
 
     /** The underscore keeps this MCP server distinct from every user-configurable endpoint slug. */
     public static final String TICKET_SERVER = "gaterook_tickets";
     /** The run's authenticated ticket server enforces the permission for each task tool. */
     static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
         "apply_issue_status", "update_plan");
+
+    java.util.stream.Stream<String> ticketTools() {
+      return turboCode ? java.util.stream.Stream.concat(TICKET_TOOLS.stream(),
+          java.util.stream.Stream.of("turbo_delegate", "turbo_results", "turbo_processed")) : TICKET_TOOLS.stream();
+    }
 
     public static Endpoint tickets(String url, String token) {
       return new Endpoint(TICKET_SERVER, url, token);

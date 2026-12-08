@@ -274,6 +274,9 @@
           }
         }
 
+        @if (r.turboCode) {
+          <section gwTurboWorkers [run]="r" [items]="items()"></section>
+        }
         @if (subagents().length) {
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
         }

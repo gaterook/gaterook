@@ -492,6 +492,8 @@ export interface RunDevServer {
 }
 
 export interface Run {
+  readonly turboCode?: boolean;
+  readonly turboConcurrency?: number;
   readonly id: string;
   readonly connectionId: string;
   readonly trackerKind: string;
@@ -562,6 +564,8 @@ export interface ActiveTask {
 }
 
 export interface StartRun {
+  readonly turboCode?: boolean;
+  readonly turboConcurrency?: number;
   readonly previewId: string;
   readonly branch?: string;
   /** The first message as edited; absent sends the suggested one. */

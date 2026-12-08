@@ -31,6 +31,10 @@ public final class AgentProcessLauncher {
       "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
       "PATHEXT");
 
+  private static final Set<String> WORKER_ENV = Set.of("HOME", "USER", "LOGNAME", "USERNAME", "USERPROFILE",
+      "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LANG", "TZ", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+      "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT");
+
   private final ProcessReaper reaper;
   private final Supplier<Map<String, String>> coreEnv;
   private final Function<Path, String> path;
@@ -104,13 +108,31 @@ public final class AgentProcessLauncher {
    */
   public PipedProcess startPiped(Path program, List<String> args, Path workDir, Map<String, String> explicit)
       throws IOException {
+    return piped(program, args, workDir, environment(coreEnv.get(), path.apply(program), explicit));
+  }
+
+  /** A delegated coding process gets the selected account and system folders without proxies, session sockets,
+   * credential variables or custom shell initialization from the coordinator. */
+  public PipedProcess startWorkerPiped(Path program, List<String> args, Path workDir, Map<String, String> explicit)
+      throws IOException {
+    var env = new HashMap<String, String>();
+    coreEnv.get().forEach((name, value) -> {
+      if (WORKER_ENV.contains(name.toUpperCase(Locale.ROOT))) env.put(name, value);
+    });
+    env.put("PATH", path.apply(program));
+    env.putAll(explicit);
+    return piped(program, args, workDir, env);
+  }
+
+  private PipedProcess piped(Path program, List<String> args, Path workDir, Map<String, String> environment)
+      throws IOException {
     List<String> argv = new java.util.ArrayList<>();
     argv.add(program.toString());
     argv.addAll(args);
     ProcessBuilder pb = new ProcessBuilder(argv).directory(workDir.toFile());
     Map<String, String> env = pb.environment();
     env.clear();
-    env.putAll(environment(coreEnv.get(), path.apply(program), explicit));
+    env.putAll(environment);
     Process p = pb.start();
     try {
       reaper.record(p.toHandle());

@@ -1717,6 +1717,8 @@ class RunsApiIT {
     awaitRun(id, r -> "working".equals(r.path("state").asString()), "the agent to start its turn");
     String url = mcpUrl(id, "gaterook_tickets");
     String bearer = token(id, "gaterook_tickets");
+    assertThat(ticketRpc(url, bearer, "tools/list", Map.of()).at("/result/tools").valueStream()
+        .map(t -> t.get("name").asString())).doesNotContain("turbo_delegate", "turbo_results", "turbo_processed");
     for (String status : List.of("in_progress", "completed")) {
       var steps = List.of(Map.of("text", "Verify the task changes", "status", status));
       assertThat(ticketCall(url, bearer, "update_plan", Map.of("steps", steps))
@@ -1730,14 +1732,109 @@ class RunsApiIT {
     assertThat(initialize(url, bearer)).isEqualTo(401);
   }
 
+  @Test
+  void turboWorkersCompileInIsolatedGitCheckoutsUntilTheCoordinatorProcessesTheMatchingResult() throws Exception {
+    api.expect(422, HttpMethod.POST, "/api/development/runs", Map.of("previewId", preview().required("previewId").asString(),
+        "message", "hold", "mode", "edit", "turboCode", true, "turboConcurrency", 26));
+    JsonNode coordinator = start("hold", "edit", ",\"turboCode\":true,\"turboConcurrency\":1").required("run");
+    String id = coordinator.required("id").asString();
+    awaitRun(id, r -> "working".equals(r.path("state").asString()), "the TurboCode coordinator to start");
+    JsonNode saved = run(id);
+    assertThat(saved.required("turboCode").asBoolean()).isTrue();
+    assertThat(saved.required("turboConcurrency").asInt()).isEqualTo(1);
+    String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
+    assertThat(ticketRpc(url, bearer, "tools/list", Map.of()).at("/result/tools").valueStream()
+        .map(t -> t.get("name").asString())).contains("turbo_delegate", "turbo_results", "turbo_processed");
+    Map<String, ?> assignment = Map.of("key", "compile", "title", "Compile the example",
+        "instruction", "Compile the TurboFixture class and summarize the result.");
+    var batch = Map.of("jobs", List.of(assignment), "parallelism", 1);
+    JsonNode delegated = ticketCall(url, bearer, "turbo_delegate", batch).required("structuredContent");
+    assertThat(delegated.required("parallelism").asInt()).isEqualTo(1);
+    String jobId = delegated.at("/jobs/0/jobId").asString();
+    assertThat(ticketCall(url, bearer, "turbo_delegate", batch).at("/structuredContent/jobs/0/jobId").asString())
+        .as("retry reuses the original assignment").isEqualTo(jobId);
+    JsonNode result = awaitWorker(url, bearer, jobId);
+    assertThat(result.path("status").asString()).as(result.toString()).isEqualTo("completed");
+    assertThat(result.required("model").asString()).isEqualTo("haiku");
+    assertThat(result.required("result").asString()).contains("Compiled TurboFixture.java");
+    Path parent = Path.of(saved.required("worktree").asString());
+    String head = result.required("headSha").asString();
+    String branch = result.required("branch").asString();
+    long revision = result.required("revision").asLong();
+    assertThat(result.required("baseSha").asString()).isEqualTo(TestRepos.git(parent, "rev-parse", "HEAD"));
+    assertThat(TestRepos.git(parent, "rev-parse", branch)).isEqualTo(head);
+    assertThat(TestRepos.git(parent, "show", head + ":TurboFixture.java")).contains("class TurboFixture");
+    assertThat(parent.resolve("TurboFixture.java")).doesNotExist();
+    Path workerTree = Path.of(TestRepos.git(parent, "for-each-ref", "--format=%(worktreepath)", "refs/heads/" + branch));
+    assertThat(workerTree.resolve("TurboFixture.java")).isRegularFile();
+    assertThat(TestRepos.GIT.run(parent, "worktree", "list", "--porcelain").out()).contains("branch refs/heads/" + branch);
+    assertThat(items(id, "turbo_worker")).anySatisfy(i -> {
+      assertThat(i.at("/payload/jobId").asString()).isEqualTo(jobId);
+      assertThat(i.at("/payload/status").asString()).isEqualTo("completed");
+    });
+
+    var process = Map.of("jobId", jobId, "revision", revision, "headSha", head, "disposition", "integrated");
+    String other = start("hold", "edit", ",\"turboCode\":true").at("/run/id").asString();
+    awaitRun(other, r -> "working".equals(r.path("state").asString()), "the second coordinator to start");
+    assertThat(run(other).required("turboConcurrency").asInt()).isEqualTo(25);
+    String otherUrl = mcpUrl(other, "gaterook_tickets"), otherToken = token(other, "gaterook_tickets");
+    assertThat(ticketCall(otherUrl, otherToken, "turbo_results", Map.of("jobId", jobId)).path("isError").asBoolean()).isTrue();
+    assertThat(ticketCall(otherUrl, otherToken, "turbo_processed", process).path("isError").asBoolean()).isTrue();
+    assertThat(ticketCall(url, bearer, "turbo_processed", Map.of("jobId", jobId, "revision", revision - 1,
+        "headSha", head, "disposition", "integrated")).path("isError").asBoolean()).isTrue();
+    assertThat(TestRepos.GIT.run(parent, "worktree", "list", "--porcelain").out()).contains("branch refs/heads/" + branch);
+
+    assertThat(ticketCall(url, bearer, "turbo_processed", process).path("isError").asBoolean())
+        .as("a worker is integrated only when its checkpoint is in the task history").isTrue();
+    assertThat(workerTree).isDirectory();
+    String original = core.jdbc().queryForObject("select payload from development_run_item where run_id = ? and item_id = ?",
+        String.class, id, "turbo@" + jobId);
+    try {
+      core.jdbc().update("update development_run_item set payload = replace(payload, 'Compile the example', "
+          + "'Changed outside') where run_id = ? and item_id = ?", id, "turbo@" + jobId);
+      assertThat(ticketCall(url, bearer, "turbo_results", Map.of("jobId", jobId)).path("isError").asBoolean()).isTrue();
+      assertThat(ticketCall(url, bearer, "turbo_processed", process).path("isError").asBoolean()).isTrue();
+      assertThat(workerTree).isDirectory();
+    } finally {
+      core.jdbc().update("update development_run_item set payload = ? where run_id = ? and item_id = ?",
+          original, id, "turbo@" + jobId);
+    }
+    TestRepos.git(parent, "merge", "--ff-only", head);
+    assertThat(Files.readString(parent.resolve("TurboFixture.java"))).contains("class TurboFixture");
+    assertThat(ticketCall(url, bearer, "turbo_processed", process).at("/structuredContent/job/status").asString())
+        .isEqualTo("processed");
+    assertThat(ticketCall(url, bearer, "turbo_processed", process).at("/structuredContent/job/disposition").asString())
+        .as("a repeated acknowledgment succeeds").isEqualTo("integrated");
+    assertThat(TestRepos.GIT.run(parent, "worktree", "list", "--porcelain").out()).doesNotContain("branch refs/heads/" + branch);
+    assertThat(workerTree).doesNotExist();
+    assertThat(TestRepos.GIT.run(parent, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).exit()).isNotZero();
+    assertThat(TestRepos.git(parent, "rev-parse", "HEAD")).isEqualTo(head);
+  }
+
+  private static JsonNode awaitWorker(String url, String bearer, String jobId) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(40).toNanos();
+    JsonNode job;
+    do {
+      JsonNode reply = ticketCall(url, bearer, "turbo_results", Map.of("jobId", jobId, "wait", true));
+      assertThat(reply.path("isError").asBoolean(false)).as(reply.toString()).isFalse();
+      job = reply.at("/structuredContent/jobs/0");
+      if (Set.of("completed", "failed", "cancelled").contains(job.path("status").asString(""))) return job;
+    } while (System.nanoTime() < deadline);
+    throw new AssertionError("Timed out waiting for the worker: " + job);
+  }
+
   private static JsonNode ticketCall(String url, String token, String name, Map<String, ?> arguments) {
+    return ticketRpc(url, token, "tools/call", Map.of("name", name, "arguments", arguments)).required("result");
+  }
+
+  private static JsonNode ticketRpc(String url, String token, String method, Map<String, ?> params) {
     HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30))
         .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1,
-            "method", "tools/call", "params", Map.of("name", name, "arguments", arguments))))).build();
+            "method", method, "params", params)))).build();
     HttpResponse<String> reply = HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join();
     assertThat(reply.statusCode()).isEqualTo(200);
-    return JSON.readTree(reply.body()).required("result");
+    return JSON.readTree(reply.body());
   }
 
   // ── Protected places and attachments ────────────────────────────────────────────────────────────────────────

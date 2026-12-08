@@ -46,6 +46,7 @@ import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { finalReply } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
+import { GwTurboWorkers, workersOf } from './run-turbo-workers';
 import { GwRunSubagents } from './run-subagents';
 import { pictureSrc } from './attachment-image';
 import { GwRunStart } from './run-start';
@@ -101,6 +102,7 @@ interface ReplyTarget {
     GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
+    GwTurboWorkers,
     GwTicketDescription,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -402,6 +404,7 @@ export class TaskPage {
   protected readonly review = computed(() => finalReply(this.agentItems()));
   protected readonly showActions = computed(() => {
     if (this.phase() !== 'review') return false;
+    if (this.run()?.turboCode && workersOf(this.agentItems()).some(w => w.status !== 'processed')) return false;
     const progress = this.progress();
     return !progress || progress.done >= progress.total || !!this.review();
   });

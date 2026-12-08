@@ -84,6 +84,22 @@ public final class FakeClaude {
 
   public static void main(String[] args) throws Exception {
     List<String> argv = List.of(args);
+    if (argv.contains("--safe-mode") && "stream-json".equals(arg(argv, "--output-format"))) {
+      if ("Bash".equals(arg(argv, "--tools")) && "haiku".equals(arg(argv, "--model"))) {
+        compileTurboAssignment();
+        return;
+      }
+      if ("".equals(arg(argv, "--tools")) && "stream-json".equals(arg(argv, "--input-format"))) {
+        var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        JsonNode request = JSON.readTree(input.readLine());
+        if (!"initialize".equals(request.at("/request/subtype").asString())) throw new AssertionError("Expected a model probe");
+        ObjectNode reply = object().put("type", "control_response");
+        reply.putObject("response").put("subtype", "success").put("request_id", request.get("request_id").asString())
+            .putObject("response").putArray("models").addObject().put("value", "haiku").put("displayName", "Haiku");
+        emit(reply);
+        return;
+      }
+    }
     if (argv.contains("--safe-mode") && "text".equals(arg(argv, "--output-format"))) {
       JsonNode request = JSON.readTree(System.in);
       var choice = JSON.createArrayNode();
@@ -117,6 +133,20 @@ public final class FakeClaude {
       turn(turn);
     }
     System.exit(0);
+  }
+
+  /** The worker receives the assignment as plain text and edits only its own linked worktree. */
+  private static void compileTurboAssignment() throws IOException {
+    String prompt = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
+    if (!prompt.contains("Compile the TurboFixture class") || !Files.isRegularFile(Path.of(".git"))) {
+      throw new IOException("Expected the compile assignment in a worker worktree");
+    }
+    Path source = Path.of("TurboFixture.java");
+    Files.writeString(source, "final class TurboFixture {}\n", StandardCharsets.UTF_8);
+    int code = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, OUT, System.err, source.toString());
+    Files.deleteIfExists(Path.of("TurboFixture.class"));
+    emit(object().put("type", "result").put("subtype", code == 0 ? "success" : "error_during_execution")
+        .put("is_error", code != 0).put("result", code == 0 ? "Compiled TurboFixture.java" : "Compilation failed"));
   }
 
   private static void read() {

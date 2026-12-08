@@ -146,6 +146,13 @@ export class GwRunStart {
   });
   protected readonly effort = this.reviewChoice(p => p.effort ?? '');
   protected readonly mode = this.reviewChoice(p => p.mode);
+  protected readonly supportsTurbo = computed(() => ['codex', 'claude-code'].includes(this.preview().agent));
+  protected readonly turboCode = this.reviewChoice(() => false);
+  protected readonly turboConcurrency = this.reviewChoice(() => '25');
+  protected readonly invalidTurboLimit = computed(() => {
+    const limit = Number(this.turboConcurrency());
+    return this.turboCode() && (!Number.isInteger(limit) || limit < 1 || limit > 25);
+  });
   protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
   protected readonly images = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.images.map(i => i.id)));
   protected readonly tooManyFiles = computed(() => this.files.items().length + this.images().size > MAX_ATTACHMENTS);
@@ -208,6 +215,7 @@ export class GwRunStart {
       this.waitingForModel() ||
       this.missingFolder() ||
       this.unresolvedBase() ||
+      this.invalidTurboLimit() ||
       this.folderIds().length !== this.preview().folderIds.length ||
       this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
       !!this.branchError() ||
@@ -216,6 +224,7 @@ export class GwRunStart {
   );
   /** The text that says why Start agent waits. */
   protected readonly why = computed(() => {
+    if (this.invalidTurboLimit()) return 'tk-turbo-limit-error';
     if (this.tooManyFiles()) return 'tk-start-files-limit';
     if (this.missingFolder() || this.unresolvedBase()) return 'tk-repositories-hint';
     if (this.branchError()) return 'tk-branch-hint';
@@ -343,6 +352,7 @@ export class GwRunStart {
     const files = this.files.items();
     try {
       const sent = await this.api.startRun({
+        ...(this.supportsTurbo() && this.turboCode() && { turboCode: true, turboConcurrency: Number(this.turboConcurrency()) }),
         previewId: p.previewId,
         ...(files.length ? { attachments: files.map(file => file.attachment) } : {}),
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),

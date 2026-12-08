@@ -93,11 +93,12 @@ class RunsController {
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch", "attachments"));
+        "images", "confirm", "skills", "branch", "attachments", "turboCode", "turboConcurrency"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b)));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b),
+        flag(b, "turboCode", false), b.has("turboConcurrency") ? StrictBody.number(b, "turboConcurrency") : 25));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")

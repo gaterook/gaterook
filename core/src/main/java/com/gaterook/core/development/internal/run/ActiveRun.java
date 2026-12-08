@@ -122,7 +122,7 @@ public final class ActiveRun implements SessionSink {
     }
 
     /**
-     * GateRook's own message to the agent, such as the one that starts the work once the plan is through. It waits
+     * GateRook's own message to the agent, such as a notification of completed workers. It waits
      * for the end of a turn in progress.
      */
     public static Queued fromGateRook(String id, String text, Instant at, long afterSeq) {
@@ -159,16 +159,6 @@ public final class ActiveRun implements SessionSink {
   private final PermissionBroker broker;
   private final Host host;
   private final Map<String, CompletableFuture<String>> questions = new ConcurrentHashMap<>();
-  private String lastReportReminder;
-
-  /** At most one automatic report reminder for a stage in the current round. */
-  public synchronized boolean remindAboutReport(String stage, int round) {
-    String key = stage + "/" + round;
-    if (key.equals(lastReportReminder)) return false;
-    lastReportReminder = key;
-    return true;
-  }
-
   private final Set<String> endedQuestions = ConcurrentHashMap.newKeySet();
   private final Map<String, Integer> permissionIds = new ConcurrentHashMap<>();
   private final AtomicInteger ids = new AtomicInteger();
@@ -195,6 +185,19 @@ public final class ActiveRun implements SessionSink {
   /** When the turn in progress began, and whether the agent has said, done or asked anything in it since. */
   private Instant turnStart;
   private volatile boolean answering;
+  private volatile long workerEpoch;
+  private volatile boolean workerGrantsRevoked;
+
+  public synchronized void revokeWorkerGrants() {
+    workerEpoch++;
+    workerGrantsRevoked = true;
+  }
+
+  public long workerEpoch() { return workerEpoch; }
+
+  public boolean acceptsWorkerGrant(long epoch) {
+    return workerEpoch == epoch && !workerGrantsRevoked && !ending();
+  }
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
     this.id = id;
@@ -274,6 +277,7 @@ public final class ActiveRun implements SessionSink {
 
   /** A turn begins at {@code at}: the agent hasn't answered in it yet. */
   public synchronized void working(Instant at) {
+    workerGrantsRevoked = false;
     turnStart = at;
     answering = false;
     state(WORKING, null);

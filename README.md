@@ -160,6 +160,8 @@ Inspect calls, approval decisions, execution outcomes, and configuration changes
 
 The agent reports its plan and progress in the task chat. Once it finishes, use a quick action to request a local merge, create a pull request or move the issue to an available status. Jira uses the project’s own workflow. [Task runs and quick actions](docs/coding-agents.md#7-quick-actions).
 
+**TurboCode** lets the task agent delegate small coding and compilation assignments to Luna or Haiku workers in separate Git worktrees. The coordinator reviews their results, integrates changes and runs the combined tests. The coordinator chooses the parallelism for each batch within the limit set at launch (up to 25). [TurboCode](docs/coding-agents.md#turbocode).
+
 Each run uses **Ask me**, **Edit in its worktree** (the default) or **Bypass permissions**. Git commands run directly in the agent’s workspace. The branch action identifies the selected source and target, and the agent reports the resulting commit or pull request in the chat. [Coding agents](docs/coding-agents.md).
 
 ## More control as your setup grows

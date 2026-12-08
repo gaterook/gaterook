@@ -104,7 +104,25 @@
       }
     </div>
   </div>
+  @if (supportsTurbo()) {
+    <label class="gw-checkbox turbo-toggle" title="Delegate parallel work to agents in isolated worktrees">
+      <input class="gw-checkbox__input" id="tk-turbo-code" type="checkbox" [checked]="turboCode()"
+        [disabled]="starting()" (change)="turboCode.set($any($event.target).checked)" />
+      <span class="gw-checkbox__control" aria-hidden="true"></span>
+      <span class="gw-checkbox__label">TurboCode</span>
+    </label>
+  }
 </div>
+@if (supportsTurbo() && turboCode()) {
+  <div class="gw-field turbo-options">
+    <label class="gw-field__label" for="tk-turbo-limit">Maximum parallel workers</label>
+    <input id="tk-turbo-limit" class="gw-input" type="number" min="1" max="25" step="1" required
+      [value]="turboConcurrency()" (input)="turboConcurrency.set($any($event.target).value)" [disabled]="starting()"
+      [attr.aria-invalid]="invalidTurboLimit() || null" [attr.aria-describedby]="invalidTurboLimit() ? 'tk-turbo-limit-error tk-turbo-hint' : 'tk-turbo-hint'" />
+    @if (invalidTurboLimit()) { <p class="gw-field__error" role="status" id="tk-turbo-limit-error">Enter a whole number from 1 to 25.</p> }
+    <p class="gw-field__hint" id="tk-turbo-hint">{{ p.agentName }} chooses how many workers to use. Workers edit and compile in separate worktrees. The coordinator integrates their changes and runs the full tests.</p>
+  </div>
+}
 @if (missingFolder()) {
   <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select at least one repository to start the agent.</p>
 } @else if (unresolvedBase()) {

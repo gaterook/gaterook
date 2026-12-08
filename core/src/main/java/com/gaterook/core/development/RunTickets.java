@@ -51,13 +51,13 @@ public final class RunTickets {
     this.skills = skills;
   }
 
-  List<Endpoint> endpoints(ActiveRun run, List<Endpoint> selected) {
+  List<Endpoint> endpoints(ActiveRun run, List<Endpoint> selected, boolean turboCode) {
     List<Endpoint> result = new ArrayList<>(selected);
-    result.add(issue(run));
+    result.add(issue(run, turboCode));
     return List.copyOf(result);
   }
 
-  private Endpoint issue(ActiveRun run) {
+  private Endpoint issue(ActiveRun run, boolean turboCode) {
     byte[] bytes = new byte[32];
     RANDOM.nextBytes(bytes);
     String token = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -69,7 +69,7 @@ public final class RunTickets {
       String digest = TokenService.hash(token);
       sessions.put(digest, new Access(run, digest, clock.instant().plus(TTL)));
     }
-    return Endpoint.tickets(listener.origin() + PATH, token);
+    return new Endpoint(Endpoint.TICKET_SERVER, listener.origin() + PATH, token, turboCode);
   }
 
   void close(ActiveRun run) {
@@ -129,6 +129,10 @@ public final class RunTickets {
       this.run = run;
       this.digest = digest;
       this.expires = expires;
+    }
+
+    public boolean turboEnabled() {
+      return verifiedRun().getTurboConcurrency() != null;
     }
 
     public String runId() {

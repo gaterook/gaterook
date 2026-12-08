@@ -292,7 +292,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         // catalog in this thread. Codex still resolves explicit $skill mentions and provides configured tools.
         config.put("skills.include_instructions", false);
         ObjectNode tools = server.putObject("tools");
-        Endpoint.TICKET_TOOLS.forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
+        e.ticketTools().forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
       } else if (Endpoint.BROWSER_SERVER.equals(e.name())) {
         // The server asks the person itself and waits up to five minutes; Codex's own limit is 60 seconds.
         server.put("tool_timeout_sec", 360);

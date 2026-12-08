@@ -10,6 +10,8 @@ import com.gaterook.core.development.TaskUsageLedger;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
 import com.gaterook.core.development.TaskSkills;
+import com.gaterook.core.development.TurboWorker;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.agents.AgentCatalog;
@@ -117,7 +119,8 @@ class RunsConfiguration {
         masker,
         events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
-        restartWindow, usageLedger);
+        restartWindow, usageLedger, new TurboWorker(launcher,
+            new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT), masker, Duration.ofMinutes(30)));
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")
