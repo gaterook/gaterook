@@ -99,9 +99,16 @@ class RunTicketController {
     if (legacyGitTools) main.addAll(List.of(merge, update));
     tools = List.copyOf(main);
 
-    ObjectNode delegate = tool("turbo_delegate", "Queue small independent coding and compilation assignments. "
-        + "Reuse the same keys when retrying a batch. Workers read files at the selected task checkout's committed "
-        + "HEAD. The coordinator handles Git history and cross-branch inspection.", false);
+    ObjectNode delegate = tool("microagent_delegate", "Dispatch small assignments asynchronously as soon as each is defined. "
+        + "Assign a worker one code question or one concrete edit and acceptance case. Keep researching while workers run. "
+        + "Workers write the code. The coordinator integrates after focused verification and independent review. "
+        + "A repeated group, role and job key returns the same assignment.", false);
+    string(delegate, "group", 64, true);
+    ((ObjectNode) delegate.at("/inputSchema/properties/group")).put("pattern", "^[a-z0-9]+(?:-[a-z0-9]+)*$")
+        .put("description", "A stable short name for the group, such as parser or task-api.");
+    string(delegate, "role", 16, true);
+    ((ObjectNode) delegate.at("/inputSchema/properties/role")).putArray("enum")
+        .add("analyze").add("implement").add("verify").add("review");
     ((ObjectNode) delegate.at("/inputSchema/properties")).putObject("parallelism").put("type", "integer")
         .put("minimum", 1).put("maximum", 25).put("description", "Maximum simultaneous workers for this batch. "
             + "Choose according to independence, resource needs and the run limit.");
@@ -111,16 +118,22 @@ class RunTicketController {
     var props = job.putObject("properties");
     props.putObject("key").put("type", "string").put("pattern", "^[a-zA-Z0-9_-]{1,64}$");
     props.putObject("title").put("type", "string").put("minLength", 1).put("maxLength", 160);
-    props.putObject("instruction").put("type", "string").put("minLength", 1).put("maxLength", 8000);
+    props.putObject("instruction").put("type", "string").put("minLength", 1).put("maxLength", 8000)
+        .put("description", "State the target file or symbol, one question or expected change and how to check it. "
+            + "For corrections, describe the observed defect and expected behavior at the source checkpoint.");
     props.putObject("repository").put("type", "string").put("maxLength", 255);
+    props.putObject("sourceJobId").put("type", "string").put("minLength", 36).put("maxLength", 36)
+        .put("description", "Retained implementation whose exact commit to inspect or correct. Required for verification and review.");
     job.putArray("required").add("key").add("title").add("instruction");
-    ((ObjectNode) delegate.get("inputSchema")).putArray("required").add("jobs");
-    ObjectNode results = tool("turbo_results", "List outstanding workers, or read a particular worker's full "
-        + "result, branch and exact commit range by jobId. Set wait to wait briefly for completion.", true);
+    ((ArrayNode) delegate.at("/inputSchema/required")).add("jobs");
+    ObjectNode results = tool("microagent_results", "List outstanding assignments across the run or within one group. "
+        + "Supply a jobId alone for the full result, verdict and checkpoint. Set wait to wait briefly.", true);
     string(results, "jobId", 36, false);
+    string(results, "group", 64, false);
     ((ObjectNode) results.at("/inputSchema/properties")).putObject("wait").put("type", "boolean");
-    ObjectNode processed = tool("turbo_processed", "Release a worker's worktree after reviewing and processing "
-        + "its result. Supply the revision and headSha from turbo_results. Choose integrated, reviewed or discarded.", false);
+    ObjectNode processed = tool("microagent_processed", "Release the worktree of a processed assignment. "
+        + "Read revision and headSha from microagent_results. A changed implementation needs passing verification "
+        + "and review on its exact checkpoint before integration. Acknowledge read-only reports as reviewed.", false);
     string(processed, "jobId", 36, true);
     string(processed, "headSha", 64, false);
     string(processed, "disposition", 12, true);
@@ -214,7 +227,7 @@ class RunTicketController {
       throw McpException.invalidParams("These tools run synchronously and cannot be requested as tasks.");
     }
     String name = env.params().path("name").asString("");
-    var available = name.startsWith("turbo_") && access.turboEnabled() ? turboTools : tools;
+    var available = name.startsWith("microagent_") && access.turboEnabled() ? turboTools : tools;
     ObjectNode tool = available.stream().filter(t -> name.equals(t.path("name").asString()))
         .findFirst().orElseThrow(() -> McpException.invalidParams("Choose one of the listed tools."));
     JsonNode args = env.params().has("arguments") ? env.params().get("arguments") : json.createObjectNode();
@@ -227,10 +240,12 @@ class RunTicketController {
     ObjectNode data;
     try {
       data = switch (name) {
-        case "turbo_delegate" -> runs.turboDelegate(access, args.get("jobs"),
+        case "microagent_delegate" -> runs.delegateMicroAgents(access, args.get("group").asString(),
+            args.get("role").asString(), args.get("jobs"),
             args.has("parallelism") ? args.get("parallelism").asInt() : null);
-        case "turbo_results" -> runs.turboResults(access, args.path("jobId").asString(null), args.path("wait").asBoolean(false));
-        case "turbo_processed" -> runs.turboProcessed(access, args.get("jobId").asString(),
+        case "microagent_results" -> runs.microAgentResults(access, args.path("jobId").asString(null),
+            args.path("group").asString(null), args.path("wait").asBoolean(false));
+        case "microagent_processed" -> runs.processMicroAgent(access, args.get("jobId").asString(),
             args.get("revision").asLong(), args.path("headSha").asString(null), args.get("disposition").asString());
         case "list_tickets" -> page(access.list(args.path("query").asString(null), args.path("cursor").asString(null)));
         case "get_ticket" -> ticket(access.get(key));

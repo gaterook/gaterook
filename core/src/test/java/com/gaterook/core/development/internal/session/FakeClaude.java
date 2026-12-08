@@ -135,18 +135,39 @@ public final class FakeClaude {
     System.exit(0);
   }
 
-  /** The worker receives the assignment as plain text and edits only its own linked worktree. */
+  /** Exercise each role against the actual files in the worktree GateRook provisioned for it. */
   private static void compileTurboAssignment() throws IOException {
     String prompt = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
-    if (!prompt.contains("Compile the TurboFixture class") || !Files.isRegularFile(Path.of(".git"))) {
-      throw new IOException("Expected the compile assignment in a worker worktree");
-    }
     Path source = Path.of("TurboFixture.java");
-    Files.writeString(source, "final class TurboFixture {}\n", StandardCharsets.UTF_8);
-    int code = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, OUT, System.err, source.toString());
-    Files.deleteIfExists(Path.of("TurboFixture.class"));
-    emit(object().put("type", "result").put("subtype", code == 0 ? "success" : "error_during_execution")
-        .put("is_error", code != 0).put("result", code == 0 ? "Compiled TurboFixture.java" : "Compilation failed"));
+    String result;
+    if (prompt.contains("Verify the isolated Java compilation")) {
+      var use = object().put("type", "assistant");
+      use.putObject("message").putArray("content").addObject().put("type", "tool_use").put("name", "Bash")
+          .put("id", "compile").putObject("input").put("command", "javac -d \"$TMPDIR\" TurboFixture.java");
+      emit(use);
+      int code = compileWorkerFixture(source);
+      var reply = object().put("type", "user");
+      reply.putObject("message").putArray("content").addObject().put("type", "tool_result")
+          .put("tool_use_id", "compile").put("is_error", code != 0).put("content", "javac exit " + code);
+      emit(reply);
+      result = object().put("verdict", code == 0 ? "pass" : "fail").put("summary", "javac exit " + code).toString();
+    } else if (prompt.contains("Review the isolated source change")) {
+      boolean expected = Files.readString(source).equals("final class TurboFixture {}\n");
+      result = object().put("verdict", expected ? "pass" : "fail").put("summary", "Inspected TurboFixture.java").toString();
+    } else {
+      if (!prompt.contains("Compile the TurboFixture class") || !Files.isRegularFile(Path.of(".git"))) {
+        throw new IOException("Expected the compile assignment in a worker worktree");
+      }
+      Files.writeString(source, "final class TurboFixture {}\n", StandardCharsets.UTF_8);
+      if (compileWorkerFixture(source) != 0) throw new IOException("Compilation failed");
+      result = "Compiled TurboFixture.java";
+    }
+    emit(object().put("type", "result").put("subtype", "success").put("is_error", false).put("result", result));
+  }
+
+  private static int compileWorkerFixture(Path source) {
+    return javax.tools.ToolProvider.getSystemJavaCompiler().run(null, OUT, System.err,
+        "-d", System.getenv("TMPDIR"), source.toString());
   }
 
   private static void read() {

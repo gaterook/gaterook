@@ -1,0 +1,50 @@
+<header class="gw-card__header">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title" id="tk-turbo-workers-heading">TurboCode workers</h2>
+    <p class="gw-card__description" role="status">
+      @if (workers().length) { <span class="worker-count">{{ finished() }} of {{ workers().length }} finished</span> · }
+      <span>Up to {{ run().turboConcurrency ?? 25 }} in parallel</span>
+    </p>
+  </div>
+</header>
+@if (workers().length) {
+  <div class="gw-card__body">
+    <div class="gw-stack worker-groups" role="region" aria-label="Worker assignments" tabindex="0">
+      @for (group of groups(); track group.name) {
+        <div class="gw-stack gw-stack--sm worker-group">
+          @if (group.name || groups().length > 1) {
+            <header class="group-heading">
+              <h3 class="gw-text-ui">{{ group.name || 'Other assignments' }}</h3>
+              <span class="gw-text-caption gw-fg-secondary worker-count">{{ group.finished }} of {{ group.total }} finished</span>
+            </header>
+          }
+          @for (bucket of group.roles; track bucket.role) {
+            <div class="gw-stack gw-stack--sm role-group">
+              @if (bucket.role) { <p class="gw-text-caption gw-fg-secondary role-label">{{ bucket.role }}</p> }
+              <ul class="gw-stack gw-stack--sm" [attr.aria-label]="bucket.role || group.name || 'Worker tasks'">
+                @for (worker of bucket.workers; track worker.id) {
+                  <li class="gw-stack gw-stack--sm worker">
+                    <div class="worker-heading">
+                      <p class="gw-text-body worker-title">{{ worker.title }}</p>
+                      <span class="gw-badge gw-badge--{{ worker.badge.tone }}">{{ worker.badge.label }}</span>
+                    </div>
+                    @if (worker.repository || worker.model || worker.disposition) {
+                      <p class="gw-text-caption gw-fg-secondary">
+                        {{ worker.repository }}@if (worker.model) { {{ worker.repository ? ' · ' : '' }}Model {{ worker.model }} }
+                        @if (worker.disposition) { {{ worker.repository || worker.model ? ' · ' : '' }}{{ worker.disposition }} }
+                      </p>
+                    }
+                    @if (worker.sourceJobId) {
+                      <p class="gw-text-caption gw-fg-secondary">{{ worker.sourceRelation }} {{ titles().get(worker.sourceJobId) || worker.sourceJobId }}</p>
+                    }
+                    @if (worker.result) { <p class="gw-text-small worker-result">{{ worker.result }}</p> }
+                  </li>
+                }
+              </ul>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </div>
+}

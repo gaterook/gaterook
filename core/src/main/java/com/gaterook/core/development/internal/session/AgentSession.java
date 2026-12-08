@@ -183,7 +183,7 @@ public interface AgentSession extends AutoCloseable {
 
     java.util.stream.Stream<String> ticketTools() {
       return turboCode ? java.util.stream.Stream.concat(TICKET_TOOLS.stream(),
-          java.util.stream.Stream.of("turbo_delegate", "turbo_results", "turbo_processed")) : TICKET_TOOLS.stream();
+          java.util.stream.Stream.of("microagent_delegate", "microagent_results", "microagent_processed")) : TICKET_TOOLS.stream();
     }
 
     public static Endpoint tickets(String url, String token) {

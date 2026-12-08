@@ -120,7 +120,7 @@
       [value]="turboConcurrency()" (input)="turboConcurrency.set($any($event.target).value)" [disabled]="starting()"
       [attr.aria-invalid]="invalidTurboLimit() || null" [attr.aria-describedby]="invalidTurboLimit() ? 'tk-turbo-limit-error tk-turbo-hint' : 'tk-turbo-hint'" />
     @if (invalidTurboLimit()) { <p class="gw-field__error" role="status" id="tk-turbo-limit-error">Enter a whole number from 1 to 25.</p> }
-    <p class="gw-field__hint" id="tk-turbo-hint">{{ p.agentName }} chooses how many workers to use. Workers edit and compile in separate worktrees. The coordinator integrates their changes and runs the full tests.</p>
+    <p class="gw-field__hint" id="tk-turbo-hint">{{ p.agentName }} chooses how many workers to use. Workers analyze, implement, verify or review individual assignments in separate worktrees.</p>
   </div>
 }
 @if (missingFolder()) {

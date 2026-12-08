@@ -566,6 +566,49 @@ describe('Task: the agent at work', () => {
     expect(panel.querySelector('[role="status"]')?.textContent).toContain('4 of 4 finished');
   });
 
+  it('groups assignments by name and role and keeps verification verdicts visible after processing', async () => {
+    api['runs'].mockResolvedValue([run({ turboCode: true })]);
+    const job = (seq: number, jobId: string, title: string, group: string, role: string, status: string,
+        details: Record<string, string> = {}) => item(seq, 'turbo_worker', { jobId, title, group, role, status, ...details });
+    const jobs = [
+      job(1, 'edit', 'Implement storage', 'memory-api', 'implement', 'processed', { disposition: 'integrated' }),
+      job(2, 'unit', 'Exercise serialization', 'memory-api', 'verify', 'completed',
+        { verdict: 'fail', sourceJobId: 'edit', result: 'Unexpected serialized value' }),
+      job(3, 'smoke', 'Verify foreign keys', 'memory-api', 'verify', 'processed',
+        { verdict: 'blocked', sourceJobId: 'edit', disposition: 'reviewed', result: 'Fixture unavailable' }),
+      job(4, 'other', 'Review the docs', 'docs', 'review', 'running'),
+      job(5, 'legacy', 'Compile the extension', '', '', 'queued'),
+      job(6, 'edit2', 'Correct serialized output', 'memory-api', 'implement', 'completed', { sourceJobId: 'edit' }),
+    ];
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 6, items: jobs, more: false });
+    const { el, emit, settle } = await open();
+    const panel = el.querySelector('[gwTurboWorkers]')!;
+    const groups = () => [...panel.querySelectorAll('.worker-group')];
+    expect(groups().map(group => group.querySelector('h3')?.textContent?.trim()))
+      .toEqual(['memory-api', 'docs', 'Other assignments']);
+    const memory = groups()[0];
+    expect(memory.querySelector('.group-heading')?.textContent).toContain('4 of 4 finished');
+    expect([...memory.querySelectorAll('.role-label')].map(role => role.textContent)).toEqual(['Implementation', 'Verification']);
+    const candidate = memory.querySelectorAll('[aria-label="Implementation"] li')[1];
+    expect(candidate.querySelector('.gw-badge--neutral')?.textContent).toBe('Awaiting checks');
+    expect(candidate.textContent).toContain('Revises Implement storage');
+    const checks = memory.querySelectorAll('[aria-label="Verification"] li');
+    expect(checks).toHaveLength(2);
+    expect(checks[0].querySelector('.gw-badge--danger')?.textContent).toBe('Failed');
+    expect(checks[1].querySelector('.gw-badge--warning')?.textContent).toBe('Blocked');
+    expect(checks[1].textContent).toContain('Checks Implement storage');
+    expect(checks[1].textContent).toContain('Reviewed');
+    expect(checks[1].textContent).toContain('Fixture unavailable');
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', seq: 7, items: [
+      job(7, 'other', 'Review the docs', 'docs', 'review', 'processed', { verdict: 'pass', disposition: 'reviewed' }),
+    ], more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(groups()[1].querySelector('.gw-badge--success')?.textContent).toBe('Passed');
+    expect(groups()[1].textContent).toContain('Reviewed');
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('5 of 6 finished');
+  });
+
   it('updates the base branch of the selected repository in the open Run card', async () => {
     const repository = (id: string) => ({
       id, folder: '/code/' + id, worktree: '/worktrees/' + id,
@@ -1445,6 +1488,18 @@ describe('Task: completed agent turn', () => {
 });
 
 describe('Task: a run that ended', () => {
+  it('includes outstanding worker changes when confirming discard of a stopped TurboCode run', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped', turboCode: true })]);
+    const { el, click, button } = await open();
+    await click(button('Discard run'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-discard')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain("this run's TurboCode workers");
+    expect(dialog.textContent).toContain('unmerged changes');
+    await click(button('Discard run on PAY-311', dialog));
+    expect(api['discardRun']).toHaveBeenCalledExactlyOnceWith('run_1', 'gaterook/pay-311');
+  });
+
   it('offers to switch after a reported limit and keeps the original conversation attributed to its author', async () => {
     const source = run({ state: 'failed' });
     const summary = 'The refund test fails.\nNext step: check rounding in the webhook.';

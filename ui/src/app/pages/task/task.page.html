@@ -545,6 +545,9 @@
         </ul>
       }
       <!-- The issue's other runs come first: the discard leaves them as they are. -->
+      @if (r.turboCode) {
+        <p class="gw-text-small">Discard also stops this run's TurboCode workers and deletes their local worktrees, branches and unmerged changes.</p>
+      }
       <p class="gw-text-small gw-fg-secondary">@if (othersNote()) {{{ othersNote() }} } Discard removes the local worktree. Published branches, pull requests and the ticket stay on their servers.</p>
     </div>
     <footer class="gw-dialog__footer">

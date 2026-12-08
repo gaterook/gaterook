@@ -1181,19 +1181,20 @@ public class RunService {
     });
   }
 
-  public ObjectNode turboDelegate(RunTickets.Access access, JsonNode jobs, Integer requestedParallelism) {
+  public ObjectNode delegateMicroAgents(RunTickets.Access access, String group, String role, JsonNode jobs, Integer requestedParallelism) {
     var context = turboContext(access);
-    var entries = turbo.assignments(context, jobs);
+    var entries = turbo.assignments(context, group, role, jobs);
     int parallelism = requestedParallelism == null ? context.concurrency() : requestedParallelism;
     var row = access.verifiedRun();
     String details = entries.stream().map(a -> a.key() + " · " + Path.of(a.repo().worktree()).getFileName()
-        + " (" + a.repo().branch() + ")\n" + a.title()
+        + " at " + a.assignedSha() + (a.sourceJobId() == null ? "" : " · checkpoint of " + a.sourceJobId()) + "\n" + a.title()
         + "\n" + a.instruction()).collect(Collectors.joining("\n\n"));
     if (Mode.ASK == Mode.of(row.getMode()) && details.length() > 12000)
       throw ProblemException.unprocessable("TurboCode", "Split this batch so every assignment fits in the approval.", "/jobs");
-    allowAgent(access, row, "Delegate " + entries.size() + " TurboCode assignments (up to "
+    allowAgent(access, row, "Delegate " + entries.size() + " " + role + " assignments in " + group + " (up to "
         + Math.min(entries.size(), Math.min(parallelism, context.concurrency())) + " in parallel)",
-        details, "Allow these workers to edit and compile in their own worktrees", false);
+        details, "implement".equals(role) ? "Allow these workers to edit and check their assigned code"
+            : "Allow these workers to inspect their assigned code and run focused checks", false);
     context.checkOwner().run();
     var selected = turboModels.computeIfAbsent(context.run(), unused -> prepareWorkers(row));
     synchronized (context.run()) {
@@ -1220,12 +1221,12 @@ public class RunService {
     }
   }
 
-  public ObjectNode turboResults(RunTickets.Access access, String jobId, boolean wait) {
+  public ObjectNode microAgentResults(RunTickets.Access access, String jobId, String group, boolean wait) {
     var context = turboContext(access);
-    return turbo.results(context, jobId, wait);
+    return turbo.results(context, jobId, group, wait);
   }
 
-  public ObjectNode turboProcessed(RunTickets.Access access, String id, long revision, String head, String disposition) {
+  public ObjectNode processMicroAgent(RunTickets.Access access, String id, long revision, String head, String disposition) {
     var context = turboContext(access);
     synchronized (context.run()) {
       return turbo.processed(context, id, revision, head, disposition);
@@ -1242,8 +1243,9 @@ public class RunService {
       if (!ActiveRun.IDLE.equals(run.state()) || !turboReturns.remove(run)) return;
       if (!turbo.outstanding(run.id(), run.items().generation())) return;
       send(run, List.of(ActiveRun.Queued.fromGateRook(run.nextId("user"),
-          "TurboCode worker results are ready. Read turbo_results, review and process the assignments, "
-              + "then run the combined checks in your task checkout.", clock.instant(), run.items().seq())));
+          "TurboCode worker results are ready. Read microagent_results, dispatch any remaining verification and review "
+              + "assignments, integrate accepted checkpoints and run the combined checks in your task checkout.",
+          clock.instant(), run.items().seq())));
     }
   }
 
@@ -1602,7 +1604,7 @@ public class RunService {
   private void checkWorkersProcessed(DevelopmentRunEntity row) {
     if (row.getTurboConcurrency() != null && turbo.outstanding(row.getId(), row.getAgentGeneration())) {
       throw ProblemException.conflict("TurboCode worktrees still in use",
-          "The current coordinator needs to process its worker results before switching agents or discarding the task.");
+          "The current coordinator needs to process its worker results before switching agents.");
     }
   }
 
@@ -2070,18 +2072,17 @@ public class RunService {
       // A redirected private tree blocks discard before any worktree or branch is removed.
       discardParents();
       ActiveRun run = active.get(id);
-      if (run != null) {
-        synchronized (run) {
-          checkWorkersProcessed(row);
-          run.end(ActiveRun.STOPPED);
-        }
-        closeEndedRun(run, ActiveRun.STOPPED);
-      } else {
-        checkWorkersProcessed(row);
-      }
+      if (run != null) stopActive(run);
       List<RunRepository> all = repositories(row);
+      Path workspace = all.size() > 1 ? RunWorkspace.workingDirectory(all) : null;
+      Worktrees worktrees = new Worktrees(git);
       try {
-        RunWorkspace.remove(new Worktrees(git), all, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null);
+        if (row.getTurboConcurrency() != null && turbo.outstanding(id, row.getAgentGeneration())) {
+          RunWorkspace.checkLayout(all, Scope.ENTIRE_WORKSPACE);
+          for (RunRepository repo : all) RunWorkspace.check(worktrees, repo, workspace, Checkout.RUN_BRANCH);
+          turbo.discard(id, row.getAgentGeneration(), all);
+        }
+        RunWorkspace.remove(worktrees, all, workspace);
       } catch (GitException e) {
         throw ProblemException.conflict("Not discarded", shown(e.getMessage()));
       }
@@ -2098,9 +2099,11 @@ public class RunService {
       if (scratches != null) {
         scratches.delete(id);
       }
+      long finalSeq = rows.maxSeq(id);
       DevelopmentRunEntity done = rows.update(id, r -> {
         r.setState(DISCARDED);
         r.setWaiting(null);
+        r.setLastSeq(Math.max(r.getLastSeq(), finalSeq));
         if (r.getEndedAt() == null) {
           r.setEndedAt(clock.instant());
         }

@@ -141,6 +141,11 @@ final class ToolFreeAgent {
   /** Accept only a completed turn's text. A failed Claude turn can still report spend. */
   static String readResult(InputStream out, int limit, String codexModel, Consumer<ModelUsage> usage)
       throws IOException {
+    return readResult(out, limit, codexModel, usage, null);
+  }
+
+  static String readResult(InputStream out, int limit, String codexModel, Consumer<ModelUsage> usage,
+      Consumer<JsonNode> events) throws IOException {
     var frames = new FrameReader(out, 256 * 1024);
     String reply = null;
     List<ModelUsage> metrics = List.of();
@@ -152,6 +157,7 @@ final class ToolFreeAgent {
       frames.wipe(n);
       String type = frame.path("type").asString("");
       if ("control_request".equals(type)) return null;
+      if (events != null && !ended) events.accept(frame);
       if (codexModel == null && "result".equals(type)) {
         if (ended) return null;
         ended = true;

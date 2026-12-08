@@ -97,19 +97,82 @@ class TurboWorktreesTest {
   }
 
   @Test
+  void independentChecksUseTheExactRetainedImplementationBeforeItIsIntegrated() throws Exception {
+    String checkJob = UUID.randomUUID().toString();
+    String base = workers.coordinatorHead(RUN, job, repository);
+    commit(parent, "later", "unrelated change", "Advance coordinator");
+    var implement = workers.provisionAtCoordinatorCommit(RUN, job, repository, base);
+    assertThat(implement.worktree().resolve("later")).doesNotExist();
+    Files.writeString(implement.worktree().resolve("candidate"), "independent work");
+    assertThatThrownBy(() -> workers.provisionFromCheckpoint(RUN, checkJob, repository, job, base))
+        .isInstanceOf(GitException.class);
+    var candidate = workers.checkpoint(RUN, job, repository, base);
+    assertThatThrownBy(() -> workers.provisionAtCoordinatorCommit(RUN, checkJob, repository, candidate.headSha()))
+        .hasMessageContaining("coordinator branch");
+    assertThatThrownBy(() -> workers.provisionAtCoordinatorCommit(RUN, checkJob, repository, "HEAD"))
+        .hasMessageContaining("coordinator branch");
+    assertThatThrownBy(() -> workers.provisionFromCheckpoint(RUN, checkJob, repository, job, base))
+        .hasMessageContaining("retained checkpoint changed");
+    var review = workers.provisionFromCheckpoint(RUN, checkJob, repository, job, candidate.headSha());
+    assertThat(review.baseSha()).isEqualTo(candidate.headSha());
+    assertThat(review.worktree().resolve("candidate")).hasContent("independent work");
+    assertThat(parent.resolve("candidate")).doesNotExist();
+    var verified = workers.checkpointReadOnly(RUN, checkJob, repository, review.baseSha());
+    assertThat(verified.headSha()).isEqualTo(candidate.headSha());
+    assertThat(verified.diff()).isEmpty();
+    assertThat(workers.checkpointReadOnly(RUN, checkJob, repository, review.baseSha())).isEqualTo(verified);
+    workers.dispose(RUN, checkJob, repository, verified.headSha());
+    assertThat(implement.worktree()).isDirectory();
+    String correctionJob = UUID.randomUUID().toString();
+    var correction = workers.provisionFromCheckpoint(RUN, correctionJob, repository, job, candidate.headSha());
+    Files.writeString(correction.worktree().resolve("followup"), "second change");
+    var corrected = workers.checkpoint(RUN, correctionJob, repository, correction.baseSha());
+    assertThat(corrected.diff()).contains("followup").doesNotContain("independent work");
+    var cumulative = workers.reviewRange(RUN, correctionJob, repository, base, corrected.headSha());
+    assertThat(cumulative.diff()).contains("followup", "independent work");
+    assertThat(cumulative.baseSha()).isEqualTo(base);
+    assertThat(cumulative.headSha()).isEqualTo(corrected.headSha());
+    assertThatThrownBy(() -> workers.reviewRange(RUN, correctionJob, repository, head(parent), corrected.headSha()))
+        .hasMessageContaining("review range does not match");
+    assertThatThrownBy(() -> workers.reviewRange(RUN, correctionJob, repository, base, candidate.headSha()))
+        .hasMessageContaining("review range does not match");
+    commit(implement.worktree(), "edited", "candidate advanced", "Advance implementation");
+    assertThatThrownBy(() -> workers.provisionFromCheckpoint(RUN, checkJob, repository, job, candidate.headSha()))
+        .hasMessageContaining("retained checkpoint changed");
+  }
+
+  @Test
+  void readOnlyCheckpointRefusesSourceChangesAndIgnoredArtifactsWithoutStagingThem() throws Exception {
+    commit(parent, ".gitignore", "out/\n", "Ignore build output");
+    var assigned = workers.provision(RUN, job, repository);
+    Path checkout = assigned.worktree();
+    Path output = Files.createDirectory(checkout.resolve("out")).resolve("compiled");
+    Files.writeString(output, "private compiler output");
+    assertThatThrownBy(() -> workers.checkpointReadOnly(RUN, job, repository, assigned.baseSha()))
+        .hasMessageContaining("read-only worker checkout changed");
+    Files.delete(output);
+    Files.delete(output.getParent());
+    Files.writeString(checkout.resolve("README.md"), "edited");
+    assertThatThrownBy(() -> workers.checkpointReadOnly(RUN, job, repository, assigned.baseSha()))
+        .hasMessageContaining("read-only worker checkout changed");
+    assertThat(git(checkout, "diff", "--cached", "--name-only")).isEmpty();
+    assertThat(head(checkout)).isEqualTo(assigned.baseSha());
+  }
+
+  @Test
   void integratedRequiresTheExactCheckpointInTheTaskBranchEvenWhenThePatchWasAppliedManually() throws Exception {
     var worker = workers.provision(RUN, job, repository);
     Files.writeString(worker.worktree().resolve("worker.txt"), "worker code");
     var checkpoint = workers.checkpoint(RUN, job, repository, worker.baseSha());
     commit(parent, "worker.txt", "worker code", "Apply the change manually");
     assertThatThrownBy(() -> workers.requireIntegrated(RUN, job, repository, checkpoint.headSha()))
-        .isInstanceOf(GitException.class).hasMessageContaining("Choose reviewed");
+        .isInstanceOf(GitException.class).hasMessageContaining("Merge the exact worker checkpoint");
     assertThat(worker.worktree()).isDirectory();
     String parentHead = head(parent);
     git(parent, "replace", "--graft", parentHead, checkpoint.headSha());
     try {
       assertThatThrownBy(() -> workers.requireIntegrated(RUN, job, repository, checkpoint.headSha()))
-          .isInstanceOf(GitException.class).hasMessageContaining("Choose reviewed");
+          .isInstanceOf(GitException.class).hasMessageContaining("Merge the exact worker checkpoint");
     } finally {
       git(parent, "replace", "-d", parentHead);
     }
@@ -167,6 +230,70 @@ class TurboWorktreesTest {
     assertThatThrownBy(() -> workers.dispose(RUN, job, repository, reviewed.headSha())).isInstanceOf(GitException.class);
     assertThat(head(project)).isEqualTo(a.baseSha());
     assertThat(keep).hasContent("survives");
+  }
+
+  @Test
+  void stoppedRunDiscardRemovesOwnedDirtyFilesAndReferencesAndCanResumeAfterGitRemoval() throws Exception {
+    var created = workers.provision(RUN, job, repository);
+    Path dirty = Files.writeString(created.worktree().resolve("unfinished"), "worker changes");
+    git(created.worktree(), "add", "unfinished");
+    Files.writeString(dirty, "interrupted edit");
+    Path privateFile = Files.writeString(dir.resolve("outside"), "independent");
+    Files.createSymbolicLink(created.worktree().resolve("outside-link"), privateFile);
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, "0".repeat(40), null)).isInstanceOf(GitException.class);
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, created.baseSha(), created.baseSha())).isInstanceOf(GitException.class);
+    assertThat(dirty).hasContent("interrupted edit");
+    workers.discard(RUN, job, repository, created.baseSha(), null);
+    workers.discard(RUN, job, repository, created.baseSha(), null);
+    assertThat(created.worktree()).doesNotExist();
+    assertThat(git(project, "branch", "--list", created.branch())).isEmpty();
+    assertThat(privateFile).hasContent("independent");
+    assertThat(head(parent)).isEqualTo(created.baseSha());
+
+    String interrupted = UUID.randomUUID().toString();
+    var next = workers.provision(RUN, interrupted, repository);
+    var checkpoint = workers.checkpoint(RUN, interrupted, repository, next.baseSha());
+    git(project, "worktree", "remove", next.worktree().toString());
+    workers.discard(RUN, interrupted, repository, next.baseSha(), checkpoint.headSha());
+    assertThat(workers.inspectIfPresent(RUN, interrupted, repository)).isNull();
+    workers.discard(RUN, UUID.randomUUID().toString(), repository, null, null);
+  }
+
+  @Test
+  void stoppedRunDiscardPreservesOtherRepositoriesReplacedCheckoutsAndChangedRecordedTips() throws Exception {
+    var created = workers.provision(RUN, job, repository);
+    Path nested = init(created.worktree().resolve("separate"));
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, null, null)).hasMessageContaining("another repository");
+    assertThat(nested.resolve("README.md")).isRegularFile();
+    Files.move(nested, dir.resolve("other-project"));
+    Path bare = created.worktree().resolve("other-bare");
+    git(created.worktree(), "init", "--bare", bare.toString());
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, null, null)).hasMessageContaining("nested Git repository");
+    Files.move(bare, dir.resolve("preserved-bare"));
+    Path registered = created.worktree().resolve("other-worktree");
+    git(project, "worktree", "add", "-b", "unrelated", registered.toString());
+    String gitfile = Files.readString(registered.resolve(".git"));
+    Files.delete(registered.resolve(".git"));
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, null, null)).hasMessageContaining("Another registered worktree");
+    assertThat(registered.resolve("README.md")).isRegularFile();
+    Files.writeString(registered.resolve(".git"), gitfile);
+    git(project, "worktree", "remove", registered.toString());
+    git(project, "worktree", "lock", created.worktree().toString());
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, null, null)).isInstanceOf(GitException.class);
+    git(project, "worktree", "unlock", created.worktree().toString());
+    Path original = dir.resolve("actual-worker");
+    Files.move(created.worktree(), original);
+    Files.createDirectory(created.worktree());
+    Files.copy(original.resolve(".git"), created.worktree().resolve(".git"));
+    Path unrelated = Files.writeString(created.worktree().resolve("unrelated"), "private");
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, null, null)).isInstanceOf(GitException.class);
+    assertThat(unrelated).hasContent("private");
+    Files.move(created.worktree(), dir.resolve("preserved-folder"));
+    Files.move(original, created.worktree());
+    var result = workers.checkpoint(RUN, job, repository, created.baseSha());
+    commit(created.worktree(), "later", "user edit", "Change saved worker");
+    assertThatThrownBy(() -> workers.discard(RUN, job, repository, created.baseSha(), result.headSha())).isInstanceOf(GitException.class);
+    assertThat(created.worktree().resolve("later")).hasContent("user edit");
   }
 
   @Test

@@ -59,7 +59,7 @@ class TurboWorkerTest {
     var available = worker.prepare(parent);
     assertThat(available.model()).isEqualTo("haiku");
     var usage = new ArrayList<ModelUsage>();
-    var result = worker.execute(available, worktree, "job-1", "Check @source " + SECRET, () -> false, usage::add);
+    var result = worker.execute(available, worktree, "job-1", TurboWorker.Role.IMPLEMENT, "Check @source " + SECRET, () -> false, usage::add);
     assertThat(result).isEqualTo(new TurboWorker.Result("haiku", "Checked WorkerSource.java " + Masker.MASK));
     assertThat(usage).containsExactly(new ModelUsage("haiku", 2L, null, null, 3L, null));
     assertThat(worktree.resolve("WorkerSource.java")).isRegularFile();
@@ -77,6 +77,122 @@ class TurboWorkerTest {
       assertThat(Path.of(Files.readString(worktree.resolve(record)).strip())).doesNotExist();
     }
     assertThat(dir.resolve("source/WorkerSource.java")).doesNotExist();
+  }
+
+  @Test
+  void onlyAReferencedAndSuccessfulNativeBashCheckCanSupportAVerifierPass() throws Exception {
+    Path tree = linked();
+    var parent = parent("claude-code", CLAUDE_MODELS);
+    var worker = service(Duration.ofSeconds(4));
+    var prepared = worker.prepare(parent);
+    String pass = "{\"verdict\":\"pass\",\"summary\":\"Ran focused check " + SECRET + "\"}";
+    String bash = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"id\":\"t1\"}]}}";
+    String done = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":false}]}}";
+    for (String events : List.of("", done, bash + "\n" + done.replace("false", "true"), bash + "\n" + done.replace("t1", "t2"))) {
+      fixtureResult(parent, events, pass);
+      assertThatThrownBy(() -> worker.execute(prepared, tree, "j", TurboWorker.Role.VERIFY, "Check", () -> false, null))
+          .hasMessageContaining("without a successful native command");
+    }
+    fixtureResult(parent, bash + "\n" + done, pass);
+    assertThat(worker.execute(prepared, tree, "j", TurboWorker.Role.VERIFY, "Check", () -> false, null))
+        .isEqualTo(new TurboWorker.Result("haiku", "Ran focused check " + Masker.MASK, "pass"));
+    for (String invalid : List.of("Looks good", pass + " {}", pass.replace("pass", "passed"),
+        "{\"verdict\":\"fail\",\"verdict\":\"pass\",\"summary\":\"text\"}")) {
+      fixtureResult(parent, "", invalid);
+      assertThatThrownBy(() -> worker.execute(prepared, tree, "j", TurboWorker.Role.REVIEW, "Review", () -> false, null))
+          .isInstanceOf(SessionException.class).hasMessageContaining("verdict");
+    }
+    for (String verdict : List.of("pass", "fail", "blocked")) {
+      fixtureResult(parent, "", pass.replace("pass", verdict));
+      assertThat(worker.execute(prepared, tree, "j", TurboWorker.Role.REVIEW, "Review", () -> false, null).verdict()).isEqualTo(verdict);
+    }
+    fixtureResult(parent, "", "Application uses a bounded queue.");
+    assertThat(worker.execute(prepared, tree, "j", TurboWorker.Role.ANALYZE, "Analyze", () -> false, null).verdict()).isNull();
+  }
+
+  private void fixtureResult(TurboWorker.Parent parent, String events, String finalText) throws Exception {
+    var message = JSON.createObjectNode().put("type", "result").put("subtype", "success").put("is_error", false).put("result", finalText);
+    Files.writeString(parent.account().program(), "#!/bin/sh\ncat >/dev/null\ncat <<'EVENTS'\n" + events.strip()
+        + (events.isBlank() ? "" : "\n") + JSON.writeValueAsString(message) + "\nEVENTS\n");
+  }
+
+  @Test
+  void sourcedReviewReceivesTheCompleteMaskedPatchAndAuthenticatedRangeSeparateFromAssignment() throws Exception {
+    Path tree = linked();
+    var account = parent("claude-code", CLAUDE_MODELS + """
+        cat > prompt
+        while [ "$1" != --settings ]; do shift; done
+        patch="$(dirname "$2")/source.patch"
+        cat "$patch" > received
+        printf '%s' "$patch" > original-path
+        printf '%s' "$TMPDIR" > scratch-path
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"{\\"verdict\\":\\"blocked\\",\\"summary\\":\\"The last file is missing from the truncated patch.\\"}"}'
+        """);
+    var worker = service(Duration.ofSeconds(6));
+    var model = worker.prepare(account);
+    String instructions = "Review the changed function";
+    String job = "845dec04-7845-4cae-b132-60ef18ddcf31";
+    String body = "+unchanged-context\n".repeat(650) + "+" + SECRET + "\n+final-diff-hunk\n";
+    var source = new TurboWorker.Source(job, "a".repeat(40), "b".repeat(40), body, true);
+    assertThat(worker.execute(model, tree, "review-id", TurboWorker.Role.REVIEW, instructions, source, () -> false, null)
+        .verdict()).isEqualTo("blocked");
+    assertThat(Files.readString(tree.resolve("received"))).isEqualTo(body.replace(SECRET, Masker.MASK));
+    Path patch = Path.of(Files.readString(tree.resolve("original-path")));
+    Path tmp = Path.of(Files.readString(tree.resolve("scratch-path")));
+    assertThat(patch.startsWith(tmp) || patch.startsWith(tree)).isFalse();
+    assertThat(patch).doesNotExist();
+    String prompt = Files.readString(tree.resolve("prompt"));
+    var context = JSON.readTree(prompt.lines().filter(s -> s.startsWith("{\"sourceJobId\"")).findFirst().orElseThrow());
+    assertThat(context.get("patchFile").asString()).isEqualTo(patch.toString());
+    assertThat(context.get("sourceJobId").asString()).isEqualTo(job);
+    assertThat(context.get("reviewBaseSha").asString()).isEqualTo(source.reviewBaseSha());
+    assertThat(context.get("headSha").asString()).isEqualTo(source.headSha());
+    assertThat(context.get("patchTruncated").asBoolean()).isTrue();
+    assertThat(prompt).contains("Assigned subtask:\n" + JSON.writeValueAsString(instructions))
+        .doesNotContain("unchanged-context", SECRET, "final-diff-hunk");
+    var invalid = new TurboWorker.Source(job, "HEAD~1", "b".repeat(40), "", false);
+    assertThatThrownBy(() -> worker.execute(model, tree, "review-id", TurboWorker.Role.REVIEW, instructions, invalid, () -> false, null))
+        .isInstanceOf(SessionException.class).hasMessageContaining("source checkpoint");
+  }
+
+  @Test
+  void readOnlyRolesCanOnlyWriteToTheirPrivateTempAndNodeDiscoveryAcceptsOnlyPhysicalPinnedInstallations() throws Exception {
+    Path tree = linked();
+    Path home = Files.createDirectory(dir.resolve("home")).toRealPath();
+    Path distribution = Files.createDirectories(home.resolve(".nvm/versions/node/v24.22.1/bin")).getParent();
+    Path binary = Files.writeString(distribution.resolve("bin/node"), "node");
+    assertThat(binary.toFile().setExecutable(true)).isTrue();
+    Path pin = Files.writeString(tree.resolve(".nvmrc"), "v24.22.1\n");
+    assertThat(TurboWorkerPolicy.pinnedNode(tree, home)).isEqualTo(distribution);
+    for (String invalid : List.of("../folder", "22", "lts/latest", "24.22.1\nignored", " ".repeat(64) + "24.22.1")) {
+      Files.writeString(pin, invalid);
+      assertThat(TurboWorkerPolicy.pinnedNode(tree, home)).isNull();
+    }
+    Files.delete(pin);
+    Files.createSymbolicLink(pin, Files.writeString(dir.resolve("redirected-version"), "24.22.1"));
+    assertThat(TurboWorkerPolicy.pinnedNode(tree, home)).isNull();
+    Files.delete(pin);
+    Files.writeString(pin, "24.22.1");
+    Files.createSymbolicLink(distribution.resolveSibling("v20.0.0"), distribution);
+    Files.writeString(pin, "20.0.0");
+    assertThat(TurboWorkerPolicy.pinnedNode(tree, home)).isNull();
+    Path temp = Files.createDirectory(dir.resolve("tmp"));
+    var account = new Launch(Path.of("/usr/bin/true"), List.of(), Map.of());
+    for (var role : List.of(TurboWorker.Role.ANALYZE, TurboWorker.Role.REVIEW, TurboWorker.Role.VERIFY)) {
+      Path config = Files.createDirectory(dir.resolve(role.name()));
+      Path patch = Files.createFile(config.resolve("source.patch"));
+      var claude = TurboWorkerPolicy.launch(account, "haiku", null, tree, config, temp, role, patch);
+      var settings = JSON.readTree(Files.readAllBytes(Path.of(claude.args().get(claude.args().indexOf("--settings") + 1))));
+      assertThat(settings.at("/sandbox/filesystem/denyWrite").toString()).contains(JSON.writeValueAsString(tree.toString()),
+          JSON.writeValueAsString(patch.toString()));
+      assertThat(settings.at("/sandbox/filesystem/allowRead").toString()).contains(JSON.writeValueAsString(patch.toString()))
+          .doesNotContain(JSON.writeValueAsString(config.toString()));
+      assertThat(settings.at("/sandbox/filesystem/allowWrite").toString()).isEqualTo(JSON.writeValueAsString(List.of(temp.toString())));
+      var codex = TurboWorkerPolicy.launch(account, "gpt-6-luna", home, tree, config, temp, role, patch);
+      assertThat(String.join(" ", codex.args())).contains(JSON.writeValueAsString(tree.toString()) + "={\".\"=\"read\"",
+          JSON.writeValueAsString(temp.toString()) + "=\"write\"", JSON.writeValueAsString(patch.toString()) + "=\"read\"")
+          .doesNotContain(JSON.writeValueAsString(config.toString()) + "=\"read\"");
+    }
   }
 
   @Test
@@ -113,7 +229,7 @@ class TurboWorkerTest {
     var worker = service(Duration.ofSeconds(5));
     var prepared = worker.prepare(parent);
     var usage = new ArrayList<ModelUsage>();
-    assertThat(worker.execute(prepared, tree, "job-2", "Check source", () -> false, usage::add).summary())
+    assertThat(worker.execute(prepared, tree, "job-2", TurboWorker.Role.IMPLEMENT, "Check source", () -> false, usage::add).summary())
         .isEqualTo("Changed source");
     assertThat(usage).containsExactly(new ModelUsage("gpt-6-luna", 8L, null, null, 5L, null));
     assertThat(Files.readString(tree.resolve("args"))).contains("exec\n", "--ephemeral", "--ignore-user-config",
@@ -121,9 +237,25 @@ class TurboWorkerTest {
         "permissions.turbocode.network.enabled=false", "shell_environment_policy.inherit=\"none\"",
         JSON.writeValueAsString(tree.toString()) + "={\".\"=\"write\"", "\".git\"=\"deny\"")
         .doesNotContain("parent-tool", "--dangerously-bypass", "danger-full-access");
+    String report = JSON.writeValueAsString(Map.of("verdict", "pass", "summary", "Checked the assigned candidate"));
+    String finalMessage = JSON.writeValueAsString(Map.of("type", "item.completed", "item",
+        Map.of("type", "agent_message", "text", report)));
+    for (int code : List.of(1, 0)) {
+      String command = JSON.writeValueAsString(Map.of("type", "item.completed", "item",
+          Map.of("type", "command_execution", "status", code == 0 ? "completed" : "failed", "exit_code", code)));
+      Files.writeString(parent.account().program(), "#!/bin/sh\ncat >/dev/null\ncat <<'EVENTS'\n" + command
+          + "\n" + finalMessage + "\n{\"type\":\"turn.completed\"}\nEVENTS\n");
+      if (code == 0) {
+        assertThat(worker.execute(prepared, tree, "j", TurboWorker.Role.VERIFY, "Check", () -> false, null).verdict())
+            .isEqualTo("pass");
+      } else {
+        assertThatThrownBy(() -> worker.execute(prepared, tree, "j", TurboWorker.Role.VERIFY, "Check", () -> false, null))
+            .hasMessageContaining("without a successful native command");
+      }
+    }
     Path instructions = Files.createFile(dir.resolve("unrelated"));
     Files.createSymbolicLink(Path.of(parent.account().env().get("CODEX_HOME")).resolve("AGENTS.md"), instructions);
-    assertThatThrownBy(() -> worker.execute(prepared, tree, "id", "Check", () -> false, null))
+    assertThatThrownBy(() -> worker.execute(prepared, tree, "id", TurboWorker.Role.IMPLEMENT, "Check", () -> false, null))
         .isInstanceOf(SessionException.class).hasMessageContaining("regular global instruction");
   }
 
@@ -133,19 +265,19 @@ class TurboWorkerTest {
     var parent = parent("claude-code", CLAUDE_MODELS + "cat >/dev/null; touch started; sleep 20");
     var limit = service(Duration.ofMillis(400));
     var prepared = limit.prepare(parent);
-    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", "Check", () -> true, null))
+    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", TurboWorker.Role.IMPLEMENT, "Check", () -> true, null))
         .hasMessageContaining("cancelled");
     assertThat(tree.resolve("started")).doesNotExist();
-    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", "Check", () -> Files.exists(tree.resolve("started")), null))
+    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", TurboWorker.Role.IMPLEMENT, "Check", () -> Files.exists(tree.resolve("started")), null))
         .hasMessageContaining("cancelled");
-    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", "Check", () -> false, null))
+    assertThatThrownBy(() -> limit.execute(prepared, tree, "id", TurboWorker.Role.IMPLEMENT, "Check", () -> false, null))
         .hasMessageContaining("time limit");
     for (String response : List.of("echo '{\"type\":\"control_request\"}'",
         "printf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"'; "
             + "head -c 20000 /dev/zero | tr '\\000' x; echo '\"}'",
         "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}'; exit 2")) {
       Files.writeString(parent.account().program(), "#!/bin/sh\ncat >/dev/null\n" + response + "\n");
-      assertThatThrownBy(() -> service(Duration.ofSeconds(4)).execute(prepared, tree, "id", "Check", () -> false, null))
+      assertThatThrownBy(() -> service(Duration.ofSeconds(4)).execute(prepared, tree, "id", TurboWorker.Role.IMPLEMENT, "Check", () -> false, null))
           .isInstanceOf(SessionException.class);
     }
   }

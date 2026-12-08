@@ -6,6 +6,7 @@ import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.SessionException;
 import com.gaterook.core.platform.GatewayPaths;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -14,11 +15,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Worker-specific native CLI configuration. The parent run's settings and MCP tokens never enter the child. */
 final class TurboWorkerPolicy {
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final Pattern NODE_VERSION = Pattern.compile("v?(0|[1-9][0-9]{0,3})(\\.(0|[1-9][0-9]{0,3})){2}");
   private static final List<String> TOOLS = List.of("/bin", "/sbin", "/lib", "/lib64", "/usr/bin", "/usr/sbin",
       "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/include", "/usr/share", "/usr/local/bin", "/usr/local/lib",
       "/System/Library", "/Library/Developer", "/Library/Java/JavaVirtualMachines", "/Applications/Xcode.app",
@@ -34,9 +37,10 @@ final class TurboWorkerPolicy {
     return new Launch(configured.program(), agent.launchArgs(), env);
   }
 
-  static Launch launch(Launch account, String model, Path codexHome, Path tree, Path privateDir, Path temp)
+  static Launch launch(Launch account, String model, Path codexHome, Path tree, Path privateDir, Path temp,
+      TurboWorker.Role role, Path patch)
       throws IOException, SessionException {
-    for (Path path : List.of(tree, temp)) {
+    for (Path path : patch == null ? List.of(tree, temp) : List.of(tree, temp, patch)) {
       if (path.toString().chars().anyMatch(c -> Character.isISOControl(c) || "*?[]{}".indexOf(c) >= 0)) {
         throw new SessionException("The worktree or temporary path contains sandbox pattern characters.");
       }
@@ -49,6 +53,8 @@ final class TurboWorkerPolicy {
     env.put("TMPDIR", temp.toString());
     env.put("TMP", temp.toString());
     env.put("TEMP", temp.toString());
+    Path node = pinnedNode(tree, Path.of(System.getProperty("user.home")));
+    if (node != null) env.put("PATH", unixPath(node));
     if (codexHome != null) {
       // The CLI uses this same account's global preferences. A symlink must not add unrelated files as instructions.
       for (String file : List.of("AGENTS.md", "AGENTS.override.md")) {
@@ -57,8 +63,8 @@ final class TurboWorkerPolicy {
           throw new SessionException("The Codex account needs regular global instruction files for TurboCode.");
         }
       }
-      Path metadata = CodexInferenceModel.metadata(privateDir, model, TurboWorker.INSTRUCTIONS, false, true);
-      return new Launch(account.program(), codexArgs(model, tree, temp, metadata), env);
+      Path metadata = CodexInferenceModel.metadata(privateDir, model, role.instructions(), false, true);
+      return new Launch(account.program(), codexArgs(model, tree, temp, metadata, node, role, patch), env);
     }
     String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
     if (!os.contains("mac") && !os.contains("linux")) {
@@ -66,6 +72,7 @@ final class TurboWorkerPolicy {
     }
     env.put("CLAUDE_CODE_TMPDIR", temp.toString());
     var settings = JSON.createObjectNode();
+    if (node != null) settings.putObject("env").put("PATH", unixPath(node));
     settings.put("disableAllHooks", true);
     var box = settings.putObject("sandbox").put("enabled", true).put("failIfUnavailable", true)
         .put("autoAllowBashIfSandboxed", true).put("allowUnsandboxedCommands", false);
@@ -79,8 +86,16 @@ final class TurboWorkerPolicy {
     var read = files.putArray("allowRead").add(tree.toString()).add(temp.toString());
     TOOLS.forEach(read::add);
     for (Path tool : installedTools()) read.add(tool.toString());
-    files.putArray("allowWrite").add(tree.toString()).add(temp.toString());
+    if (node != null) read.add(node.toString());
+    var writable = files.putArray("allowWrite").add(temp.toString());
     var denied = files.putArray("denyWrite");
+    if (patch != null) {
+      read.add(patch.toString());
+      denied.add(patch.toString());
+    }
+    // The native Claude sandbox includes its cwd in default writable roots, even with an explicit allowWrite.
+    if (role == TurboWorker.Role.IMPLEMENT) writable.add(tree.toString());
+    else denied.add(tree.toString());
     for (String path : AgentSession.PROTECTED) denied.add(tree.resolve(path).toString());
     Path config = privateDir.resolve("worker-settings.json");
     Files.write(config, JSON.writeValueAsBytes(settings));
@@ -93,7 +108,8 @@ final class TurboWorkerPolicy {
         "--output-format", "stream-json", "--verbose"), env);
   }
 
-  private static List<String> codexArgs(String model, Path tree, Path temp, Path metadata) {
+  private static List<String> codexArgs(String model, Path tree, Path temp, Path metadata, Path node, TurboWorker.Role role,
+      Path patch) {
     var args = new ArrayList<>(List.of("exec", "--strict-config", "--ignore-user-config", "--ignore-rules",
         "--ephemeral", "--skip-git-repo-check", "--model", model, "--json",
         "-c", "model_catalog_json=" + JSON.writeValueAsString(metadata.toString()),
@@ -102,16 +118,26 @@ final class TurboWorkerPolicy {
         "-c", "permissions.turbocode.network.enabled=false", "-c", "web_search=\"disabled\"",
         "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-c", "project_root_markers=[]",
         "-c", "skills.include_instructions=false", "-c", "shell_environment_policy.inherit=\"none\""));
-    args.addAll(List.of("-c", "shell_environment_policy.set=" + shellEnvironment(temp)));
+    args.addAll(List.of("-c", "shell_environment_policy.set=" + shellEnvironment(temp, node)));
     // Absolute roots avoid inheriting a broader set of workspace roots from a linked checkout.
     // Codex CLI splits the override name on every dot. Pass the whole filesystem table as the TOML value so
     // dotted directories, protected filenames and spaces remain literal path components.
     var fs = new StringBuilder("permissions.turbocode.filesystem={\":minimal\"=\"read\",");
+    if (patch != null) fs.append(JSON.writeValueAsString(patch.toString())).append("=\"read\",");
     for (Path tool : installedTools()) {
       fs.append(JSON.writeValueAsString(tool.toString())).append("=\"read\",");
     }
+    if (node != null) {
+      fs.append(JSON.writeValueAsString(node.toString())).append("=\"read\",");
+      // macOS Node initializes OpenSSL even for a syntax check. Codex's minimal profile omits this public system file.
+      Path openssl = Path.of("/System/Library/OpenSSL/openssl.cnf");
+      if (Files.isRegularFile(openssl, LinkOption.NOFOLLOW_LINKS)) {
+        fs.append(JSON.writeValueAsString(openssl.toString())).append("=\"read\",");
+      }
+    }
     fs.append(JSON.writeValueAsString(temp.toString())).append("=\"write\",")
-        .append(JSON.writeValueAsString(tree.toString())).append("={\".\"=\"write\"");
+        .append(JSON.writeValueAsString(tree.toString())).append("={\".\"=")
+        .append(role == TurboWorker.Role.IMPLEMENT ? "\"write\"" : "\"read\"");
     for (String guarded : AgentSession.PROTECTED) {
       fs.append(',').append(JSON.writeValueAsString(guarded)).append("=\"deny\"");
     }
@@ -132,7 +158,34 @@ final class TurboWorkerPolicy {
         .stream().filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).distinct().toList();
   }
 
-  private static String shellEnvironment(Path temp) {
+  /** Resolve only an installed, fully pinned Node distribution. Repository data can never supply a filesystem path. */
+  static Path pinnedNode(Path tree, Path home) throws IOException {
+    Path pin = tree.resolve(".nvmrc");
+    if (!Files.isRegularFile(pin, LinkOption.NOFOLLOW_LINKS)) return null;
+    byte[] bytes;
+    try (var input = Files.newInputStream(pin, LinkOption.NOFOLLOW_LINKS)) {
+      bytes = input.readNBytes(65);
+    }
+    String version = new String(bytes, StandardCharsets.US_ASCII).strip();
+    if (bytes.length > 64 || !NODE_VERSION.matcher(version).matches()) return null;
+    String number = version.startsWith("v") ? version.substring(1) : version;
+    Path user = home.toRealPath();
+    for (Path root : List.of(user.resolve(".nvm/versions/node/v" + number),
+        user.resolve(".local/share/fnm/node-versions/v" + number + "/installation"),
+        user.resolve(".volta/tools/image/node/" + number))) {
+      Path binary = root.resolve("bin/node");
+      if (Files.isRegularFile(binary, LinkOption.NOFOLLOW_LINKS) && Files.isExecutable(binary)
+          && binary.toRealPath().equals(binary)) return root;
+    }
+    return null;
+  }
+
+  private static String unixPath(Path node) {
+    return (node == null ? "" : node.resolve("bin") + ":") + "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:"
+        + Path.of(System.getProperty("java.home"), "bin");
+  }
+
+  private static String shellEnvironment(Path temp, Path node) {
     // Codex's "none" inheritance includes no PATH at all. Supply only trusted tool locations to child commands.
     var env = new StringBuilder("{TMPDIR=").append(JSON.writeValueAsString(temp.toString()))
         .append(",TEMP=").append(JSON.writeValueAsString(temp.toString()));
@@ -145,9 +198,7 @@ final class TurboWorkerPolicy {
             .append(",PATH=").append(JSON.writeValueAsString(path));
       }
     } else {
-      String path = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:"
-          + Path.of(System.getProperty("java.home"), "bin");
-      env.append(",PATH=").append(JSON.writeValueAsString(path));
+      env.append(",PATH=").append(JSON.writeValueAsString(unixPath(node)));
     }
     return env.append('}').toString();
   }

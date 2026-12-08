@@ -5,9 +5,11 @@ import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.platform.Ids;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -53,7 +55,40 @@ public final class TurboWorktrees {
   /** Start at the coordinator's committed HEAD. Uncommitted coordinator files stay in its own checkout. */
   public Created provision(String runId, String jobId, RunRepository repo) throws GitException {
     Location loc = location(runId, jobId, repo);
-    String base = commitAt(Path.of(repo.worktree()), "refs/heads/" + repo.branch());
+    return provision(loc, commitAt(loc.source(), "refs/heads/" + repo.branch()));
+  }
+
+  public String coordinatorHead(String runId, String jobId, RunRepository repo) throws GitException {
+    Location loc = location(runId, jobId, repo);
+    return commitAt(loc.source(), "refs/heads/" + repo.branch());
+  }
+
+  /** A queued assignment stays at the recorded commit even if other assignments have since been integrated. */
+  public Created provisionAtCoordinatorCommit(String runId, String jobId, RunRepository repo, String assignedSha)
+      throws GitException {
+    Location loc = location(runId, jobId, repo);
+    String head = commitAt(loc.source(), "refs/heads/" + repo.branch());
+    if (!containsCommit(loc, head, assignedSha)) {
+      throw new GitException("The assigned commit no longer belongs to the coordinator branch.");
+    }
+    return provision(loc, assignedSha);
+  }
+
+  /** Use the exact retained result from another worker in this run and repository, before integration. */
+  public Created provisionFromCheckpoint(String runId, String jobId, RunRepository repo, String prerequisiteJobId,
+      String expectedHead) throws GitException {
+    Location loc = location(runId, jobId, repo);
+    Location source = location(runId, prerequisiteJobId, repo);
+    if (loc.equals(source)) throw invalid();
+    verifyCheckout(source);
+    String checkpoint = commitAt(source.source(), source.result());
+    if (!checkpoint.equals(expectedHead) || !checkpoint.equals(commitAt(source.source(), source.ref()))) {
+      throw new GitException("The prerequisite worker's retained checkpoint changed. Read its current result.");
+    }
+    return provision(loc, checkpoint);
+  }
+
+  private Created provision(Location loc, String base) throws GitException {
     if (Files.exists(loc.tree(), NOFOLLOW) || refExists(loc, loc.ref()) || refExists(loc, loc.base())
         || refExists(loc, loc.result()) || ownerRef(loc) != null) {
       throw new GitException("The TurboCode job already has a checkout or Git references. Inspect its recorded job.");
@@ -70,7 +105,8 @@ public final class TurboWorktrees {
     noLink(loc.common(), owner);
     noLink(loc.common(), "logs/" + owner);
     require(loc.source(), "update-ref", "--no-deref", owner, base, "0".repeat(base.length()));
-    return inspect(runId, jobId, repo);
+    verifyCheckout(loc);
+    return new Created(loc.branch(), loc.tree(), base);
   }
 
   /** Also recovers an intact checkout if the host stopped before persisting its creation result. */
@@ -117,10 +153,53 @@ public final class TurboWorktrees {
     }
     String prior = refExists(loc, loc.result()) ? commitAt(loc.source(), loc.result()) : "0".repeat(base.length());
     require(loc.source(), "update-ref", "--no-deref", loc.result(), checkpoint, prior);
+    return diff(loc, base, checkpoint);
+  }
+
+  /** The signed original baseline includes earlier unintegrated changes in a sequence of focused corrections. */
+  public Checkpoint reviewRange(String runId, String jobId, RunRepository repo, String originalBaseSha, String headSha)
+      throws GitException {
+    Location loc = location(runId, jobId, repo);
+    verifyCheckout(loc);
+    String saved = commitAt(loc.source(), loc.result());
+    String assigned = commitAt(loc.source(), loc.base());
+    if (!saved.equals(headSha) || !saved.equals(commitAt(loc.source(), loc.ref()))
+        || !containsCommit(loc, assigned, originalBaseSha) || !containsCommit(loc, saved, assigned)) {
+      throw new GitException("The review range does not match the retained worker checkpoint and original baseline.");
+    }
+    return diff(loc, originalBaseSha, saved);
+  }
+
+  private boolean containsCommit(Location loc, String head, String sha) throws GitException {
+    return sha != null && sha.length() == head.length() && sha.matches("[0-9a-f]+")
+        && command(loc.source(), "cat-file", "-t", sha).line().equals("commit")
+        && command(loc.source(), "merge-base", "--is-ancestor", sha, head).ok();
+  }
+
+  private Checkpoint diff(Location loc, String base, String checkpoint) throws GitException {
     GitRunner.Result diff = command(loc.tree(), "diff", "--no-ext-diff", "--no-textconv", "--no-color",
         "--submodule=short", base, checkpoint, "--");
     if (!diff.ok()) throw problem(diff);
     return new Checkpoint(loc.branch(), loc.tree(), base, checkpoint, diff.out(), diff.cut());
+  }
+
+  /** Read-only roles may leave artifacts in their private temp directory. The reviewed checkout must stay exact. */
+  public Checkpoint checkpointReadOnly(String runId, String jobId, RunRepository repo, String baseSha) throws GitException {
+    Location loc = location(runId, jobId, repo);
+    verifyCheckout(loc);
+    verifyIndex(loc);
+    String base = commitAt(loc.source(), loc.base());
+    if (!base.equals(baseSha) || !base.equals(commitAt(loc.source(), loc.ref()))
+        || !require(loc.tree(), "status", "--porcelain=v1", "-z", "--untracked-files=all",
+            "--ignored=matching", "--ignore-submodules=none").out().isEmpty()) {
+      throw new GitException("The read-only worker checkout changed. Its files were preserved for inspection.");
+    }
+    if (refExists(loc, loc.result())) {
+      if (!base.equals(commitAt(loc.source(), loc.result()))) throw invalid();
+    } else {
+      require(loc.source(), "update-ref", "--no-deref", loc.result(), base, "0".repeat(base.length()));
+    }
+    return new Checkpoint(loc.branch(), loc.tree(), base, base, "", false);
   }
 
   /** An integrated disposition requires the exact worker checkpoint to be in the selected task branch's history. */
@@ -134,10 +213,75 @@ public final class TurboWorktrees {
     String parent = commitAt(loc.source(), "refs/heads/" + repo.branch());
     GitRunner.Result integrated = command(loc.source(), "merge-base", "--is-ancestor", saved, parent);
     if (integrated.exit() == 1) {
-      throw new GitException("Merge the worker checkpoint into the task branch before marking it integrated. "
-          + "Choose reviewed if its changes were adapted manually.");
+      throw new GitException("Merge the exact worker checkpoint into the task branch before marking it integrated.");
     }
     if (!integrated.ok()) throw problem(integrated);
+  }
+
+  /** Whole-run discard explicitly includes uncommitted files in the verified worker checkout. */
+  public void discard(String runId, String jobId, RunRepository repo, String expectedBase, String expectedHead)
+      throws GitException {
+    Location loc = location(runId, jobId, repo);
+    if (absent(loc)) return;
+    String saved = refExists(loc, loc.result()) ? commitAt(loc.source(), loc.result()) : null;
+    if (expectedHead != null && !expectedHead.equals(saved)) throw invalid();
+    String base = refExists(loc, loc.base()) ? commitAt(loc.source(), loc.base()) : null;
+    if (base != null && expectedBase != null && !expectedBase.equals(base)) throw invalid();
+    if (Files.exists(loc.tree(), NOFOLLOW)) {
+      verifyCheckout(loc);
+      String head = commitAt(loc.source(), loc.ref());
+      if (base == null || !containsCommit(loc, head, base) || saved != null && !saved.equals(head)) throw invalid();
+      checkDiscardContents(loc);
+      if (saved == null) {
+        // Preserve the verified tip across a crash between checkout removal and compare-and-delete of its refs.
+        require(loc.source(), "update-ref", "--no-deref", loc.result(), head, "0".repeat(head.length()));
+        saved = head;
+      }
+      require(loc.source(), "worktree", "remove", "--force", loc.tree().toString());
+    }
+    if (saved == null) throw invalid();
+    if (refExists(loc, loc.ref())) {
+      String owner = ownerRef(loc);
+      if (base == null || owner == null || !base.equals(commitAt(loc.source(), owner))
+          || !saved.equals(commitAt(loc.source(), loc.ref()))) throw invalid();
+    }
+    dispose(runId, jobId, repo, saved);
+  }
+
+  private void checkDiscardContents(Location loc) throws GitException {
+    Path tree = loc.tree();
+    for (String field : require(loc.source(), "worktree", "list", "--porcelain", "-z").out().split("\\x00")) {
+      if (!field.startsWith("worktree ")) continue;
+      Path registered = Path.of(field.substring("worktree ".length())).normalize();
+      if (!registered.equals(tree) && registered.startsWith(tree)) {
+        throw new GitException("Another registered worktree is inside the worker checkout. Move it before discarding.");
+      }
+    }
+    try {
+      var store = Files.getFileStore(tree);
+      Files.walkFileTree(tree, new SimpleFileVisitor<>() {
+        @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+          if (!tree.equals(dir) && (".git".equalsIgnoreCase(dir.getFileName().toString()) || !store.equals(Files.getFileStore(dir)))) {
+            throw new IOException("The worker checkout contains another repository or mounted filesystem.");
+          }
+          return FileVisitResult.CONTINUE;
+        }
+
+        @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+          if (".git".equalsIgnoreCase(file.getFileName().toString()) && !file.equals(tree.resolve(".git"))) {
+            throw new IOException("The worker checkout contains another Git checkout.");
+          }
+          Path parent = file.getParent();
+          if ("HEAD".equals(file.getFileName().toString()) && Files.isDirectory(parent.resolve("objects"), NOFOLLOW)
+              && Files.isDirectory(parent.resolve("refs"), NOFOLLOW)) {
+            throw new IOException("The worker checkout contains a nested Git repository.");
+          }
+          return FileVisitResult.CONTINUE;
+        }
+      });
+    } catch (IOException e) {
+      throw new GitException("Inspect the worker checkout before discarding it: " + e.getMessage());
+    }
   }
 
   /** Explicit coordinator acknowledgment authorizes removal only of this job at its reviewed, still-clean tip. */
@@ -303,7 +447,10 @@ public final class TurboWorktrees {
 
   private boolean refExists(Location loc, String ref) throws GitException {
     GitRunner.Result result = command(loc.source(), "show-ref", "--verify", "--quiet", ref);
-    if (result.exit() == 1) return false;
+    if (result.exit() == 1) {
+      if (Files.exists(loc.common().resolve(ref), NOFOLLOW)) throw invalid();
+      return false;
+    }
     if (!result.ok()) throw problem(result);
     return true;
   }
