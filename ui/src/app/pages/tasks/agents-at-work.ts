@@ -27,9 +27,10 @@ export interface RunCard {
   readonly action: { readonly label: string; readonly sr: string } | null;
 }
 
-const ACTIONS: Readonly<Record<string, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
+const ACTIONS: Readonly<Record<NonNullable<RunStatus['fragment']>, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
   'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
   'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
+  'tk-evidence-title': (key) => ({ label: 'Review verification', sr: ` of ${key}` }),
   // The task page's alert has the one click: Approve plan, Send back to Plan after the last round, Hand off, Ask for a
   // report and Retry, or on Close the decision after a failure and the rule the retrospective suggests.
   'tk-asked': (key, _agent, run) => {

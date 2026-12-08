@@ -30,7 +30,7 @@ final class VerificationReports {
   private int total, passed, errors, assertions, skipped, passedRequired;
   private boolean expectedHit, infra, flaky, hasIntegration, malformed;
   private Integer exit;
-  private String foundCase = "", prerequisite = "";
+  private String foundCase = "", prerequisite = "", firstFailedCase = "";
 
   VerificationReports(String recipe, String selector, String expected, String requiredCase) {
     this.recipe = recipe;
@@ -100,6 +100,7 @@ final class VerificationReports {
           else if ((type + failure).contains("AssertionError") || type.contains("AssertionFailedError")
               || failure.contains("ERR_ASSERTION")) {
             assertions++;
+            if (firstFailedCase.isEmpty()) firstFailedCase = displayCase(test);
             if (!expected.isEmpty() && failureMessage.contains(expected)) {
               expectedHit = true;
               foundCase = identity;
@@ -125,7 +126,7 @@ final class VerificationReports {
     String outcome, detail;
     if (assertions > 0) {
       outcome = "product-failure";
-      detail = assertions + " assertion failure(s)." + (malformed ? " Other reports were incomplete." : "") + (infra ? " Other checks were blocked by the environment." : "");
+      detail = assertions + " assertion failure(s). Inspect " + firstFailedCase + "." + (malformed ? " Other reports were incomplete." : "") + (infra ? " Other checks were blocked by the environment." : "");
     } else if (infra) {
       outcome = "environment-blocked";
       detail = switch (prerequisite) {
@@ -154,6 +155,16 @@ final class VerificationReports {
     }
     return new Result(outcome, detail, exit, total, passed, errors + assertions, skipped,
         expectedHit && !infra && !malformed && errors == 0 && assertions == 1 && exit != null && exit != 0 && !flaky, foundCase);
+  }
+
+  /** Names can contain parameter values. Show only bounded masked identifiers and omit raw assertion values. */
+  private static String displayCase(Element test) {
+    String cls = test.getAttribute("classname"), name = test.getAttribute("name");
+    if (cls.length() + name.length() > 300 || !cls.matches("[a-zA-Z0-9_.$/-]{0,160}")
+        || !name.matches("[a-zA-Z0-9_.$/ -]{1,160}")) return "the selected test's assertion";
+    String label = cls.isEmpty() ? name : cls + " / " + name;
+    return com.gaterook.core.platform.Masker.standard().text(label, new com.gaterook.core.platform.Taint(),
+        com.gaterook.core.platform.MaskPolicy.SECRETS_ONLY).text();
   }
 
   private static String caseIdentity(String cls, String name) throws java.security.NoSuchAlgorithmException {

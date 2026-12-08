@@ -181,6 +181,86 @@ class VerificationEvidenceTest {
     assertThat(built.passed()).isZero();
   }
 
+  private void writeMavenProject() throws Exception {
+    Files.writeString(repo.resolve("pom.xml"), """
+        <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+        <groupId>fixture</groupId><artifactId>verification</artifactId><version>1</version>
+        <properties><maven.compiler.release>25</maven.compiler.release></properties>
+        <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
+        <version>5.12.2</version><scope>test</scope></dependency></dependencies><build><plugins>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
+        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.5.3</version>
+        <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions></plugin>
+        </plugins></build></project>
+        """);
+  }
+
+  @Test
+  @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "GATEROOK_VERIFICATION_MAVEN_IMAGE",
+      matches = ".+")
+  void newJavaApiGoesFromAnObservedMissingContractToWorkingBehaviorWithTheSameJUnitTest() throws Exception {
+    writeMavenProject();
+    snapshot();
+    when(target.tddAnchor()).thenReturn(new RunService.TddAnchor("java-api-plan", tree, Map.of("fixture", tree)));
+    String file = "src/test/java/fixture/SeatLabelsTest.java";
+    String selector = "fixture.SeatLabelsTest#formatsSeatNumbers";
+    String marker = "Missing public SeatLabels.format(int)";
+    java.util.function.Function<String, VerificationEvidence.Check> verify = phase -> {
+      var request = new VerificationEvidence.Request(tree, "fixture", "task", "maven-test", selector, phase, marker, file);
+      return evidence.execute(RUN, evidence.prepare(RUN, request).id(), tree);
+    };
+    var baseline = verify.apply("baseline");
+    assertThat(baseline.outcome()).isEqualTo("baseline-captured");
+    Path test = repo.resolve(file);
+    Files.createDirectories(test.getParent());
+    Files.writeString(test, """
+        package fixture;
+        import static org.junit.jupiter.api.Assertions.*;
+        import java.lang.reflect.Method;
+        import org.junit.jupiter.api.Test;
+        class SeatLabelsTest {
+          @Test void formatsSeatNumbers() throws Exception {
+            Method format;
+            try {
+              format = Class.forName("fixture.SeatLabels").getMethod("format", int.class);
+            } catch (ClassNotFoundException | NoSuchMethodException missing) {
+              throw new AssertionError("Missing public SeatLabels.format(int)", missing);
+            }
+            assertEquals(String.class, format.getReturnType());
+            assertEquals("Seat 7", format.invoke(null, 7));
+            assertEquals("Seat 21", format.invoke(null, 21));
+          }
+        }
+        """);
+    snapshot();
+    var red = verify.apply("red");
+    assertThat(red.outcome()).as(red.diagnostic()).isEqualTo("expected-red");
+    assertThat(red.failed()).isOne();
+    assertThat(red.reconstructed()).isFalse();
+
+    Path implementation = repo.resolve("src/main/java/fixture/SeatLabels.java");
+    Files.createDirectories(implementation.getParent());
+    String source = """
+        package fixture;
+        public final class SeatLabels {
+          public static String format(int number) { return "Seat" + number; }
+        }
+        """;
+    Files.writeString(implementation, source);
+    snapshot();
+    var wrongBehavior = verify.apply("green");
+    assertThat(wrongBehavior.outcome()).as(wrongBehavior.diagnostic()).isEqualTo("product-failure");
+    assertThat(evidence.satisfied(RUN, target)).isFalse();
+    Files.writeString(implementation, source.replace("\"Seat\"", "\"Seat \""));
+    snapshot();
+    var green = verify.apply("green");
+    assertThat(green.outcome()).as(green.diagnostic()).isEqualTo("passed");
+    assertThat(green.passed()).isOne();
+    assertThat(green.assertionCase()).isNotBlank().isEqualTo(red.assertionCase());
+    assertThat(green.testBlob()).isEqualTo(red.testBlob());
+    assertThat(evidence.satisfied(RUN, target)).isTrue();
+  }
+
   @Test void aLateBaselineUsesThePreWriteTreeAndAChangedPlanInvalidatesTheApproval() throws Exception {
     String original = tree;
     Files.writeString(repo.resolve("feature.cjs"), "module.exports = 'already implemented';");
@@ -221,17 +301,7 @@ class VerificationEvidenceTest {
       matches = ".+")
   void anOfflineMavenRunnerExecutesTheRealFailsafeListenerAndRejectsStaleBuildReports() throws Exception {
     when(target.workProfile()).thenReturn("standard");
-    Files.writeString(repo.resolve("pom.xml"), """
-        <project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
-        <groupId>fixture</groupId><artifactId>verification</artifactId><version>1</version>
-        <properties><maven.compiler.release>25</maven.compiler.release></properties>
-        <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
-        <version>5.12.2</version><scope>test</scope></dependency></dependencies><build><plugins>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
-        <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.5.3</version>
-        <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions></plugin>
-        </plugins></build></project>
-        """);
+    writeMavenProject();
     Path test = repo.resolve("src/test/java/fixture/ListenerIT.java");
     Files.createDirectories(test.getParent());
     Files.writeString(test, """
@@ -308,6 +378,12 @@ class VerificationEvidenceTest {
   @Test void aBuildBannerAnEmptySelectorSkippedCasesAndAFlakyRerunCannotSatisfyTests() {
     var blank = VerificationReports.parse(List.of("EXIT 0"), "maven-test", "", "", "");
     assertThat(blank.outcome()).isEqualTo("inconclusive");
+    String failedXml = "<testsuite><testcase classname='Fixture' name='works'><failure type='java.lang.AssertionError'"
+        + " message='sensitive fixture value'>sensitive fixture value</failure></testcase></testsuite>";
+    var assertion = VerificationReports.parse(List.of("EXIT 1", "REPORT surefire "
+        + Base64.getEncoder().encodeToString(failedXml.getBytes(StandardCharsets.UTF_8))), "maven-test", "Fixture", "", "");
+    assertThat(assertion.outcome()).isEqualTo("product-failure");
+    assertThat(assertion.diagnostic()).contains("Fixture / works").doesNotContain("sensitive fixture value");
     String xml = "<testsuite><testcase classname='Fixture' name='works'><flakyFailure/></testcase></testsuite>";
     var report = "REPORT surefire " + Base64.getEncoder().encodeToString(xml.getBytes(StandardCharsets.UTF_8));
     assertThat(VerificationReports.parse(List.of("EXIT 0", report), "maven-test", "Other", "", "").outcome()).isEqualTo("inconclusive");

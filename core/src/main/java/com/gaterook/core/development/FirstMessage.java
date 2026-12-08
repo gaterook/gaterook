@@ -146,6 +146,8 @@ final class FirstMessage {
           + "by the repository. Write a regression for changed behavior when existing tests leave a gap.";
       default -> "Implement one agreed criterion at a time. Capture its baseline in Verification before changing "
           + "production code. First add the focused test, record its expected assertion at RED, then make it pass. "
+          + "For a new Java API, resolve the named class and method by reflection in JUnit, fail the agreed assertion "
+          + "when they are missing, then call the method and assert its behavior in the same test. "
           + "Use the same selector for GREEN and after refactoring. Wait for observed RED before writing each fix.";
     };
     return scope + " Use the run's Verification controls for observed results. Tell the person which criterion, "
