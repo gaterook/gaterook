@@ -1,7 +1,6 @@
-import { run } from '../task/task.fixtures';
 import { TestBed } from '@angular/core/testing';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Issue, IssueTransition, RunSent } from '../../core/api/development.api';
+import { DevelopmentApi, Issue, IssueTransition } from '../../core/api/development.api';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { GwIssueStatus } from './issue-status';
@@ -20,7 +19,7 @@ function key(element: Element, key: string): void {
 async function render() {
   const api = {
     issueTransitions: vi.fn<DevelopmentApi['issueTransitions']>().mockResolvedValue([release, review]),
-    requestIssueStatus: vi.fn<DevelopmentApi['requestIssueStatus']>(),
+    transitionIssue: vi.fn<DevelopmentApi['transitionIssue']>().mockResolvedValue(release),
   };
   TestBed.configureTestingModule({
     imports: [GwIssueStatus],
@@ -29,10 +28,9 @@ async function render() {
   TestBed.inject(AriaDisabledGuard).install();
   const fixture = TestBed.createComponent(GwIssueStatus);
   fixture.componentRef.setInput('issue', issue);
-  fixture.componentRef.setInput('run', run({ agentGeneration: 7 }));
   fixture.componentRef.setInput('menuId', 'status-menu');
-  const changed = vi.fn();
-  fixture.componentInstance.requested.subscribe(changed);
+  const changed = vi.fn<(result: Promise<Issue | null>) => void>();
+  fixture.componentInstance.changed.subscribe(changed);
   const root = fixture.nativeElement as HTMLElement;
   document.body.appendChild(root);
   await fixture.whenStable();
@@ -62,30 +60,31 @@ describe('inline issue status', () => {
     expect(items()).toHaveLength(1);
     expect(items()[0].textContent).toContain('Publish');
     expect(document.activeElement).toBe(items()[0]);
-    let accept!: (result: RunSent) => void;
-    api.requestIssueStatus.mockImplementation(() => new Promise(resolve => { accept = resolve; }));
+    let accept!: (result: IssueTransition) => void;
+    api.transitionIssue.mockImplementation(() => new Promise(resolve => { accept = resolve; }));
     items()[0].click();
     await fixture.whenStable();
     trigger.click();
     expect(menu.hidden).toBe(true);
-    expect(api.requestIssueStatus).toHaveBeenCalledExactlyOnceWith('run_1', { agentGeneration: 7, id: '21', fromStatus: 'In Progress', toStatus: 'Released' });
-    expect(changed).not.toHaveBeenCalled();
+    expect(api.transitionIssue).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-13', '21', 'In Progress', 'Released');
+    expect(changed).toHaveBeenCalledOnce();
     expect(trigger.textContent).toContain('In Progress');
-    const sent = { run: run(), warnings: [], queued: false, masked: 0 };
-    accept(sent);
-    await fixture.whenStable();
-    expect(changed).toHaveBeenCalledWith(sent.run);
+    // The list may switch tabs before the tracker accepts the move.
+    fixture.destroy();
+    accept(release);
+    await expect(changed.mock.calls[0][0]).resolves.toEqual({ ...issue, status: 'Released', statusCategory: 'done' });
   });
 
   it('keeps the old status when the provider rejects the move and reports the reason', async () => {
     const { api, changed, fixture, trigger, items, root } = await render();
-    api.requestIssueStatus.mockRejectedValue(new ApiError('conflict', 409, { detail: 'Sync tickets and try again.' }));
+    api.transitionIssue.mockRejectedValue(new ApiError('conflict', 409, { detail: 'Sync tickets and try again.' }));
     trigger.click();
     await fixture.whenStable();
     items()[0].click();
     await fixture.whenStable();
     expect(root.querySelector('[role="alert"]')?.textContent).toContain('Sync tickets and try again.');
-    expect(changed).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenCalledOnce();
+    await expect(changed.mock.calls[0][0]).resolves.toBeNull();
     expect(trigger.textContent).toContain(issue.status);
     expect(trigger.getAttribute('aria-disabled')).toBeNull();
   });
@@ -104,6 +103,6 @@ describe('inline issue status', () => {
     await fixture.whenStable();
     expect(menu.textContent).toContain('No status changes available');
     expect(items()).toHaveLength(0);
-    expect(api.requestIssueStatus).not.toHaveBeenCalled();
+    expect(api.transitionIssue).not.toHaveBeenCalled();
   });
 });

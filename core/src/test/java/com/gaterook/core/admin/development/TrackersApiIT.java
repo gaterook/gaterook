@@ -850,7 +850,7 @@ class TrackersApiIT {
   }
 
   @Test
-  void statusChangesUseFreshJiraTransitionsAndTheVerifiedIssueId() {
+  void statusChangesUseFreshJiraTransitionsAndTheVerifiedIssueId() throws InterruptedException {
     String connection = connectJira("team-jira").path("id").asString();
     String path = "/api/development/issue/transitions";
     String issue = """
@@ -879,13 +879,17 @@ class TrackersApiIT {
     assertThat(offers).hasSize(1);
     assertThat(offers.get(0)).isEqualTo(JSON.valueToTree(Map.of("id", "21", "label", "Publish",
         "status", "Released", "statusCategory", "done")));
-    api.expect(405, HttpMethod.POST, path, request);
+    assertThat(api.sendUnsigned(HttpMethod.POST, path, request).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "21",
+        "fromStatus", "Open"));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "21",
+        "fromStatus", "Open", "toStatus", "Released", "address", "10005"));
     Trackers trackers = core.bean(Trackers.class);
     for (String[] invalid : List.of(new String[] {"PAY-5", "21", "Open", "Released"},
         new String[] {"OLD-1", "21", "Open", "Released"}, new String[] {"PAY-2", "21", "In progress", "Released"},
         new String[] {"PAY-2", "22", "Open", "Blocked"}, new String[] {"PAY-2", "21", "Open", "In Review"})) {
-      assertThatThrownBy(() -> trackers.selectStatus(connection, invalid[0], invalid[1], invalid[2], invalid[3]))
-          .isInstanceOf(ProblemException.class);
+      assertThat(api.post(path, Map.of("connection", connection, "key", invalid[0], "id", invalid[1],
+          "fromStatus", invalid[2], "toStatus", invalid[3])).status()).isIn(404, 409, 422);
     }
     assertThat(jira.to("POST", target)).isEmpty();
     assertThat(api.ok(cached).at("/items/0/status").asString()).isEqualTo("Open");
@@ -894,12 +898,17 @@ class TrackersApiIT {
     available.set(actions.replace("Released", "Deployed"));
     assertThatThrownBy(() -> trackers.applySelectedStatus(connection, "PAY-2", selected)).isInstanceOf(ProblemException.class);
     available.set(actions);
-    JsonNode applied = JSON.valueToTree(trackers.applySelectedStatus(connection, "PAY-2", selected));
-    assertThat(applied).isEqualTo(offers.get(0));
+    try (var events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+      assertThat(api.expect(200, HttpMethod.POST, path, request)).isEqualTo(offers.get(0));
+      var first = events.next(Duration.ofSeconds(2)).orElseThrow();
+      assertThat(first.type()).isEqualTo("development.issue-status");
+      assertThat(first.data()).isEqualTo(JSON.valueToTree(Map.of("connectionId", connection, "key", "PAY-2")));
+    }
     assertThat(api.ok(cached).at("/items/0/status").asString()).isEqualTo("Released");
     assertThat(jira.to("POST", target)).singleElement().satisfies(r ->
         assertThat(JSON.readTree(r.getBody().utf8()).at("/transition/id").asString()).isEqualTo("21"));
     api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + connection, Map.of("reason", "Disconnect"));
+    api.expect(404, HttpMethod.POST, path, request);
     assertThatThrownBy(() -> trackers.applySelectedStatus(connection, "PAY-2", selected)).isInstanceOf(ProblemException.class);
     assertThat(jira.to("POST", target)).hasSize(1);
   }
@@ -929,10 +938,11 @@ class TrackersApiIT {
         .map(t -> t.get("status").asString())).containsExactly("In progress", "In Review", "Done");
     Trackers trackers = core.bean(Trackers.class);
     String key = "acme/api#2";
-    var progress = trackers.selectStatus(connection, key, "in-progress", "Open", "In progress");
-    trackers.applySelectedStatus(connection, key, progress);
+    var progress = Map.of("connection", connection, "key", key, "id", "in-progress", "fromStatus", "Open",
+        "toStatus", "In progress");
+    api.expect(200, HttpMethod.POST, path, progress);
     assertThat(trackers.issue(connection, key).status()).isEqualTo("In progress");
-    assertThatThrownBy(() -> trackers.applySelectedStatus(connection, key, progress)).isInstanceOf(ProblemException.class);
+    api.expect(409, HttpMethod.POST, path, progress);
     String alter = "UPDATE github_issue_workflow SET status = ? WHERE connection_id = ? AND issue_id = ?";
     assertThat(core.jdbc().update(alter, "In Review", connection, 102)).isEqualTo(1);
     assertThatThrownBy(() -> trackers.issue(connection, key)).isInstanceOf(ProblemException.class);
@@ -941,8 +951,8 @@ class TrackersApiIT {
     trackers.applySelectedStatus(connection, key, review);
     assertThat(trackers.issue(connection, key).status()).isEqualTo("In Review");
     assertThat(github.to("PATCH", target)).isEmpty();
-    var close = trackers.selectStatus(connection, key, "close", "In Review", "Done");
-    trackers.applySelectedStatus(connection, key, close);
+    api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", key, "id", "close",
+        "fromStatus", "In Review", "toStatus", "Done"));
     var reopen = trackers.selectStatus(connection, "acme/api#3", "reopen", "Done", "Open");
     remoteId.set(999);
     assertThatThrownBy(() -> trackers.applySelectedStatus(connection, "acme/api#3", reopen)).isInstanceOf(ProblemException.class);

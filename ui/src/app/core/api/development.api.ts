@@ -881,6 +881,10 @@ export class DevelopmentApi {
     return this.api.get('/api/development/issue/transitions', { connection, key });
   }
 
+  transitionIssue(connection: string, key: string, id: string, fromStatus: string, toStatus: string): Promise<IssueTransition> {
+    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus, toStatus });
+  }
+
   createMeta(connection: string, scope: string): Promise<CreateMeta> {
     return this.api.get('/api/development/create-meta', { connection, scope });
   }
@@ -1156,10 +1160,6 @@ export class DevelopmentApi {
 
   runActions(id: string): Promise<RunActions> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/actions`);
-  }
-
-  requestIssueStatus(id: string, request: { agentGeneration: number; id: string; fromStatus: string; toStatus: string }): Promise<RunSent> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/issue-status`, request);
   }
 
   publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {

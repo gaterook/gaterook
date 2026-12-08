@@ -151,7 +151,10 @@ describe('DevelopmentApi', () => {
     expect(http.get).toHaveBeenCalledWith('/api/development/issue/transitions', {
       connection: 'tc_2', key: 'acme/api#7',
     });
-
+    await api.transitionIssue('tc_2', 'acme/api#7', 'reopen', 'Closed', 'Open');
+    expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/development/issue/transitions', {
+      connection: 'tc_2', key: 'acme/api#7', id: 'reopen', fromStatus: 'Closed', toStatus: 'Open',
+    });
   });
 
   it('reads and scans agents and changes their accounts', async () => {

@@ -158,7 +158,7 @@ Inspect calls, approval decisions, execution outcomes, and configuration changes
 
 **Tasks → Skill sets** includes all 328 skills from ECC 2.2.3. Choose **Add skill set** to connect a public GitHub repository or folder link, or to import a local folder containing `SKILL.md` files. When you open a task, GateRook recommends skills from all connected sets. You can search the full catalog, add skills or clear the selection before starting. The first message names the selected skills. Agents with HTTP MCP support look up instructions and references as they need them.
 
-The agent reports its plan and progress in the task chat. Once it finishes, use a quick action to request a local merge, create a pull request or move the issue to an available status. Jira uses the project’s own workflow. [Task runs and quick actions](docs/coding-agents.md#7-quick-actions).
+The agent reports its plan and progress in the task chat. Use the task’s status menu to move the issue directly in GateRook. Once the agent finishes, quick actions let you request a local merge or a pull request. Jira uses the project’s own workflow. [Task runs and quick actions](docs/coding-agents.md#7-quick-actions).
 
 **TurboCode** lets the task agent delegate small coding and compilation assignments to Luna or Haiku workers in separate Git worktrees. The coordinator reviews their results, integrates changes and runs the combined tests. The coordinator chooses the parallelism for each batch within the limit set at launch (up to 25). [TurboCode](docs/coding-agents.md#turbocode).
 

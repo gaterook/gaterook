@@ -67,11 +67,6 @@ public final class RunEvents implements AutoCloseable {
     }, Math.max(1, slot.sentAt + GAP.toNanos() - System.nanoTime()), TimeUnit.NANOSECONDS);
   }
 
-  /** Refresh tracker-backed views after the agent has applied a confirmed status. */
-  public void issueStatus(String connectionId, String key) {
-    bus.publish("development.issue-status", JsonNodeFactory.instance.objectNode().put("connectionId", connectionId).put("key", key));
-  }
-
   /** A run that ended for good: its slot goes once the last change is out. */
   public void forget(String runId) {
     Slot slot = slots.get(runId);

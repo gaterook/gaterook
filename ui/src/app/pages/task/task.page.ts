@@ -178,6 +178,7 @@ export class TaskPage {
   readonly runParam = input<string | undefined>(undefined, { alias: 'run' });
 
   protected readonly issue = signal<Issue | null>(null);
+  protected readonly statusChange = signal<Promise<Issue | null> | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
   /** The Run card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
   protected readonly onStart = signal<string | null>(null);
@@ -603,6 +604,7 @@ export class TaskPage {
       const [c, k] = [this.connection(), this.key()];
       untracked(() => {
         this.issue.set(null);
+        this.statusChange.set(null);
         void this.readIssue(c, k);
         void this.readStart(c);
       });
@@ -747,6 +749,21 @@ export class TaskPage {
       main.removeEventListener('scroll', scrolled);
       for (const event of interactions) main.removeEventListener(event, interacted);
     });
+  }
+
+  protected async ticketStatusChanged(change: Promise<Issue | null>): Promise<void> {
+    this.statusChange.set(change);
+    const updated = await change;
+    if (this.destroyRef.destroyed || this.statusChange() !== change) return;
+    this.statusChange.set(null);
+    if (!updated) {
+      await this.readIssue(this.connection(), this.key());
+      return;
+    }
+    if (updated.connectionId !== this.connection() || updated.key !== this.key()) return;
+    // A read started before the tracker confirmed the change may still be in flight.
+    ++this.issueReads;
+    this.issue.update(issue => issue && { ...issue, status: updated.status, statusCategory: updated.statusCategory });
   }
 
   private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {

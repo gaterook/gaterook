@@ -13,6 +13,7 @@ import com.gaterook.core.development.internal.tracker.TrackerIssueCache;
 import com.gaterook.core.development.internal.tracker.TrackerRegistry;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import com.gaterook.core.development.internal.tracker.TrackerSignIns;
+import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
@@ -35,6 +36,7 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
  * The issue trackers of Development: what can be connected, the connections, the issues of one connection or of all of
@@ -104,18 +106,21 @@ public class Trackers {
   private final TrackerIssueCache issueCache;
   private final TrackerSignIns signIns;
   private final Masker masker;
+  private final EventBus events;
   private final Striped<Lock> statusLocks = Striped.lazyWeakLock(64);
   /** The folder paths are shown from. */
   private final Path userHome;
 
   public Trackers(TrackerRegistry registry, TrackerConnections connections, TrackerScopes scopes,
-      TrackerSignIns signIns, TrackerIssueCache issueCache, Masker masker, @Value("${gateway.development.user-home:${user.home}}") String userHome) {
+      TrackerSignIns signIns, TrackerIssueCache issueCache, Masker masker, EventBus events,
+      @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     this.registry = registry;
     this.connections = connections;
     this.scopes = scopes;
     this.signIns = signIns;
     this.issueCache = issueCache;
     this.masker = masker;
+    this.events = events;
     this.userHome = Path.of(userHome);
   }
 
@@ -445,6 +450,8 @@ public class Trackers {
       }
       opened.tracker().applyStatus(opened.link(), current.target(), current.move());
       issueCache.statusChanged(connectionId, key, current.move());
+      events.publish("development.issue-status", JsonNodeFactory.instance.objectNode()
+          .put("connectionId", connectionId).put("key", key));
       return current.move();
     } catch (TrackerException e) {
       throw Problems.of(e);

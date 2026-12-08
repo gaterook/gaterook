@@ -87,8 +87,6 @@ class RunTicketController {
         + "repositories, name the repository by its worktree folder.", false);
     string(update, "target", 255, true);
     string(update, "repository", 255, false);
-    ObjectNode status = tool("apply_issue_status", "Apply the person's selected transition to this run's issue, using the request ID from their message.", false);
-    string(status, "requestId", 36, true);
     ObjectNode plan = tool("update_plan", "Replace the task plan and show the current progress in the conversation.", false);
     ObjectNode steps = ((ObjectNode) plan.at("/inputSchema/properties")).putObject("steps").put("type", "array")
         .put("maxItems", 100);
@@ -109,7 +107,7 @@ class RunTicketController {
     string(searchMemories, "repository", 255, false);
     string(searchMemories, "query", RunTickets.MAX_MEMORY_QUERY, false);
     string(searchMemories, "issueKey", 160, false);
-    List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, status, plan,
+    List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, plan,
         storeMemory, searchMemories));
     if (legacyGitTools) main.addAll(List.of(merge, update));
     tools = List.copyOf(main);
@@ -270,7 +268,6 @@ class RunTicketController {
         case "list_tickets" -> page(access.list(args.path("query").asString(null), args.path("cursor").asString(null)));
         case "get_ticket" -> ticket(access.get(key));
         case "update_plan" -> json.createObjectNode().put("updated", runs.updatePlan(access, args.get("steps")));
-        case "apply_issue_status" -> json.valueToTree(runs.applyIssueStatus(access, args.get("requestId").asString()));
         case "list_skills" -> skills(access, args);
         case "get_skill" -> skill(access, args);
         case "add_comment" -> json.createObjectNode().put("added", true)

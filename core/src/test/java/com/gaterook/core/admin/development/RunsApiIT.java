@@ -897,43 +897,44 @@ class RunsApiIT {
   }
 
   @Test
-  void startingAndSelectedStatusMovesRequireTheCurrentAgentsSingleUseRequest() throws Exception {
+  void theApplicationMovesTheIssueAtStartAndOnSelectionWithoutPromptingTheAgent() throws Exception {
     String path = "/rest/api/2/issue/10002/transitions";
-    int moves = jira.to("POST", path).size();
-    JsonNode current = start("say Ready.", "edit", "").get("run");
-    String id = current.get("id").asString();
-    String route = "/api/development/runs/" + id + "/issue-status";
+    int before = jira.to("POST", path).size();
+    String id = start("say Ready.", "edit", "").at("/run/id").asString();
     try {
+      assertThat(jira.to("POST", path)).hasSize(before + 1);
+      assertThat(jira.to("POST", path).getLast().getBody().utf8()).contains("\"21\"");
       awaitRun(id, RunsApiIT::idle, "the opening turn");
-      String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
-      String first = statusRequest(id);
-      assertThat(jira.to("POST", path)).hasSize(moves);
-      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", java.util.UUID.randomUUID().toString()))
-          .path("isError").asBoolean()).isTrue();
-      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", first)).at("/structuredContent/status")
-          .asString()).isEqualTo("In Progress");
-      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", first)).path("isError").asBoolean()).isTrue();
-      long generation = current.path("agentGeneration").asLong();
-      api.expect(409, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Done", "toStatus", "In Review", "agentGeneration", generation));
-      api.expect(409, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Open", "toStatus", "In Review", "agentGeneration", generation + 1));
-      api.expect(200, HttpMethod.POST, route, Map.of("id", "31", "fromStatus", "Open", "toStatus", "In Review", "agentGeneration", generation));
-      awaitRun(id, RunsApiIT::idle, "the requested status turn");
-      String next = statusRequest(id);
-      assertThat(next).isNotEqualTo(first);
-      assertThat(jira.to("POST", path)).hasSize(moves + 1);
-      assertThat(ticketCall(url, bearer, "apply_issue_status", Map.of("requestId", next)).at("/structuredContent/status")
-          .asString()).isEqualTo("In Review");
-      assertThat(jira.to("POST", path)).hasSize(moves + 2);
+      Path input = runDir(id).resolve("stdin.jsonl");
+      String opening = Files.readString(input);
+      assertThat(opening).doesNotContain("apply_issue_status");
+      JsonNode moved = api.expect(200, HttpMethod.POST, "/api/development/issue/transitions",
+          Map.of("connection", connection, "key", "PAY-311", "id", "31", "fromStatus", "Open", "toStatus", "In Review"));
+      assertThat(moved.get("status").asString()).isEqualTo("In Review");
+      assertThat(jira.to("POST", path)).hasSize(before + 2);
       assertThat(jira.to("POST", path).getLast().getBody().utf8()).contains("\"31\"");
+      assertThat(run(id).get("state").asString()).isEqualTo("idle");
+      assertThat(Files.readString(input)).isEqualTo(opening);
     } finally {
       api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
     }
   }
 
-  private static String statusRequest(String id) throws IOException {
-    var requests = java.util.regex.Pattern.compile("apply_issue_status with requestId ([a-f0-9-]{36})")
-        .matcher(Files.readString(runDir(id).resolve("stdin.jsonl"))).results().toList();
-    return requests.getLast().group(1);
+  @Test
+  void aRefusedStartingTransitionReportsTheFailureAndLetsTheAgentWork() throws Exception {
+    String id = null;
+    moveRefusal = TrackerServer.empty(403);
+    try {
+      JsonNode started = start("say Ready.", "edit", "");
+      id = started.at("/run/id").asString();
+      assertThat(started.path("warnings").valueStream().map(JsonNode::asString))
+          .anyMatch(w -> w.contains("Could not change the starting status of PAY-311"));
+      awaitRun(id, RunsApiIT::idle, "the opening turn despite the tracker refusal");
+      assertThat(Files.readString(runDir(id).resolve("stdin.jsonl"))).doesNotContain("apply_issue_status");
+    } finally {
+      moveRefusal = null;
+      if (id != null) api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    }
   }
 
   @Test

@@ -79,7 +79,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -401,11 +400,8 @@ public class RunService {
   /** The endpoint tokens each active run holds. */
   private final Map<String, List<String>> liveTokens = new ConcurrentHashMap<>();
   private final Map<String, Object> locks = new ConcurrentHashMap<>();
-  private record RequestedStatus(String id, long generation, ActiveRun recipient, Instant expires,
-      Trackers.StatusSelection selection) {}
   private record RequestedPublication(long generation, List<AgentPublication.Repository> selections) {}
   private final Map<String, RequestedPublication> requestedPublications = new ConcurrentHashMap<>();
-  private final Map<String, RequestedStatus> requestedStatus = new ConcurrentHashMap<>();
   /** Runs whose conversation in another app is being read now. */
   private final Set<String> catchingUp = ConcurrentHashMap.newKeySet();
   /**
@@ -917,10 +913,10 @@ public class RunService {
           workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
           servers(run, issued.endpoints(), row.getTurboConcurrency() != null), run.broker().paths().readOnly(), null, roots, scratch), run);
       run.session(session);
-      String firstGuidance = p.startStatus() == null ? guidance : guidance + requestStatusAtStart(run, p, warnings);
+      if (p.startStatus() != null) moveAtStart(run, p, warnings);
       run.items().flush();
       Thread.ofVirtual().name("development-run-" + row.getId())
-          .start(() -> open(run, firstGuidance, new AgentSession.Prompt(task.text(), firstAttachments, userItem), requested));
+          .start(() -> open(run, guidance, new AgentSession.Prompt(task.text(), firstAttachments, userItem), requested));
     } catch (RuntimeException e) {
       // The run gives its place and its tokens back rather than stay starting.
       fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
@@ -929,20 +925,17 @@ public class RunService {
     return new Sent(view(rows.get(row.getId())), masked, List.copyOf(warnings));
   }
 
-  /** A configured starting move is bound to this session and the issue's current tracker identity. */
-  private String requestStatusAtStart(ActiveRun run, Preview preview, List<String> warnings) {
+  /** Apply the previewed starting status before the agent receives its first message. */
+  private void moveAtStart(ActiveRun run, Preview preview, List<String> warnings) {
     try {
       Trackers.StatusSelection selection = trackers.startSelection(preview.connectionId(), preview.key(), preview.startStatus());
-      if (selection == null) return "";
-      String request = UUID.randomUUID().toString();
-      requestedStatus.put(run.id(), new RequestedStatus(request, run.items().generation(), run,
-          clock.instant().plus(Duration.ofHours(1)), selection));
-      return "\n\n" + statusPrompt(request, preview.key(), selection);
+      if (selection == null) return;
+      IssueTransition moved = trackers.applySelectedStatus(preview.connectionId(), preview.key(), selection);
+      run.notice(RunItem.Notice.Level.INFO, mask("GateRook moved " + preview.key() + " to " + moved.status() + ".").text());
     } catch (ProblemException e) {
-      String warning = mask("Could not request the starting status of " + preview.key() + ". " + e.getMessage()).text();
+      String warning = mask("Could not change the starting status of " + preview.key() + ". " + e.getMessage()).text();
       run.notice(RunItem.Notice.Level.WARNING, warning);
       warnings.add(warning);
-      return "";
     }
   }
 
@@ -1265,42 +1258,6 @@ public class RunService {
       run.items().flush();
       announce(run);
       return true;
-    }
-  }
-
-  /** Deliver the person's exact issue status choice to this agent's conversation. */
-  public Sent requestIssueStatus(String id, long generation, String transition, String from, String to) {
-    synchronized (lock(id)) {
-      DevelopmentRunEntity row = verified(id);
-      if (row.getAgentGeneration() != generation) throw recipientChanged();
-      Trackers.StatusSelection selection = trackers.selectStatus(row.getConnectionId(), row.getIssueKey(), transition, from, to);
-      String request = UUID.randomUUID().toString();
-      String prompt = statusPrompt(request, row.getIssueKey(), selection);
-      boolean queued = deliverMessage(row, new MessageDraft(prompt, List.of()), generation, false, true);
-      ActiveRun recipient = active(id);
-      requestedStatus.put(id, new RequestedStatus(request, generation, recipient, clock.instant().plus(Duration.ofHours(1)), selection));
-      return new Sent(get(id), 0, List.of(), queued);
-    }
-  }
-
-  private String statusPrompt(String request, String key, Trackers.StatusSelection choice) {
-    return mask("Move " + key + " from " + choice.from() + " to " + choice.move().status()
-        + ". Call apply_issue_status with requestId " + request + " and report its result.").text();
-  }
-
-  public IssueTransition applyIssueStatus(RunTickets.Access access, String requestId) {
-    synchronized (lock(access.runId())) {
-      DevelopmentRunEntity row = access.verifiedRun();
-      RequestedStatus request = requestedStatus.get(row.getId());
-      if (request == null || request.recipient() != access.activeRun()
-          || request.generation() != row.getAgentGeneration() || !request.id().equals(requestId)
-          || !clock.instant().isBefore(request.expires()) || !requestedStatus.remove(row.getId(), request)) {
-        throw ProblemException.conflict("Status request unavailable", "Choose a status for this task and agent again.");
-      }
-      IssueTransition result = trackers.applySelectedStatus(row.getConnectionId(), row.getIssueKey(), request.selection());
-      events.issueStatus(row.getConnectionId(), row.getIssueKey());
-      request.recipient().notice(RunItem.Notice.Level.INFO, mask(row.getIssueKey() + " moved to " + result.status() + ".").text());
-      return result;
     }
   }
 
@@ -3299,7 +3256,6 @@ public class RunService {
           slots.remove(run.id());
           active.remove(run.id(), run);
           requestedPublications.remove(run.id());
-          requestedStatus.computeIfPresent(run.id(), (key, status) -> status.recipient() == run ? null : status);
         }
       }
     }

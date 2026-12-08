@@ -795,7 +795,7 @@ describe('Task: the agent at work', () => {
     );
     const status = el.querySelector('.gw-page-header__meta .gw-badge')!;
     expect(status.className).toContain('gw-badge--info');
-    expect(status.textContent).toBe('In Progress');
+    expect(status.textContent?.trim()).toBe('In Progress');
     expect(text('#tk-plan-n')).toBe('2 of 4 steps done');
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your answer',
@@ -1461,6 +1461,39 @@ describe('Task: completed agent turn', () => {
     });
   });
 
+  it.each(['quick actions', 'header without a run'])('changes the Jira status directly from the %s', async entry => {
+    const ticket = { ...ISSUE, key: 'ORD-482' };
+    const move = { id: '31', label: 'Send for review', status: 'Peer Review', statusCategory: 'indeterminate' };
+    api['issue'].mockResolvedValue(ticket);
+    api['issueTransitions'] = vi.fn().mockResolvedValue([move]);
+    let accept!: (result: typeof move) => void;
+    api['transitionIssue'] = vi.fn(() => new Promise(resolve => { accept = resolve; }));
+    if (entry === 'header without a run') api['runs'].mockResolvedValue([]);
+
+    const { el, text, click, button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const header = '.gw-page-header__meta .gw-badge';
+    const trigger = entry === 'quick actions' ? button('Change task status', el.querySelector('#tk-review')!) : el.querySelector(header);
+    expect(text(header)).toBe('In Progress');
+    await click(trigger);
+    expect(api['issueTransitions']).toHaveBeenCalledExactlyOnceWith(ticket.connectionId, ticket.key);
+    const option = document.querySelector<HTMLElement>('[role="menuitem"][data-value="31"]');
+    expect(option?.textContent).toContain(move.status);
+    await click(option);
+
+    expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith(ticket.connectionId, ticket.key, '31', 'In Progress', 'Peer Review');
+    expect(text(header)).toBe('In Progress');
+    await click(el.querySelector(header));
+    expect(api['issueTransitions']).toHaveBeenCalledOnce();
+    api['issue'].mockResolvedValue({ ...ticket, status: move.status, statusCategory: move.statusCategory });
+    accept(move);
+    await settle();
+    expect(text(header)).toBe(move.status);
+    expect(api['startRun']).not.toHaveBeenCalled();
+    expect(api['resumeRun']).not.toHaveBeenCalled();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
   it('waits for the TurboCode coordinator to process worker results before showing quick actions', async () => {
     api['runs'].mockResolvedValue([idle({ turboCode: true, turboConcurrency: 25 })]);
     api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 10, more: false, items: [
@@ -1488,7 +1521,7 @@ describe('Task: completed agent turn', () => {
 
   it('refreshes the selected ticket after the agent applies a tracker transition', async () => {
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const badge = () => page.el.querySelector('.gw-page-header__meta .gw-badge')?.textContent;
+    const badge = () => page.text('.gw-page-header__meta .gw-badge');
     expect(badge()).toBe('In Progress');
     api['issue'].mockResolvedValue({ ...ISSUE, status: 'Released' });
     page.emit('development.issue-status', { connectionId: 'tc_1', key: 'another' });

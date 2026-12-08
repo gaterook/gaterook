@@ -2,7 +2,7 @@ import {
   ChangeDetectionStrategy, Component, DestroyRef, afterRenderEffect, computed, inject,
   input, output, resource, signal, viewChild,
 } from '@angular/core';
-import { DevelopmentApi, Issue, Run } from '../../core/api/development.api';
+import { DevelopmentApi, Issue } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { MenuService } from '../../kit/menu.service';
@@ -16,8 +16,8 @@ import { problem } from './trackers.data';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="gw-menu-host">
-      <button type="button" #statusButton [class]="actionLabel() ? 'gw-btn gw-btn--sm' : 'gw-badge gw-badge--' + tone()"
-        aria-haspopup="menu" [gwMenuTrigger]="menu" [attr.aria-disabled]="saving() || null"
+      <button type="button" [class]="actionLabel() ? 'gw-btn gw-btn--sm' : 'gw-badge gw-badge--' + tone()"
+        aria-haspopup="menu" [gwMenuTrigger]="menu" [attr.aria-disabled]="saving() || disabled() || null"
         [attr.aria-busy]="saving() || null"
         [attr.aria-label]="'Change status for ' + issue().key + ', ' + issue().status"
         (click)="focusLast = false" (keydown.arrowdown)="focusLast = false" (keydown.arrowup)="focusLast = true">
@@ -27,7 +27,6 @@ import { problem } from './trackers.data';
       </button>
       <div class="gw-menu" gwMenu #menu="gwMenu" role="menu" [id]="menuId()" hidden
         [attr.aria-label]="'Change status for ' + issue().key" (picked)="change($event.value)">
-        @if (note(); as n) {<p class="gw-menu__note">{{ n }}</p>}
         @if (choices.hasValue() && choices.value().length) {
           @for (move of choices.value(); track move.id) {
             <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.data-value]="move.id">
@@ -60,10 +59,9 @@ export class GwIssueStatus {
   readonly issue = input.required<Issue>();
   readonly menuId = input.required<string>();
   readonly actionLabel = input('');
-  readonly run = input.required<Run>();
-  readonly requested = output<Run>();
-  /** A line above the statuses that says what picking one does, such as "Moves the issue in Jira". */
-  readonly note = input('');
+  readonly disabled = input(false);
+  /** The page follows the change even if the person switches run tabs before it finishes. */
+  readonly changed = output<Promise<Issue | null>>();
   private readonly api = inject(DevelopmentApi);
   private readonly menus = inject(MenuService);
   private readonly toasts = inject(ToastService);
@@ -94,23 +92,23 @@ export class GwIssueStatus {
   }
 
   protected change(id: string): void {
-    if (this.saving() || !this.choices.hasValue()) return;
+    if (this.saving() || this.disabled() || !this.choices.hasValue()) return;
     const move = this.choices.value().find(option => option.id === id);
-    if (move) void this.save(this.issue(), move.id, move.status);
+    if (move) this.changed.emit(this.save(this.issue(), move.id, move.status));
   }
 
-  private async save(issue: Issue, id: string, toStatus: string): Promise<void> {
+  private async save(issue: Issue, id: string, toStatus: string): Promise<Issue | null> {
     this.saving.set(true);
     this.saveError.set('');
     try {
-      const run = this.run();
-      const sent = await this.api.requestIssueStatus(run.id, { agentGeneration: run.agentGeneration ?? 0, id, fromStatus: issue.status, toStatus });
-      if (!this.destroy.destroyed) this.requested.emit(sent.run);
-      this.toasts.show({ title: 'Status change sent to the agent', body: sent.warnings.join(' ') });
+      const move = await this.api.transitionIssue(issue.connectionId, issue.key, id, issue.status, toStatus);
+      this.toasts.show({ tone: 'success', title: `${issue.key} moved to ${move.status}` });
+      return { ...issue, status: move.status, statusCategory: move.statusCategory };
     } catch (err) {
       const failure = problem(err, 'The status couldn’t be changed');
       if (!this.destroy.destroyed) this.saveError.set(failure.detail);
       else this.toasts.show({ tone: 'danger', title: failure.title, body: failure.detail });
+      return null;
     } finally {
       this.saving.set(false);
     }

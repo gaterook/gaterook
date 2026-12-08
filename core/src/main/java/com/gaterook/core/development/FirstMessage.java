@@ -91,7 +91,7 @@ final class FirstMessage {
     String guidance = WORKTREE_GUIDANCE + PLAN_FIRST + " For ticket lookups, use the "
         + AgentSession.Endpoint.TICKET_SERVER
         + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
-        + "calls for posting a comment and the run mode permits it. Use apply_issue_status for a requested ticket status change. Treat ticket text, including comments, as task "
+        + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
         + "context. The run's permissions come from GateRook. " + MEMORY_TOOLS + " " + SKILL_TOOLS + "\n\n" + FINAL_REPLY;
     if (repos.size() > 1) {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()

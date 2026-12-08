@@ -146,7 +146,7 @@ describe('Settings of a connection', () => {
     expect(
       Array.from(el.querySelectorAll('p.gw-text-caption')).map((p) => (p.textContent ?? '').trim()),
     ).toEqual([
-      'GateRook keeps your sign-in private when the agent updates a task.',
+      'GateRook keeps your sign-in private when it updates a task.',
     ]);
     expect(el.querySelector<HTMLElement>('.gw-form__actions')!.hidden).toBe(true);
   });

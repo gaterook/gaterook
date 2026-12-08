@@ -108,6 +108,16 @@ class IssuesController {
     return trackers.transitions(connection, key);
   }
 
+  @PostMapping("/api/development/issue/transitions")
+  IssueTransition changeStatus(@RequestBody JsonNode body) {
+    JsonNode request = StrictBody.object(body, Set.of("connection", "key", "id", "fromStatus", "toStatus"));
+    String connection = StrictBody.text(request, "connection");
+    String key = StrictBody.text(request, "key");
+    Trackers.StatusSelection selected = trackers.selectStatus(connection, key, StrictBody.text(request, "id"),
+        StrictBody.text(request, "fromStatus"), StrictBody.text(request, "toStatus"));
+    return trackers.applySelectedStatus(connection, key, selected);
+  }
+
   @GetMapping("/api/development/create-meta")
   CreateMeta createMeta(@RequestParam("connection") String connection, @RequestParam("scope") String scope) {
     return trackers.createMeta(connection, scope);

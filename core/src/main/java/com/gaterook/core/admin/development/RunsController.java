@@ -147,13 +147,6 @@ class RunsController {
         flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false), flag(b, "later", false));
   }
 
-  @PostMapping("/api/development/runs/{id}/issue-status")
-  RunService.Sent requestIssueStatus(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("agentGeneration", "id", "fromStatus", "toStatus"));
-    return runs.requestIssueStatus(id, StrictBody.number(b, "agentGeneration"), StrictBody.text(b, "id"),
-        StrictBody.text(b, "fromStatus"), StrictBody.text(b, "toStatus"));
-  }
-
   /**
    * Sends a message that waits for the agent now: a turn in progress that takes messages reads it at its next step,
    * any other is interrupted for it.

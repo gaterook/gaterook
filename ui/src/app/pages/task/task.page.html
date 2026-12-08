@@ -15,8 +15,9 @@
         <h1 class="gw-page-header__title">{{ title() }}</h1>
         <div class="gw-page-header__meta">
           <span class="gw-mono">{{ k }}</span>
-          @if (status(); as currentStatus) {
-            <span [class]="'gw-badge gw-badge--' + currentStatus.tone">{{ currentStatus.text }}</span>
+          @if (issue(); as ticket) {
+            <gw-issue-status [issue]="ticket" menuId="tk-status-menu"
+              [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
           }
           @if (priority(); as p) {
             <span class="gw-text-small">@if (p.mark; as m) {<svg [lucideIcon]="m.icon" [class]="'gw-icon gw-icon--sm ' + m.tone"></svg> }{{ p.text }}<span class="gw-sr-only"> priority</span></span>
@@ -198,7 +199,8 @@
                 }
               } @else { <p class="gw-text-small" role="status">Loading branches…</p> }
               @if (issue(); as ticket) {
-                <gw-issue-status [run]="r" (requested)="messageChanged($event)" [issue]="ticket" menuId="tk-quick-status" [actionLabel]="'Change task status · ' + agentName()" />
+                <gw-issue-status [issue]="ticket" menuId="tk-quick-status" actionLabel="Change task status"
+                  [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
               }
             </div>
           </section>

@@ -10,7 +10,7 @@ GateRook starts the selected provider’s coding agent on this computer. Each ta
 2. **AI apps** shows, in each app's row, whether its agent is installed and whether each account is signed in, installs or updates the agent, and adds the accounts to use.
 3. On **Tasks** the person picks an issue, from those assigned to them, all issues or the unassigned ones, and opens its page (`/tasks/task?connection=…&key=…`). GateRook previews the run: the agent and account, the selected folders and their base branches, the new branch, the first message, which the person may edit, the issue's pictures and the endpoints the agent may use. Starting it makes the worktree, moves the issue when the connection's settings say so, and starts the agent there.
 4. The agent decides how to do the work, updates its plan through tools and runs its checks. The conversation shows each update.
-5. When the agent finishes its turn, choose a quick action to request a local merge, open a pull request or change the issue status.
+5. Use the status menu on the task to move the issue. When the agent finishes its turn, quick actions also let you request a local merge or a pull request.
 
 Select an issue under **Tasks** to open its conversation. The sidebar lists issues with active runs. The attention counter includes outstanding questions and permission requests.
 
@@ -262,7 +262,7 @@ Use `search_memories` to recall up to 20 matching notes, newest first. Supply `q
 
 Agents report progress with their provider’s plan or todo tool, or by calling `update_plan` with a list of steps. Each step has `text` and a `status` of `pending`, `in_progress` or `completed`.
 
-The task server also exposes `apply_issue_status` for a specific requested transition. Git commands run directly through the agent. The optional legacy Git MCP handlers are disabled by default.
+Git commands run directly through the agent. The optional legacy Git MCP handlers are disabled by default.
 
 The server is local to GateRook at `/mcp/run/tickets`. The agent receives a separate bearer token for the current run session. Its authority ends with the session and expires after seven days at the latest. GateRook verifies the run record and its connection and project for each ticket operation. The ticket system enforces the connected account's permissions. Ticket results and outgoing comments pass through GateRook's secret masker.
 
@@ -485,11 +485,11 @@ Interactive Codex task sessions display `request_user_input` as a question in th
 
 ## 7. Quick actions
 
-Quick actions appear after the turn finishes, its reported plan is complete, and the coordinator has processed any TurboCode results. A run without a plan can also show quick actions. Choose a local branch to merge into, a pull request target, or an available issue transition. Each request goes to the agent in the current task conversation.
+Quick actions appear after the turn finishes, its reported plan is complete, and the coordinator has processed any TurboCode results. A run without a plan can also show quick actions. Choose a local branch to merge into or a pull request target to send that request to the agent in the current task conversation.
 
 For Git actions, the core verifies the run and agent generation, registered worktrees, source HEAD and tree, and the current target branch tip for each selected repository. A stale snapshot requires refreshing the choices. The instruction identifies the reviewed work, destination and allowed operation. Local merges remain local. For a pull request, the agent verifies the push destination, uses the hosting CLI and reports the result in the chat.
 
-For a status action, GateRook grants the current agent one expiring request for the selected transition. When the agent calls `apply_issue_status`, the core verifies the current issue and transition. GitHub issues use Open, In progress, In Review and Done. Jira supplies its own status names and available transitions.
+Choose a status in the task header or use **Change task status** in quick actions. GateRook applies the selected transition directly, including when the task has no agent run. It verifies the tracker connection, issue identity, current status and destination before applying the change and refreshing the task. Jira supplies its workflow transitions. For GitHub issues, GateRook tracks In progress and In Review locally. Closing or reopening the issue updates GitHub.
 
 ## 8. Security model and invariants
 
@@ -561,6 +561,7 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | `GET /api/development/issues/cached?connection&scope&q&sort` | Reads saved ticket summaries from the local database. Returns `items` and `syncedAt` for display while the live list refreshes. |
 | `GET /api/development/issue?connection&key` | One issue; a key is a query parameter, never a path segment |
 | `GET /api/development/issue/transitions?connection&key` | Lists the issue’s available status changes with their action IDs and destination statuses. |
+| `POST /api/development/issue/transitions` | Applies the selected transition. Send `connection`, `key`, `id`, `fromStatus` and `toStatus`. Returns the applied transition. |
 | `POST /api/development/issues/draft` | Sends the masked prompt, clarification history and optional ordered `images` list to the selected account in a tool-free session. Each image uses the same `{mimeType, data}` shape and size limits as an issue picture. Each turn includes the pictures that are still selected. Returns one question or the proposed summary and description in the language of the request. |
 | `GET /api/development/create-meta?connection&scope`, `POST /api/development/issues` | The fields a new issue takes in a project. Creation returns 201 with the issue reference, masking count, warnings and zero-based indexes of any pictures whose upload the tracker could not confirm (`unconfirmedImageIndexes`). The server returns 413 for a declared body over 21.5 MiB and 411 for a chunked request. |
 | `PUT /api/development/connections/{id}/issue-filter` `{jql, version}` | Validates a Jira filter before saving it for this connection. Send `null` to restore the default filter. |
@@ -599,7 +600,6 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | `GET /api/development/runs/{id}/image?path=` | Returns a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file up to 10 MiB from a repository worktree or the scratchpad of this run, through the same reader as `document`, with the type its first bytes show. Other contents are refused with 422. |
 | `GET /api/development/runs/{id}/actions` | Returns the reviewed tree, source identifiers and available branch targets for each changed repository. |
 | `POST /api/development/runs/{id}/agent-publication` | Dispatches a `merge` or `pr` request to the selected agent. Include its generation, source HEAD and tree fingerprints, and target branch and SHA by repository. |
-| `POST /api/development/runs/{id}/issue-status` | Requests one available transition for this issue through the current agent. |
 | `GET /api/development/runs/{id}/approvals` | The run's endpoint calls that wait for a person: `{id, tool, endpoint, env, connection, summary, createdAt, expiresAt}` |
 | `GET /api/development/runs/{id}/browser` | The run's browser: `enabled` (the setting), `available` (the desktop app hosts browsers now), the `sites` allowed so far, each `{site, local}`, and the dev `servers`, each `{id, name, port, url, state, exitCode}` with `state` `starting`, `running` or `ended` (section 6.8) |
 | `POST /api/development/runs/{id}/browser/revoke` `{site}`, `POST /api/development/runs/{id}/browser/close` | Removes an allowed site, which closes the run's tabs on it; closes the run's browser with its tabs, sign-ins, sites and dev servers |
