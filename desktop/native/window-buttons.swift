@@ -9,13 +9,18 @@ func plainButtonName(_ text: String) -> Bool {
         }
 }
 
+// Launch Services also knows browsers beyond the built-in bundle-id list. This inspects local registrations.
+private let registeredBrowsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.invalid/")!)
+    .map { $0.resolvingSymlinksInPath().path })
+
 func buttonApp(_ app: NSRunningApplication) -> Bool {
     var info = proc_bsdinfo()
     let bytes = Int32(MemoryLayout<proc_bsdinfo>.size)
     guard geteuid() != 0,
           proc_pidinfo(app.processIdentifier, PROC_PIDTBSDINFO, 0, &info, bytes) == bytes,
           info.pbi_uid == geteuid(), info.pbi_ruid == getuid(),
-          let id = app.bundleIdentifier?.lowercased() else { return false }
+          let id = app.bundleIdentifier?.lowercased(), let path = app.bundleURL?.resolvingSymlinksInPath().path,
+          !registeredBrowsers.contains(path) else { return false }
     // Authentication, system permissions, remote control and agent consent surfaces grant authority outside
     // this window. Browser chrome belongs to the separately paired tab flow.
     let protected = [

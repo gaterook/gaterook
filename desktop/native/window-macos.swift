@@ -208,6 +208,7 @@ private func setFrame(_ frame: CGRect, on window: Window, request: Request) thro
 private func perform(_ request: Request) throws {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
+    NSApp.finishLaunching()
     try request.check()
     if !AXIsProcessTrusted() {
         let alert = NSAlert()
