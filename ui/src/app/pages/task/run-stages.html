@@ -3,7 +3,7 @@
     <h2 class="gw-card__title" [id]="id() + '-t'">Stages</h2>
     <p class="gw-card__description">{{ count() }}</p>
   </div>
-  @if (changeable() || runControl()) {
+  @if (showControls() && (changeable() || runControl())) {
     <div class="gw-card__actions">
       @if (changeable()) {
         <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-controls]="id() + '-dlg'"

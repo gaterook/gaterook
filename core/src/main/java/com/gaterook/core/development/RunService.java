@@ -304,7 +304,7 @@ public class RunService {
   }
 
   /** Evidence may finish while its run is stopped. Recovery rechecks the snapshot before consuming it. */
-  public void verificationChanged(String id) {
+  void verificationChanged(String id, boolean notifyImplementer) {
     ActiveRun run = active.get(id);
     if (run == null) return;
     synchronized (run) {
@@ -313,7 +313,7 @@ public class RunService {
       PipelineRows.Pipeline p = stagesChecked(row);
       if (p == null || p.workProfile() == null) return;
       if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
-        notifyReadySlices(run, row, p);
+        notifyReadySlices(run, row, p, notifyImplementer);
       }
       if (p.stage() == Stage.CHECKS && "verification".equals(p.waiting())) {
         startChecks(run, row, false);
@@ -322,8 +322,8 @@ public class RunService {
     }
   }
 
-  /** Each confirmed RED wakes the implementer once. Persist notifications across restarts. */
-  private void notifyReadySlices(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+  /** Record each confirmed RED once. A synchronous caller already has the result in the current turn. */
+  private void notifyReadySlices(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, boolean notifyImplementer) {
     if (verificationEvidence == null) return;
     StageRows.Found file = stageRows.find(row);
     if (!file.verified()) throw RunRows.changedOutside();
@@ -336,7 +336,7 @@ public class RunService {
     newlyReady.forEach(id -> announced.put(id, at.toString()));
     stageRows.put(run.id(), Stage.IMPLEMENTATION, p.round(), "red", "done", announced, null, at, at);
     if ("red".equals(p.waiting())) pipelines.update(row, q -> q.at(Stage.IMPLEMENTATION, null));
-    tellAgent(run, "Observed the intended RED for " + String.join(", ", newlyReady)
+    if (notifyImplementer) tellAgent(run, "Observed the intended RED for " + String.join(", ", newlyReady)
         + ". Implement these behaviors. Verify the same assertion at GREEN before submitting the work.");
   }
 
@@ -1532,6 +1532,8 @@ public class RunService {
     if (p == null) {
       return true;
     }
+    if (p.workProfile() != null && ActiveRun.IDLE.equals(row.getState())
+        && ("verification".equals(p.waiting()) || "red".equals(p.waiting()))) return false;
     boolean reviewing = p.waiting() == null && (p.stage() == Stage.PLAN_REVIEW || p.stage() == Stage.CHECKS);
     boolean following = p.stage() == Stage.CLOSE && !closeDecision(p.waiting());
     return !reviewing && !following && !WAIT_PUBLISH.equals(p.waiting());
@@ -2721,7 +2723,7 @@ public class RunService {
         return;
       }
       if ("tdd".equals(p.workProfile()) && p.stage() == Stage.IMPLEMENTATION) {
-        notifyReadySlices(run, row, p);
+        notifyReadySlices(run, row, p, true);
         if ("red".equals(p.waiting()) && "red".equals(stagesNow(row).waiting())) {
           tellAgent(run, FirstMessage.profileWork("tdd"));
         }

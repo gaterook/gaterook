@@ -2762,7 +2762,8 @@ describe('Task: the stages of a run', () => {
     api['runs'].mockResolvedValue([saved]);
     api['resumeRun'].mockResolvedValue(run({...saved, state: 'working'}));
     const {el, button, click} = await open();
-    expect(el.querySelector('aside [gwTaskVerification]')).toBeNull();
+    expect(el.querySelector('.gw-split__detail [gwTaskVerification]')).not.toBeNull();
+    expect(el.querySelector('aside [gwTaskVerification], aside [gwRunStages] .gw-card__actions')).toBeNull();
     await click(button('Continue run', el.querySelector('.gw-page-header__actions')!));
     expect(api['resumeRun']).toHaveBeenCalledExactlyOnceWith(saved.id, false);
   });

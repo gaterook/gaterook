@@ -26,13 +26,13 @@ public final class VerificationEvidence {
       List<String> criteria, java.util.Map<String,String> criterionLabels,
       List<VerificationRequirements.Obligation> obligations, List<VerificationPlanCase> plannedChecks, List<Check> checks) {}
   public record Observation(String criterion, String repository, String recipe, String selector, String phase,
-      String tree, String outcome, String diagnostic, int discovered, int passed, int failed) {}
+      String tree, String outcome, String diagnostic, int discovered, int passed, int failed, boolean reconstructed, String assertionCase) {}
   public record AgentView(String tree, List<Repository> repositories, java.util.Map<String,String> criteria,
       List<String> requiredCriteria, List<VerificationRequirements.Obligation> obligations, List<VerificationPlanCase> plannedChecks,
       List<Observation> attempts) {}
   static Observation observe(Check c) {
     return new Observation(c.criterion(), c.repository(), c.recipe(), c.selector(), c.phase(), c.tree(),
-        c.outcome(), c.diagnostic(), c.discovered(), c.passed(), c.failed());
+        c.outcome(), c.diagnostic(), c.discovered(), c.passed(), c.failed(), c.reconstructed(), c.assertionCase());
   }
   AgentView agentView(String id) {
     View v = view(id);
@@ -254,10 +254,10 @@ public final class VerificationEvidence {
         throw failed;
       }
     }
-    if (!background) return finish(id, approved, target, repo, grant, agentDone != null);
+    if (!background) return finish(id, approved, target, repo, grant, agentDone == null ? Caller.DESKTOP : Caller.AGENT_IN_TURN);
     Thread.ofVirtual().name("task-verification-" + checkId).start(() -> {
       try {
-        Check done = finish(id, approved, target, repo, grant, agentDone != null);
+        Check done = finish(id, approved, target, repo, grant, agentDone == null ? Caller.DESKTOP : Caller.AGENT_IN_BACKGROUND);
         if (agentDone != null) agentDone.accept(done);
       } catch (RuntimeException failure) {
         // finish stores the interrupted outcome. The operator can inspect and retry it from the task.
@@ -268,8 +268,11 @@ public final class VerificationEvidence {
     return running;
   }
 
+  private enum Caller { DESKTOP, AGENT_IN_TURN, AGENT_IN_BACKGROUND }
+
   private Check finish(String id, Check approved, RunService.VerificationTarget target,
-      RunService.VerificationRepository repo, BooleanSupplier grant, boolean agent) {
+      RunService.VerificationRepository repo, BooleanSupplier grant, Caller caller) {
+    boolean agent = caller != Caller.DESKTOP;
     String checkId = approved.id();
     try {
       var result = approved.phase().equals("baseline")
@@ -300,7 +303,7 @@ public final class VerificationEvidence {
         finalCheck = existing.status(outcome, masker.text(diagnostic, new Taint(), MaskPolicy.SECRETS_ONLY).text(), result, clock.instant());
         update(id, finalCheck);
       }
-      runs.getObject().verificationChanged(id);
+      runs.getObject().verificationChanged(id, caller != Caller.AGENT_IN_TURN);
       return finalCheck;
     } catch (RuntimeException failure) {
       synchronized (lock(id)) {

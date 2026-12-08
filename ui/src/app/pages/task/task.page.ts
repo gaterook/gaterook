@@ -256,6 +256,7 @@ export class TaskPage {
   private pendingTarget: { readonly target?: string } | null = null;
   /** The start box: its Run card and options show in the second column. */
   protected readonly startForm = viewChild(GwRunStart);
+  protected readonly stageSettings = viewChild('currentStages', {read: GwRunStages});
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -336,6 +337,7 @@ export class TaskPage {
   private diffRead: { again: boolean } | null = null;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
 
+  protected readonly canStopRun = canStopRun;
   protected readonly resumable = resumable;
   protected readonly pausedProfile = pausedProfile;
   protected readonly keyText = computed(() => this.key() ?? '');

@@ -335,6 +335,7 @@ class RunStagesIT {
     var red = verifyRounding(id, "red");
     assertThat(red.path("outcome").asString()).as(red.path("diagnostic").asString()).isEqualTo("expected-red");
     assertThat(red.path("reconstructed").asBoolean()).isFalse();
+    assertThat(red.path("assertionCase").asString()).isNotBlank();
     Files.writeString(repo.resolve("round.cjs"), "exports.cents=x=>Math.round(x*100);");
     Files.writeString(repo.resolve("zero.test.cjs"), """
         const test = require('node:test'), assert = require('node:assert/strict');
@@ -347,11 +348,9 @@ class RunStagesIT {
     say(id, WORK);
     awaitRun(id, r -> waits(r, "verification") && idle(r), "the independent zero regression");
     target = api.ok(route);
-    var finalCheck = api.expect(200, HttpMethod.POST, route + "/prepare", Map.of("tree", target.path("tree").asString(),
-        "repository", target.at("/repositories/0/id").asString(), "criterion", target.at("/criteria/1").asString(),
-        "recipe", "node-test", "selector", "zero.test.cjs", "phase", "check"));
-    var result = api.expect(200, HttpMethod.POST, route + "/" + finalCheck.path("id").asString() + "/execute",
-        Map.of("tree", target.path("tree").asString()));
+    var result = Tickets.of(runDir(id)).tool("run_task_check", JSON.writeValueAsString(Map.of(
+        "tree", target.path("tree").asString(), "repository", target.at("/repositories/0/id").asString(),
+        "criterion", target.at("/criteria/1").asString(), "recipe", "node-test", "selector", "zero.test.cjs", "phase", "check")));
     assertThat(result.path("outcome").asString()).isEqualTo("passed");
     awaitStage(id, "hand-off");
     assertThat(runDir(id + "-code-review")).exists();
@@ -365,13 +364,13 @@ class RunStagesIT {
         """);
   }
 
-  private static JsonNode verifyRounding(String id, String phase) {
-    String route = "/api/development/runs/" + id + "/verification";
-    var target = api.ok(route);
+  private static JsonNode verifyRounding(String id, String phase) throws Exception {
+    Tickets implementer = Tickets.of(runDir(id));
+    var target = implementer.tool("get_verification", "{}");
     var request = new java.util.HashMap<String, String>();
     request.put("tree", target.path("tree").asString());
     request.put("repository", target.at("/repositories/0/id").asString());
-    request.put("criterion", target.at("/criteria/0").asString());
+    request.put("criterion", target.at("/requiredCriteria/0").asString());
     request.put("recipe", "node-test");
     request.put("selector", "round.test.cjs");
     request.put("phase", phase);
@@ -379,9 +378,7 @@ class RunStagesIT {
       request.put("testFile", "round.test.cjs");
       request.put("expectedFailure", "round half cents");
     }
-    var check = api.expect(200, HttpMethod.POST, route + "/prepare", request);
-    return api.expect(200, HttpMethod.POST, route + "/" + check.path("id").asString() + "/execute",
-        Map.of("tree", request.get("tree")));
+    return implementer.tool("run_task_check", JSON.writeValueAsString(request));
   }
 
   /** How many runs wait for the person, as the sidebar's counter on Tasks says. */

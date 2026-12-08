@@ -61,13 +61,18 @@
                 @if (canSwitch() || (ph === 'work' && r.worktree)) {
                   <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : 'Wait for the agent to start' }}</span></span></button>
                 }
+                @if (r.pipeline?.workPolicy && stageSettings()?.changeable()) {
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stages-dlg"
+                    [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" (click)="stageSettings()?.open($any($event.currentTarget))"><span class="gw-menu__label">Change stages</span></button>
+                }
                 <!-- Says which it is beside Switch agent: this run goes on as it is. -->
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="startAnotherRun()"><svg lucideIcon="plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Start another run<span class="gw-menu__hint">Beside this one, in a worktree of its own</span></span></button>
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [gwCopy]="k"><svg lucideIcon="copy" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Copy ticket key</span></button>
                 <div class="gw-menu__divider" role="separator"></div>
-                @if (ph === 'work' && r.state !== 'ready') {
+                @if ((ph === 'work' && r.state !== 'ready') || (r.pipeline?.workPolicy && canStopRun(r))) {
                   <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
-                } @else {
+                }
+                @if (ph !== 'work' || r.state === 'ready') {
                   @if (r.state === 'handed-off' && resumable(r) && !closed()) {
                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() || savingStages() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
                   }
@@ -208,6 +213,12 @@
         @if (current.pipeline?.stage === 'implementation' || current.pipeline?.stage === 'checks' || current.pipeline?.stage === 'findings' || current.pipeline?.stage === 'hand-off') {
           <section gwTaskVerification [run]="current" (changed)="messageChanged($event)" (refresh)="store.refreshRuns()"></section>
         }
+        @if (conversationRun(); as chatRun) {
+          <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
+        }
+        @if (subagents().length) {
+          <section gwRunSubagents [run]="current" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
       }
       @if (conversationRun(); as chatRun) {
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
@@ -303,8 +314,7 @@
           </section>
         }
 
-        <!-- The run's browser: while open, a column of its own with the other cards out of sight; folded, a card among them. -->
-        @if (conversationRun(); as chatRun) {
+        @if (!r.pipeline?.workPolicy && conversationRun(); as chatRun) {
           <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
         }
 
@@ -382,14 +392,13 @@
           }
         }
 
-        @if (subagents().length) {
+        @if (!r.pipeline?.workPolicy && subagents().length) {
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
         }
 
-
-        <!-- Where the run is: its stages, then what is read once about it. -->
+        <!-- Stage history and run details. -->
         @if (r.pipeline; as stages) {
-          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" [busy]="!!busy()" (stopRequested)="askStop($event)" (continueRequested)="resume()" (changed)="setStages($event)" (openFile)="openTaskFile($event)"></section>
+          <section gwRunStages #currentStages [showControls]="!stages.workPolicy" [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" [busy]="!!busy()" (stopRequested)="askStop($event)" (continueRequested)="resume()" (changed)="setStages($event)" (openFile)="openTaskFile($event)"></section>
         }
 
         <section class="gw-card" aria-labelledby="tk-run-t">

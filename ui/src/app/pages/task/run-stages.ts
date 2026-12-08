@@ -499,6 +499,7 @@ export class GwRunStages {
   readonly saving = input(false);
   /** A run action is already in flight. */
   readonly busy = input(false);
+  readonly showControls = input(true);
   readonly stopRequested = output<HTMLElement>();
   readonly continueRequested = output<void>();
   /** Every stage the person wants off, after Save in Stages of this run. */
@@ -518,7 +519,7 @@ export class GwRunStages {
    * Change only while a stage can still change, and never on a run that is over or not to be acted on. A handed-off
    * run still can until Close starts: the hand-off that left the pull request out waits on Hand off.
    */
-  protected readonly changeable = computed(() => {
+  readonly changeable = computed(() => {
     const r = this.run();
     if (r && (r.state === 'discarded' || r.state === 'changed')) return false;
     return this.boxes().some(box => !box.fixed);
@@ -559,7 +560,7 @@ export class GwRunStages {
       || prior.stage !== current?.stage || prior.round !== current?.round);
   });
 
-  protected open(opener: HTMLElement): void {
+  open(opener: HTMLElement): void {
     if (this.saving() || this.busy()) return;
     this.reviewed.set(this.pipeline());
     this.checked.set(new Set(this.rows().filter((r) => r.state !== 'skipped').map((r) => r.id)));
