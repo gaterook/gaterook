@@ -7,6 +7,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { clientName } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
 import { TaskWorkspaceResize } from '../task/task-workspace-resize';
 import { needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
@@ -23,7 +24,7 @@ type ReadIssue = { readonly issue: Issue; readonly sourceVersion: number };
 
 @Component({
   selector: 'gw-task-workspace-page',
-  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
+  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
   providers: [WorkspaceIssues, DoneWorkspaceIssues],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { style: 'display: contents' },
@@ -38,7 +39,7 @@ export class TaskWorkspacePage {
   readonly view = input<string>();
   readonly dialog = input<string>();
   readonly where = input<string>();
-  /** The status view: `todo`, `progress`, `review` or `done`; Open, every issue that isn't done, without it. */
+  /** The status view: `todo`, `progress`, `review` or `done`; All, every issue that isn't done, without it. */
   readonly status = input<string>();
 
   protected readonly store = inject(DevelopmentStore);
@@ -61,9 +62,12 @@ export class TaskWorkspacePage {
       connections?.some(site => site.id === previous?.value) ? previous!.value : '',
   });
   protected readonly typeFilter = signal('');
-  protected readonly views = STATUS_VIEWS;
+  protected readonly views = STATUS_VIEWS.filter(view => !view.menu);
+  protected readonly menuViews = STATUS_VIEWS.filter(view => view.menu);
   protected readonly statusView = computed<StatusView>(() =>
     STATUS_VIEWS.find(view => view.id === this.status() && view.id !== 'open')?.id ?? 'open');
+  /** The shown view if it is under More views, which is then pressed and named after it. */
+  protected readonly menuView = computed(() => this.menuViews.find(view => view.id === this.statusView()) ?? null);
   /** The list whose pages and sync the footer and Load more speak of: the done issues under Done. */
   private readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
   private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
@@ -313,7 +317,7 @@ export class TaskWorkspacePage {
       queryParams: { status: view === 'open' ? null : view }, preserveFragment: true });
   }
 
-  /** Clear search and filters: back to Open, the view Tasks opens on. */
+  /** Clear search and filters: back to All, the view Tasks opens on. */
   protected clearFilters(): void {
     this.query.set(''); this.siteFilter.set(''); this.typeFilter.set('');
     this.attentionOnly.set(false);
