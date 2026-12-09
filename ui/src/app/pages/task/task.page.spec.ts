@@ -1045,6 +1045,15 @@ describe('Task: the agent at work', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('keeps each file of the whole-run diff at its full height so the drawer scrolls through them', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button } = await open();
+    await click(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!));
+    const files = Array.from(el.querySelectorAll<HTMLElement>('#tk-diff-results > [gwRunDiff]'));
+    expect(files).toHaveLength(DIFF.files.length);
+    expect(files.map((f) => getComputedStyle(f).flexShrink)).toEqual(DIFF.files.map(() => '0'));
+  });
+
   it('says a start leaves the status as it is when the connection names no move', async () => {
     api['runSettings'].mockResolvedValue({ ...JIRA_SETTINGS, startStatus: null });
     const { kv } = await open();

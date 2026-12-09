@@ -125,6 +125,8 @@ interface ReplyTarget {
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    /* A diff clips its overflow, so without this the drawer would squeeze each file to fit instead of scrolling. */
+    .diff-files > * { flex-shrink: 0; }
     .switch-summary { white-space: pre-wrap; }
     .tk-chat-heading { flex: 1 1 12rem; }
     @media (min-width: 1280px) {
