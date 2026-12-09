@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
@@ -92,7 +93,13 @@ final class AcpSession extends JsonRpcAgentSession {
   private String explicitCursorEffort;
   private String initialCursorModel;
   private boolean cursorModelOverride;
+  private volatile String effectiveEffort;
   private volatile AcpChoices choices = AcpChoices.read(null);
+  private final Object settingsLock = new Object();
+  private Settings pendingSettings;
+  private boolean sessionOpened;
+  private String configuredModel;
+  private String configuredEffort;
   /** Drops the conversation an agent replays while {@code session/load} runs. */
   private volatile boolean loading;
   private volatile Double costUsd;
@@ -102,6 +109,7 @@ final class AcpSession extends JsonRpcAgentSession {
   AcpSession(Spec spec, SessionSink sink, AgentProcessLauncher launcher, BooleanSupplier signedIn) {
     super(spec, sink, launcher);
     this.signedIn = signedIn;
+    this.pendingSettings = spec.settings();
   }
 
   // ── Opening ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -132,6 +140,7 @@ final class AcpSession extends JsonRpcAgentSession {
       }
       effectiveModel = choices.model() != null ? choices.model().current()
           : opened == null ? null : text(opened.at("/models/currentModelId"));
+      effectiveEffort = choices.effort() != null ? choices.effort().current() : null;
       log.info("Run {}: {} offers modes {} (now {}), model choice {}, thinking levels {}", spec.runId(), name(),
           choices.modes(), choices.mode(), choices.model() != null || !choices.models().isEmpty(),
           choices.effort() != null);
@@ -139,14 +148,19 @@ final class AcpSession extends JsonRpcAgentSession {
         throw new SessionException(name() + " starts in mode “" + choices.mode() + "”, which acts without asking, "
             + "and offers no mode that asks. Change its default mode, then start the run again.");
       }
-      Settings first = spec.settings();
-      setMode(first.mode());
-      if (!setModel(first.model())) {
-        notice(Notice.Level.WARNING, name() + " doesn't offer the model “" + first.model() + "”; it uses its own.");
-      }
-      if (!setEffort(first.effort())) {
-        notice(Notice.Level.WARNING, name() + " doesn't offer the effort “" + first.effort()
-            + "”; it uses its own.");
+      synchronized (settingsLock) {
+        Settings first = pendingSettings != null ? pendingSettings : spec.settings();
+        configuredModel = first.model();
+        configuredEffort = first.effort();
+        setMode(first.mode());
+        if (!setModel(first.model())) {
+          notice(Notice.Level.WARNING, name() + " doesn't offer the model “" + first.model() + "”; it uses its own.");
+        }
+        if (!setEffort(first.effort())) {
+          notice(Notice.Level.WARNING, name() + " doesn't offer the effort “" + first.effort()
+              + "”; it uses its own.");
+        }
+        sessionOpened = true;
       }
       return sessionId;
     } catch (SessionException e) {
@@ -266,17 +280,34 @@ final class AcpSession extends JsonRpcAgentSession {
 
   @Override
   public boolean configure(Settings settings) {
-    if (!alive() || sessionId == null) {
+    if (settings == null || settings.mode() == null || isClosing()) {
       return false;
     }
-    try {
-      boolean ok = setMode(settings.mode());
-      ok &= setModel(settings.model());
-      ok &= setEffort(settings.effort());
-      return ok;
-    } catch (SessionException e) {
-      log.info("Run {}: {} didn't take the new settings: {}", spec.runId(), name(), e.getMessage());
-      return false;
+    synchronized (settingsLock) {
+      if (!sessionOpened) {
+        pendingSettings = settings;
+        return true;
+      }
+      if (!alive() || sessionId == null) {
+        return false;
+      }
+      try {
+        boolean ok = setMode(settings.mode());
+        if (!Objects.equals(settings.model(), configuredModel)) {
+          boolean modelOk = setModel(settings.model());
+          if (modelOk) configuredModel = settings.model();
+          ok &= modelOk;
+        }
+        if (!Objects.equals(settings.effort(), configuredEffort)) {
+          boolean effortOk = setEffort(settings.effort());
+          if (effortOk) configuredEffort = settings.effort();
+          ok &= effortOk;
+        }
+        return ok;
+      } catch (SessionException e) {
+        log.info("Run {}: {} didn't take the new settings: {}", spec.runId(), name(), e.getMessage());
+        return false;
+      }
     }
   }
 
@@ -340,7 +371,9 @@ final class AcpSession extends JsonRpcAgentSession {
       return true;
     }
     if (choices.models().contains(model)) {
-      call("session/set_model", GppJson.object().put("sessionId", sessionId).put("modelId", model), SHORT);
+      if (!model.equals(effectiveModel)) {
+        call("session/set_model", GppJson.object().put("sessionId", sessionId).put("modelId", model), SHORT);
+      }
       effectiveModel = model;
       return true;
     }
@@ -422,10 +455,11 @@ final class AcpSession extends JsonRpcAgentSession {
     if (value == null) {
       return false;
     }
-    if (!value.equals(option.current())) {
+    if (!value.equals(effectiveEffort)) {
       setOption(option.configId(), value);
     }
     if (cursor) explicitCursorEffort = effort;
+    effectiveEffort = value;
     return true;
   }
 
@@ -605,6 +639,7 @@ final class AcpSession extends JsonRpcAgentSession {
         if ("cursor".equals(spec.agent().id())) cursorModelState = update;
         AcpChoices now = AcpChoices.read(update);
         if (now.model() != null) effectiveModel = now.model().current();
+        if (now.effort() != null) effectiveEffort = now.effort().current();
         if (now.mode() != null && !now.mode().equals(choices.mode()) && choices.modeConfig() != null) {
           modeChanged(now.mode());
         }

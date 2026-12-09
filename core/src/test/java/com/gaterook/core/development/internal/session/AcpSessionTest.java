@@ -821,6 +821,61 @@ class AcpSessionTest {
     assertThat(fake.transcriptText()).doesNotContain("session/prompt");
   }
 
+  @Test
+  void cursorCanSwitchToBypassModeWithoutFailingOnUnchangedModelOrEffort() throws Exception {
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + CURSOR_MODES + ",'models':{'currentModelId':'gemini-4-neon','availableModels':["
+        + "{'modelId':'gemini-4-neon','name':'Gemini 4 Neon'},{'modelId':'sonnet','name':'Sonnet'}]}}}",
+        "{'expect':'session/set_model'},{'reply':'session/set_model','result':{}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.EDIT, "gemini-4-neon", "high"), null), sink,
+        fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+
+    // Switching only the mode to BYPASS succeeds even though Cursor has no thought_level option and effort="high" was kept.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "gemini-4-neon", "high"))).isTrue();
+    assertThat(fake.sent().stream().filter(m -> "session/set_model".equals(m.path("method").asString("")))).isEmpty();
+    // Explicitly changing effort to an unoffered value is still rejected.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "gemini-4-neon", "low"))).isFalse();
+    // Explicitly changing model to another offered model still calls session/set_model.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "sonnet", "high"))).isTrue();
+    assertThat(fake.sent("session/set_model").at("/params/modelId").asString()).isEqualTo("sonnet");
+  }
+
+  @Test
+  void acpSessionAcceptsBypassModeWhileOpeningBeforeSessionIdArrives() throws Exception {
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + CURSOR_MODES + ",'configOptions':["
+        + "{'id':'model','name':'Model','category':'model','type':'select','currentValue':'auto',"
+        + "'options':[{'value':'auto','name':'Auto'},{'value':'sonnet','name':'Sonnet'}]}]}}",
+        "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.EDIT, null, null), null), sink,
+        fake.launcher(), this::statusSaysSignedIn);
+
+    // Mode change before open() finishes is accepted and kept rather than failing with Can't change now.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "sonnet", null))).isTrue();
+    session.open();
+
+    until("model option applied during open", () -> configOptions().size() == 1);
+    assertThat(configOptions()).containsExactly("model=sonnet");
+  }
+
+  @Test
+  void acpSessionTracksEffectiveEffortAcrossModeChanges() throws Exception {
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-9',"
+        + "'modes':{'currentModeId':'default','availableModes':[{'id':'default','name':'Default'}]},"
+        + "'configOptions':["
+        + "{'id':'thinking_level','name':'Thinking','category':'thought_level','type':'select',"
+        + "'currentValue':'high','options':[{'value':'low','name':'Low'},{'value':'high','name':'High'}]}]}}",
+        "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{}}");
+    session = new AcpSession(fake.spec("antigravity", new Settings(Mode.EDIT, null, "high"), null), sink,
+        fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+
+    assertThat(session.configure(new Settings(Mode.EDIT, null, "low"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.BYPASS, null, "low"))).isTrue();
+    assertThat(configOptions()).containsExactly("thinking_level=low");
+  }
+
   private static String update(String update) {
     return update("s-1", update);
   }

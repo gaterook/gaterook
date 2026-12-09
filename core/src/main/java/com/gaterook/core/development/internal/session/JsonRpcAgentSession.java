@@ -235,6 +235,10 @@ abstract class JsonRpcAgentSession implements AgentSession {
     return before;
   }
 
+  protected final boolean isClosing() {
+    return closing;
+  }
+
   @Override
   public boolean alive() {
     PipedProcess p = process;
