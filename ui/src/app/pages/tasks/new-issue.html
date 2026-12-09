@@ -50,7 +50,7 @@
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ e.title }}</p>
               <p class="gw-alert__body">{{ e.detail }}</p>
-              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadFields()">Try again</button></div>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadFields(true)">Try again</button></div>
             </div>
           </div>
         } @else if (where() && !meta()) {

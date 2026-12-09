@@ -34,6 +34,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The tracker connections of this computer: what a person connected, where the token is kept (an encrypted secret of
@@ -72,6 +73,7 @@ public class TrackerConnections {
   private final SignInTokens signIns;
   private final TrackerRows rows;
   private final TrackerIssueCache issueCache;
+  private final TicketFieldCache ticketFields;
   private final TrackerConnectionRepository connections;
   private final DevelopmentScopeRepository scopes;
   private final SecretService secrets;
@@ -84,14 +86,15 @@ public class TrackerConnections {
 
   TrackerConnections(TrackerRegistry registry, TrackerHttp http, OAuthApps apps, SignInTokens signIns, TrackerRows rows,
       TrackerConnectionRepository connections, DevelopmentScopeRepository scopes, TrackerIssueCache issueCache,
-      SecretService secrets, ObjectProvider<SetupChangeRecorder> setupChanges, EventBus events, Clock clock, JsonMapper json,
-      PlatformTransactionManager transactions) {
+      TicketFieldCache ticketFields, SecretService secrets, ObjectProvider<SetupChangeRecorder> setupChanges,
+      EventBus events, Clock clock, JsonMapper json, PlatformTransactionManager transactions) {
     this.registry = registry;
     this.http = http;
     this.apps = apps;
     this.signIns = signIns;
     this.rows = rows;
     this.issueCache = issueCache;
+    this.ticketFields = ticketFields;
     this.connections = connections;
     this.scopes = scopes;
     this.secrets = secrets;
@@ -362,7 +365,8 @@ public class TrackerConnections {
           .findFirst().orElseThrow(() -> ProblemException.conflict("No token stored", "This connection has no "
               + "token. Disconnect it and connect it again."));
       secrets.replace(stored.id(), token.clone(), false, reason);
-      changed(id);
+      ticketFields.forget(id);
+      changed(id, true);
       return get(id);
     } catch (TrackerException e) {
       throw Problems.of(e, "/token");
@@ -387,6 +391,7 @@ public class TrackerConnections {
     rows.forget(id);
     signIns.forget(id);
     http.evict(id);
+    ticketFields.forget(id);
     changed(id);
   }
 
@@ -457,7 +462,8 @@ public class TrackerConnections {
       record("Ticket system " + row.getName() + " signed in again", null, null, null);
     }));
     http.evict(target.id());
-    changed(target.id());
+    ticketFields.forget(target.id());
+    changed(target.id(), true);
     return get(target.id());
   }
 
@@ -618,6 +624,17 @@ public class TrackerConnections {
 
   /** Tells the pages the list of connections changed: ids only, never a value. */
   private void changed(String id) {
-    events.publish("development.trackers", json.createObjectNode().put("changed", true).put("connectionId", id));
+    changed(id, false);
+  }
+
+  /**
+   * @param reloadTicketFields the credential changed, so issue types and users for this connection are read once more
+   */
+  private void changed(String id, boolean reloadTicketFields) {
+    ObjectNode node = json.createObjectNode().put("changed", true).put("connectionId", id);
+    if (reloadTicketFields) {
+      node.put("reloadTicketFields", true);
+    }
+    events.publish("development.trackers", node);
   }
 }

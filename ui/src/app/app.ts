@@ -13,6 +13,7 @@ import { ConsentStore } from './core/stores/consent.store';
 import { ConnectionImportsStore } from './core/stores/connection-imports.store';
 import { BANNER_REFRESH_MS, CoreStore } from './core/stores/core.store';
 import { DevelopmentStore } from './core/stores/development.store';
+import { TicketFieldCache } from './core/stores/ticket-field-cache';
 import { SettingsStore } from './core/stores/settings.store';
 import { TeamsStore } from './core/stores/teams.store';
 import { UpdatesStore } from './core/stores/updates.store';
@@ -166,6 +167,7 @@ export class App {
   protected readonly updates = inject(UpdatesStore);
   protected readonly teams = inject(TeamsStore);
   private readonly development = inject(DevelopmentStore);
+  private readonly ticketFields = inject(TicketFieldCache);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
@@ -280,7 +282,9 @@ export class App {
         this.consents.start();
         this.noticeToasts.start();
         this.development.followRuns();
+        this.ticketFields.start();
         if (again) {
+          this.ticketFields.reset();
           this.reload();
         } else {
           this.development.preloadModels();
@@ -294,6 +298,7 @@ export class App {
       untracked(() => {
         this.events.restart();
         this.development.resetModels();
+        this.ticketFields.reset();
         this.reload();
       });
     });

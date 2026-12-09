@@ -13,6 +13,7 @@ import {
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { TicketFieldCache } from '../../core/stores/ticket-field-cache';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
@@ -679,5 +680,81 @@ describe('New ticket destination', () => {
         type: 'issue',
       }),
     );
+  });
+
+  it('shows each project’s cached issue types and users, and does not load them again', async () => {
+    api['createMeta'].mockImplementation((id: string, scope: string) => Promise.resolve(
+      id === 'tc_1'
+        ? { ...JIRA_META, scope, assignees: [opt(scope, `${scope} user`)] }
+        : { ...GITHUB_META, scope, assignees: [opt(scope, `${scope} user`)] },
+    ));
+    TestBed.inject(TicketFieldCache).start();
+    await vi.waitFor(() => expect(api['createMeta']).toHaveBeenCalledTimes(4));
+    api['createMeta'].mockClear();
+
+    const ui = await open('jira');
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+    expect(ui.shows('tk-new-type')).toBe('Bug');
+    expect(ui.dialog.textContent).toContain('PAY user');
+
+    await ui.chooseDestination(/Jira.*ORD/);
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    expect(ui.dialog.textContent).toContain('ORD user');
+    expect(ui.dialog.textContent).not.toContain('PAY user');
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+
+    ui.fixture.componentInstance.dialog().open(document.getElementById('opener'), 'jira');
+    await settle(ui.fixture);
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+    expect(ui.dialog.textContent).toContain('PAY user');
+    expect(ui.shows('tk-new-type')).toBe('Bug');
+  });
+
+  it('does not ask again after a project’s lists failed, until Try again', async () => {
+    const down = new ApiError('server', 503, { title: 'Jira is down', detail: 'Try later.' });
+    api['createMeta'].mockRejectedValueOnce(down);
+    const ui = await open('jira');
+    expect(ui.text('.gw-alert--danger .gw-alert__title')).toBe('Jira is down');
+    expect(ui.text('.gw-alert--danger .gw-alert__body')).toBe('Try later.');
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+    expect(api['createMeta']).toHaveBeenCalledTimes(1);
+
+    ui.fixture.componentInstance.dialog().open(document.getElementById('opener'), 'jira');
+    await settle(ui.fixture);
+    expect(api['createMeta']).toHaveBeenCalledTimes(1);
+    expect(ui.text('.gw-alert--danger .gw-alert__title')).toBe('Jira is down');
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+
+    api['createMeta'].mockResolvedValue(JIRA_META);
+    const retry = Array.from(ui.dialog.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Try again');
+    expect(retry).toBeDefined();
+    retry!.click();
+    await settle(ui.fixture);
+    expect(api['createMeta']).toHaveBeenCalledTimes(2);
+    expect(ui.shows('tk-new-type')).toBe('Bug');
+    expect(ui.dialog.textContent).not.toContain('Jira is down');
+  });
+
+  it('keeps the cached project when an earlier list arrives late', async () => {
+    const cache = TestBed.inject(TicketFieldCache);
+    await cache.meta('tc_2', 'acme/web');
+    let finishJira!: (meta: CreateMeta) => void;
+    api['createMeta'].mockImplementation((id: string) => id === 'tc_1'
+      ? new Promise<CreateMeta>((resolve) => (finishJira = resolve))
+      : Promise.resolve(GITHUB_META));
+    const ui = await open();
+    await ui.type('#tk-new-title', 'Check refund');
+    await ui.chooseDestination(/Jira.*ORD/);
+    await ui.chooseDestination(/GitHub.*acme\/web/);
+    expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
+    expect(ui.dialog.textContent).toContain('alex-acme');
+    finishJira(JIRA_META);
+    await settle(ui.fixture);
+    await ui.submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({
+      connection: 'tc_2', scope: 'acme/web', type: 'issue', summary: 'Check refund',
+    }));
   });
 });

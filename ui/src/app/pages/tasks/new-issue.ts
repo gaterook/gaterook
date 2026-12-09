@@ -18,6 +18,7 @@ import {
   TrackerScope,
 } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { TicketFieldCache } from '../../core/stores/ticket-field-cache';
 import { isApiError } from '../../core/api/api-error';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -90,6 +91,7 @@ interface Picker {
 })
 export class GwNewIssue {
   private readonly api = inject(DevelopmentApi);
+  private readonly fields = inject(TicketFieldCache);
   private readonly store = inject(DevelopmentStore);
   private readonly toasts = inject(ToastService);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
@@ -417,21 +419,42 @@ export class GwNewIssue {
     }
   }
 
-  protected async loadFields(): Promise<void> {
+  /** Issue types and users come from the startup cache. `refresh` is Try again after that read failed. */
+  protected async loadFields(refresh = false): Promise<void> {
     const target = this.destination();
     if (!target) return;
+    const connection = target.tracker.c.id;
+    const scope = target.scope.key;
+    // A list that arrives for the previous project must not replace the one now chosen.
     const read = ++this.metaRead;
+    if (!refresh) {
+      const cached = this.fields.peek(connection, scope);
+      if (cached && 'meta' in cached) {
+        this.applyMeta(cached.meta);
+        return;
+      }
+      if (cached && 'error' in cached) {
+        this.meta.set(null);
+        this.loadError.set(problem(cached.error, 'The fields didn’t load'));
+        return;
+      }
+    }
     this.meta.set(null);
     this.loadError.set(null);
     try {
-      const meta = await this.api.createMeta(target.tracker.c.id, target.scope.key);
+      const meta = await this.fields.meta(connection, scope, refresh);
       if (read !== this.metaRead) return;
-      this.meta.set(meta);
-      if (!meta.types.some(type => type.id === this.typeId())) {
-        this.typeId.set((this.agentDraft() ? preferredTaskType(meta) : meta.types[0])?.id ?? '');
-      }
+      this.applyMeta(meta);
     } catch (e) {
       if (read === this.metaRead) this.loadError.set(problem(e, 'The fields didn’t load'));
+    }
+  }
+
+  private applyMeta(meta: CreateMeta): void {
+    this.meta.set(meta);
+    this.loadError.set(null);
+    if (!meta.types.some(type => type.id === this.typeId())) {
+      this.typeId.set((this.agentDraft() ? preferredTaskType(meta) : meta.types[0])?.id ?? '');
     }
   }
 

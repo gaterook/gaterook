@@ -9,6 +9,7 @@ import com.gaterook.core.development.internal.tracker.Problems;
 import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.development.internal.tracker.TrackerConnections;
 import com.gaterook.core.development.internal.tracker.TrackerException;
+import com.gaterook.core.development.internal.tracker.TicketFieldCache;
 import com.gaterook.core.development.internal.tracker.TrackerIssueCache;
 import com.gaterook.core.development.internal.tracker.TrackerRegistry;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
@@ -104,6 +105,7 @@ public class Trackers {
   private final TrackerConnections connections;
   private final TrackerScopes scopes;
   private final TrackerIssueCache issueCache;
+  private final TicketFieldCache ticketFields;
   private final TrackerSignIns signIns;
   private final Masker masker;
   private final EventBus events;
@@ -112,13 +114,14 @@ public class Trackers {
   private final Path userHome;
 
   public Trackers(TrackerRegistry registry, TrackerConnections connections, TrackerScopes scopes,
-      TrackerSignIns signIns, TrackerIssueCache issueCache, Masker masker, EventBus events,
-      @Value("${gateway.development.user-home:${user.home}}") String userHome) {
+      TrackerSignIns signIns, TrackerIssueCache issueCache, TicketFieldCache ticketFields, Masker masker,
+      EventBus events, @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     this.registry = registry;
     this.connections = connections;
     this.scopes = scopes;
     this.signIns = signIns;
     this.issueCache = issueCache;
+    this.ticketFields = ticketFields;
     this.masker = masker;
     this.events = events;
     this.userHome = Path.of(userHome);
@@ -524,8 +527,13 @@ public class Trackers {
     return text == null ? null : mask(text).text();
   }
 
+  /**
+   * Issue types, their fields and assignable users for one project. The first read in this core run asks the tracker;
+   * a later read of the same connection and project returns that result.
+   */
   public CreateMeta createMeta(String connectionId, String scope) {
-    return call(connectionId, (tracker, link) -> tracker.createMeta(link, scope));
+    return ticketFields.get(connectionId, scope,
+        () -> call(connectionId, (tracker, link) -> tracker.createMeta(link, scope)));
   }
 
   /**

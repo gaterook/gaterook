@@ -111,8 +111,15 @@ export interface GatewayEvents {
   /** What this computer received from teammates changed: an approval was taken, a share ended, a session opened. */
   'team.received': Record<string, never>;
   'clients.drift': { readonly client: string; readonly [key: string]: unknown };
-  /** A tracker connection changed (connected, token replaced, disconnected): read the connections again. */
-  'development.trackers': { readonly changed: boolean; readonly connectionId?: string };
+  /**
+   * A tracker connection changed (connected, token replaced, disconnected): read the connections again.
+   * `reloadTicketFields` means the credential changed, so issue types and users for that connection are read once more.
+   */
+  'development.trackers': {
+    readonly changed: boolean;
+    readonly connectionId?: string;
+    readonly reloadTicketFields?: boolean;
+  };
   /** Agents or their accounts changed (a scan, an install, a sign-in); never what changed. */
   'development.agents': { readonly changed: boolean };
   /** A coding agent account's model catalog finished loading in the background. */
