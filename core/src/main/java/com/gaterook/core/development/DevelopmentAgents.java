@@ -179,9 +179,10 @@ public class DevelopmentAgents {
     }
     Map<String, String> env = coreEnv.get();
     AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
-    return models.list(spec, launch, catalog -> {
+    Supplier<AccountStatus.Result> signIn = () -> status.check(spec, launch.program(), launch.env());
+    return models.list(spec, launch, () -> signIn.get().state() == AccountStatus.State.SIGNED_IN, catalog -> {
       ModelList grouped = spec.id().equals("cursor") && account.usual()
-          ? CursorModelPreferences.apply(catalog, userHome, env, () -> status.check(spec, launch.program(), launch.env()))
+          ? CursorModelPreferences.apply(catalog, userHome, env, signIn)
           : catalog;
       var offered = grouped.models().stream().map(ModelOption::id).collect(Collectors.toSet());
       List<String> recent = accounts.recentModels(account.id()).stream()

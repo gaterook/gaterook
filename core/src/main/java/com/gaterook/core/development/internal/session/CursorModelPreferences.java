@@ -10,6 +10,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -19,7 +20,11 @@ import org.sqlite.ProgressHandler;
 import org.sqlite.SQLiteConfig;
 import tools.jackson.core.JacksonException;
 
-/** The usual Cursor account can use the model visibility and variant choices saved by its matching desktop sign-in. */
+/**
+ * The usual Cursor account can use the model visibility and variant choices saved by its matching desktop sign-in. A
+ * model id is matched as a variant's slug, the model's name, the name of an offered ACP variant
+ * ({@code name[parameters]}) or an alias.
+ */
 public final class CursorModelPreferences {
   private static final String STORAGE_KEY =
       "src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser";
@@ -83,6 +88,12 @@ public final class CursorModelPreferences {
     config.setBusyTimeout(100);
     config.setPragma(SQLiteConfig.Pragma.LIMIT_LENGTH, "8388608");
     Set<String> offered = catalog.models().stream().map(ModelOption::id).collect(Collectors.toSet());
+    // Cursor's ACP session offers one variant of each desktop model, named by the model and its parameters.
+    Map<String, String> variants = new HashMap<>();
+    for (String id : offered) {
+      int parameters = id.indexOf('[');
+      if (parameters > 0 && id.endsWith("]")) variants.putIfAbsent(id.substring(0, parameters), id);
+    }
     Set<String> favorites = new HashSet<>();
     try (var connection = config.createConnection("jdbc:sqlite:" + db.toUri().toASCIIString());
          var pragma = connection.createStatement()) {
@@ -110,6 +121,7 @@ public final class CursorModelPreferences {
             String id = rows.getString("preferredSlug");
             if (!offered.contains(id)) id = rows.getString("defaultSlug");
             if (!offered.contains(id)) id = rows.getString("name");
+            if (!offered.contains(id)) id = variants.getOrDefault(rows.getString("name"), id);
             if (offered.contains(id)) {
               favorites.add(id);
             } else {

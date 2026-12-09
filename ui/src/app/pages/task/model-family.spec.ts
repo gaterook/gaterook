@@ -29,6 +29,17 @@ describe('Model families in an account catalog', () => {
     expect(model('unknown', 'Other 123')).toBeNull();
   });
 
+  it('reads the variants Cursor names by their parameters like the slugs that spell them', () => {
+    expect(model('grok-4.7[context=256k,reasoning_effort=high,fast=true]', 'grok-4.7 (256k, high, fast)'))
+      .toEqual(model('grok-4.7-256k-high-fast'));
+    expect(model('claude-opus-5[thinking=true,context=300k,effort=high,fast=false]'))
+      .toMatchObject({ family: 'claude-opus', version: [5] });
+    expect(model('gemini-3.1-pro[]')).toMatchObject({ family: 'gemini-pro', version: [3, 1] });
+    expect(model('default[]', 'Auto')).toBeNull();
+    const rank = (id: string) => model(id)!.variantRank;
+    expect(rank('composer-2.5[]')).toBeGreaterThan(rank('composer-2.5[fast=true]'));
+  });
+
   it('ranks snapshot dates after the numbered release and accepts both date spellings', () => {
     const snapshot = model('gpt-6.2-sol-20261106');
     expect(snapshot).toMatchObject({ family: 'gpt-sol', version: [6, 2, 0, 20261106] });

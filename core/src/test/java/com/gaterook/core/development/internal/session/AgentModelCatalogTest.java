@@ -105,7 +105,10 @@ class AgentModelCatalogTest {
 
   @Test
   void anUnrankedCatalogLeavesThePrimaryGroupUnspecified() throws Exception {
-    var result = AgentModelCatalog.cursor(input("Available models\nmodel - Model\n"), masker);
+    var result = AgentModelCatalog.read("acp", scratch, input("""
+        {"id":1,"result":{"protocolVersion":1}}
+        {"id":2,"result":{"models":{"availableModels":[{"modelId":"model","name":"Model"}]}}}
+        """), sent, masker);
     assertThat(result).containsExactly(new ModelOption("model", "Model", null));
   }
 
@@ -119,23 +122,64 @@ class AgentModelCatalogTest {
     assertThatThrownBy(() -> AgentModelCatalog.read("codex-app-server", scratch, input("""
         {"id":1,"error":{"message":"private error details"}}
         """), sent, masker)).isInstanceOf(IOException.class).hasMessageNotContaining("private");
-    assertThatThrownBy(() -> AgentModelCatalog.cursor(input("x".repeat((1 << 20) + 1)), masker))
+    assertThatThrownBy(() -> AgentModelCatalog.read("acp", scratch, input("x".repeat((1 << 20) + 1)), sent, masker))
         .isInstanceOf(IOException.class);
   }
 
   @Test
-  void cursorAcceptsOnlyNamedRowsInTheAccountModelsOutput() throws Exception {
-    var result = AgentModelCatalog.cursor(input("""
-        Invalid - Ignore log output
-        Available models
+  void cursorOffersOnlyTheValuesItsSessionAcceptsWithTheirVariantsInTheLabels() throws Exception {
+    // Cursor's session names a model's variant in its value and rejects "cursor-agent models" names such as
+    // grok-4.7-high-fast: only what the session offers can be chosen.
+    String options = """
+        {"value":"default[]","name":"Auto"},
+        {"value":"grok-4.7[context=256k,reasoning_effort=high,fast=true]","name":"grok-4.7"},
+        {"value":"claude-opus-5[thinking=true,context=300k,effort=high,fast=false]","name":"claude-opus-5"},
+        {"value":"gemini-3.1-pro[]","name":"gemini-3.1-pro"},
+        {"value":"composer-2.5[fast=true]","name":"Composer"},
+        {"value":"bad[context=256k;rm]","name":"Bad"}
+        """.replace("\n", "");
+    var result = AgentModelCatalog.read("acp", scratch, input("""
+        {"id":1,"result":{"protocolVersion":1}}
+        {"id":2,"result":{"sessionId":"s","configOptions":[{"category":"model","id":"model","type":"select","currentValue":"default[]","options":[%s]}]}}
+        """.formatted(options)), sent, masker);
+    assertThat(result).containsExactly(new ModelOption("default[]", "Auto", true),
+        new ModelOption("grok-4.7[context=256k,reasoning_effort=high,fast=true]", "grok-4.7 (256k, high, fast)", false),
+        new ModelOption("claude-opus-5[thinking=true,context=300k,effort=high,fast=false]",
+            "claude-opus-5 (thinking, 300k, high)", false),
+        new ModelOption("gemini-3.1-pro[]", "gemini-3.1-pro", false),
+        new ModelOption("composer-2.5[fast=true]", "Composer", false));
+    assertThat(result).extracting(ModelOption::id).doesNotContain("grok-4.7-high-fast");
+  }
 
-        auto - Auto (default)
-        valid-2026 - Current
-        my-model - My Model (current)
-        --unsafe - Invalid model
-        """), masker);
-    assertThat(result).containsExactly(new ModelOption("auto", "Auto (default)", true),
-        new ModelOption("valid-2026", "Current", false), new ModelOption("my-model", "My Model (current)", true));
+  @Test
+  void cursorTakesUpItsStoredSignInOnlyWhenItsStatusSaysSignedIn() throws Exception {
+    String refused = """
+        {"id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cursor_login"}]}}
+        {"id":2,"error":{"code":-32000,"message":"Authentication required for private@example.test"}}
+        """;
+    var result = AgentModelCatalog.read("acp", scratch, input(refused + """
+        {"id":3,"result":{}}
+        {"id":4,"result":{"models":{"currentModelId":"composer-2.5[fast=true]","availableModels":[{"modelId":"composer-2.5[fast=true]","name":"composer-2.5"}]}}}
+        """), sent, masker, () -> true);
+    assertThat(result).containsExactly(new ModelOption("composer-2.5[fast=true]", "composer-2.5 (fast)", true));
+    assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"method\":\"authenticate\"", "\"cursor_login\"");
+
+    var unchecked = new ByteArrayOutputStream();
+    assertThatThrownBy(() -> AgentModelCatalog.read("acp", scratch, input(refused), unchecked, masker, () -> false))
+        .isInstanceOf(IOException.class).hasMessageNotContaining("private");
+    assertThat(unchecked.toString(StandardCharsets.UTF_8)).doesNotContain("authenticate");
+    var other = new ByteArrayOutputStream();
+    assertThatThrownBy(() -> AgentModelCatalog.read("acp", scratch, input(refused), other, masker, null))
+        .isInstanceOf(IOException.class);
+    assertThat(other.toString(StandardCharsets.UTF_8)).doesNotContain("authenticate");
+  }
+
+  @Test
+  void modelIdsMayCarryCursorParametersButNothingElse() {
+    assertThat(List.of("sonnet", "opus[1m]", "default[]", "grok-4.7[context=256k,reasoning_effort=high,fast=true]",
+        "gpt-5.4-mini[reasoning=medium]")).allMatch(AgentModelCatalog::validModel);
+    assertThat(List.of("--model", "grok[context=256k;x]", "grok[=high]", "grok[effort=]", "grok[a=b] x",
+        "grok[a=b][c=d]", "grok[a=b", "")).noneMatch(AgentModelCatalog::validModel);
   }
 
   @Test

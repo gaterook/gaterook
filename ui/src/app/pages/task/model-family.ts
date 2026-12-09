@@ -8,6 +8,18 @@ interface ModelFamily {
 
 const CLAUDE_ALIAS = /^(?:fable|opus|sonnet|haiku)$/;
 const MODIFIER = /^(?:none|minimal|low|medium|high|xhigh|max|extra|fast|thinking|latest|preview|\d+[km])$/;
+// Cursor's session names a variant by its parameters: grok-4.7[context=256k,reasoning_effort=high,fast=true].
+const PARAMETERS = /\[((?:[\w.-]+=[\w.-]+)(?:,[\w.-]+=[\w.-]+)*)?\]$/;
+
+/** Turns a variant's parameters into the modifiers a slug spells: grok-4.7-256k-high-fast. */
+function withoutParameters(id: string): string {
+  return id.replace(PARAMETERS, (_match, parameters: string | undefined) => (parameters ?? '').split(',')
+    .map(parameter => {
+      const [key, value] = parameter.split('=');
+      return value === 'true' ? key : value === 'false' ? '' : value;
+    })
+    .filter(Boolean).map(token => '-' + token).join(''));
+}
 
 function parseName(name: string): ModelFamily {
   const tokens = name.toLowerCase().replace(/\([^)]*\)/g, '').replace(/\[(\d+[km])\]/g, '-$1')
@@ -47,8 +59,9 @@ export function modelFamily(option: AgentModelOption): ModelFamily | null {
   // Cursor sometimes packs the dotted version into an ID (DeepSeek V4.1 -> v41).
   // Restore its separators only when the display version has exactly those digits.
   const dotted = /\bv(\d+(?:\.\d+)+)\b/i.exec(option.label)?.[1];
-  const id = dotted ? option.id.replace(/\bv(\d+)\b/i, (token, digits: string) =>
-    digits === dotted.replace(/\./g, '') ? 'v' + dotted : token) : option.id;
+  const slug = withoutParameters(option.id);
+  const id = dotted ? slug.replace(/\bv(\d+)\b/i, (token, digits: string) =>
+    digits === dotted.replace(/\./g, '') ? 'v' + dotted : token) : slug;
   const parsed = parseName(id);
   if (!parsed.family || parsed.family === 'auto' || parsed.family === 'default') return null;
   if (parsed.version.length) return parsed;
