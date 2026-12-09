@@ -30,7 +30,9 @@ final class FirstMessage {
   static final String PLAN_FIRST = " Before you change any file, make a short plan of the steps you will take. "
       + "Use your native plan or to-do tool, or update_plan on gaterook_tickets when available. If neither is "
       + "available, give the steps in the task chat. As you work, mark "
-      + "each step in progress when you start it and completed when it is done.";
+      + "each step in progress when you start it and completed when it is done. When you end a turn to wait for "
+      + "the person, such as for a confirmation, say in that last message what they should review and how to answer. "
+      + "Once they answer and the step is done, mark it completed.";
 
   private static final String WORKTREE_GUIDANCE = "Use Git directly in the selected task worktree. Use git -C "
       + "<absolute worktree> for each command. Check the current branch, status and staged changes before writing. "

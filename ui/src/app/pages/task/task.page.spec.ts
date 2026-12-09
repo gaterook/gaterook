@@ -1579,8 +1579,84 @@ describe('Task: completed agent turn', () => {
     expect(el.querySelector('#tk-plan-t')).not.toBeNull();
     expect(el.querySelector('#tk-review')).toBeNull();
     expect(el.textContent).toContain('Which base should I use?');
-    expect(el.textContent).toContain('Plan incomplete');
+    expect(el.textContent).toContain('Waiting for your reply');
+    expect(el.textContent).not.toContain('Plan incomplete');
     expect(el.textContent).not.toContain('Codex finished');
+  });
+
+  describe('a turn that ended at an open plan step', () => {
+    const gate = 'Gate 2: confirm diff summary and commit message';
+    const steps = (last: 'in_progress' | 'completed') => [
+      ...['Research', 'Plan', 'Implement', 'Review'].map(text => ({ text, status: 'completed' })),
+      { text: gate, status: last },
+    ];
+    const asked = [
+      item(1, 'user', { text: 'Fix the retry cap.' }),
+      item(3, 'plan', { steps: steps('in_progress') }),
+      item(4, 'text', { text: 'Proposed commit: fix(retry): cap retries at 3. Reply to confirm.' }),
+    ];
+
+    beforeEach(() => {
+      api['runs'].mockResolvedValue([idle({ plan: { done: 4, total: 5, current: gate } })]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 4, more: false, items: asked });
+    });
+
+    it('shows where to read the request and how to answer it', async () => {
+      const { el, text, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const summary = el.querySelector('#tk-summary')!;
+      expect(summary.getAttribute('aria-current')).toBe('step');
+      expect(text('#tk-summary h3')).toBe('Claude Code is waiting for your reply');
+      expect(text('#tk-summary')).toContain(`Its turn ended at “${gate}”. Read its last message and the changes, then reply in the message box to go on.`);
+      expect(text('#tk-summary')).toContain('Its last message, unverified');
+      expect(text('#tk-summary gw-chat-markdown')).toContain('Proposed commit: fix(retry): cap retries at 3.');
+      expect(button('View diff', summary)).not.toBeNull();
+      expect(text('[aria-current="step"] .gw-sr-only', el.querySelector('#tk-plan')!)).toBe(', waiting for your reply');
+      expect(text('#tk-plan-waiting')).toBe('Claude Code is waiting for your reply in the conversation.');
+      expect(el.textContent).not.toContain(', in progress');
+      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
+    });
+
+    it('says so when the turn ended without a message or changes', async () => {
+      api['runs'].mockResolvedValue([idle({ plan: { done: 4, total: 5, current: null } })]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 3, more: false, items: [
+        item(1, 'user', { text: 'Fix the retry cap.' }),
+        item(3, 'plan', { steps: [...steps('completed').slice(0, 4), { text: gate, status: 'pending' }] }),
+      ] });
+      api['runDiff'].mockResolvedValue({ ...DIFF, files: [], insertions: 0, deletions: 0 });
+      const { el, text, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      expect(text('#tk-summary')).toContain('Its turn ended before its plan was done. Read its last message, then reply in the message box to go on.');
+      expect(text('#tk-summary')).toContain('This turn ended without a message.');
+      expect(button('View diff', el.querySelector('#tk-summary')!)).toBeNull();
+    });
+
+    it('stops waiting once the person replies, and finishes when the agent completes the step', async () => {
+      const { el, text, settle, emit } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      expect(text('#tk-summary h3')).toBe('Claude Code is waiting for your reply');
+
+      const replied = [...asked, item(5, 'user', { text: 'Confirmed, commit it.' })];
+      api['runs'].mockResolvedValue([idle({ state: 'working', seq: 5, plan: { done: 4, total: 5, current: gate } })]);
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 5, more: false, items: replied });
+      emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 5 });
+      await settle();
+      expect(el.querySelector('#tk-summary')).toBeNull();
+      expect(el.querySelector('#tk-plan-waiting')).toBeNull();
+      expect(el.textContent).not.toContain('waiting for your reply');
+      expect(text('[aria-current="step"] .gw-sr-only', el.querySelector('#tk-plan')!)).toBe(', in progress');
+
+      api['runs'].mockResolvedValue([idle({ seq: 7, plan: { done: 5, total: 5, current: null } })]);
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 7, more: false, items: [
+        ...replied, item(6, 'plan', { steps: steps('completed') }), item(7, 'text', { text: 'Committed fix(retry): cap retries at 3.' }),
+      ] });
+      emit('development.run', { runId: 'run_1', state: 'idle', waiting: null, seq: 7 });
+      await settle();
+      expect(text('#tk-summary h3')).toBe('Claude Code finished');
+      expect(el.querySelector('#tk-summary')!.getAttribute('aria-current')).toBeNull();
+      expect(el.textContent).not.toContain('waiting for your reply');
+      expect(el.textContent).toContain('Ready for review');
+    });
   });
 
   it('refreshes the selected ticket after the agent applies a tracker transition', async () => {

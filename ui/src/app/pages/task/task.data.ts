@@ -201,7 +201,7 @@ export function runStatus(run: RunState): RunStatus {
     case 'idle':
     case 'ready':
       if (phaseOf(run) === 'work')
-        return { label: 'Plan incomplete', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
+        return { label: 'Waiting for your reply', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
       return {
         label: 'Ready for review',
         tone: 'success',
@@ -659,7 +659,12 @@ export type Entry =
       /** While it waits for the end of the turn in progress. */
       readonly delivery?: 'later' | 'sending';
     })
-  | (Base & { readonly kind: 'finished'; readonly summary?: string });
+  | (Base & {
+      readonly kind: 'finished';
+      readonly summary?: string;
+      /** The turn ended with its plan unfinished, at this step ('' when none is current): it waits for a reply. */
+      readonly open?: string;
+    });
 
 export function isStep(e: Entry): boolean {
   return (
@@ -908,7 +913,7 @@ const TERMINAL_CONTROL = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)|
 /**
  * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
  * a subagent is one step that counts its own, and the plan, its thinking and usage stay out (the Plan card shows the
- * plan). `finished` adds the end of its turn.
+ * plan). `finished` adds the end of its turn, and `open` the plan step that turn left for the person's reply.
  */
 export function conversation(
   items: readonly RunItem[],
@@ -918,6 +923,7 @@ export function conversation(
   queue: readonly QueuedMessage[] = [],
   acceptsAnswers = true,
   summaryItemId: string | null = null,
+  open?: string,
 ): readonly Entry[] {
   const out: Entry[] = [];
   let summary: string | undefined;
@@ -1101,7 +1107,7 @@ export function conversation(
       // plan, thinking and usage: not part of the conversation.
     }
   }
-  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished', summary });
+  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished', summary, ...(open !== undefined && { open }) });
   return out;
 }
 

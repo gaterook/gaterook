@@ -332,7 +332,10 @@
         <div [class]="workspace() ? 'gw-stack gw-stack--sm' : 'gw-card__body gw-stack gw-stack--sm'">
           <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="progress.done === progress.total" role="progressbar" aria-labelledby="tk-plan-t" aria-valuemin="0" [attr.aria-valuemax]="progress.total" [attr.aria-valuenow]="progress.done" [style.--gw-progress]="progress.done / progress.total"><div class="gw-progress__bar"></div></div>
           @if (workspace() && (!pl || !planOpen()) && currentPlanStep(); as current) {
-            <p class="work-source work-plan-current gw-text-small" aria-current="step"><svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg><span>{{ current }}</span></p>
+            <p class="work-source work-plan-current gw-text-small" aria-current="step"><svg [lucideIcon]="turnOpen() ? 'message-square' : 'circle-dot'" class="gw-icon gw-icon--sm gw-fg-info"></svg><span>{{ current }}</span></p>
+          }
+          @if (turnOpen()) {
+            <p class="gw-text-caption gw-fg-muted" id="tk-plan-waiting">{{ agentName() }} is waiting for your reply in the conversation.</p>
           }
           @if (pl) {
             <div id="tk-plan" [hidden]="(workspace() || ph === 'review') && !planOpen()">
@@ -346,6 +349,8 @@
                       <svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>
                     } @else if (r.waiting === 'permission' || r.approvals) {
                       <svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>
+                    } @else if (turnOpen()) {
+                      <svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your reply</span>
                     } @else {
                       @if (working()?.starting === false) {
                         <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>
@@ -597,7 +602,7 @@
     @if (itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
       <div [class.gw-card__body]="!workspace()" id="tk-chat">
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
-        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" (draftAnswer)="draftAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (draftAnswer)="draftAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
 
 
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
