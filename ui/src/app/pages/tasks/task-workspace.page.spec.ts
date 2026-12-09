@@ -68,8 +68,18 @@ async function needsYouOnly(root: HTMLElement, harness: RouterTestingHarness, on
   await harness.fixture.whenStable();
 }
 
-const views = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.work-views [data-view]')];
+/** The toggles; All and Done are items of the More views menu. */
+const views = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.work-views > [data-view]')];
 const view = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`.work-views [data-view="${id}"]`)!;
+const moreViews = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('#work-more-views')!;
+const viewsMenu = (root: HTMLElement) => root.querySelector<HTMLElement>('#work-views-menu')!;
+const text = (element: Element) => element.textContent!.replace(/\s+/g, ' ').trim();
+
+/** Shows a view as a person does: a toggle, or an item of More views after opening it. */
+function showView(root: HTMLElement, id: string) {
+  if (viewsMenu(root).contains(view(root, id))) moreViews(root).click();
+  view(root, id).click();
+}
 
 async function open(url: string) {
   const harness = await RouterTestingHarness.create();
@@ -227,7 +237,8 @@ it('filters by attention, status view and type while the selected conversation s
   expect(pane()?.key()).toBe(stock.key);
   [...root.querySelectorAll('button')].find(button => button.textContent.includes('Clear ·'))!.click();
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
-  expect(view(root, 'open').getAttribute('aria-pressed')).toBe('true');
+  expect(view(root, 'open').getAttribute('aria-checked')).toBe('true');
+  expect(moreViews(root).getAttribute('aria-pressed')).toBe('true');
 });
 
 it('opens on the tasks that are not done and shows each status group under its own view', async () => {
@@ -239,27 +250,82 @@ it('opens on the tasks that are not done and shows each status group under its o
   await vi.waitFor(() => expect(rows()).toHaveLength(4));
   const router = TestBed.inject(Router);
   expect(views(root).map(button => [button.dataset['view'], button.getAttribute('aria-pressed')])).toEqual([
-    ['open', 'true'], ['todo', 'false'], ['progress', 'false'], ['review', 'false'], ['done', 'false']]);
-  expect(views(root).map(button => button.textContent.replace(/\s+/g, ' ').trim()))
-    .toEqual(['Open 4', 'To do 2', 'In progress 1', 'In review 1', 'Done']);
+    ['todo', 'false'], ['progress', 'false'], ['review', 'false']]);
+  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 1']);
+  expect([...viewsMenu(root).querySelectorAll('[role="menuitemradio"]')].map(item => [text(item.querySelector('.gw-menu__label')!),
+    text(item.querySelector('.gw-menu__hint')!), item.getAttribute('aria-checked')])).toEqual([['All', '4', 'true'], ['Done', '', 'false']]);
   // The done list is read only once Done is shown.
   expect(api.issues.mock.calls.some(([q]) => q.scope === 'done')).toBe(false);
-  view(root, 'review').click();
+  showView(root, 'review');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([review.title]));
   expect(router.parseUrl(router.url).queryParams['status']).toBe('review');
-  view(root, 'progress').click();
+  showView(root, 'progress');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([ISSUE.title]));
-  view(root, 'done').click();
+  showView(root, 'done');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([done.title]));
   expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'done' });
   expect(view(root, 'done').textContent).toContain('1');
-  view(root, 'open').click();
+  showView(root, 'open');
   await vi.waitFor(() => expect(rows()).toHaveLength(4));
   expect(router.parseUrl(router.url).queryParams['status']).toBeUndefined();
   await harness.fixture.whenStable();
 });
 
-it('a done issue leaves Open, stays under Done, and its finished work no longer needs you', async () => {
+it('keeps To do, In progress and In review one click away and puts All and Done under More views', async () => {
+  const done = { ...ISSUE, key: 'PAY-305', title: 'A done task', status: 'Done', statusCategory: 'done' as const };
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
+    q.scope === 'done' ? page([done]) : page([ISSUE, stock]));
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  const router = TestBed.inject(Router);
+  const titles = () => rows().map(row => row.title).sort();
+  const unfinished = titles();
+  const trigger = moreViews(root);
+  const menu = viewsMenu(root);
+  expect(views(root).map(button => button.dataset['view'])).toEqual(['todo', 'progress', 'review']);
+  expect(views(root).every(button => !button.closest('[hidden]'))).toBe(true);
+  expect(menu.hidden).toBe(true);
+  expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(trigger.getAttribute('aria-pressed')).toBe('true');
+  expect(trigger.getAttribute('aria-label')).toBe('More views, All');
+
+  trigger.click();
+  await harness.fixture.whenStable();
+  expect(menu.hidden).toBe(false);
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  expect(items.map(item => item.querySelector('.gw-menu__label')!.textContent)).toEqual(['All', 'Done']);
+  expect(document.activeElement).toBe(items[0]);
+
+  // Done is the former Done view: the done list, read when it is shown.
+  items[1].click();
+  await vi.waitFor(() => expect(titles()).toEqual([done.title]));
+  expect(menu.hidden).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'done' });
+  expect(router.parseUrl(router.url).queryParams['status']).toBe('done');
+  expect(trigger.getAttribute('aria-pressed')).toBe('true');
+  expect(trigger.getAttribute('aria-label')).toBe('More views, Done');
+
+  // A toggle needs no menu, and More views is no longer the shown view.
+  view(root, 'todo').click();
+  await vi.waitFor(() => expect(titles()).toEqual([second.title, stock.title].sort()));
+  expect(trigger.getAttribute('aria-pressed')).toBe('false');
+  expect(trigger.getAttribute('aria-label')).toBe('More views');
+
+  // All is the former Open view: every task that isn't done, not every status.
+  trigger.click();
+  await harness.fixture.whenStable();
+  items[0].click();
+  await vi.waitFor(() => expect(titles()).toEqual(unfinished));
+  expect(titles()).not.toContain(done.title);
+  expect(router.parseUrl(router.url).queryParams['status']).toBeUndefined();
+  expect(items.map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+  await harness.fixture.whenStable();
+});
+
+it('a done issue leaves All, stays under Done, and its finished work no longer needs you', async () => {
   const review = run({ id: 'run_review', state: 'ready', plan: null });
   api.runs.mockResolvedValue([review]);
   const doneIssue = { ...ISSUE, status: 'Done', statusCategory: 'done' as const };
@@ -274,7 +340,7 @@ it('a done issue leaves Open, stays under Done, and its finished work no longer 
   pane()!.issueLoaded.emit(doneIssue);
   harness.routeDebugElement!.injector.get(WorkspaceIssues).refresh();
   await vi.waitFor(() => expect(row()).toBeUndefined());
-  view(root, 'done').click();
+  showView(root, 'done');
   await vi.waitFor(() => expect(row()).toBeDefined());
   expect(row()!.querySelector('.work-issue-meta .gw-badge')?.textContent?.trim()).toBe('Done');
   expect(row()!.querySelector('[data-attention-icon]')).toBeNull();
@@ -292,6 +358,8 @@ it('an empty status view says so and leads back to the open tasks', async () => 
   [...root.querySelectorAll('button')].find(button => button.textContent.trim() === 'Show open tasks')!.click();
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   await harness.fixture.whenStable();
+  expect(view(root, 'open').getAttribute('aria-checked')).toBe('true');
+  expect(document.activeElement).toBe(moreViews(root));
 });
 
 it('looks up each active off-list issue once and keeps one row for its multiple runs', async () => {
