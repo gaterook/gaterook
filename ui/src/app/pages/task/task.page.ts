@@ -349,6 +349,10 @@ export class TaskPage {
       'jira',
   );
   protected readonly tracker = computed(() => trackerName(this.trackerKind()));
+  /** The issue's tracker lets a person change its fields in the issue tab. */
+  protected readonly issueEditing = computed(
+    () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.editing,
+  );
   protected readonly title = computed(
     () => this.issue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
   );
@@ -740,6 +744,9 @@ export class TaskPage {
       this.events.on('development.issue-status', e => {
         if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
       }),
+      this.events.on('development.issue-changed', e => {
+        if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
+      }),
       this.events.on('development.run', (e) => {
         if (e.runId !== this.conversationRun()?.id) return;
         void this.pull();
@@ -901,6 +908,11 @@ export class TaskPage {
 
   protected retryIssue(): void {
     this.issueError.set(null);
+    void this.readIssue(this.connection(), this.key());
+  }
+
+  /** A field changed in the issue tab: the title, type, priority and assignee shown elsewhere are read again. */
+  protected issueEdited(): void {
     void this.readIssue(this.connection(), this.key());
   }
 

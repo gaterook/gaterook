@@ -2996,6 +2996,34 @@ describe('Task workspace', () => {
     expect(api['issueDetails']).toHaveBeenCalledWith('tc_1', 'ORD-470');
   });
 
+  it('changes a Jira field in the issue tab and reads the issue again, so the title follows', async () => {
+    const summary = { id: 'summary', name: 'Summary', kind: 'text', required: true, text: ISSUE.title, values: [],
+      options: [], maxLength: 255 };
+    api['trackers'].mockResolvedValue([{ kind: 'jira', label: 'Jira', capabilities: { transitions: true, editing: true },
+      connectForm: { baseUrlHint: '', baseUrlRequired: true, fields: [] } }]);
+    api['issueFields'] = vi.fn().mockResolvedValue({ key: ISSUE.key, fields: [summary] });
+    api['editIssueField'] = vi.fn().mockResolvedValue({ field: { ...summary, text: 'Retry refund webhooks' }, masked: 0 });
+    const { el, text, click, settle, button } = await open(page + 'PAY-311&tab=issue');
+    const reader = el.querySelector<HTMLElement>('#work-issue-reader')!;
+    expect(api['issueFields']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311');
+    expect(reader.querySelector('gw-issue-status')).not.toBeNull();
+    const reads = api['issue'].mock.calls.length;
+
+    await click(button('Edit Summary', reader));
+    const input = reader.querySelector<HTMLInputElement>('#tk-edit-summary')!;
+    input.value = 'Retry refund webhooks';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    api['issue'].mockResolvedValue({ ...ISSUE, title: 'Retry refund webhooks' });
+    await click(button('Save Summary', reader));
+    await settle();
+
+    expect(api['editIssueField']).toHaveBeenCalledExactlyOnceWith({ connection: 'tc_1', key: 'PAY-311',
+      field: 'summary', from: ISSUE.title, to: 'Retry refund webhooks' });
+    expect(api['issue'].mock.calls.length).toBeGreaterThan(reads);
+    expect(text('#work-title')).toBe('Retry refund webhooks');
+    expect(text('[aria-labelledby="tk-source-summary"] p', reader)).toBe('Retry refund webhooks');
+  });
+
   it('keeps the active plan step and Delivery visible while the full plan and repository details are folded', async () => {
     const { el, text, click } = await open(page + ISSUE.key);
     const inspector = el.querySelector('#work-inspector')!;

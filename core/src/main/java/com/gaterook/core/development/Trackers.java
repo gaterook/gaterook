@@ -109,7 +109,8 @@ public class Trackers {
   private final TrackerSignIns signIns;
   private final Masker masker;
   private final EventBus events;
-  private final Striped<Lock> statusLocks = Striped.lazyWeakLock(64);
+  /** One change of an issue at a time: a status or a field. */
+  private final Striped<Lock> issueLocks = Striped.lazyWeakLock(64);
   /** The folder paths are shown from. */
   private final Path userHome;
 
@@ -456,7 +457,7 @@ public class Trackers {
 
   public IssueTransition applySelectedStatus(String connectionId, String key, StatusSelection expected) {
     if (key == null || key.isBlank()) throw ProblemException.unprocessable("Missing issue", "Choose a task.", "/key");
-    Lock lock = statusLocks.get(connectionId + "/" + key.toLowerCase(Locale.ROOT));
+    Lock lock = issueLocks.get(connectionId + "/" + key.toLowerCase(Locale.ROOT));
     lock.lock();
     try {
       TrackerConnections.Opened opened = connections.open(connectionId);
@@ -474,6 +475,99 @@ public class Trackers {
     } finally {
       lock.unlock();
     }
+  }
+
+  // ── Changing an issue's fields ──────────────────────────────────────────────────────────────────────────────
+
+  private static final Pattern FIELD_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
+  private static final int MAX_PEOPLE_QUERY = 100;
+  /** The problem type of a change refused because the field changed in the tracker after the person read it. */
+  public static final String FIELD_CHANGED = "urn:gaterook:development:issue-field-changed";
+
+  /** What the person may change in the issue and the values it has now, read fresh from its tracker. */
+  public IssueFields issueFields(String connectionId, String key) {
+    return call(connectionId, (tracker, link) -> tracker.fieldChoices(link, key, null).fields());
+  }
+
+  /**
+   * A field after a change: its value as the tracker has it now ({@code null} when it couldn't be read back, though
+   * the change was made) and how many values the masker replaced in the text that was sent.
+   */
+  public record FieldEdited(IssueFields.Field field, int masked) {}
+
+  /**
+   * Sets one field of the issue to {@code to}, as the person chose it from {@code from}, the value they saw. The field
+   * and its value are read fresh first: a field the edit screen no longer offers, a value that changed in between and
+   * a choice the field doesn't offer are refused, and so is the issue once its key names another. The text is masked
+   * (secrets always) before it leaves the computer. Changes of one issue, its status too, are made one at a time.
+   */
+  public FieldEdited editIssueField(String connectionId, String key, String fieldId, JsonNode from, JsonNode to) {
+    if (key == null || key.isBlank()) throw ProblemException.unprocessable("Missing issue", "Choose a task.", "/key");
+    if (fieldId == null || !FIELD_ID.matcher(fieldId).matches()) {
+      throw ProblemException.unprocessable("Field", "Choose a field of the issue.", "/field");
+    }
+    Lock lock = issueLocks.get(connectionId + "/" + key.toLowerCase(Locale.ROOT));
+    lock.lock();
+    try {
+      TrackerConnections.Opened opened = connections.open(connectionId);
+      IssueTracker tracker = opened.tracker();
+      IssueTracker.FieldChoices choices = tracker.fieldChoices(opened.link(), key, fieldId);
+      IssueFields.Field field = choices.fields().fields().stream().filter(f -> f.id().equals(fieldId)).findFirst()
+          .orElseThrow(() -> ProblemException.conflict("Field unavailable", "This field can't be changed in "
+              + tracker.label() + " now. Read the issue again."));
+      if ("readonly".equals(field.kind())) {
+        throw ProblemException.unprocessable("Read-only field", field.name() + " can be changed only in "
+            + tracker.label() + ".", "/field");
+      }
+      IssueTracker.FieldValue now = IssueFieldValues.current(field);
+      if (!IssueFieldValues.same(field, now, IssueFieldValues.seen(field, from))) {
+        throw ProblemException.typedConflict(FIELD_CHANGED, "The field has changed", field.name() + " changed in "
+            + tracker.label() + " after you opened it. Check its new value before you change it.");
+      }
+      IssueTracker.FieldValue wanted = IssueFieldValues.wanted(field, to);
+      if ("labels".equals(field.kind()) && wanted.ids().stream().anyMatch(label -> mask(label).outcome().masked())) {
+        // A label can't be partly masked: it is refused, so a secret typed there never leaves the computer.
+        throw ProblemException.unprocessable("Field value", "A label looks like a password or key. Remove it and "
+            + "save again.", "/to");
+      }
+      int masked = 0;
+      if (wanted.text() != null && ("text".equals(field.kind()) || "markup".equals(field.kind()))) {
+        Masker.MaskedText clean = mask(wanted.text());
+        masked = clean.outcome().fields();
+        wanted = IssueFieldValues.text(field, clean.text());
+      }
+      if (IssueFieldValues.same(field, now, wanted)) {
+        return new FieldEdited(field, masked);
+      }
+      tracker.applyField(opened.link(), choices.target(), field, wanted);
+      issueCache.issueChanged(connectionId, key);
+      events.publish("development.issue-changed", JsonNodeFactory.instance.objectNode()
+          .put("connectionId", connectionId).put("key", key).put("field", fieldId));
+      IssueFields.Field fresh = null;
+      try {
+        fresh = tracker.fieldChoices(opened.link(), key, fieldId).fields().fields().stream()
+            .filter(f -> f.id().equals(fieldId)).findFirst().orElse(null);
+      } catch (TrackerException e) {
+        // The change was made; the renderer reads the issue again.
+      }
+      return new FieldEdited(fresh, masked);
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** People the person field {@code field} of the issue can be set to, found by {@code query} (may be blank). */
+  public List<IssueFields.Option> issueUsers(String connectionId, String key, String field, String query) {
+    if (field == null || !FIELD_ID.matcher(field).matches()) {
+      throw ProblemException.unprocessable("Field", "Choose a field of the issue.", "/field");
+    }
+    String text = query == null ? "" : query.strip();
+    if (text.length() > MAX_PEOPLE_QUERY || text.chars().anyMatch(Character::isISOControl)) {
+      throw ProblemException.unprocessable("Search", "Search for at most 100 characters on one line.", "/q");
+    }
+    return call(connectionId, (tracker, link) -> tracker.fieldUsers(link, key, field, text));
   }
 
   /** The run's own project, supplied by its caller from the authorized run record. */

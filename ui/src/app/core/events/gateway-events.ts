@@ -128,6 +128,8 @@ export interface GatewayEvents {
   'development.sign-in': { readonly flowId: string; readonly state: string };
   /** A run changed (at most every 250 ms): its state, what it waits for and its latest item; read `items?after=`. */
   'development.issue-status': { readonly connectionId: string; readonly key: string };
+  /** A person changed a field of an issue in GateRook: read the issue and the lists that show it again. */
+  'development.issue-changed': { readonly connectionId: string; readonly key: string; readonly field: string };
   'development.run': { readonly runId: string; readonly state: string; readonly waiting: string | null; readonly seq: number };
 }
 

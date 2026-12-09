@@ -142,6 +142,15 @@ public class TrackerIssueCache {
     if (event.owner().kind() == SecretOwner.Kind.TRACKER) clear(event.owner().id());
   }
 
+  /**
+   * A field of the issue changed: fence pre-edit responses and leave it out of every list until the tracker lists it
+   * again, since a summary, an assignee or a custom filter's field can change which lists it belongs to.
+   */
+  @Transactional
+  public void issueChanged(String id, String key) {
+    statusChanged(id, key, null);
+  }
+
   /** Fence pre-edit responses. Keep other tickets, and retain the changed ticket only in lists it still belongs to. */
   @Transactional
   public void statusChanged(String id, String key, IssueTransition transition) {

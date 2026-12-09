@@ -8,6 +8,7 @@ import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
+import com.gaterook.core.development.IssueFields;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
@@ -719,6 +720,262 @@ class JiraTrackerTest {
 
   // ── Comment and transitions ─────────────────────────────────────────────────────────────────────────────────
 
+  // ── Changing fields ─────────────────────────────────────────────────────────────────────────────────────────
+
+  private static final String EDIT_META = """
+      {"fields":{
+        "summary":{"required":true,"schema":{"type":"string","system":"summary"},"name":"Summary","operations":["set"]},
+        "issuetype":{"required":true,"schema":{"type":"issuetype","system":"issuetype"},"name":"Issue Type",
+          "operations":["set"],"allowedValues":[{"id":"10001","name":"Task"},{"id":"10002","name":"Bug"}]},
+        "description":{"schema":{"type":"string","system":"description"},"name":"Description","operations":["set"]},
+        "labels":{"schema":{"type":"array","items":"string","system":"labels"},"name":"Labels",
+          "operations":["add","set","remove"]},
+        "priority":{"schema":{"type":"priority","system":"priority"},"name":"Priority","operations":["set"],
+          "allowedValues":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]},
+        "components":{"schema":{"type":"array","items":"component","system":"components"},"name":"Components",
+          "operations":["add","set","remove"],"allowedValues":[{"id":"10100","name":"API"},
+          {"id":"10101","name":"Old","archived":true}]},
+        "reporter":{"required":true,"schema":{"type":"user","system":"reporter"},"name":"Reporter","operations":["set"]},
+        "duedate":{"schema":{"type":"date","system":"duedate"},"name":"Due date","operations":["set"]},
+        "customfield_10016":{"schema":{"type":"number","custom":"com.atlassian.jira.plugin.system.customfieldtypes:float"},
+          "name":"Story point estimate","operations":["set"]},
+        "customfield_10020":{"schema":{"type":"array","items":"json","custom":"com.pyxis.greenhopper.jira:gh-sprint"},
+          "name":"Sprint","operations":["set"]},
+        "customfield_10042":{"schema":{"type":"string",
+          "custom":"com.atlassian.jira.plugin.system.customfieldtypes:textarea"},"name":"Acceptance criteria",
+          "operations":["set"]},
+        "customfield_10050":{"schema":{"type":"datetime",
+          "custom":"com.atlassian.jira.plugin.system.customfieldtypes:datetime"},"name":"Starts","operations":["set"]},
+        "customfield_10060":{"schema":{"type":"array","items":"user",
+          "custom":"com.atlassian.jira.plugin.system.customfieldtypes:multiuserpicker"},"name":"Reviewers",
+          "operations":["add","set","remove"]},
+        "customfield_10070":{"schema":{"type":"option-with-child",
+          "custom":"com.atlassian.jira.plugin.system.customfieldtypes:cascadingselect"},"name":"Area",
+          "operations":["set"],"allowedValues":[{"id":"1","value":"Payments"}]},
+        "customfield_10080":{"schema":{"type":"string",
+          "custom":"com.atlassian.jira.plugin.system.customfieldtypes:textfield"},"name":"Team note","operations":[]},
+        "comment":{"schema":{"type":"comments-page","system":"comment"},"name":"Comment","operations":["add"]},
+        "attachment":{"schema":{"type":"array","items":"attachment","system":"attachment"},"name":"Attachment",
+          "operations":["set"]},
+        "../x":{"schema":{"type":"string"},"name":"Odd","operations":["set"]}
+      }}
+      """;
+
+  private static final String EDITED_ISSUE = """
+      {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"},
+        "summary":"Refunds round half up","assignee":{"accountId":"5b10a2","displayName":"Ada"},
+        "issuetype":{"id":"10001","name":"Task"},"description":"h2. Why\\n* one","labels":["backend"],
+        "priority":{"id":"3","name":"Medium"},"components":[{"id":"10101","name":"Old"}],
+        "reporter":{"accountId":"70121:abc","displayName":"Grace"},"duedate":"2026-12-31",
+        "customfield_10016":3.0,"customfield_10020":[{"id":41,"name":"Sprint 41","state":"closed"},
+          {"id":42,"name":"Sprint 42","state":"active"}],
+        "customfield_10042":null,"customfield_10050":"2026-12-10T10:00:00.000+0100",
+        "customfield_10060":[{"accountId":"5b10a2","displayName":"Ada"}],
+        "customfield_10070":{"value":"Payments","child":{"value":"Refunds"}},"customfield_10080":"Keep"}}
+      """;
+
+  private void editableIssue() {
+    server.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, EDIT_META);
+    server.json("GET", "/rest/api/2/issue/PAY-2", 200, EDITED_ISSUE);
+    server.json("GET", "/rest/api/2/field", 200, "[{\"id\":\"customfield_10020\",\"name\":\"Sprint\","
+        + "\"schema\":{\"custom\":\"com.pyxis.greenhopper.jira:gh-sprint\"}}]");
+    server.json("GET", "/rest/agile/1.0/board", 200, "{\"values\":[{\"id\":7}]}");
+    server.json("GET", "/rest/agile/1.0/board/7/sprint", 200, "{\"values\":[{\"id\":42,\"name\":\"Sprint 42\","
+        + "\"state\":\"active\"},{\"id\":43,\"name\":\"Sprint 43\",\"state\":\"future\"}]}");
+  }
+
+  private static IssueFields.Field field(IssueTracker.FieldChoices choices, String id) {
+    return choices.fields().fields().stream().filter(f -> f.id().equals(id)).findFirst().orElseThrow();
+  }
+
+  @Test
+  void theFieldsAreWhatTheEditScreenOffersReadByTheirSchemaWithTheirValues() {
+    editableIssue();
+
+    IssueTracker.FieldChoices choices = jira.fieldChoices(cloud(EMAIL), "PAY-2", null);
+
+    assertThat(choices.target()).isEqualTo(new IssueTracker.StatusTarget("10002", "10002"));
+    assertThat(choices.fields().key()).isEqualTo("PAY-2");
+    assertThat(choices.fields().fields()).extracting(f -> f.id() + ":" + f.kind()).containsExactly(
+        "summary:text", "issuetype:select", "priority:select", "assignee:user", "reporter:user",
+        "description:markup", "labels:labels", "components:multi", "duedate:date", "customfield_10016:number",
+        "customfield_10020:sprint", "customfield_10042:markup", "customfield_10050:datetime", "customfield_10060:users",
+        "customfield_10070:readonly", "customfield_10080:readonly");
+    assertThat(field(choices, "summary")).satisfies(f -> {
+      assertThat(f.text()).isEqualTo("Refunds round half up");
+      assertThat(f.required()).isTrue();
+      assertThat(f.maxLength()).isEqualTo(255);
+    });
+    assertThat(field(choices, "issuetype").options()).extracting(IssueFields.Option::name).containsExactly("Task",
+        "Bug");
+    assertThat(field(choices, "components")).satisfies(f -> {
+      assertThat(f.values()).as("the archived version it has stays shown").extracting(IssueFields.Option::name)
+          .containsExactly("Old");
+      assertThat(f.options()).as("but can't be chosen again").extracting(IssueFields.Option::name)
+          .containsExactly("API");
+    });
+    assertThat(field(choices, "assignee").values()).containsExactly(new IssueFields.Option("5b10a2", "Ada"));
+    assertThat(field(choices, "labels").values()).extracting(IssueFields.Option::id).containsExactly("backend");
+    assertThat(field(choices, "customfield_10016").text()).isEqualTo("3");
+    assertThat(field(choices, "customfield_10020")).satisfies(f -> {
+      assertThat(f.values()).extracting(IssueFields.Option::name).as("the open sprint, not the closed ones")
+          .containsExactly("Sprint 42");
+      assertThat(f.options()).extracting(IssueFields.Option::id).containsExactly("42", "43");
+    });
+    assertThat(field(choices, "customfield_10050").text()).isEqualTo("2026-12-10T09:00:00Z");
+    assertThat(field(choices, "customfield_10070").text()).isEqualTo("Payments › Refunds");
+    assertThat(field(choices, "customfield_10080").text()).as("no set operation: read-only").isEqualTo("Keep");
+    String read = server.to("GET", "/rest/api/2/issue/PAY-2").stream()
+        .filter(r -> r.getUrl().encodedPath().equals("/rest/api/2/issue/PAY-2")).findFirst().orElseThrow()
+        .getUrl().queryParameter("fields");
+    assertThat(read).startsWith("project,status,assignee,summary,").doesNotContain("comment", "attachment", "../x");
+  }
+
+  @Test
+  void aFieldWithAValueGateRookCantNameOrThatWidensWhoSeesTheIssueIsShownOnly() {
+    Link dataCenter = TrackerHarness.link("tk_jiratest0002", server.address(), "datacenter", null,
+        TOKEN.toCharArray());
+    server.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, """
+        {"fields":{
+          "customfield_10060":{"schema":{"type":"array","items":"user","custom":"x:multiuserpicker"},"name":"Reviewers",
+            "operations":["set"]},
+          "customfield_10061":{"schema":{"type":"array","items":"user","custom":"x:multiuserpicker"},"name":"Approvers",
+            "operations":["set"]},
+          "customfield_10020":{"schema":{"type":"array","items":"json","custom":"com.pyxis.greenhopper.jira:gh-sprint"},
+            "name":"Sprint","operations":["set"]},
+          "security":{"schema":{"type":"securitylevel","system":"security"},"name":"Security Level","operations":["set"],
+            "allowedValues":[{"id":"10100","name":"Staff"}]}}}
+        """);
+    server.json("GET", "/rest/api/2/issue/PAY-2", 200, """
+        {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"},"assignee":null,
+          "customfield_10060":[{"name":"ada","displayName":"Ada"},{"name":"grace hopper","displayName":"Grace"}],
+          "customfield_10061":[{"name":"ada","displayName":"Ada"}],
+          "customfield_10020":[{"id":42,"name":"Sprint 42","state":"active"},{"id":43,"name":"Sprint 43","state":"future"}],
+          "security":{"id":"10100","name":"Staff"}}}
+        """);
+    server.json("GET", "/rest/api/2/field", 200, "[]");
+
+    IssueTracker.FieldChoices choices = jira.fieldChoices(dataCenter, "PAY-2", null);
+
+    assertThat(choices.fields().fields()).extracting(f -> f.id() + ":" + f.kind()).containsExactly(
+        "assignee:user", "customfield_10060:readonly", "customfield_10061:users", "customfield_10020:readonly",
+        "security:readonly");
+    assertThat(field(choices, "customfield_10060").text()).as("a user name with a space can't be sent back")
+        .isEqualTo("Ada, Grace");
+    assertThat(field(choices, "security").text()).isEqualTo("Staff");
+  }
+
+  @Test
+  void oneFieldIsReadAloneWhenAChangeIsChecked() {
+    editableIssue();
+
+    IssueTracker.FieldChoices choices = jira.fieldChoices(cloud(EMAIL), "PAY-2", "priority");
+
+    assertThat(choices.fields().fields()).extracting(IssueFields.Field::id).containsExactly("priority");
+    assertThat(server.to("GET", "/rest/api/2/issue/PAY-2").stream()
+        .filter(r -> r.getUrl().encodedPath().equals("/rest/api/2/issue/PAY-2")).findFirst().orElseThrow()
+        .getUrl().queryParameter("fields")).isEqualTo("project,status,priority");
+    assertThat(server.to("GET", "/rest/agile/")).as("no sprints for another field").isEmpty();
+    assertThatThrownBy(() -> jira.fieldChoices(cloud(EMAIL), "PAY-2", "../summary"))
+        .isInstanceOf(TrackerException.class);
+  }
+
+  @Test
+  void anIssueThatMovedToAnotherKeyIsNotChanged() {
+    server.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, EDIT_META);
+    server.json("GET", "/rest/api/2/issue/PAY-2", 200, EDITED_ISSUE.replace("\"key\":\"PAY-2\"", "\"key\":\"OPS-9\"")
+        .replace("{\"key\":\"PAY\"}", "{\"key\":\"OPS\"}"));
+
+    assertThatThrownBy(() -> jira.fieldChoices(cloud(EMAIL), "PAY-2", null)).isInstanceOfSatisfying(
+        TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_FOUND));
+  }
+
+  @Test
+  void eachKindIsWrittenInJirasShapeToTheIssuesId() {
+    editableIssue();
+    server.on("PUT", "/rest/api/2/issue/10002", r -> TrackerServer.empty(204));
+    IssueTracker.FieldChoices choices = jira.fieldChoices(cloud(EMAIL), "PAY-2", null);
+    IssueTracker.StatusTarget target = choices.target();
+    Object[][] writes = {
+        {"summary", new IssueTracker.FieldValue("New title", List.of()), "{\"summary\":\"New title\"}"},
+        {"description", new IssueTracker.FieldValue(null, List.of()), "{\"description\":null}"},
+        {"priority", new IssueTracker.FieldValue(null, List.of("2")), "{\"priority\":{\"id\":\"2\"}}"},
+        {"issuetype", new IssueTracker.FieldValue(null, List.of("10002")), "{\"issuetype\":{\"id\":\"10002\"}}"},
+        {"components", new IssueTracker.FieldValue(null, List.of("10100")), "{\"components\":[{\"id\":\"10100\"}]}"},
+        {"labels", new IssueTracker.FieldValue(null, List.of("backend", "ui")), "{\"labels\":[\"backend\",\"ui\"]}"},
+        {"reporter", new IssueTracker.FieldValue(null, List.of("5b10a2")), "{\"reporter\":{\"accountId\":\"5b10a2\"}}"},
+        {"customfield_10060", new IssueTracker.FieldValue(null, List.of()), "{\"customfield_10060\":[]}"},
+        {"customfield_10016", new IssueTracker.FieldValue("5.5", List.of()), "{\"customfield_10016\":5.5}"},
+        {"customfield_10020", new IssueTracker.FieldValue(null, List.of("43")), "{\"customfield_10020\":43}"},
+        {"customfield_10020", new IssueTracker.FieldValue(null, List.of()), "{\"customfield_10020\":null}"},
+        {"duedate", new IssueTracker.FieldValue("2027-01-15", List.of()), "{\"duedate\":\"2027-01-15\"}"},
+        {"customfield_10050", new IssueTracker.FieldValue("2026-12-10T09:00:00Z", List.of()),
+            "{\"customfield_10050\":\"2026-12-10T09:00:00.000+0000\"}"},
+    };
+
+    for (Object[] write : writes) {
+      jira.applyField(cloud(EMAIL), target, field(choices, (String) write[0]), (IssueTracker.FieldValue) write[1]);
+    }
+
+    assertThat(server.to("PUT", "/rest/api/2/issue/")).extracting(r -> r.getUrl().encodedPath()).containsOnly(
+        "/rest/api/2/issue/10002");
+    assertThat(server.to("PUT", "/rest/api/2/issue/10002")).extracting(r -> JSON.readTree(r.getBody().utf8())
+        .path("fields").toString()).containsExactly(Arrays.stream(writes).map(w -> (String) w[2])
+            .toArray(String[]::new));
+    assertThatThrownBy(() -> jira.applyField(cloud(EMAIL), target, field(choices, "priority"),
+        new IssueTracker.FieldValue(null, List.of("../2")))).isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> jira.applyField(cloud(EMAIL), new IssueTracker.StatusTarget("PAY-2", "10002"),
+        field(choices, "summary"), new IssueTracker.FieldValue("x", List.of()))).isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> jira.applyField(cloud(EMAIL), target, field(choices, "customfield_10070"),
+        new IssueTracker.FieldValue("x", List.of()))).isInstanceOf(TrackerException.class);
+    assertThat(server.to("PUT", "/rest/api/2/issue/10002")).hasSize(writes.length);
+  }
+
+  @Test
+  void theAssigneeIsSetThroughJirasAssignCallByAccountOnCloudAndByNameOnDataCenter() {
+    editableIssue();
+    server.on("PUT", "/rest/api/2/issue/10002/assignee", r -> TrackerServer.empty(204));
+    Link dataCenter = TrackerHarness.link("tk_jiratest0002", server.address(), "datacenter", null,
+        TOKEN.toCharArray());
+    IssueTracker.FieldChoices choices = jira.fieldChoices(cloud(EMAIL), "PAY-2", null);
+    IssueFields.Field assignee = field(choices, "assignee");
+
+    jira.applyField(cloud(EMAIL), choices.target(), assignee, new IssueTracker.FieldValue(null, List.of("70121:abc")));
+    jira.applyField(cloud(EMAIL), choices.target(), assignee, new IssueTracker.FieldValue(null, List.of()));
+    jira.applyField(dataCenter, choices.target(), assignee, new IssueTracker.FieldValue(null, List.of("grace")));
+
+    assertThat(server.to("PUT", "/rest/api/2/issue/10002/assignee")).extracting(r -> r.getBody().utf8())
+        .containsExactly("{\"accountId\":\"70121:abc\"}", "{\"accountId\":null}", "{\"name\":\"grace\"}");
+    assertThat(server.to("PUT", "/rest/api/2/issue/10002").stream()
+        .filter(r -> r.getUrl().encodedPath().equals("/rest/api/2/issue/10002"))).isEmpty();
+  }
+
+  @Test
+  void peopleAreThoseJiraWouldAssignOrThoseItFindsByNameWithoutAppsOrInactiveAccounts() {
+    String people = "[{\"accountId\":\"5b10a2\",\"displayName\":\"Ada\",\"accountType\":\"atlassian\","
+        + "\"active\":true},{\"accountId\":\"557058:bot\",\"displayName\":\"Automation\",\"accountType\":\"app\"},"
+        + "{\"accountId\":\"70121:gone\",\"displayName\":\"Gone\",\"active\":false},{\"accountId\":\"../x\"}]";
+    server.json("GET", "/rest/api/2/user/assignable/search", 200, people);
+    server.json("GET", "/rest/api/2/user/search", 200, people);
+    Link dataCenter = TrackerHarness.link("tk_jiratest0002", server.address(), "datacenter", null,
+        TOKEN.toCharArray());
+
+    assertThat(jira.fieldUsers(cloud(EMAIL), "PAY-2", "assignee", "ad")).containsExactly(
+        new IssueFields.Option("5b10a2", "Ada"));
+    jira.fieldUsers(cloud(EMAIL), "PAY-2", "reporter", "gr a");
+    jira.fieldUsers(cloud(EMAIL), "PAY-2", "reporter", "");
+    jira.fieldUsers(dataCenter, "PAY-2", "assignee", "ada");
+
+    assertThat(server.requests()).extracting(r -> r.getUrl().encodedPath() + "?" + r.getUrl().encodedQuery())
+        .containsExactly(
+            "/rest/api/2/user/assignable/search?issueKey=PAY-2&maxResults=50&query=ad",
+            "/rest/api/2/user/search?maxResults=50&query=gr%20a",
+            "/rest/api/2/user/assignable/search?issueKey=PAY-2&maxResults=50",
+            "/rest/api/2/user/assignable/search?issueKey=PAY-2&maxResults=50&username=ada");
+    assertThatThrownBy(() -> jira.fieldUsers(cloud(EMAIL), "../PAY-2", "assignee", ""))
+        .isInstanceOf(TrackerException.class);
+  }
+
   // ── Runs: what an agent gets, statuses, work ────────────────────────────────────────────────────────────────
 
   @Test
@@ -911,6 +1168,7 @@ class JiraTrackerTest {
       assertThat(c.inlineImages()).isTrue();
       assertThat(c.milestone()).isFalse();
       assertThat(c.projectsAsScopes()).isTrue();
+      assertThat(c.editing()).as("fields are changed where the issue is read").isTrue();
     });
   }
 

@@ -938,6 +938,116 @@ class TrackersApiIT {
     assertThat(jira.to("POST", target)).hasSize(1);
   }
 
+  private static List<String> fieldKinds(JsonNode fields) {
+    List<String> out = new ArrayList<>();
+    fields.path("fields").forEach(f -> out.add(f.path("id").asString() + ":" + f.path("kind").asString()));
+    return out;
+  }
+
+  @Test
+  void fieldChangesAreCheckedAgainstAFreshReadMaskedAndWrittenToTheVerifiedIssue() throws InterruptedException {
+    String connection = connectJira("team-jira").path("id").asString();
+    String path = "/api/development/issue/fields";
+    jira.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, """
+        {"fields":{
+          "summary":{"required":true,"schema":{"type":"string","system":"summary"},"name":"Summary",
+            "operations":["set"]},
+          "priority":{"schema":{"type":"priority","system":"priority"},"name":"Priority","operations":["set"],
+            "allowedValues":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]},
+          "labels":{"schema":{"type":"array","items":"string","system":"labels"},"name":"Labels",
+            "operations":["add","set","remove"]},
+          "customfield_10070":{"schema":{"type":"option-with-child","custom":"x:cascadingselect"},"name":"Area",
+            "operations":["set"],"allowedValues":[{"id":"1","value":"Payments"}]}}}
+        """);
+    var summary = new AtomicReference<>("Refunds round half up");
+    jira.on("GET", "/rest/api/2/issue/PAY-2", r -> TrackerServer.json(200, """
+        {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"},"summary":%s,
+          "priority":{"id":"3","name":"Medium"},"assignee":null,"labels":["refunds"],
+          "customfield_10070":{"value":"Payments"}}}
+        """.formatted(JSON.writeValueAsString(summary.get()))));
+    jira.on("PUT", "/rest/api/2/issue/10002", r -> {
+      summary.set(JSON.readTree(r.getBody().utf8()).at("/fields/summary").asString(summary.get()));
+      return TrackerServer.empty(204);
+    });
+    String target = "/rest/api/2/issue/10002";
+
+    JsonNode fields = api.ok(path + "?connection=" + connection + "&key=PAY-2");
+    assertThat(fieldKinds(fields)).containsExactly("summary:text", "priority:select", "assignee:user",
+        "labels:labels", "customfield_10070:readonly");
+    assertThat(fields.at("/fields/0/text").asString()).isEqualTo("Refunds round half up");
+
+    var stale = Map.of("connection", connection, "key", "PAY-2", "field", "summary", "from", "Refunds",
+        "to", "Refunds round half even");
+    assertThat(api.sendUnsigned(HttpMethod.POST, path, stale).status()).isEqualTo(401);
+    assertThat(api.expect(409, HttpMethod.POST, path, stale).path("type").asString())
+        .isEqualTo(Trackers.FIELD_CHANGED);
+    var extra = new LinkedHashMap<String, Object>(stale);
+    extra.put("address", "10005");
+    api.expect(422, HttpMethod.POST, path, extra);
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "field", "summary",
+        "from", "Refunds round half up"));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "field", "priority",
+        "from", List.of("3"), "to", List.of("9")));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "field", "priority",
+        "from", List.of("3"), "to", "2"));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2",
+        "field", "customfield_10070", "from", "Payments", "to", "Refunds"));
+    api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2",
+        "field", "customfield_99999", "from", "", "to", "x"));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "field", "../summary",
+        "from", "", "to", "x"));
+    assertThat(api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2",
+        "field", "labels", "from", List.of("refunds"), "to", List.of("refunds", "AKIAIOSFODNN7EXAMPLE")))
+        .path("detail").asString()).as("a label is refused, never sent half masked").contains("password or key");
+    assertThat(jira.to("PUT", target)).isEmpty();
+
+    try (var events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+      JsonNode edited = api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2",
+          "field", "summary", "from", "Refunds round half up", "to", "Rotate AKIAIOSFODNN7EXAMPLE today"));
+      assertThat(edited.path("masked").asInt()).isEqualTo(1);
+      assertThat(edited.at("/field/text").asString()).contains("Rotate").doesNotContain("AKIAIOSFODNN7EXAMPLE");
+      var first = events.next(Duration.ofSeconds(2)).orElseThrow();
+      assertThat(first.type()).isEqualTo("development.issue-changed");
+      assertThat(first.data()).isEqualTo(JSON.valueToTree(Map.of("connectionId", connection, "key", "PAY-2",
+          "field", "summary")));
+    }
+    assertThat(jira.to("PUT", target)).singleElement().satisfies(r -> assertThat(r.getBody().utf8())
+        .contains("Rotate").doesNotContain("AKIAIOSFODNN7EXAMPLE"));
+
+    JsonNode priority = api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2",
+        "field", "priority", "from", List.of("3"), "to", List.of("2")));
+    assertThat(priority.path("masked").asInt()).isZero();
+    assertThat(JSON.readTree(jira.to("PUT", target).getLast().getBody().utf8()).at("/fields/priority/id").asString())
+        .isEqualTo("2");
+    int writes = jira.to("PUT", target).size();
+    api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "field", "summary",
+        "from", summary.get(), "to", summary.get()));
+    assertThat(jira.to("PUT", target)).as("an unchanged value isn't written").hasSize(writes);
+
+    String github = connectGitHub("team-github").path("id").asString();
+    assertThat(api.get(path + "?connection=" + github + "&key=acme/api%231").status()).isEqualTo(422);
+    api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + connection, Map.of("reason", "Disconnect"));
+    api.expect(404, HttpMethod.POST, path, stale);
+  }
+
+  @Test
+  void peopleForAPersonFieldComeFromTheIssuesTrackerAndTheSearchIsChecked() {
+    String connection = connectJira("team-jira").path("id").asString();
+    String path = "/api/development/issue/users?connection=" + connection + "&key=PAY-2&field=assignee";
+    jira.json("GET", "/rest/api/2/user/assignable/search", 200,
+        "[{\"name\":\"ada\",\"displayName\":\"Ada\"},{\"name\":\"gone\",\"displayName\":\"Gone\",\"active\":false}]");
+
+    JsonNode people = api.ok(path + "&q=ad");
+
+    assertThat(people).hasSize(1);
+    assertThat(people.get(0)).isEqualTo(JSON.valueToTree(Map.of("id", "ada", "name", "Ada")));
+    assertThat(jira.to("GET", "/rest/api/2/user/assignable/search").getFirst().getUrl().queryParameter("username"))
+        .isEqualTo("ad");
+    assertThat(api.get(path + "&q=" + "a".repeat(101)).status()).isEqualTo(422);
+    assertThat(api.get("/api/development/issue/users?connection=" + connection + "&key=PAY-2&field=..%2Fx")
+        .status()).isEqualTo(422);
+  }
+
   @Test
   void githubTracksIntermediateStatusesLocallyAndVerifiesTheIssueBeforeClosingOrReopening() {
     String connection = connectGitHub("team-github").path("id").asString();

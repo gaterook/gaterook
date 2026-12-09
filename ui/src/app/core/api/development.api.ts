@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { ApiClient } from './api-client';
+import { isApiError } from './api-error';
 import type { ApprovalStatus } from './approvals.api';
 import { Iso } from './types';
 
@@ -17,6 +18,8 @@ export interface TrackerCapabilities {
   readonly milestone: boolean;
   readonly projectsAsScopes: boolean;
   readonly pullRequests: boolean;
+  /** An issue's fields can be changed where it is read (`GET /api/development/issue/fields`). */
+  readonly editing: boolean;
 }
 
 /** One question of a connect form; a `secret` field is the token, written once and never read back. */
@@ -193,6 +196,64 @@ export interface IssueDetails {
   readonly comments: readonly { readonly author: string; readonly at: Iso | null; readonly body: string }[];
   readonly images: readonly { readonly id: string; readonly name: string; readonly mimeType: string; readonly data: string }[];
   readonly leftOut: readonly string[];
+}
+
+/**
+ * How a field of an issue is edited where it is read (`development.IssueFields.Field`): `text` is one line, `markup`
+ * the tracker's own formatted text, `select` and `sprint` one of `options` or none, `multi` some of them, `labels`
+ * words without spaces, `user` and `users` people the tracker finds, `readonly` shown only.
+ */
+export type IssueFieldKind = 'text' | 'markup' | 'number' | 'date' | 'datetime' | 'select' | 'multi' | 'labels'
+  | 'user' | 'users' | 'sprint' | 'readonly';
+
+/** An option, a person or a label (whose id is the label itself). */
+export interface IssueFieldOption {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface IssueField {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: IssueFieldKind;
+  readonly required: boolean;
+  /** The value of a text, markup, number, date (`2026-12-31`), datetime (an ISO instant) or read-only field. */
+  readonly text: string | null;
+  /** The chosen options, people or labels. */
+  readonly values: readonly IssueFieldOption[];
+  /** What a select, multi or sprint field may be set to. */
+  readonly options: readonly IssueFieldOption[];
+  readonly maxLength: number | null;
+}
+
+/** `GET /api/development/issue/fields`: what the person may change in an issue, with the values it has now. */
+export interface IssueFields {
+  readonly key: string;
+  readonly fields: readonly IssueField[];
+}
+
+/** A field's value in an edit: text or null for a textual field, the ids of the choices for the others. */
+export type IssueFieldValue = string | null | readonly string[];
+
+/** `POST /api/development/issue/fields`: `from` is the value the person saw, which the core checks is still there. */
+export interface IssueFieldEdit {
+  readonly connection: string;
+  readonly key: string;
+  readonly field: string;
+  readonly from: IssueFieldValue;
+  readonly to: IssueFieldValue;
+}
+
+/** The field as the tracker has it after the change (null when it couldn't be read back), and the values masked. */
+export interface IssueFieldEdited {
+  readonly field: IssueField | null;
+  readonly masked: number;
+}
+
+/** The core refused a change because the field changed in the tracker after the person read it. */
+export function issueFieldChanged(error: unknown): boolean {
+  return isApiError(error) && error.status === 409
+    && error.problem?.['type'] === 'urn:gaterook:development:issue-field-changed';
 }
 
 /** `next`: a sealed cursor to pass back unchanged; `failed`: connections a merged list couldn't read. */
@@ -923,6 +984,20 @@ export class DevelopmentApi {
 
   transitionIssue(connection: string, key: string, id: string, fromStatus: string, toStatus: string): Promise<IssueTransition> {
     return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus, toStatus });
+  }
+
+  /** What the person may change in the issue, read fresh from its tracker. */
+  issueFields(connection: string, key: string): Promise<IssueFields> {
+    return this.api.get('/api/development/issue/fields', { connection, key });
+  }
+
+  editIssueField(edit: IssueFieldEdit): Promise<IssueFieldEdited> {
+    return this.api.post('/api/development/issue/fields', edit);
+  }
+
+  /** People a person field of the issue can be set to, narrowed by `query`. */
+  issueUsers(connection: string, key: string, field: string, query: string): Promise<readonly IssueFieldOption[]> {
+    return this.api.get('/api/development/issue/users', { connection, key, field, q: query });
   }
 
   createMeta(connection: string, scope: string): Promise<CreateMeta> {

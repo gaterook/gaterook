@@ -304,10 +304,12 @@ export class TasksPage {
   );
 
   constructor() {
-    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => {
-      const connection = this.connectionId();
-      if (this.inUse() && (!connection || connection === event.connectionId)) void this.load(this.request());
-    }));
+    for (const type of ['development.issue-status', 'development.issue-changed'] as const) {
+      this.destroy.onDestroy(inject(EventStream).on(type, event => {
+        const connection = this.connectionId();
+        if (this.inUse() && (!connection || connection === event.connectionId)) void this.load(this.request());
+      }));
+    }
     this.destroy.onDestroy(() => {
       clearTimeout(this.typing);
       ++this.reads;

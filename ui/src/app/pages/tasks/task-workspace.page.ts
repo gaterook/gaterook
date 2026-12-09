@@ -272,10 +272,12 @@ export class TaskWorkspacePage {
         afterNextRender(() => this.newIssue()?.open(null, where), { injector: this.injector });
       });
     });
-    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => {
-      this.listing.refresh(event.connectionId);
-      this.doneListing.refresh(event.connectionId);
-    }));
+    for (const type of ['development.issue-status', 'development.issue-changed'] as const) {
+      this.destroy.onDestroy(inject(EventStream).on(type, event => {
+        this.listing.refresh(event.connectionId);
+        this.doneListing.refresh(event.connectionId);
+      }));
+    }
   }
 
   protected rememberIssue(issue: Issue): void {

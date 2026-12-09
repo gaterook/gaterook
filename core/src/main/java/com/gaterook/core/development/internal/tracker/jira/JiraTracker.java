@@ -9,6 +9,7 @@ import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
+import com.gaterook.core.development.IssueFields;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.IssueSort;
@@ -25,11 +26,13 @@ import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
 import com.gaterook.core.development.internal.tracker.TrackerHttp;
 import com.gaterook.core.development.internal.tracker.TrackerHttp.Reply;
 import com.gaterook.core.development.internal.tracker.TrackerUrls;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -85,7 +88,21 @@ public class JiraTracker implements IssueTracker {
   private static final DateTimeFormatter JIRA_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSZ");
 
   private static final Capabilities CAPABILITIES = new Capabilities(true, true, true, true, true, true, true, true,
-      true, false, true, false);
+      true, false, true, false, true);
+  /** A field id Jira names in a URL: a system field's ({@code duedate}) or a custom one's ({@code customfield_10020}). */
+  private static final Pattern EDIT_FIELD = Pattern.compile("[a-z][A-Za-z0-9]{0,63}|customfield_[0-9]{1,9}");
+  /** Shown elsewhere (comments, attachments), moved by the workflow (status, resolution) or kept by Jira itself. */
+  private static final Set<String> NOT_EDITED = Set.of("project", "status", "resolution", "comment", "attachment",
+      "issuelinks", "worklog", "timetracking", "thumbnail", "watches", "votes", "creator", "created", "updated",
+      "lastViewed", "resolutiondate", "progress", "aggregateprogress", "statuscategorychangedate");
+  /** How a person reads an issue: its summary, the fields of its header, its description; then the rest. */
+  private static final List<String> FIRST_FIELDS = List.of("summary", "issuetype", "priority", "assignee", "reporter",
+      "description");
+  private static final String SPRINT_FIELD = "com.pyxis.greenhopper.jira:gh-sprint";
+  private static final int MAX_EDIT_FIELDS = 150;
+  private static final int MAX_OPTIONS = 200;
+  private static final int MAX_CHOICES = 100;
+  private static final int MAX_PEOPLE = 50;
   /** The longest acceptance criteria or comment an agent gets. */
   private static final int MAX_PART = 4_000;
   private static final int MAX_COMMENTS = 5;
@@ -851,6 +868,346 @@ public class JiraTracker implements IssueTracker {
     body.putObject("transition").put("id", moveId);
     http.require(send(link, "POST", "/rest/api/2/issue/" + target + "/transitions", bytes(body), "application/json",
         true), "move the issue");
+  }
+
+  // ── Changing fields ─────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The fields Jira's edit screen offers for the issue ({@code editmeta}) with the values the issue has now. Each is
+   * read by its schema: what GateRook can't set safely (a cascading select, a team, a field without the {@code set}
+   * operation) is shown read-only. Assignee is always there: Jira assigns through a call of its own, also when the
+   * edit screen leaves the field out.
+   */
+  @Override
+  public FieldChoices fieldChoices(Link link, String key, String only) {
+    String checked = key(key);
+    if (only != null && !EDIT_FIELD.matcher(only).matches()) {
+      throw new TrackerException(Kind.INVALID, "That is not a field of a Jira issue.");
+    }
+    JsonNode meta = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "/editmeta", null, null,
+        true), "read what can be changed")).path("fields");
+    Map<String, JsonNode> editable = new LinkedHashMap<>();
+    for (String id : meta.propertyNames()) {
+      if (EDIT_FIELD.matcher(id).matches() && !NOT_EDITED.contains(id) && (only == null || only.equals(id))
+          && editable.size() < MAX_EDIT_FIELDS) {
+        editable.put(id, meta.path(id));
+      }
+    }
+    boolean withAssignee = only == null || "assignee".equals(only);
+    Set<String> read = new LinkedHashSet<>(List.of("project", "status"));
+    if (withAssignee) {
+      read.add("assignee");
+    }
+    read.addAll(editable.keySet());
+    JsonNode issue = readIssue(link, checked, String.join(",", read));
+    requireCurrentKey(checked, issue);
+    String id = issueId(issue);
+    JsonNode values = issue.path("fields");
+    boolean cloud = CLOUD.equals(link.deployment());
+    List<IssueFields.Field> fields = new ArrayList<>();
+    for (Map.Entry<String, JsonNode> e : editable.entrySet()) {
+      fields.add(editField(link, checked, e.getKey(), e.getValue(), values.path(e.getKey()), cloud));
+    }
+    if (withAssignee && !editable.containsKey("assignee")) {
+      fields.add(new IssueFields.Field("assignee", "Assignee", "user", false, null,
+          people(values.path("assignee"), cloud), List.of(), null));
+    }
+    // A stable sort: the rest keep the order of Jira's edit screen.
+    fields.sort(Comparator.comparingInt(f -> FIRST_FIELDS.contains(f.id()) ? FIRST_FIELDS.indexOf(f.id())
+        : FIRST_FIELDS.size()));
+    return new FieldChoices(new StatusTarget(id, id), new IssueFields(checked, fields));
+  }
+
+  private IssueFields.Field editField(Link link, String key, String id, JsonNode meta, JsonNode value, boolean cloud) {
+    String name = cut(singleLine(meta.path("name").asString("")), 64);
+    if (name.isEmpty()) {
+      name = id;
+    }
+    boolean required = meta.path("required").asBoolean(false);
+    JsonNode schema = meta.path("schema");
+    String type = schema.path("type").asString("");
+    String system = schema.path("system").asString("");
+    String custom = schema.path("custom").asString("");
+    boolean settable = false;
+    for (JsonNode operation : meta.path("operations")) {
+      settable |= "set".equals(operation.asString(""));
+    }
+    String kind = !settable ? "readonly" : switch (type) {
+      case "string" -> "description".equals(system) || "environment".equals(system) || custom.endsWith(":textarea")
+          ? "markup" : "text";
+      case "number" -> "number";
+      case "date" -> "date";
+      case "datetime" -> "datetime";
+      case "priority", "issuetype", "option", "version", "component", "securitylevel" -> "select";
+      case "user" -> "user";
+      case "array" -> switch (schema.path("items").asString("")) {
+        case "string" -> "labels".equals(system) || custom.endsWith(":labels") ? "labels" : "readonly";
+        case "option", "version", "component" -> "multi";
+        case "user" -> "users";
+        default -> SPRINT_FIELD.equals(custom) ? "sprint" : "readonly";
+      };
+      default -> "readonly";
+    };
+    List<IssueFields.Option> options = List.of();
+    if (kind.equals("select") || kind.equals("multi")) {
+      options = allowedValues(meta.path("allowedValues"));
+      if (options.isEmpty()) {
+        kind = "readonly";
+      }
+    } else if (kind.equals("sprint")) {
+      options = sprints(link, project(scopeOf(key))).stream().map(s -> new IssueFields.Option(s.id(), s.name()))
+          .toList();
+    }
+    // A change sets the whole field, so a value GateRook can't name (a user name it can't send, more than it reads)
+    // would be dropped by it: such a field, like an issue in two open sprints, is changed in Jira.
+    int entries = value.isArray() ? value.size() : value.isObject() ? 1 : 0;
+    int named = switch (kind) {
+      case "user", "users" -> people(value, cloud).size();
+      case "labels" -> labels(value).size();
+      case "select", "multi" -> chosen(value).size();
+      default -> entries;
+    };
+    boolean openSprints = kind.equals("sprint")
+        && memberships(value).stream().filter(s -> !"closed".equals(s.state())).count() > 1;
+    // Clearing the security level would widen who sees the issue: that stays a change made in Jira.
+    if (named < entries || openSprints || "security".equals(id)) {
+      kind = "readonly";
+    }
+    return switch (kind) {
+      case "text" -> new IssueFields.Field(id, name, kind, required, textValue(value), List.of(), List.of(),
+          MAX_SUMMARY);
+      case "markup" -> new IssueFields.Field(id, name, kind, required, textValue(value), List.of(), List.of(),
+          MAX_TEXT);
+      case "number" -> new IssueFields.Field(id, name, kind, required, value.isNumber()
+          ? value.decimalValue().stripTrailingZeros().toPlainString() : null, List.of(), List.of(), null);
+      case "date" -> new IssueFields.Field(id, name, kind, required, value.isString()
+          && value.asString().matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") ? value.asString() : null, List.of(), List.of(),
+          null);
+      case "datetime" -> {
+        Instant at = value.isString() ? time(value.asString()) : null;
+        yield new IssueFields.Field(id, name, kind, required, at == null ? null : at.toString(), List.of(), List.of(),
+            null);
+      }
+      case "select", "multi" -> new IssueFields.Field(id, name, kind, required, null, chosen(value), options, null);
+      case "labels" -> new IssueFields.Field(id, name, kind, required, null, labels(value), List.of(), null);
+      case "user", "users" -> new IssueFields.Field(id, name, kind, required, null, people(value, cloud), List.of(),
+          null);
+      case "sprint" -> {
+        // The open sprint the issue is in; closed ones are its history.
+        List<IssueFields.Option> current = memberships(value).stream().filter(s -> !"closed".equals(s.state()))
+            .sorted(Comparator.comparing(s -> "active".equals(s.state()) ? 0 : 1)).limit(1)
+            .map(s -> new IssueFields.Option(s.id(), s.name())).toList();
+        List<IssueFields.Option> all = new ArrayList<>(options);
+        current.stream().filter(c -> all.stream().noneMatch(o -> o.id().equals(c.id()))).forEach(all::add);
+        yield new IssueFields.Field(id, name, kind, required, null, current, all, null);
+      }
+      default -> new IssueFields.Field(id, name, "readonly", required, nullIfEmpty(cut(shown(value), MAX_PART)),
+          List.of(), List.of(), null);
+    };
+  }
+
+  /** What may be chosen: options without the archived and disabled ones, by Jira's numeric ids. */
+  private static List<IssueFields.Option> allowedValues(JsonNode list) {
+    List<IssueFields.Option> out = new ArrayList<>();
+    for (JsonNode v : list) {
+      String id = v.path("id").asString("");
+      if (DIGITS.matcher(id).matches() && !v.path("archived").asBoolean(false) && !v.path("disabled").asBoolean(false)
+          && out.size() < MAX_OPTIONS) {
+        out.add(new IssueFields.Option(id, choiceName(v, id)));
+      }
+    }
+    return out;
+  }
+
+  /** The chosen option, version or component, or those of a list. */
+  private static List<IssueFields.Option> chosen(JsonNode value) {
+    List<IssueFields.Option> out = new ArrayList<>();
+    for (JsonNode v : value.isArray() ? value : List.of(value)) {
+      String id = v.path("id").asString("");
+      if (DIGITS.matcher(id).matches() && out.size() < MAX_CHOICES) {
+        out.add(new IssueFields.Option(id, choiceName(v, id)));
+      }
+    }
+    return out;
+  }
+
+  private static List<IssueFields.Option> labels(JsonNode value) {
+    List<IssueFields.Option> out = new ArrayList<>();
+    for (JsonNode label : value) {
+      String text = label.asString("");
+      if (LABEL.matcher(text).matches() && out.size() < MAX_CHOICES) {
+        out.add(new IssueFields.Option(text, text));
+      }
+    }
+    return out;
+  }
+
+  private static String choiceName(JsonNode v, String id) {
+    String name = cut(singleLine(first(v, "name", "value")), 128);
+    return name.isEmpty() ? id : name;
+  }
+
+  /** A person, or the people of a list: Cloud by account id, Data Center by user name. */
+  private static List<IssueFields.Option> people(JsonNode value, boolean cloud) {
+    List<IssueFields.Option> out = new ArrayList<>();
+    for (JsonNode u : value.isArray() ? value : List.of(value)) {
+      String id = cloud ? u.path("accountId").asString("") : first(u, "name", "key");
+      if (USER_ID.matcher(id).matches() && out.size() < MAX_CHOICES) {
+        String name = cut(singleLine(first(u, "displayName", "name")), 128);
+        out.add(new IssueFields.Option(id, name.isEmpty() ? id : name));
+      }
+    }
+    return out;
+  }
+
+  private static String textValue(JsonNode value) {
+    return value.isString() && !value.asString().isEmpty() ? value.asString() : null;
+  }
+
+  /** A value GateRook doesn't edit, as text: a name, a key with its summary, the items of a list. */
+  private static String shown(JsonNode v) {
+    if (v.isString()) {
+      return v.asString();
+    }
+    if (v.isNumber()) {
+      return v.decimalValue().stripTrailingZeros().toPlainString();
+    }
+    if (v.isBoolean()) {
+      return v.asBoolean() ? "Yes" : "No";
+    }
+    if (v.isArray()) {
+      List<String> items = new ArrayList<>();
+      for (JsonNode one : v) {
+        String text = shown(one);
+        if (!text.isBlank() && items.size() < MAX_CHOICES) {
+          items.add(text);
+        }
+      }
+      return String.join(", ", items);
+    }
+    if (v.isObject()) {
+      String name = singleLine(first(v, "displayName", "name", "value"));
+      String key = v.path("key").asString("");
+      String summary = singleLine(v.at("/fields/summary").asString(""));
+      if (!name.isEmpty()) {
+        JsonNode child = v.path("child");
+        return child.isObject() ? name + " › " + shown(child) : name;
+      }
+      return Jql.KEY.matcher(key).matches() ? (key + " " + summary).strip() : "";
+    }
+    return "";
+  }
+
+  /**
+   * Writes one checked value in the shape Jira wants for the field's kind, to the issue's numeric id. Assignee goes
+   * through Jira's assign call.
+   */
+  @Override
+  public void applyField(Link link, StatusTarget target, IssueFields.Field field, FieldValue value) {
+    String id = field.id();
+    if (!EDIT_FIELD.matcher(id).matches() || NOT_EDITED.contains(id) || !DIGITS.matcher(target.address()).matches()) {
+      throw invalidField(id);
+    }
+    String person = CLOUD.equals(link.deployment()) ? "accountId" : "name";
+    if ("assignee".equals(id)) {
+      ObjectNode body = json.createObjectNode();
+      if (value.ids().isEmpty()) {
+        body.putNull(person);
+      } else {
+        body.put(person, userId(id, value.ids().getFirst()));
+      }
+      http.require(send(link, "PUT", "/rest/api/2/issue/" + target.address() + "/assignee", bytes(body),
+          "application/json", true), "assign the issue");
+      return;
+    }
+    ObjectNode fields = json.createObjectNode();
+    String text = value.text();
+    List<String> ids = value.ids();
+    switch (field.kind()) {
+      case "text", "markup", "date" -> {
+        if (text == null) fields.putNull(id); else fields.put(id, text);
+      }
+      case "number" -> {
+        if (text == null) fields.putNull(id); else fields.put(id, new BigDecimal(text));
+      }
+      case "datetime" -> {
+        if (text == null) fields.putNull(id); else fields.put(id, JIRA_TIME.format(Instant.parse(text).atOffset(ZoneOffset.UTC)));
+      }
+      case "select" -> {
+        if (ids.isEmpty()) fields.putNull(id); else fields.putObject(id).put("id", digits(id, ids.getFirst()));
+      }
+      case "multi" -> {
+        ArrayNode list = fields.putArray(id);
+        for (String one : ids) {
+          list.addObject().put("id", digits(id, one));
+        }
+      }
+      case "labels" -> {
+        ArrayNode list = fields.putArray(id);
+        for (String one : ids) {
+          if (!LABEL.matcher(one).matches()) {
+            throw invalidField(id);
+          }
+          list.add(one);
+        }
+      }
+      case "user" -> {
+        if (ids.isEmpty()) fields.putNull(id); else fields.putObject(id).put(person, userId(id, ids.getFirst()));
+      }
+      case "users" -> {
+        ArrayNode list = fields.putArray(id);
+        for (String one : ids) {
+          list.addObject().put(person, userId(id, one));
+        }
+      }
+      case "sprint" -> {
+        if (ids.isEmpty()) fields.putNull(id); else fields.put(id, Long.parseLong(digits(id, ids.getFirst())));
+      }
+      default -> throw invalidField(id);
+    }
+    http.require(send(link, "PUT", "/rest/api/2/issue/" + target.address(), body("fields", fields),
+        "application/json", true), "change the issue");
+  }
+
+  private static String digits(String field, String id) {
+    if (!DIGITS.matcher(id).matches()) {
+      throw invalidField(field);
+    }
+    return id;
+  }
+
+  private static String userId(String field, String id) {
+    if (!USER_ID.matcher(id).matches()) {
+      throw invalidField(field);
+    }
+    return id;
+  }
+
+  /**
+   * Assignee: the people Jira would assign the issue to, narrowed by {@code query}. Another person field: those, or
+   * with a query the active people Jira finds by name (Cloud: accounts of people, not apps).
+   */
+  @Override
+  public List<IssueFields.Option> fieldUsers(Link link, String key, String field, String query) {
+    String checked = key(key);
+    boolean cloud = CLOUD.equals(link.deployment());
+    String text = query == null ? "" : query.strip();
+    String search = text.isEmpty() ? "" : (cloud ? "&query=" : "&username=") + enc(text);
+    String path = "assignee".equals(field) || text.isEmpty()
+        ? "/rest/api/2/user/assignable/search?issueKey=" + checked + "&maxResults=" + MAX_PEOPLE + search
+        : "/rest/api/2/user/search?maxResults=" + MAX_PEOPLE + search;
+    JsonNode found = http.tree(http.require(send(link, "GET", path, null, null, true), "find people"));
+    List<IssueFields.Option> out = new ArrayList<>();
+    for (JsonNode u : found) {
+      if (!u.path("active").asBoolean(true) || cloud && !"atlassian".equals(u.path("accountType").asString("atlassian"))) {
+        continue;
+      }
+      List<IssueFields.Option> one = people(u, cloud);
+      if (!one.isEmpty() && out.size() < MAX_PEOPLE) {
+        out.add(one.getFirst());
+      }
+    }
+    return out;
   }
 
   // ── Runs: what an agent gets and statuses ────────────────────────────────────────────────────────────────
