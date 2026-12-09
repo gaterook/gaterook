@@ -64,7 +64,7 @@
     }
   }
   @if (conflict()) {
-    <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
+    <div class="gw-alert gw-alert--warning" role="alert">
       <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
       <div class="gw-alert__content"><p class="gw-alert__title">Changed in {{ tracker() }}</p>
         <p class="gw-alert__body">@if (newer(); as now) {{{ tracker() }} now has: {{ now }}. Save over it replaces that with yours.}
