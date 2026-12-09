@@ -1,0 +1,81 @@
+@let f = field();
+@let id = control();
+<form class="gw-stack gw-stack--sm" novalidate [attr.aria-label]="'Change ' + f.name" (submit)="save($event)">
+  @switch (f.kind) {
+    @case ('markup') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <textarea class="gw-textarea" rows="10" [id]="id" [attr.maxlength]="f.maxLength" [value]="text()"
+        [attr.aria-describedby]="id + '-hint'" (input)="text.set($any($event.target).value)" (keydown)="textKey($event)"></textarea>
+      <p class="gw-field__hint" [id]="id + '-hint'">{{ tracker() }} formatting: *bold*, _italic_, {{ '{{' }}code{{ '}}' }}, h2. for a heading, * or # at the start of a line for a list. ⌘ or Ctrl+Enter saves.</p>
+    }
+    @case ('select') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <select class="gw-select" [id]="id" (change)="choose($any($event.target).value)">
+        @if (!f.required) {<option value="" [selected]="!chosen().length">None</option>}
+        @else if (!chosen().length) {<option value="" disabled selected>Choose {{ f.name }}</option>}
+        @for (o of choices(); track o.value) {<option [value]="o.value" [selected]="chosen()[0] === o.value">{{ o.label }}</option>}
+      </select>
+    }
+    @case ('sprint') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <select class="gw-select" [id]="id" (change)="choose($any($event.target).value)">
+        @if (!f.required) {<option value="" [selected]="!chosen().length">Backlog</option>}
+        @else if (!chosen().length) {<option value="" disabled selected>Choose {{ f.name }}</option>}
+        @for (o of choices(); track o.value) {<option [value]="o.value" [selected]="chosen()[0] === o.value">{{ o.label }}</option>}
+      </select>
+    }
+    @case ('multi') {
+      <gw-search-select [id]="id" [label]="f.name" [compact]="true" placeholder="Find an option" icon="list-checks"
+        [options]="choices()" [multiple]="true" [(selected)]="chosen" />
+    }
+    @case ('user') {
+      <gw-search-select [id]="id" [label]="f.name" [compact]="true" placeholder="Find a person" icon="user-round"
+        [options]="choices()" [filtered]="false" [loadingMessage]="searching() ? 'Finding people…' : ''"
+        [(selected)]="chosen" (opened)="findPeople('')" (searched)="findPeople($event)" />
+    }
+    @case ('users') {
+      <gw-search-select [id]="id" [label]="f.name" [compact]="true" placeholder="Find a person" icon="users-round"
+        [options]="choices()" [multiple]="true" [filtered]="false" [loadingMessage]="searching() ? 'Finding people…' : ''"
+        [(selected)]="chosen" (opened)="findPeople('')" (searched)="findPeople($event)" />
+    }
+    @case ('labels') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <input class="gw-input" type="text" autocomplete="off" spellcheck="false" [id]="id" [value]="text()"
+        [attr.aria-describedby]="id + '-hint'" (input)="text.set($any($event.target).value)">
+      <p class="gw-field__hint" [id]="id + '-hint'">Separate labels with spaces.</p>
+    }
+    @case ('date') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <input class="gw-input" type="date" [id]="id" [value]="text()" (input)="text.set($any($event.target).value)">
+    }
+    @case ('datetime') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <input class="gw-input" type="datetime-local" [id]="id" [value]="text()" (input)="text.set($any($event.target).value)">
+    }
+    @case ('number') {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <input class="gw-input" type="text" inputmode="decimal" autocomplete="off" [id]="id" [value]="text()"
+        (input)="text.set($any($event.target).value)">
+    }
+    @default {
+      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
+      <input class="gw-input" type="text" autocomplete="off" [id]="id" [attr.maxlength]="f.maxLength" [value]="text()"
+        [attr.aria-required]="f.required || null" (input)="text.set($any($event.target).value)">
+    }
+  }
+  @if (conflict()) {
+    <div class="gw-alert gw-alert--warning" role="alert">
+      <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content"><p class="gw-alert__title">Changed in {{ tracker() }}</p>
+        <p class="gw-alert__body">@if (newer(); as now) {{{ tracker() }} now has: {{ now }}. Save over it replaces that with yours.}
+          @else {{{ error() }}}</p></div>
+    </div>
+  } @else if (error(); as message) {
+    <p class="gw-field__error" role="alert"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ message }}</p>
+  }
+  <div class="work-dialog-actions">
+    <button class="gw-btn gw-btn--primary gw-btn--sm" type="submit" [attr.aria-disabled]="saving() || null"
+      [attr.aria-busy]="saving() || null">@if (saving()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ newer() === null ? 'Save' : 'Save over it' }}<span class="gw-sr-only"> {{ f.name }}</span></button>
+    <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="saving() || null" (click)="cancel()">Cancel</button>
+  </div>
+</form>

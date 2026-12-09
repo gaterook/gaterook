@@ -33,6 +33,7 @@ const CAPS = (jira: boolean): TrackerCapabilities => ({
   milestone: !jira,
   projectsAsScopes: jira,
   pullRequests: !jira,
+  editing: jira,
 });
 let kinds: TrackerKind[];
 

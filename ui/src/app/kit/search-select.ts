@@ -99,7 +99,11 @@ export class GwSearchSelect {
   readonly invalid = input(false);
   readonly describedBy = input('');
   readonly selected = model.required<readonly string[]>();
+  /** Whether the field narrows `options` by what is typed; off when they come from a search of their own. */
+  readonly filtered = input(true);
   readonly opened = output<void>();
+  /** What is typed, for a list that a search of its own narrows (see `filtered`). */
+  readonly searched = output<string>();
   readonly unresolvedChange = output<boolean>();
   private readonly editing = signal(false);
 
@@ -110,6 +114,7 @@ export class GwSearchSelect {
   protected readonly display = computed(() => !this.multiple() && !this.expanded() && !this.editing() ? this.choices()[0]?.label ?? '' : this.query());
   protected readonly matches = computed(() => {
     const q = this.query().trim().toLowerCase();
+    if (!this.filtered()) return this.options();
     return this.options().filter(o => (o.label + ' ' + (o.detail ?? '')).toLowerCase().includes(q));
   });
   protected readonly active = linkedSignal<number>(() => this.matches().length === 1 ? 0 : -1);
@@ -149,6 +154,8 @@ export class GwSearchSelect {
       this.unresolvedChange.emit(unresolved);
     }
     this.show();
+    // After `opened`, so a search of the typed text follows the one of the list as it opened.
+    this.searched.emit(query);
   }
 
   protected close(): void {

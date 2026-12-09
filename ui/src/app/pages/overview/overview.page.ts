@@ -353,6 +353,7 @@ export class OverviewPage {
 
   constructor() {
     this.owner.onDestroy(inject(EventStream).on('development.issue-status', () => void this.loadIssues()));
+    this.owner.onDestroy(inject(EventStream).on('development.issue-changed', () => void this.loadIssues()));
     void this.store.load();
     void this.store.loadRuns();
     void this.connections.load();

@@ -7,6 +7,7 @@ import com.gaterook.core.development.CreateRequest;
 import com.gaterook.core.development.CreateResult;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
+import com.gaterook.core.development.IssueFields;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
@@ -164,6 +165,41 @@ public interface IssueTracker {
   /** Apply a transition selected from fresh choices to the target the provider verified for that request. */
   default void applyStatus(Link link, StatusTarget target, IssueTransition transition) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support changing status.");
+  }
+
+  /** The issue's fields as its edit screen offers them now, with the immutable target a change is written to. */
+  record FieldChoices(StatusTarget target, IssueFields fields) {}
+
+  /**
+   * A field's value, checked against the field: {@code text} for a textual field ({@code null} when empty), else the
+   * ids of the chosen options, people or labels.
+   */
+  record FieldValue(String text, List<String> ids) {
+    public FieldValue {
+      ids = ids == null ? List.of() : List.copyOf(ids);
+    }
+  }
+
+  /**
+   * What a person may change in the issue {@code key} and the values it has now, read fresh. {@code only} names the
+   * one field to read when a change is checked; {@code null} reads them all. The key must still name the issue in its
+   * project.
+   */
+  default FieldChoices fieldChoices(Link link, String key, String only) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " issues can't be changed in GateRook.");
+  }
+
+  /** Writes {@code value}, already checked against fresh choices, into {@code field} of the verified target. */
+  default void applyField(Link link, StatusTarget target, IssueFields.Field field, FieldValue value) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " issues can't be changed in GateRook.");
+  }
+
+  /**
+   * People a person field of the issue {@code key} can be set to: those the tracker would assign it to, or, for
+   * another person field with {@code query}, the people it finds by that text.
+   */
+  default List<IssueFields.Option> fieldUsers(Link link, String key, String field, String query) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " issues can't be changed in GateRook.");
   }
 
   /** What runs of this tracker's issues may get from an issue and write back to it, with the defaults. */
