@@ -405,6 +405,8 @@ public final class RunRows {
     f.put("mode", r.getMode());
     f.put("model", r.getModel());
     f.put("effort", r.getEffort());
+    if (r.getUltraMode() != null) f.put("ultraMode", r.getUltraMode());
+    if (r.getFastMode() != null) f.put("fastMode", r.getFastMode());
     f.put("branch", r.getBranch());
     f.put("baseBranch", r.getBaseBranch());
     f.put("baseSha", r.getBaseSha());

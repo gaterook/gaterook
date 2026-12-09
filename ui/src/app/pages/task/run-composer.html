@@ -32,18 +32,9 @@
   <ng-content select="gw-agent-account-picker" />
   @if (canChooseModel()) {
     <gw-model-picker controlId="tk-reply-model" defaultLabel="Default model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
-      [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
-      [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
-    <div class="gw-menu-host">
-      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu" [attr.aria-label]="'Effort: ' + effortLabel(effort())"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span [attr.data-gw-menu-value]="effort() ? '' : null">{{ effort() ? effortLabel(effort()) : 'Default effort' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-      <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-reply-effort" role="listbox" aria-label="Effort" hidden (picked)="change('effort', $event.value)">
-        <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
-        @for (e of efforts; track e.id) {
-          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="e.id === effort()" [attr.data-value]="e.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ e.label }}</span></button>
-        }
-      </div>
-    </div>
+      [contextId]="recipient()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [disabled]="sending()" [loading]="catalog.loading()"
+      [note]="catalog.message() || 'For the next message'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="change('effort', $event)"
+      (ultraPicked)="change('ultraMode', $event)" (fastPicked)="change('fastMode', $event)" (picked)="change('model', $event)" />
   }
   @if (canChangeMode()) {
     <div class="gw-menu-host">

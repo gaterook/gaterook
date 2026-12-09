@@ -73,6 +73,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private volatile String threadId;
   private volatile String threadModel;
   private volatile String turnModel;
+  /** Restoring Default after an Ultra override requires an explicit effort on a sticky Codex thread. */
+  private final Map<String, String> regularDefaultEfforts = new LinkedHashMap<>();
   private volatile CodexTurn codexTurn;
   private Turn interrupted;
   private volatile boolean steeringSupported = true;
@@ -407,9 +409,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     if (s.model() != null) {
       params.put("model", s.model());
     }
-    if (s.effort() != null) {
-      params.put("effort", s.effort());
-    }
+    String effort = turnEffort(s);
+    if (effort != null) params.put("effort", effort);
+    if (s.fastMode() != null) params.put("serviceTier", s.fastMode() ? "priority" : "default");
     Turn turn = beginCodexTurn(s, prompt.reviewedBranchAction());
     inputTokens = null;
     outputTokens = null;
@@ -441,6 +443,44 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     input.addObject().put("type", "text").put("text", text.toString());
     images.forEach(i -> input.addObject().put("type", "localImage").put("path", i.toString()));
     return params;
+  }
+
+  private String turnEffort(Settings selection) throws SessionException {
+    if (Boolean.TRUE.equals(selection.ultraMode())) return "ultra";
+    if (selection.effort() != null || selection.ultraMode() == null) return selection.effort();
+
+    String model = selection.model() == null ? threadModel : selection.model();
+    String cached = regularDefaultEfforts.get(model);
+    if (cached != null) return cached;
+    JsonNode config = call("config/read", GppJson.object().put("includeLayers", false), SETUP).path("config");
+    String effort = text(config.get("model_reasoning_effort"));
+    if (effort == null || "ultra".equals(effort)) {
+      String selected = model == null ? text(config.get("model")) : model;
+      effort = modelDefaultEffort(selected);
+    }
+    if (effort == null) throw new SessionException("Codex did not report a default effort. Choose an effort to turn Ultra off.");
+    regularDefaultEfforts.put(model, effort);
+    return effort;
+  }
+
+  private String modelDefaultEffort(String selected) throws SessionException {
+    String cursor = null;
+    for (int page = 0; page < 8; page++) {
+      ObjectNode params = GppJson.object().put("limit", 100).put("includeHidden", true);
+      if (cursor != null) params.put("cursor", cursor);
+      JsonNode response = call("model/list", params, SETUP);
+      for (JsonNode model : response.path("data")) {
+        if (selected != null ? !selected.equals(text(model.get("model"))) : !model.path("isDefault").asBoolean(false)) continue;
+        String effort = text(model.get("defaultReasoningEffort"));
+        if (!"ultra".equals(effort)) return effort;
+        // If a future model itself defaults to Ultra, use the highest regular effort it offers.
+        return model.path("supportedReasoningEfforts").valueStream().map(level -> text(level.get("reasoningEffort")))
+            .filter(level -> level != null && !"ultra".equals(level)).reduce((lower, higher) -> higher).orElse(null);
+      }
+      cursor = text(response.get("nextCursor"));
+      if (cursor == null || cursor.length() > 4096) break;
+    }
+    return null;
   }
 
   private synchronized Turn beginCodexTurn(Settings settings, boolean reviewedBranchAction) throws SessionException {

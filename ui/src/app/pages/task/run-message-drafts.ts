@@ -15,7 +15,8 @@ class MessageDraftTexts<Key> {
   }
 }
 
-export type ComposerSetting = 'model' | 'effort' | 'mode';
+export type NativeMode = 'ultraMode' | 'fastMode';
+export type ComposerSetting = 'model' | 'effort' | 'mode' | NativeMode;
 
 /** Unsent instructions, their settings and grants belong to one run and agent generation in this window. */
 export class RunMessageDraft extends MessageDraftTexts<string | null> {
@@ -23,14 +24,17 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly sending = signal(false);
   readonly pendingQueueItem = signal<string | null>(null);
   suggestion?: { itemId: string; base: string; answers: Map<number, string>; draft: string };
-  private readonly picks = signal<Partial<Record<ComposerSetting, { value: string; saved: Promise<boolean> }>>>({});
-  private readonly accepted = signal<Partial<Record<ComposerSetting, { value: string; version: number }>>>({});
+  private readonly picks = signal<Partial<Record<ComposerSetting, { value: string | boolean; saved: Promise<boolean> }>>>({});
+  private readonly accepted = signal<Partial<Record<ComposerSetting, { value: string | boolean; version: number }>>>({});
 
-  setting(run: Run, field: ComposerSetting): string {
+  setting(run: Run, field: NativeMode): boolean | null;
+  setting(run: Run, field: Exclude<ComposerSetting, NativeMode>): string;
+  setting(run: Run, field: ComposerSetting): boolean | string | null;
+  setting(run: Run, field: ComposerSetting): boolean | string | null {
     const pending = this.picks()[field];
     if (pending) return pending.value;
     const saved = this.accepted()[field];
-    return saved && saved.version >= run.version ? saved.value : run[field] ?? '';
+    return saved && saved.version >= run.version ? saved.value : run[field] ?? (field === 'ultraMode' || field === 'fastMode' ? null : '');
   }
 
   pendingSettings(): Promise<boolean>[] {
@@ -38,9 +42,17 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   }
 
   /** Keep picks in order, even if the person leaves this conversation and comes back before a request settles. */
-  saveSetting(field: ComposerSetting, value: string, save: () => Promise<Run | null>): void {
+  saveSetting(field: ComposerSetting, value: string | boolean, save: () => Promise<Run | null>): void {
     const saved = Promise.all(this.pendingSettings()).then(save).then(run => {
-      if (run) this.accepted.update(settings => ({ ...settings, [field]: { value, version: run.version } }));
+      if (run) this.accepted.update(settings => {
+        const next = { ...settings, [field]: { value, version: run.version } };
+        if (field === 'model') {
+          for (const mode of ['ultraMode', 'fastMode'] as const) {
+            if (typeof run[mode] === 'boolean') next[mode] = { value: run[mode], version: run.version };
+          }
+        }
+        return next;
+      });
       return !!run;
     }).finally(() => {
       this.picks.update(picks => {

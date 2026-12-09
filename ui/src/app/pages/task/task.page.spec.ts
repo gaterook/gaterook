@@ -2650,7 +2650,7 @@ describe('Task workspace', () => {
     const recipient = footer.querySelector('.gw-sr-only#' + form.getAttribute('aria-describedby'));
     expect(recipient?.textContent).toContain(ISSUE.key);
     expect(recipient?.textContent).toContain('Claude Code');
-    for (const selector of ['#tk-reply-agent', '#tk-reply-model', '[aria-controls="tk-reply-effort"]']) {
+    for (const selector of ['#tk-reply-agent', '#tk-reply-model']) {
       expect(form.querySelector(selector)).not.toBeNull();
     }
   });
@@ -2680,7 +2680,7 @@ describe('Task workspace', () => {
     const setup = el.querySelector('form#tk-start')!;
     expect(setup.classList).not.toContain('gw-composer--sticky');
     expect(setup.querySelector('#tk-model')?.textContent).toContain('Default model');
-    expect(setup.querySelector('[aria-controls="tk-effort"]')?.textContent).toContain('Default effort');
+    expect(setup.querySelector('#tk-model')?.textContent).toContain('Default effort');
     expect(api['startRun']).not.toHaveBeenCalled();
     const instructions = () => el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
     instructions().value = 'Keep using the sandbox account.';

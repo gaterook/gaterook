@@ -152,6 +152,51 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void ultraUsesNativeReasoningEffortAndSwitchingOffRestoresTheChosenLevel() throws Exception {
+    String done = note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}");
+    fake.script(INIT, START, TURN, done, TURN, done);
+    session(new Settings(Mode.EDIT, "model-a", "high", true), null).open();
+    session.prompt(new Prompt("First", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(session.configure(new Settings(Mode.EDIT, "model-a", "high", false))).isTrue();
+    session.prompt(new Prompt("Second", List.of()));
+    sink.awaitTurnEnd(2);
+    assertThat(fake.sent().stream().filter(m -> "turn/start".equals(m.path("method").asString(""))))
+        .extracting(m -> m.at("/params/effort").asString()).containsExactly("ultra", "high");
+  }
+
+  @Test
+  void fastModeUsesTheNativeServiceTierWithoutChangingEffort() throws Exception {
+    String done = note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}");
+    fake.script(INIT, START, TURN, done, TURN, done, TURN, done);
+    session(new Settings(Mode.EDIT, "model-a", "high"), null).open();
+    session.prompt(new Prompt("Inherited speed", List.of()));
+    sink.awaitTurnEnd(1);
+    for (boolean fast : List.of(true, false)) {
+      assertThat(session.configure(new Settings(Mode.EDIT, "model-a", "high", true, fast))).isTrue();
+      session.prompt(new Prompt("Selected speed", List.of()));
+      sink.awaitTurnEnd(fast ? 2 : 3);
+    }
+    var turns = fake.sent().stream().filter(m -> "turn/start".equals(m.path("method").asString(""))).toList();
+    assertThat(turns.getFirst().path("params").has("serviceTier")).isFalse();
+    assertThat(turns.subList(1, 3)).extracting(m -> m.at("/params/serviceTier").asString())
+        .containsExactly("priority", "default");
+    assertThat(turns).extracting(m -> m.at("/params/effort").asString()).containsExactly("high", "ultra", "ultra");
+  }
+
+  @Test
+  void disablingInheritedUltraUsesTheSelectedModelsDefaultWhenNoRegularLevelWasChosen() throws Exception {
+    fake.script(INIT, START,
+        "{'expect':'config/read'},{'reply':'config/read','result':{'config':{'model_reasoning_effort':'ultra'}}}",
+        "{'expect':'model/list'},{'reply':'model/list','result':{'data':[{'model':'gpt-5.5','defaultReasoningEffort':'medium'}]}}",
+        TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(new Settings(Mode.EDIT, null, null, false), null).open();
+    session.prompt(new Prompt("Use the default effort", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(fake.sent("turn/start").at("/params/effort").asString()).isEqualTo("medium");
+  }
+
+  @Test
   void aTurnMapsItsItemsAndEndsWithUsageAndTheAccountsLimit() throws Exception {
     Path image = Files.write(fake.runDir().resolve("screen.png"), new byte[] {1, 2, 3});
     fake.script(INIT, START, TURN,

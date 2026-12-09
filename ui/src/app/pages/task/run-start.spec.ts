@@ -106,7 +106,7 @@ async function render(p: RunPreview = preview()) {
   return { fixture, el, text, submit, host: fixture.componentInstance };
 }
 
-/** Opens one of the start box's menus (`tk-agent`, `tk-effort`, `tk-mode`) and picks the option with this value. */
+/** Opens one of the start box's menus (`tk-agent`, `tk-mode`) and picks the option with this value. */
 async function pick(el: HTMLElement, menu: string, value: string) {
   const trigger = el.querySelector('#' + menu)!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
   if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
@@ -133,6 +133,18 @@ describe('Start review', () => {
     const promise = new Promise<{ recommended: string[] }>(r => { resolve = r; });
     return { promise, resolve };
   }
+
+  it('opens the combined settings from the bordered model button directly below the message input', async () => {
+    const { el } = await render();
+    const toolbar = el.querySelector('#tk-start-text')!.closest('.gw-composer__box')!.nextElementSibling!;
+    expect(toolbar.classList).toContain('gw-composer__options');
+    const button = toolbar.querySelector<HTMLButtonElement>('#tk-model')!;
+    expect(button.classList).toContain('gw-btn--secondary');
+    expect(button.textContent).toContain('Default effort');
+    button.click();
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector('#tk-model-menu')!.hasAttribute('hidden')).toBe(false);
+  });
 
   it('starts TurboCode only when selected and allows a limit of 1–25 workers', async () => {
     const { el, fixture, submit } = await render();
@@ -519,7 +531,7 @@ describe('Start review', () => {
     const { el, text, fixture, submit, host } = await render();
     const account = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!;
     expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
-    expect(text('#tk-model')).toBe('Sonnet 4.6');
+    expect(text('#tk-model')).toContain('Sonnet 4.6');
     await submit();
     expect(api.startRun.mock.lastCall?.[0].model).toBe('claude-sonnet-4-6');
 
@@ -529,7 +541,7 @@ describe('Start review', () => {
       await fixture.whenStable();
       return Array.from(el.querySelectorAll<HTMLElement>('#tk-model-menu [role="option"]'));
     };
-    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'Sonnet 4.10']);
+    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'Sonnet 4.10', 'Sonnet 4.6']);
     el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="claude-sonnet-4-10"]')!.click();
     host.preview.set(preview({ previewId: 'pv_updated' }));
     await fixture.whenStable();
@@ -541,7 +553,7 @@ describe('Start review', () => {
     });
     host.preview.set(preview({ agent: 'codex', accountId: 'ac_cx_1' }));
     await fixture.whenStable();
-    expect(text('#tk-model')).toBe('Default');
+    expect(text('#tk-model')).toContain('Default effort');
     expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'GPT-6.2 Sol']);
   });
 
@@ -588,12 +600,81 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model')!.textContent).toContain('Default');
   });
 
+  it('checks a saved Cursor variant missing from the brief catalog before starting with it', async () => {
+    const saved = 'sol[reasoning=high,fast=false]';
+    const current = 'sol[reasoning=low,fast=false]';
+    const base = { models: [{ id: current, label: 'Sol' }], defaultModel: current, message: null };
+    api.accountModels.mockImplementation((_account: string, requested?: string) => Promise.resolve(
+      requested === saved ? { ...base, models: [...base.models, { id: saved, label: 'Sol' }] } : base));
+    const { text, submit } = await render(preview({ agent: 'cursor', model: saved }));
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1', saved);
+    expect(text('#tk-model')).toContain('High');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe(saved);
+  });
+
+  it('starts with an explicit native Ultra override and resets it for another account', async () => {
+    api.accountModels.mockResolvedValue({ models: [{ id: 'native', label: 'Native', supportsUltra: true, supportsFast: true }],
+      defaultModel: 'native', ultraMode: true, fastMode: false, message: null });
+    const { el, fixture, submit, host } = await render(preview({ agent: 'codex', effort: null }));
+    const open = async () => {
+      el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+      await fixture.whenStable();
+      el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
+      await fixture.whenStable();
+      return el.querySelector<HTMLInputElement>('#tk-model-effort [role="switch"]')!;
+    };
+    const toggle = await open();
+    expect(toggle.checked).toBe(true);
+    toggle.click();
+    await fixture.whenStable();
+    expect(toggle.checked).toBe(false);
+    el.querySelector<HTMLInputElement>('#tk-model-menu .picker-main [role="switch"]')!.click();
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ ultraMode: false, fastMode: true });
+    host.preview.set(preview({ agent: 'cursor', accountId: 'other' }));
+    await fixture.whenStable();
+    expect(await open()).toBeNull();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].ultraMode).toBeUndefined();
+  });
+
+  it('reads Ultracode for a selected Claude model and ignores a late reply after another pick', async () => {
+    const models = [{ id: 'opus', label: 'Opus', supportsUltra: true }, { id: 'sonnet', label: 'Sonnet' }];
+    const base = { models, defaultModel: 'opus', ultraMode: true, message: null };
+    let done!: (value: AgentModelList) => void;
+    api.accountModels.mockImplementation((_id: string, model?: string) => model === 'sonnet'
+      ? new Promise<AgentModelList>(resolve => { done = resolve; }) : Promise.resolve(base));
+    const { el, fixture } = await render();
+    const click = async (selector: string) => {
+      el.querySelector<HTMLElement>(selector)!.click();
+      TestBed.tick();
+    };
+    await click('#tk-model');
+    await click('#tk-model-options [data-value="sonnet"]');
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1', 'sonnet');
+    await click('#tk-model');
+    await click('[aria-controls="tk-model-effort"]');
+    expect(el.querySelector('[role="switch"]')).toBeNull();
+    await click('#tk-model-options [data-value="opus"]');
+    done({ ...base, defaultModel: 'sonnet', ultraMode: false });
+    await fixture.whenStable();
+    await click('#tk-model');
+    await click('[aria-controls="tk-model-effort"]');
+    expect(el.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true);
+  });
+
   it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {
     const { el, submit, host, fixture } = await render();
     el.querySelector<HTMLButtonElement>('#tk-model')!.click();
     await fixture.whenStable();
     el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="sonnet"]')!.click();
-    await pick(el, 'tk-effort', 'high');
+    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('#tk-model-effort [data-value="high"]')!.click();
     await pick(el, 'tk-mode', 'ask');
     const billing = el.querySelector<HTMLInputElement>(
       'input[name="tk-endpoints"][value="billing"]',

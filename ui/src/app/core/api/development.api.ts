@@ -327,6 +327,8 @@ export interface AgentModelOption {
   readonly label: string;
   /** Absent or null when the provider supplies no shortlist. */
   readonly favorite?: boolean | null;
+  readonly supportsUltra?: boolean | null;
+  readonly supportsFast?: boolean | null;
 }
 
 export interface AgentModelList {
@@ -334,6 +336,9 @@ export interface AgentModelList {
   readonly message: string | null;
   /** Most recently used first. An empty ID means the agent's Default. */
   readonly recentModelIds?: readonly string[];
+  readonly defaultModel?: string | null;
+  readonly ultraMode?: boolean | null;
+  readonly fastMode?: boolean | null;
 }
 
 /** A coding agent of the core's catalog: `state` is ready, tooOld, missing or unknown; `methods`: install, update. */
@@ -534,6 +539,8 @@ export interface Run {
   readonly mode: RunMode;
   readonly model: string | null;
   readonly effort: string | null;
+  readonly ultraMode?: boolean | null;
+  readonly fastMode?: boolean | null;
   readonly branch: string;
   readonly baseBranch: string | null;
   readonly baseSha: string | null;
@@ -585,6 +592,8 @@ export interface StartRun {
   readonly mode: RunMode;
   readonly model?: string;
   readonly effort?: string;
+  readonly ultraMode?: boolean;
+  readonly fastMode?: boolean;
   readonly endpoints: readonly string[];
   /** The preview's pictures the agent gets: absent for all of them, empty for none. */
   readonly images?: readonly string[];
@@ -926,8 +935,8 @@ export class DevelopmentApi {
     return this.api.post('/api/development/issues/draft', request);
   }
 
-  accountModels(accountId: string): Promise<AgentModelList> {
-    return this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`);
+  accountModels(accountId: string, model?: string): Promise<AgentModelList> {
+    return this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`, model ? { model } : undefined);
   }
 
   agents(): Promise<DevelopmentAgent[]> {
@@ -1129,7 +1138,7 @@ export class DevelopmentApi {
   /** A new mode, model or effort; a blank model or effort is the agent's default. */
   configureRun(
     id: string,
-    change: { readonly mode?: RunMode; readonly model?: string; readonly effort?: string },
+    change: { readonly mode?: RunMode; readonly model?: string; readonly effort?: string; readonly ultraMode?: boolean; readonly fastMode?: boolean },
     agentGeneration = 0,
   ): Promise<Run> {
     return this.api.patch(ApiClient.path`/api/development/runs/${id}`, {

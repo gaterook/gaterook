@@ -144,6 +144,7 @@ public final class CursorModelPreferences {
       return catalog;
     }
     return new ModelList(catalog.models().stream()
-        .map(m -> new ModelOption(m.id(), m.label(), favorites.contains(m.id()))).toList(), catalog.message());
+        .map(m -> new ModelOption(m.id(), m.label(), favorites.contains(m.id()))).toList(), catalog.message(), catalog.recentModelIds(),
+        catalog.ultraMode(), catalog.defaultModel(), catalog.fastMode());
   }
 }

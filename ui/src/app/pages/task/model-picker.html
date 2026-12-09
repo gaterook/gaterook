@@ -1,6 +1,6 @@
 <div class="gw-menu-host">
-  <button #trigger type="button" [id]="controlId()" [class]="compact() ? 'gw-btn gw-btn--ghost gw-btn--sm' : 'gw-select'"
-    aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel()"
+  <button #trigger type="button" [id]="controlId()" [class]="compact() ? 'gw-btn gw-btn--secondary gw-btn--sm' : 'gw-select'"
+    [disabled]="disabled()" aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel() + ', Effort: ' + effortText()"
     [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="loading() || null"
     (keydown.arrowdown)="$event.preventDefault(); !menu.open && trigger.click()"
     (keydown.arrowup)="$event.preventDefault(); !menu.open && trigger.click()">
@@ -10,43 +10,88 @@
       <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>
     }
     <span class="gw-truncate">{{ selectedLabel() }}</span>
+    <span class="effort-value">{{ effortText() }}</span>
     @if (compact()) {<svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>}
   </button>
-  <div class="gw-menu gw-menu--wide" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'"
-    role="dialog" aria-label="Choose a model" hidden (picked)="picked.emit($event.value)">
-    <div class="gw-search">
-      <svg lucideIcon="search" class="gw-icon gw-icon--sm gw-search__icon"></svg>
-      <input #field type="text" class="gw-search__input" role="combobox" aria-label="Search models" placeholder="Search models"
-        autocomplete="off" spellcheck="false" aria-autocomplete="list" [attr.aria-expanded]="menu.open"
-        [attr.aria-controls]="controlId() + '-options'"
-        [attr.aria-activedescendant]="menu.open && active() >= 0 ? controlId() + '-option-' + active() : null"
-        [value]="query()" (input)="query.set(field.value)" (keydown)="searchKey($event)">
-    </div>
-    @if (loading() || note()) {
-      <p class="gw-menu__note" role="status">{{ loading() ? 'Loading models…' : note() }}</p>
-    }
-    @if (compact() && latest() === null && !query().trim()) {
-      <ng-container [ngTemplateOutlet]="shortcutButtons" />
-    }
-    <div class="model-list" role="listbox" aria-label="Models" [id]="controlId() + '-options'">
-      @for (option of visible(); track option.id; let i = $index) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="controlId() + '-option-' + i"
-          [attr.data-value]="option.id" [attr.aria-selected]="value() === option.id" [class.gw-menu__item--active]="active() === i"
-          (mousedown)="$event.preventDefault()">
-          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ option.label }}</span>
+  <div class="gw-menu gw-menu--wide picker" [class.with-effort]="effortOpen()" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'"
+    role="dialog" aria-label="Model and effort" hidden (picked)="select($event)">
+    <div class="gw-menu picker-main" (keydown)="panelKey($event)">
+      <div class="gw-search">
+        <svg lucideIcon="search" class="gw-icon gw-icon--sm gw-search__icon"></svg>
+        <input #field type="text" class="gw-search__input" role="combobox" aria-label="Search models" placeholder="Search models"
+          autocomplete="off" spellcheck="false" aria-autocomplete="list" [attr.aria-expanded]="menu.open"
+          [attr.aria-controls]="controlId() + '-options'"
+          [attr.aria-activedescendant]="menu.open && active() >= 0 ? controlId() + '-option-' + active() : null"
+          [value]="query()" (input)="query.set(field.value)" (keydown)="searchKey($event)">
+      </div>
+      @if (loading() || note()) {
+        <p class="gw-menu__note" role="status">{{ loading() ? 'Loading models…' : note() }}</p>
+      }
+      @if (compact() && latest() === null && !query().trim()) {
+        <ng-container [ngTemplateOutlet]="shortcutButtons" />
+      }
+      <div class="model-list" role="listbox" aria-label="Models" [id]="controlId() + '-options'">
+        @for (option of visible(); track option.id; let i = $index) {
+          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="controlId() + '-option-' + i"
+            [attr.data-value]="option.id" [attr.aria-selected]="selectedId() === option.id" [class.gw-menu__item--active]="active() === i"
+            (mousedown)="$event.preventDefault()">
+            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ modelLabel(option, true) }}</span>
+          </button>
+        }
+      </div>
+      @if (!visible().length && !loading()) {
+        <p class="gw-menu__note" role="status">No matching models.</p>
+      }
+      <div class="gw-menu__divider" role="separator"></div>
+      @if (fastVariant() || fastMode() !== null) {
+        <label class="gw-switch">
+          <input #speed type="checkbox" role="switch" class="gw-switch__input" [checked]="fastVariant()?.enabled ?? fastMode()"
+            (change)="changeFast(speed.checked)" />
+          <span class="gw-switch__control" aria-hidden="true"></span>
+          <span class="gw-switch__label">Fast mode</span>
+        </label>
+      }
+      <button #effortButton class="gw-menu__item effort-entry" type="button" aria-haspopup="dialog"
+        [attr.aria-expanded]="effortOpen()" [attr.aria-controls]="controlId() + '-effort'"
+        (click)="showEffort(!effortOpen())" (keydown.arrowright)="$event.preventDefault(); showEffort(true)">
+        <span class="gw-menu__label">Effort</span><span class="gw-menu__hint">{{ effortText() }}</span>
+        <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
+      </button>
+      @if (!query().trim() && groups().others.length) {
+        <button type="button" class="gw-menu__item other-models" [attr.aria-expanded]="expanded()"
+          [attr.aria-controls]="controlId() + '-options'" (click)="toggleOthers()">
+          <svg [lucideIcon]="expanded() ? 'chevron-up' : 'chevron-right'" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
+          <span class="gw-menu__label">{{ expanded() ? 'Hide other models' : 'Other models' }}</span>
+          <span class="gw-menu__hint">{{ groups().others.length }}</span>
         </button>
       }
     </div>
-    @if (!visible().length && !loading()) {
-      <p class="gw-menu__note" role="status">No matching models.</p>
-    }
-    @if (!query().trim() && groups().others.length) {
-      <button type="button" class="gw-menu__item other-models" [attr.aria-expanded]="expanded()"
-        [attr.aria-controls]="controlId() + '-options'" (click)="toggleOthers()">
-        <svg [lucideIcon]="expanded() ? 'chevron-up' : 'chevron-right'" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
-        <span class="gw-menu__label">{{ expanded() ? 'Hide other models' : 'Other models' }}</span>
-        <span class="gw-menu__hint">{{ groups().others.length }}</span>
-      </button>
+    @if (effortOpen()) {
+      <section #effortPanel class="gw-menu effort-panel" role="dialog" aria-label="Effort" [id]="controlId() + '-effort'"
+        (keydown)="panelKey($event)">
+        <button type="button" class="gw-menu__item effort-back" (click)="$event.stopPropagation(); showEffort(false)">
+          <svg lucideIcon="chevron-left" class="gw-icon gw-icon--sm"></svg>Back to models
+        </button>
+        <p class="gw-menu__note">Higher effort takes longer and uses more of your account’s limits.</p>
+        <div role="listbox" aria-label="Effort level">
+          @for (level of efforts(); track level.id) {
+            <button type="button" class="gw-menu__item" role="option" tabindex="-1"
+              [attr.aria-selected]="effort() === level.id" [attr.data-value]="level.id">
+              <span class="gw-menu__label">{{ level.label }}</span>
+              <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
+            </button>
+          }
+        </div>
+        @if (ultraMode() !== null) {
+          <div class="gw-menu__divider" role="separator"></div>
+          <label class="gw-switch">
+            <input #toggle type="checkbox" role="switch" class="gw-switch__input" [checked]="ultraMode()"
+              (change)="ultraPicked.emit(toggle.checked)" />
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <span class="gw-switch__label">{{ agent() === 'claude-code' ? 'Ultracode' : 'Ultra mode' }}</span>
+          </label>
+        }
+      </section>
     }
   </div>
 </div>
@@ -59,9 +104,9 @@
     <div class="model-shortcuts" role="group" [attr.aria-label]="latest() === null ? 'Recently used models' : 'Latest models'">
       <span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{ latest() === null ? 'Recent' : 'Latest' }}</span>
       @for (option of shortcuts(); track option.id) {
-        <button type="button" class="gw-btn gw-btn--sm" [attr.data-value]="option.id" [title]="option.label"
-          [attr.aria-pressed]="option.id === value()" (click)="choose(option.id)">
-          <span class="gw-truncate">{{ option.label }}</span>
+        <button type="button" class="gw-btn gw-btn--sm" [attr.data-value]="option.id" [title]="modelLabel(option)"
+          [attr.aria-pressed]="option.id === selectedId()" (click)="choose(option.id)">
+          <span class="gw-truncate">{{ modelLabel(option) }}</span>
         </button>
       }
     </div>

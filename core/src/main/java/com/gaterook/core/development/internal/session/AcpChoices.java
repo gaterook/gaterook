@@ -86,7 +86,10 @@ final class AcpChoices {
           }
         }
         case "model" -> model = select;
-        case "thought_level" -> effort = select;
+        case "thought_level" -> {
+          // Cursor can offer both a thinking switch and a graded reasoning effort on the same model.
+          if (effort == null || !select.options().keySet().equals(Set.of("true", "false"))) effort = select;
+        }
         default -> {
           // Other options keep the agent's own choice.
         }
@@ -102,7 +105,7 @@ final class AcpChoices {
     return new AcpChoices(mode, modes, modeConfig, model, listed, effort);
   }
 
-  private static Select select(JsonNode option) {
+  static Select select(JsonNode option) {
     String id = JsonRpcAgentSession.text(option.get("id"));
     if (id == null || !"select".equals(option.path("type").asString("select"))) {
       return null;

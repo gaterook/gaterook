@@ -64,6 +64,12 @@ public class DevelopmentRunEntity {
   @Column(name = "effort", length = 16)
   private String effort;
 
+  @Column(name = "ultra_mode")
+  private Boolean ultraMode;
+
+  @Column(name = "fast_mode")
+  private Boolean fastMode;
+
   @Column(name = "branch", length = 255, nullable = false, updatable = false)
   private String branch;
 
@@ -257,6 +263,22 @@ public class DevelopmentRunEntity {
     this.effort = effort;
   }
 
+  public Boolean getUltraMode() {
+    return ultraMode;
+  }
+
+  public void setUltraMode(Boolean ultraMode) {
+    this.ultraMode = ultraMode;
+  }
+
+  public Boolean getFastMode() {
+    return fastMode;
+  }
+
+  public void setFastMode(Boolean fastMode) {
+    this.fastMode = fastMode;
+  }
+
   public String getBranch() {
     return branch;
   }
@@ -299,6 +321,8 @@ public class DevelopmentRunEntity {
     this.sessionId = null;
     this.model = null;
     this.effort = null;
+    this.ultraMode = null;
+    this.fastMode = null;
     this.agentGeneration++;
     this.needsContext = true;
     this.switchContext = switchContext;

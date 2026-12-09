@@ -67,8 +67,8 @@ class AgentsController {
   }
 
   @GetMapping("/api/development/agents/accounts/{id}/models")
-  DevelopmentAgents.ModelList models(@PathVariable String id) {
-    return agents.models(id);
+  DevelopmentAgents.ModelList models(@PathVariable String id, @RequestParam(required = false) String model) {
+    return agents.models(id, model);
   }
 
   @PostMapping("/api/development/agents/accounts/{id}/default")

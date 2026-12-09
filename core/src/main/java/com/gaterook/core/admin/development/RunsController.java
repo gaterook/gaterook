@@ -93,11 +93,12 @@ class RunsController {
    */
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch", "attachments", "turboCode", "turboConcurrency"));
+    JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "ultraMode",
+        "fastMode", "endpoints", "images", "confirm", "skills", "branch", "attachments", "turboCode", "turboConcurrency"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
-        optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
-            "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
+        optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"),
+        flag(b, "ultraMode", null), flag(b, "fastMode", null), texts(b, "endpoints"),
+        b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
         optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b),
         flag(b, "turboCode", false), b.has("turboConcurrency") ? StrictBody.number(b, "turboConcurrency") : 25));
   }
@@ -184,12 +185,13 @@ class RunsController {
         b.has("message") ? StrictBody.text(b, "message") : null);
   }
 
-  /** {@code {mode?, model?, effort?, confirm?}}: an absent field stays; a blank model or effort is the default. */
+  /** An absent field keeps its value. A blank model or effort selects the default. */
   @PatchMapping("/api/development/runs/{id}")
   RunService.RunView configure(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "confirm", "agentGeneration"));
+    JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "ultraMode", "fastMode", "confirm",
+        "agentGeneration"));
     return runs.configure(id, optional(b, "mode"), optional(b, "model"), optional(b, "effort"),
-        optional(b, "confirm"), agentGeneration(b));
+        flag(b, "ultraMode", null), flag(b, "fastMode", null), optional(b, "confirm"), agentGeneration(b));
   }
 
   @PostMapping("/api/development/runs/{id}/interrupt")
@@ -313,7 +315,7 @@ class RunsController {
   }
 
   /** A yes or no that may be absent. */
-  private static boolean flag(JsonNode body, String name, boolean absent) {
+  private static Boolean flag(JsonNode body, String name, Boolean absent) {
     JsonNode v = body.get(name);
     if (v == null || v.isNull()) {
       return absent;

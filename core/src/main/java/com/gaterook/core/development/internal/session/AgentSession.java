@@ -151,8 +151,16 @@ public interface AgentSession extends AutoCloseable {
     }
   }
 
-  /** Mode, model and effort; a {@code null} model or effort is the agent's own default. */
-  record Settings(Mode mode, String model, String effort) {
+  /** Null model, effort, Ultra and Fast choices inherit the provider's settings. */
+  record Settings(Mode mode, String model, String effort, Boolean ultraMode, Boolean fastMode) {
+
+    public Settings(Mode mode, String model, String effort) {
+      this(mode, model, effort, null, null);
+    }
+
+    public Settings(Mode mode, String model, String effort, Boolean ultraMode) {
+      this(mode, model, effort, ultraMode, null);
+    }
 
     /**
      * Whether a turn running with {@code turn} can take a message the person sent after choosing {@code chosen}. A

@@ -752,6 +752,8 @@ describe('text helpers', () => {
     expect(took('2026-10-22T12:00:00Z', '2026-10-22T13:05:00Z')).toBe('1 h 5 min');
     expect(took('2026-10-22T12:00:00Z', '2026-10-22T12:00:10Z')).toBe('1 min');
     expect(modelLine({ model: 'opus', effort: 'max' })).toBe('opus · Max effort');
+    expect(modelLine({ agent: 'cursor', model: 'gemini-4-neon[context=300k,reasoning_effort=high]', effort: 'high' }))
+      .toBe('Gemini 4 Neon · High effort');
     expect(modelLine({ model: null, effort: null })).toBe('Default model');
     expect(effortLabel('xhigh')).toBe('Extra high');
   });

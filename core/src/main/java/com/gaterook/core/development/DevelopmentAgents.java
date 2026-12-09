@@ -59,10 +59,16 @@ public class DevelopmentAgents {
       List<LineView> lines, long last, Instant startedAt, Instant endedAt) {}
 
   /** A null favorite means the CLI did not distinguish any primary models. */
-  public record ModelOption(String id, String label, Boolean favorite) {}
-  public record ModelList(List<ModelOption> models, String message, List<String> recentModelIds) {
+  public record ModelOption(String id, String label, Boolean favorite, Boolean supportsUltra, Boolean supportsFast) {
+    public ModelOption(String id, String label, Boolean favorite) {
+      this(id, label, favorite, null, null);
+    }
+  }
+  /** Provider settings for the probed account/model, or null if the CLI did not report them. */
+  public record ModelList(List<ModelOption> models, String message, List<String> recentModelIds, Boolean ultraMode,
+      String defaultModel, Boolean fastMode) {
     public ModelList(List<ModelOption> models, String message) {
-      this(models, message, List.of());
+      this(models, message, List.of(), null, null, null);
     }
   }
 
@@ -165,8 +171,15 @@ public class DevelopmentAgents {
     announceChange();
   }
 
-  /** Only an intact account row and its checked folder determine which CLI and sign-in answer. */
   public ModelList models(String accountId) {
+    return models(accountId, null);
+  }
+
+  /** Only an intact account row and its checked folder determine which CLI and sign-in answer. */
+  public ModelList models(String accountId, String model) {
+    if (model != null && !AgentModelCatalog.validModel(model)) {
+      throw ProblemException.unprocessable("Model", "Choose a valid model.", "/model");
+    }
     AgentAccounts.Account account = accounts.get(accountId);
     if (!account.verified()) {
       throw ProblemException.conflict("Account changed", "This account was changed outside GateRook.");
@@ -180,14 +193,14 @@ public class DevelopmentAgents {
     Map<String, String> env = coreEnv.get();
     AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
     Supplier<AccountStatus.Result> signIn = () -> status.check(spec, launch.program(), launch.env());
-    return models.list(spec, launch, () -> signIn.get().state() == AccountStatus.State.SIGNED_IN, catalog -> {
+    return models.list(spec, launch, model, () -> signIn.get().state() == AccountStatus.State.SIGNED_IN, catalog -> {
       ModelList grouped = spec.id().equals("cursor") && account.usual()
           ? CursorModelPreferences.apply(catalog, userHome, env, signIn)
           : catalog;
       var offered = grouped.models().stream().map(ModelOption::id).collect(Collectors.toSet());
       List<String> recent = accounts.recentModels(account.id()).stream()
           .filter(id -> id.isEmpty() || offered.contains(id)).toList();
-      return new ModelList(grouped.models(), grouped.message(), recent);
+      return new ModelList(grouped.models(), grouped.message(), recent, grouped.ultraMode(), grouped.defaultModel(), grouped.fastMode());
     });
   }
 

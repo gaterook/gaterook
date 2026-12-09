@@ -361,6 +361,47 @@ class AcpSessionTest {
   }
 
   @Test
+  void cursorFastChangesOnlyTheNativeFastParameterAndHonorsSavedVariantIds() throws Exception {
+    String options = "'configOptions':[{'id':'model','category':'model','currentValue':'sol','options':[{'value':'sol'}]},"
+        + "{'id':'reasoning','category':'thought_level','currentValue':'%s','options':[{'value':'high'},{'value':'low'}]},"
+        + "{'id':'thinking','category':'thought_level','currentValue':'true','options':[{'value':'true'},{'value':'false'}]},"
+        + "{'id':'fast','category':'model_config','currentValue':'%s','options':[{'value':'true'},{'value':'false'}]}]";
+    String set = "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{";
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + options.formatted("high", "false") + "}}", set + options.formatted("high", "true") + "}}",
+        set + options.formatted("low", "true") + "}}", set + options.formatted("low", "false") + "}}",
+        set + options.formatted("high", "false") + "}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.ASK, "sol[reasoning=high,fast=true]", null), null),
+        sink, fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=unknown]", null))).isFalse();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[mode=agent,fast=true]", null))).isFalse();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=true]", "low"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=false]", "low"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=false]", null))).isTrue();
+    assertThat(configOptions()).containsExactly("fast=true", "reasoning=low", "fast=false", "reasoning=high");
+    assertThat(fake.sent("initialize").at("/params/clientCapabilities/_meta/parameterizedModelPicker").asBoolean()).isTrue();
+  }
+
+  @Test
+  void cursorRestoresTheOriginalDefaultEffortAndSpeedAfterExplicitChoices() throws Exception {
+    String options = "'configOptions':[{'id':'model','category':'model','currentValue':'sol','options':[{'value':'sol'}]},"
+        + "{'id':'reasoning','category':'thought_level','currentValue':'%s','options':[{'value':'high'},{'value':'low'}]},"
+        + "{'id':'fast','category':'model_config','currentValue':'%s','options':[{'value':'true'},{'value':'false'}]}]";
+    String set = "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{";
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + options.formatted("high", "false") + "}}", set + options.formatted("low", "false") + "}}",
+        set + options.formatted("high", "false") + "}}", set + options.formatted("high", "true") + "}}",
+        set + options.formatted("high", "false") + "}}");
+    session("cursor", Mode.ASK, null).open();
+    assertThat(session.configure(new Settings(Mode.ASK, null, "low"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, null, null))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=true]", null))).isTrue();
+    assertThat(session.configure(new Settings(Mode.ASK, null, null))).isTrue();
+    assertThat(configOptions()).containsExactly("reasoning=low", "reasoning=high", "fast=true", "fast=false");
+  }
+
+  @Test
   void antigravityStaysInItsAskingModeAndTakesModelAndEffortAsConfigOptions() throws Exception {
     fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-9',"
         + "'modes':{'currentModeId':'default','availableModes':[{'id':'default','name':'Default'},"

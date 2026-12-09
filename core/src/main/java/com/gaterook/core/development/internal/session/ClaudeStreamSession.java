@@ -44,8 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code can_use_tool} requests through the sink (on a virtual thread of their own, so the reader keeps reading), and
  * stops a turn with an {@code interrupt} request. Answers allow or refuse once: {@code permission_suggestions} (new
  * rules, more folders) are never applied. {@code AskUserQuestion} reaches the person as questions and returns their
- * answers. Model changes use control requests. Changes to the permission mode or effort reopen the same
- * conversation with the new launch settings.
+ * answers. Model changes and explicit Ultracode and Fast mode choices use control requests. Changes to the permission
+ * mode or effort, or restoring an inherited setting, reopen the same conversation with the new launch settings.
  */
 public final class ClaudeStreamSession implements AgentSession {
 
@@ -164,7 +164,8 @@ public final class ClaudeStreamSession implements AgentSession {
     reviewedBranchTurn = prompt.reviewedBranchAction();
     // A reviewed publication can need a different checkout and the network. The CLI asks before each command in
     // manual mode. Keep the selected settings in next so the next ordinary turn resumes the normal sandbox.
-    apply(reviewedBranchTurn ? new Settings(Mode.ASK, selected.model(), selected.effort()) : selected);
+    apply(reviewedBranchTurn
+        ? new Settings(Mode.ASK, selected.model(), selected.effort(), selected.ultraMode(), selected.fastMode()) : selected);
     ObjectNode frame = userFrame(prompt);
     synchronized (turns) {
       firstUuid = frame.path("uuid").asString();
@@ -393,7 +394,9 @@ public final class ClaudeStreamSession implements AgentSession {
     if (target.equals(current)) {
       return;
     }
-    if (!Objects.equals(target.effort(), current.effort()) || target.mode() != current.mode()) {
+    boolean inheritUltracode = target.ultraMode() == null && current.ultraMode() != null;
+    boolean inheritFast = target.fastMode() == null && current.fastMode() != null;
+    if (inheritUltracode || inheritFast || !Objects.equals(target.effort(), current.effort()) || target.mode() != current.mode()) {
       Program old = program;
       old.replaced = true;
       old.process.stop();
@@ -412,7 +415,15 @@ public final class ClaudeStreamSession implements AgentSession {
     }
     if (!Objects.equals(target.model(), current.model())) {
       control(object().put("subtype", "set_model").put("model", target.model()), CONTROL);
-      current = new Settings(current.mode(), target.model(), current.effort());
+      current = new Settings(current.mode(), target.model(), current.effort(), current.ultraMode(), current.fastMode());
+    }
+    ObjectNode flags = object();
+    if (!Objects.equals(target.ultraMode(), current.ultraMode())) flags.put("ultracode", target.ultraMode());
+    if (!Objects.equals(target.fastMode(), current.fastMode())) flags.put("fastMode", target.fastMode());
+    if (!flags.isEmpty()) {
+      ObjectNode request = object().put("subtype", "apply_flag_settings");
+      request.set("settings", flags);
+      control(request, CONTROL);
     }
     current = target;
   }

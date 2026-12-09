@@ -31,12 +31,13 @@ import { ToastService } from '../../kit/toast.service';
 import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { cursorModelOption } from './cursor-model';
 import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
 import { RunMessageDrafts } from './run-message-drafts';
-import { EFFORTS, MODES, StartChoice, effortLabel, fileName, modeLabel, trackerName } from './task.data';
+import { MODES, StartChoice, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
 /** Worktree directories use the server's generated name, even when the person edits the Git branch. */
@@ -111,8 +112,6 @@ export class GwRunStart {
   readonly expired = output<void>();
 
   protected readonly modes = MODES;
-  protected readonly efforts = EFFORTS;
-  protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
   /** The Run card and its options drawer, for the page's side column. */
   readonly aside = viewChild.required<TemplateRef<unknown>>('aside');
@@ -139,16 +138,35 @@ export class GwRunStart {
     computation: (): ReadonlySet<string> => new Set(),
   });
   protected readonly unresolvedBase = computed(() => this.selectedRepositories().some(r => this.searchingBases().has(r.id)));
-  protected readonly catalog = accountModels(() => this.preview().accountId);
+  protected readonly catalog = accountModels(
+    () => this.preview().accountId, () => this.preview().agent, (): string => this.requestedModel(),
+  );
   protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
+  private readonly requestedModel = computed<string>(() => {
+    const preview = this.preview();
+    const recent = this.catalog.recentIds()[0];
+    // The brief Cursor catalog may omit the last used variant while offering an older recent pick.
+    const remembered = preview.agent === 'cursor' ? preview.model ?? recent : recent ?? preview.model;
+    return this.modelChoice() ?? remembered ?? '';
+  });
   protected readonly waitingForModel = computed(() =>
-    this.catalog.loading() && !!(this.modelChoice() ?? this.preview().model));
-  protected readonly model = computed(() => {
-    if (this.catalog.loading()) return this.modelChoice() ?? this.preview().model ?? '';
-    const chosen = this.modelChoice() ?? this.catalog.recentIds()[0] ?? this.preview().model ?? '';
+    this.catalog.loading() && !!(this.modelChoice() ?? this.preview().model) ||
+    this.catalog.checkingModes() && (this.preview().agent === 'cursor' || this.ultraChoice() !== null || this.fastChoice() !== null));
+  protected readonly model = computed<string>(() => {
+    const chosen = this.requestedModel();
+    if (this.catalog.loading()) return chosen;
+    if (this.preview().agent === 'cursor') {
+      if (this.catalog.checkingModes()) return chosen;
+      return cursorModelOption(chosen, this.catalog.options())?.id ?? '';
+    }
     return this.catalog.options().some(m => m.id === chosen) ? chosen : '';
   });
   protected readonly effort = this.reviewChoice(p => p.effort ?? '');
+  protected readonly ultraChoice = this.reviewChoice<boolean | null>(() => null);
+  protected readonly fastChoice = this.reviewChoice<boolean | null>(() => null);
+  protected readonly nativeModes = computed(() => this.catalog.nativeModes(
+    this.preview().agent, this.model(), this.effort(), this.ultraChoice(), this.fastChoice(),
+  ));
   protected readonly mode = this.reviewChoice(p => p.mode);
   protected readonly supportsTurbo = computed(() => ['codex', 'claude-code'].includes(this.preview().agent));
   protected readonly turboCode = this.reviewChoice(() => false);
@@ -355,6 +373,7 @@ export class GwRunStart {
     if (this.blocked()) return;
     this.starting.set(true);
     const p = this.preview();
+    const modes = this.nativeModes();
     const issue = this.issueKey();
     const submitted = this.startDrafts.texts().get(issue);
     const extra = submitted?.text.trim();
@@ -368,7 +387,9 @@ export class GwRunStart {
         ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),
         ...(this.model() || this.modelChoice() === '' ? { model: this.model() } : {}),
-        ...(this.effort() ? { effort: this.effort() } : {}),
+        ...(this.effort() || p.effort ? { effort: this.effort() } : {}),
+        ...(this.ultraChoice() !== null && modes.ultra !== null ? { ultraMode: modes.ultra } : {}),
+        ...(this.fastChoice() !== null && modes.fast !== null ? { fastMode: modes.fast } : {}),
         // In the preview's order: the core takes the slugs as they come.
         endpoints: p.endpoints.map((x) => x.slug).filter((s) => this.endpoints().has(s)),
         // Starting while analysis is pending uses its result unless the person made a choice.

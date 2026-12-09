@@ -252,15 +252,18 @@ class ClaudeStreamSessionTest {
   @Test
   void onlyTheHostReviewedBranchTurnGetsManualCommandDecisions() throws Exception {
     open(Mode.EDIT);
+    session.configure(new Settings(Mode.EDIT, null, "medium", true, true));
     session.prompt(new Prompt("say published", List.of(), "user-1", true));
     sink.turn();
-    assertThat(Files.readString(runDir.resolve("settings.json"))).contains("\"enabled\":false");
+    assertThat(Files.readString(runDir.resolve("settings.json")))
+        .contains("\"enabled\":false", "\"ultracode\":true", "\"fastMode\":true");
     session.prompt(new Prompt("bash git status", List.of(), "user-2", true));
     sink.turn();
     assertThat(sink.reviewedCommands).isEqualTo(1);
     session.prompt(new Prompt("say reviewedBranchAction", List.of()));
     sink.turn();
-    assertThat(Files.readString(runDir.resolve("settings.json"))).contains("\"enabled\":true");
+    assertThat(Files.readString(runDir.resolve("settings.json")))
+        .contains("\"enabled\":true", "\"ultracode\":true", "\"fastMode\":true");
     assertThat(lines("launches.jsonl").stream().map(ClaudeStreamSessionTest::argv)
         .map(args -> args.get(args.indexOf("--permission-mode") + 1))).containsExactly("acceptEdits", "manual", "acceptEdits");
   }
@@ -859,6 +862,55 @@ class ClaudeStreamSessionTest {
     assertThat(session.configure(new Settings(Mode.EDIT, "broken", null))).isTrue();
     assertThatThrownBy(() -> session.prompt(new Prompt("say never", List.of())))
         .isInstanceOf(SessionException.class).hasMessageContaining("Unknown model broken");
+  }
+
+  @Test
+  void ultracodeAndFastModeChangeIndependentlyOfEffortAndOnlyForThisSession() throws Exception {
+    open(Mode.ASK);
+    Path settings = runDir.resolve(ClaudeLaunch.SETTINGS);
+    assertThat(JSON.readTree(Files.readString(settings)).has("ultracode")).isFalse();
+
+    session.configure(new Settings(Mode.BYPASS, "opus", "low", false, false));
+    session.prompt(new Prompt("say first", List.of()));
+    sink.turn();
+    assertThat(JSON.readTree(Files.readString(settings)).toString()).isEqualTo("{\"ultracode\":false,\"fastMode\":false}");
+    assertThat(argv(lines("launches.jsonl").getLast())).containsSubsequence("--effort", "low");
+
+    for (boolean enabled : List.of(true, false)) {
+      session.configure(new Settings(Mode.BYPASS, "opus", "low", enabled, false));
+      session.prompt(new Prompt("say next", List.of()));
+      sink.turn();
+    }
+    for (boolean enabled : List.of(true, false)) {
+      session.configure(new Settings(Mode.BYPASS, "opus", "low", false, enabled));
+      session.prompt(new Prompt("say next", List.of()));
+      sink.turn();
+    }
+    assertThat(lines("stdin.jsonl")).filteredOn(f -> "apply_flag_settings".equals(f.at("/request/subtype").asString()))
+        .extracting(f -> f.at("/request/settings").toString()).containsExactly(
+            "{\"ultracode\":true}", "{\"ultracode\":false}", "{\"fastMode\":true}", "{\"fastMode\":false}");
+    assertThat(lines("launches.jsonl")).hasSize(2);
+
+    session.configure(new Settings(Mode.BYPASS, "opus", "low", null));
+    session.prompt(new Prompt("say inherit", List.of()));
+    sink.turn();
+    assertThat(argv(lines("launches.jsonl").getLast())).contains("--resume");
+    assertThat(JSON.readTree(Files.readString(settings)).toString()).isEqualTo("{}");
+  }
+
+  @Test
+  void aRefusedUltracodeChangeHoldsTheTurnAndCanBeRetried() throws Exception {
+    open(Mode.EDIT);
+    session.configure(new Settings(Mode.EDIT, "opus", null, true));
+    Path refused = Files.createFile(runDir.resolve("refuse-ultracode"));
+    assertThatThrownBy(() -> session.prompt(new Prompt("say held", List.of())))
+        .isInstanceOf(SessionException.class).hasMessageContaining("Ultracode refused");
+    assertThat(lines("stdin.jsonl")).noneMatch(f -> "user".equals(f.path("type").asString()));
+    Files.delete(refused);
+    session.prompt(new Prompt("say retried", List.of()));
+    sink.turn();
+    assertThat(lines("stdin.jsonl")).filteredOn(f -> "set_model".equals(f.at("/request/subtype").asString())).hasSize(1);
+    assertThat(lines("stdin.jsonl")).filteredOn(f -> "apply_flag_settings".equals(f.at("/request/subtype").asString())).hasSize(2);
   }
 
   @Test

@@ -45,6 +45,139 @@ function render(models = options, selected = '') {
 describe('Account model picker', () => {
   afterEach(() => { document.body.replaceChildren(); });
 
+  it('opens Effort from the model list and restores focus on Back or selection', () => {
+    const { fixture, trigger, el, update, click, key, picked } = render(options, 'run-deep');
+    update('effort', 'high');
+    const efforts = vi.fn();
+    fixture.componentInstance.effortPicked.subscribe(efforts);
+    fixture.detectChanges();
+    expect(trigger.textContent).toContain('Deep');
+    expect(trigger.textContent).toContain('High');
+    click(trigger);
+    const entry = el.querySelector<HTMLButtonElement>('[aria-controls="model-effort"]')!;
+    key(entry, 'ArrowRight');
+    const panel = el.querySelector<HTMLElement>('#model-effort')!;
+    expect(panel.querySelector('[aria-selected="true"]')).toBe(document.activeElement);
+    expect(document.activeElement?.textContent).toContain('High');
+    key(document.activeElement as HTMLElement, 'ArrowLeft');
+    expect(document.activeElement).toBe(entry);
+    expect(entry.getAttribute('aria-expanded')).toBe('false');
+    click(entry);
+    click(el.querySelector<HTMLElement>('#model-effort [data-value="xhigh"]')!);
+    expect(efforts).toHaveBeenCalledWith('xhigh');
+    expect(picked).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    update('effort', 'xhigh');
+    fixture.detectChanges();
+    expect(trigger.textContent).toContain('Extra high');
+  });
+
+  it('navigates from the models through Fast to Effort and keeps the submenu’s arrow keys within its own panel', () => {
+    const { fixture, trigger, el, update, click, key, picked } = render(options, 'run-deep');
+    const fastPicked = vi.fn();
+    fixture.componentInstance.fastPicked.subscribe(fastPicked);
+    update('agent', 'codex');
+    update('fastMode', false);
+    update('ultraMode', true);
+    click(trigger);
+    const lastModel = el.querySelector<HTMLElement>('#model-options [role="option"]:last-child')!;
+    const speed = el.querySelector<HTMLInputElement>('.picker-main [role="switch"]')!;
+    const entry = el.querySelector<HTMLButtonElement>('[aria-controls="model-effort"]')!;
+    lastModel.focus();
+    key(lastModel, 'ArrowDown');
+    expect(document.activeElement).toBe(speed);
+    key(speed, 'ArrowDown');
+    expect(document.activeElement).toBe(entry);
+    key(entry, 'ArrowUp');
+    expect(document.activeElement).toBe(speed);
+    speed.labels![0].click();
+    expect(fastPicked).toHaveBeenCalledExactlyOnceWith(true);
+    expect(picked).not.toHaveBeenCalled();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    key(entry, 'ArrowRight');
+    const ultra = el.querySelector<HTMLInputElement>('#model-effort [role="switch"]')!;
+    key(document.activeElement as HTMLElement, 'End');
+    expect(document.activeElement).toBe(ultra);
+    key(ultra, 'ArrowDown');
+    expect(document.activeElement).toBe(el.querySelector('#model-effort [role="option"]'));
+    key(document.activeElement as HTMLElement, 'Escape');
+    expect(document.activeElement).toBe(entry);
+  });
+
+  it('returns to the model list when the Back button is clicked and removed from the document', () => {
+    const { trigger, el, click, picked } = render();
+    click(trigger);
+    const entry = el.querySelector<HTMLButtonElement>('[aria-controls="model-effort"]')!;
+    click(entry);
+    click(el.querySelector<HTMLButtonElement>('#model-effort .effort-back')!);
+    expect(el.querySelector('#model-effort')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(entry);
+    click(el.querySelector<HTMLElement>('#model-options [data-value="run-deep"]')!);
+    expect(picked).toHaveBeenCalledWith('run-deep');
+  });
+
+  it('switches Cursor Fast mode with the exact offered variant while displaying a short model name', () => {
+    const slow = 'gemini-4-neon[context=300k,reasoning_effort=high]';
+    const fast = 'gemini-4-neon[context=300k,reasoning_effort=high,fast=true]';
+    const { fixture, trigger, el, update, click, picked } = render([{ id: slow, label: slow }, { id: fast, label: fast }]);
+    update('agent', 'cursor');
+    update('defaultModel', slow);
+    click(trigger);
+    expect(trigger.querySelector('.effort-value')?.textContent).toBe('High');
+    expect(el.querySelector('#model-effort')).toBeNull();
+    const toggle = el.querySelector<HTMLInputElement>('.picker-main [role="switch"]')!;
+    expect(toggle.labels?.[0].textContent).toContain('Fast mode');
+    expect(toggle.checked).toBe(false);
+    click(toggle);
+    expect(picked).toHaveBeenCalledWith(fast);
+    update('value', fast);
+    fixture.detectChanges();
+    expect(toggle.checked).toBe(true);
+    expect(trigger.textContent).not.toContain('reasoning_effort');
+    click(toggle);
+    expect(picked).toHaveBeenLastCalledWith(slow);
+    click(el.querySelector<HTMLElement>('[aria-controls="model-effort"]')!);
+    expect(el.querySelector('#model-effort [aria-selected="true"]')?.textContent).toContain('Default (High)');
+    expect(el.querySelector('#model-effort [role="switch"]')).toBeNull();
+  });
+
+  it('marks the saved Cursor selection after a catalog refresh and switches the matching effective variant', () => {
+    const saved = 'grok-4.7[reasoning=high,context=256k,fast=false]';
+    const equivalent = 'grok-4.7[context=256k,fast=false,reasoning=high]';
+    const normal = 'grok-4.7[context=256k,reasoning=low,fast=false]';
+    const fast = 'grok-4.7[fast=true,reasoning=low,context=256k]';
+    const { el, fixture, trigger, click, update, picked } = render([{ id: equivalent, label: 'Super Grok' }], saved);
+    update('agent', 'cursor');
+    click(trigger);
+    const selected = () => el.querySelector<HTMLElement>('#model-options [aria-selected="true"]');
+    expect(selected()?.dataset['value']).toBe(equivalent);
+    expect(trigger.textContent).toContain('Super Grok');
+    expect(trigger.textContent).toContain('High');
+    update('options', [normal, fast].map(id => ({ id, label: 'Grok' })));
+    update('effort', 'low');
+    fixture.detectChanges();
+    expect(selected()?.dataset['value']).toBe(saved);
+    expect(trigger.querySelector('.effort-value')?.textContent).toBe('Low');
+    const speed = el.querySelector<HTMLInputElement>('.picker-main [role="switch"]')!;
+    expect(speed.checked).toBe(false);
+    click(speed);
+    expect(picked).toHaveBeenCalledWith(fast);
+  });
+
+  it('closes both panels when the conversation changes on the same account', () => {
+    const { fixture, trigger, el, update, click } = render(options);
+    update('contextId', 'first/0');
+    click(trigger);
+    click(el.querySelector<HTMLElement>('[aria-controls="model-effort"]')!);
+    update('contextId', 'second/0');
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('#model-effort')).toBeNull();
+    click(trigger);
+    expect(el.querySelector('[aria-controls="model-effort"]')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('offers the newest available Astra, Sol, Terra and Luna and keeps older picks searchable', () => {
     const ids = ['gpt-8.9-sol', 'gpt-7-luna', 'gpt-8.10-sol', 'gpt-8-astra', 'gpt-8-terra', 'gpt-8-mini'];
     const models = ids.map(id => ({ id, label: id, favorite: id === 'gpt-8.9-sol' }));
@@ -58,7 +191,7 @@ describe('Account model picker', () => {
     expect(shortcuts().map(button => button.dataset['value'])).toEqual(expected);
     expect(trigger.textContent).toContain(ids[0]);
     click(trigger);
-    expect(rows()).toEqual(['', ...expected]);
+    expect(rows()).toEqual(['', ...expected, ids[0]]);
     click(others()!);
     expect(rows()).toEqual(['', ...expected, ids[0], 'gpt-8-mini']);
     expect(el.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(ids[0]);

@@ -111,7 +111,7 @@ public final class TurboWorker {
     }
     Launch account = TurboWorkerPolicy.account(parent.account(), parent.agent());
     parent = new Parent(parent.agent(), account, parent.privateDir());
-    var offered = catalog.list(parent.agent(), account, () -> false, models -> models);
+    var offered = catalog.list(parent.agent(), account, null, () -> false, models -> models);
     var ids = offered.models().stream().map(DevelopmentAgents.ModelOption::id).toList();
     boolean codex = provider.equals("codex");
     String model = selectModel(provider, ids);

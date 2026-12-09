@@ -2,6 +2,7 @@ package com.gaterook.core.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -96,8 +97,8 @@ class DevelopmentAgentsTest {
     when(status.check(spec, program, Map.of())).thenReturn(AccountStatus.Result.NOT_CHECKED);
     var catalog = mock(AgentModelCatalog.class);
     var cli = new DevelopmentAgents.ModelList(List.of(new DevelopmentAgents.ModelOption("auto", "Auto", true)), null);
-    when(catalog.list(any(), any(), any(), any())).thenAnswer(call ->
-        call.<UnaryOperator<DevelopmentAgents.ModelList>>getArgument(3).apply(cli));
+    when(catalog.list(any(), any(), isNull(), any(), any())).thenAnswer(call ->
+        call.<UnaryOperator<DevelopmentAgents.ModelList>>getArgument(4).apply(cli));
     var service = new DevelopmentAgents(detector, accounts, status, null, null, null, null, Map::of, dir,
         (id, removal) -> removal.run(), catalog);
     Path config = switch (InstallCatalog.Os.current()) {
@@ -105,12 +106,12 @@ class DevelopmentAgentsTest {
       case LINUX -> dir.resolve(".config");
       case WINDOWS -> dir.resolve("AppData/Roaming");
     };
-    assertThat(service.models("usual")).isEqualTo(cli);
+    assertThat(service.models("usual", null)).isEqualTo(cli);
     verifyNoInteractions(status);
     Files.createFile(Files.createDirectories(config.resolve("Cursor/User/globalStorage")).resolve("state.vscdb"));
-    assertThat(service.models("isolated").recentModelIds()).containsExactly("auto", "");
+    assertThat(service.models("isolated", null).recentModelIds()).containsExactly("auto", "");
     verifyNoInteractions(status);
-    assertThat(service.models("usual")).isEqualTo(cli);
+    assertThat(service.models("usual", null)).isEqualTo(cli);
     verify(status).check(spec, program, Map.of());
   }
 

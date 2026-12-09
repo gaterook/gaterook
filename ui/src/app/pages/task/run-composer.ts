@@ -11,7 +11,7 @@ import {
   output,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
+import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -19,8 +19,8 @@ import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
-import { ComposerSetting, RunMessageDrafts } from './run-message-drafts';
-import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
+import { ComposerSetting, NativeMode, RunMessageDrafts } from './run-message-drafts';
+import { MODES, active, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
 export interface Refusal {
@@ -79,7 +79,7 @@ export class GwRunComposer {
   readonly sent = output<Run>();
   readonly refreshRun = output<void>();
 
-  private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
+  protected readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
   private readonly draft = computed(() => this.drafts.for(this.run()));
   protected readonly fileDraft = new AttachmentDraft(this.recipient, () => this.replyItem(), undefined, () => this.draft().attachments);
   protected readonly desktop = this.fileDraft.desktop;
@@ -91,10 +91,12 @@ export class GwRunComposer {
   protected readonly quiet = computed(() => this.review() || !!this.asked());
 
   protected readonly modes = MODES;
-  protected readonly efforts = EFFORTS;
   protected readonly canChangeMode = computed(() => active(this.run()));
   protected readonly canChooseModel = computed(() => this.canChangeMode() || resumable(this.run()));
-  protected readonly catalog = accountModels(() => this.canChooseModel() ? this.run().accountId : undefined);
+  protected readonly catalog = accountModels(
+    () => this.canChooseModel() ? this.run().accountId : undefined,
+    () => this.run().agent, this.model,
+  );
   private readonly modelChanges = linkedSignal({
     source: this.recipient,
     computation: (): string[] => [],
@@ -102,7 +104,10 @@ export class GwRunComposer {
   protected readonly recentModelIds = computed(() => [
     ...new Set([...this.modelChanges(), ...this.catalog.recentIds()]),
   ].slice(0, 3));
-  protected readonly effortLabel = effortLabel;
+  protected readonly nativeModes = computed(() => this.catalog.nativeModes(
+    this.run().agent, this.model(), this.effort(), this.draft().setting(this.run(), 'ultraMode'),
+    this.draft().setting(this.run(), 'fastMode'),
+  ));
   protected readonly modeLabel = modeLabel;
 
   /** The request the text refuses: none while a question waits, which is answered first. */
@@ -292,20 +297,31 @@ export class GwRunComposer {
     this.focus();
   }
 
-  /** A new model, effort or mode: the run changes at once; the picker goes back when the core refuses. */
-  protected change(field: ComposerSetting, value: string): void {
+  /** Show a setting immediately and restore it if the provider refuses the change. */
+  protected change(field: NativeMode, value: boolean): void;
+  protected change(field: Exclude<ComposerSetting, NativeMode>, value: string): void;
+  protected change(field: ComposerSetting, value: string | boolean): void {
     const run = this.run();
     const draft = this.draft();
     if (this.sending() || value === draft.setting(run, field)) return;
+    const modes = this.nativeModes();
+    const ultra = modes.ultra || draft.setting(run, 'ultraMode') === true;
+    const fast = modes.fast || draft.setting(run, 'fastMode') === true;
+    const modelOption = field === 'model' && typeof value === 'string' && (ultra || fast)
+      ? this.catalog.optionAfterPick(run.agent, value).catch(() => undefined) : null;
     const stillHere = () => !this.owner.destroyed && this.draft() === draft;
     draft.saveSetting(field, value, async () => {
       try {
         if (field === 'mode' && value === 'bypass' &&
             (!stillHere() || !(await this.confirmBypass()()) || !stillHere())) return null;
-        const changed = await this.api.configureRun(
-          run.id, field === 'mode' ? { mode: value as RunMode } : { [field]: value }, run.agentGeneration ?? 0,
-        );
-        if (field === 'model' && stillHere()) {
+        const option = await modelOption;
+        const change = {
+          [field]: value,
+          ...(ultra && option?.supportsUltra === false ? { ultraMode: false } : {}),
+          ...(fast && option?.supportsFast === false ? { fastMode: false } : {}),
+        };
+        const changed = await this.api.configureRun(run.id, change, run.agentGeneration ?? 0);
+        if (field === 'model' && typeof value === 'string' && stillHere()) {
           this.modelChanges.update(ids => [value, ...ids.filter(id => id !== value)].slice(0, 3));
         }
         return changed;

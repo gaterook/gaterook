@@ -209,6 +209,13 @@ public final class FakeClaude {
       case "interrupt" -> interrupt = true;
       case "stop_task" -> stopTask = request.get("task_id").asString();
       case "set_permission_mode" -> mode = request.get("mode").asString();
+      case "apply_flag_settings" -> {
+        if (Files.exists(record.resolve("refuse-ultracode"))) {
+          error = "Ultracode refused";
+        } else if (!request.at("/settings/ultracode").isBoolean() && !request.at("/settings/fastMode").isBoolean()) {
+          error = "Expected an Ultracode or Fast mode setting";
+        }
+      }
       case "set_model" -> {
         if ("broken".equals(request.get("model").asString())) {
           error = "Unknown model broken";

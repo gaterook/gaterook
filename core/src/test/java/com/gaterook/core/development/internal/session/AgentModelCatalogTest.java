@@ -2,15 +2,26 @@ package com.gaterook.core.development.internal.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.DevelopmentAgents.ModelOption;
+import com.gaterook.core.development.internal.agents.AgentCatalog;
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.PipedProcess;
 import com.gaterook.core.platform.Masker;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -19,28 +30,78 @@ class AgentModelCatalogTest {
   private final Masker masker = Masker.standard();
   private final Path scratch = Path.of("/fixture/model-probe");
 
+  private static final String CLAUDE_LEGACY_SETTINGS = """
+      {"type":"control_response","response":{"subtype":"error","request_id":"settings","error":"Unsupported request"}}
+      """;
+
   @Test
   void codexListsVisibleModelsAcrossPagesWithoutStartingAThread() throws Exception {
     var result = AgentModelCatalog.read("codex-app-server", scratch, input("""
         {"id":1,"result":{"userAgent":"codex"}}
         {"method":"account/updated","params":{}}
-        {"id":2,"result":{"data":[{"id":"catalog-a","model":"current-model","displayName":"Current","isDefault":true},{"model":"test","hidden":true}],"nextCursor":"second"}}
-        {"id":3,"result":{"data":[{"model":"next-model","displayName":"Next"}],"nextCursor":null}}
+        {"id":2,"result":{"data":[{"id":"catalog-a","model":"current-model","displayName":"Current","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"high"}],"serviceTiers":[]},{"model":"test","hidden":true}],"nextCursor":"second"}}
+        {"id":3,"result":{"data":[{"model":"next-model","displayName":"Next","supportedReasoningEfforts":[{"reasoningEffort":"ultra"}],"serviceTiers":[{"id":"priority","name":"Fast"}]}],"nextCursor":null}}
+        {"id":10,"result":{"config":{"model":"next-model","model_reasoning_effort":"ultra","service_tier":"priority","private":"sensitive"}}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("current-model", "Current", true),
-        new ModelOption("next-model", "Next", false));
+    assertThat(result.models()).containsExactly(new ModelOption("current-model", "Current", true, false, false),
+        new ModelOption("next-model", "Next", false, true, true));
+    assertThat(result.defaultModel()).isEqualTo("next-model");
+    assertThat(result.ultraMode()).isTrue();
+    assertThat(result.fastMode()).isTrue();
     assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"method\":\"model/list\"", "\"cursor\":\"second\"")
         .doesNotContain("thread/start", "turn/start", scratch.toString());
   }
 
   @Test
-  void claudeReadsOnlyItsInitializeModelsAndKeepsProviderMetadataOutOfTheResponse() throws Exception {
+  void olderClaudeStillListsItsModelsWhenSettingsAreUnavailable() throws Exception {
     var result = AgentModelCatalog.read("claude-stream", scratch, input("""
-        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"account":{"email":"outside@example.test"},"models":[{"value":"default"},{"value":"new-model","displayName":"New model","description":"private detail"},{"value":"sonnet","displayName":"Sonnet"},{"value":"--danger","displayName":"Flag"}]}}}
-        """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("new-model", "New model", false),
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"claude_code_version":"legacy","account":{"email":"outside@example.test"},"models":[{"value":"default"},{"value":"new-model","displayName":"New model","description":"private detail"},{"value":"sonnet","displayName":"Sonnet"},{"value":"--danger","displayName":"Flag"}]}}}
+        """ + CLAUDE_LEGACY_SETTINGS), sent, masker);
+    assertThat(result.models()).containsExactly(new ModelOption("new-model", "New model", false),
         new ModelOption("sonnet", "Sonnet", true));
+    assertThat(result.ultraMode()).isNull();
     assertThat(sent.toString(StandardCharsets.UTF_8)).doesNotContain("prompt", "user", "mcp", scratch.toString());
+  }
+
+  @Test
+  void claudeReadsTheAppliedModelAndItsNativeUltracodeState() throws Exception {
+    var catalog = AgentModelCatalog.read("claude-stream", scratch, input("""
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"fast_mode_state":"cooldown","models":[{"value":"default","resolvedModel":"claude-opus-5"},{"value":"sonnet","displayName":"Sonnet","resolvedModel":"claude-sonnet-5","supportedEffortLevels":["low","xhigh","max"],"supportsFastMode":true},{"value":"legacy","displayName":"Legacy","supportedEffortLevels":["low"]}]}}}
+        {"type":"control_response","response":{"subtype":"success","request_id":"settings","response":{"applied":{"model":"claude-sonnet-5","ultracode":true,"ultracodeAvailable":true}}}}
+        """), sent, masker);
+    assertThat(catalog.defaultModel()).isEqualTo("sonnet");
+    assertThat(catalog.ultraMode()).isTrue();
+    assertThat(catalog.fastMode()).isTrue();
+    assertThat(catalog.models()).extracting(ModelOption::supportsFast).containsExactly(true, false);
+    assertThat(catalog.models()).extracting(ModelOption::supportsUltra).containsExactly(true, null);
+  }
+
+  @Test
+  void theClaudeProbeSelectsTheRequestedModelWithoutSavingASession(@TempDir Path temporary) throws Exception {
+    var launcher = mock(AgentProcessLauncher.class);
+    var process = mock(PipedProcess.class);
+    var launch = new AgentCatalog.Launch(Path.of("/fixture/claude"), List.of(), Map.of());
+    when(launcher.startPiped(eq(launch.program()), any(), any(), eq(launch.env()))).thenReturn(process);
+    when(process.stdout()).thenReturn(input("""
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"sonnet"}]}}}
+        """));
+    when(process.stdin()).thenReturn(sent);
+    var catalog = new AgentModelCatalog(launcher, temporary, masker, Duration.ofSeconds(2));
+    var result = catalog.list(AgentCatalog.find("claude-code").orElseThrow(), launch, "sonnet", () -> false, list -> list);
+    assertThat(result.models()).extracting(ModelOption::id).containsExactly("sonnet");
+    verify(launcher).startPiped(eq(launch.program()), argThat(args -> args.contains("--no-session-persistence")
+        && args.subList(args.size() - 2, args.size()).equals(List.of("--model", "sonnet"))), any(), eq(launch.env()));
+  }
+
+  @Test
+  void codexKeepsItsCatalogWhenTheAccountSettingsRequestIsUnsupported() throws Exception {
+    var result = AgentModelCatalog.read("codex-app-server", scratch, input("""
+        {"id":1,"result":{}}
+        {"id":2,"result":{"data":[{"model":"older","additionalSpeedTiers":["fast"]}]}}
+        {"id":10,"error":{"code":-32601,"message":"unavailable"}}
+        """), sent, masker);
+    assertThat(result.models()).containsExactly(new ModelOption("older", "older", null, null, true));
+    assertThat(result.ultraMode()).isNull();
   }
 
   @Test
@@ -97,7 +158,7 @@ class AgentModelCatalogTest {
         {"id":1,"result":{"protocolVersion":1}}
         {"id":2,"result":{"configOptions":[{"category":"model","id":"model","type":"select","currentValue":"grouped","options":[{"options":[{"value":"grouped","name":"Grouped"}]}]}],"models":{"availableModels":[{"modelId":"grouped"},{"modelId":"direct","name":"Direct"}]}}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("grouped", "Grouped", true),
+    assertThat(result.models()).containsExactly(new ModelOption("grouped", "Grouped", true),
         new ModelOption("direct", "Direct", false));
     assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"terminal\":false", "\"mcpServers\":[]", "\"method\":\"session/new\"")
         .doesNotContain("session/prompt", "session/authenticate");
@@ -109,7 +170,7 @@ class AgentModelCatalogTest {
         {"id":1,"result":{"protocolVersion":1}}
         {"id":2,"result":{"models":{"availableModels":[{"modelId":"model","name":"Model"}]}}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("model", "Model", null));
+    assertThat(result.models()).containsExactly(new ModelOption("model", "Model", null));
   }
 
   @Test
@@ -142,26 +203,80 @@ class AgentModelCatalogTest {
         {"id":1,"result":{"protocolVersion":1}}
         {"id":2,"result":{"sessionId":"s","configOptions":[{"category":"model","id":"model","type":"select","currentValue":"default[]","options":[%s]}]}}
         """.formatted(options)), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("default[]", "Auto", true),
+    assertThat(result.models()).containsExactly(new ModelOption("default[]", "Auto", true),
         new ModelOption("grok-4.7[context=256k,reasoning_effort=high,fast=true]", "grok-4.7 (256k, high, fast)", false),
         new ModelOption("claude-opus-5[thinking=true,context=300k,effort=high,fast=false]",
             "claude-opus-5 (thinking, 300k, high)", false),
         new ModelOption("gemini-3.1-pro[]", "gemini-3.1-pro", false),
         new ModelOption("composer-2.5[fast=true]", "Composer", false));
-    assertThat(result).extracting(ModelOption::id).doesNotContain("grok-4.7-high-fast");
+    assertThat(result.models()).extracting(ModelOption::id).doesNotContain("grok-4.7-high-fast");
+  }
+
+  @Test
+  void cursorOffersOnlyConfirmedFastCounterpartsWithoutChangingTheProbeSession() throws Exception {
+    var selected = CursorModelVariant.parse("sol[context=272k,fast=true]");
+    var result = AgentModelCatalog.read("acp", scratch, input("""
+        {"id":1,"result":{"protocolVersion":1}}
+        {"id":5,"result":{"models":[{"value":"sol","name":"Sol","configOptions":[{"id":"context","category":"model_config","currentValue":"272k","options":[{"value":"272k"}]},{"id":"fast","category":"model_config","currentValue":"false","options":[{"value":"true"},{"value":"false"}]}]},{"value":"older","configOptions":[{"id":"fast","category":"model_config","currentValue":"false","options":[{"value":"false"}]}]}]}}
+        """), sent, masker, () -> true, new CursorCliSelection.Probe(selected, null, null));
+    assertThat(result.defaultModel()).isEqualTo("sol[context=272k,fast=true]");
+    assertThat(result.models()).extracting(ModelOption::id).containsExactly(
+        "sol[context=272k,fast=true]", "sol[context=272k,fast=false]", "older[fast=false]");
+    assertThat(sent.toString(StandardCharsets.UTF_8)).contains("cursor/list_available_models")
+        .doesNotContain("session/new", "session/set_config_option");
+  }
+
+  @Test
+  void cursorOffersASavedModelsOtherSpeedWithoutChangingTheAccountsActualDefault() throws Exception {
+    var current = CursorModelVariant.parse("default[]");
+    var requested = CursorModelVariant.parse("sol[reasoning=low,fast=true]");
+    var catalog = AgentModelCatalog.read("acp", scratch, input("""
+        {"id":1,"result":{"protocolVersion":1}}
+        {"id":5,"result":{"models":[{"value":"default","name":"Auto","configOptions":[]},{"value":"sol","configOptions":[{"id":"fast","category":"model_config","currentValue":"false","options":[{"value":"true"},{"value":"false"}]},{"id":"reasoning","category":"thought_level","currentValue":"high","options":[{"value":"high"},{"value":"low"}]}]}]}}
+        """), sent, masker, () -> true, new CursorCliSelection.Probe(current, requested, null));
+    assertThat(catalog.defaultModel()).isEqualTo("default[]");
+    assertThat(catalog.models()).filteredOn(model -> Boolean.TRUE.equals(model.favorite())).extracting(ModelOption::id)
+        .containsExactly("default[]");
+    assertThat(catalog.models()).extracting(ModelOption::id).contains("sol[reasoning=low,fast=true]", "sol[reasoning=low,fast=false]");
+  }
+
+  @Test
+  void cursorAcceptsAnImplicitFixedParameterOnlyWhenTheSelectedModelConfirmsTheValue() {
+    var fixed = CursorModelVariant.parse("claude-sonnet-4-5[context=200k]");
+    assertThat(fixed.validated(Map.of(), () -> fixed)).isEqualTo(new CursorModelVariant("claude-sonnet-4-5", Map.of()));
+    assertThat(fixed.validated(Map.of(), () -> CursorModelVariant.parse("claude-sonnet-4-5[context=100k]"))).isNull();
+    var unavailable = new AcpChoices.Select("context", "400k", Map.of("400k", "400k"));
+    assertThat(fixed.validated(Map.of("context", unavailable), () -> fixed)).isNull();
+    assertThat(CursorModelVariant.parse("model[mode=yolo]").validated(Map.of(), () -> fixed)).isNull();
+  }
+
+  @Test
+  void cursorReadsOnlyTheSelectedAccountPreferenceAndKeepsBothFilesIntact(@TempDir Path account) throws Exception {
+    var cli = account.resolve("cli-config.json");
+    String config = """
+        {"private":{"token":"fixture only"},"selectedModel":{"modelId":"sol","parameters":[{"id":"fast","value":"true"}]}}
+        """;
+    java.nio.file.Files.writeString(cli, config);
+    var env = Map.of("CURSOR_CONFIG_DIR", account.toString());
+    assertThat(CursorCliSelection.read(env).id()).isEqualTo("sol[fast=true]");
+    java.nio.file.Files.writeString(account.resolve("acp-config.json"), "{\"selectedModelVariantId\":\"sol[fast=false]\"}");
+    assertThat(CursorCliSelection.read(env).id()).isEqualTo("sol[fast=false]");
+    assertThat(CursorCliSelection.selected(env).id()).isEqualTo("sol[fast=true]");
+    assertThat(java.nio.file.Files.readString(cli)).isEqualTo(config);
   }
 
   @Test
   void cursorTakesUpItsStoredSignInOnlyWhenItsStatusSaysSignedIn() throws Exception {
     String refused = """
         {"id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cursor_login"}]}}
+        {"id":5,"error":{"code":-32601,"message":"Method not found"}}
         {"id":2,"error":{"code":-32000,"message":"Authentication required for private@example.test"}}
         """;
     var result = AgentModelCatalog.read("acp", scratch, input(refused + """
         {"id":3,"result":{}}
         {"id":4,"result":{"models":{"currentModelId":"composer-2.5[fast=true]","availableModels":[{"modelId":"composer-2.5[fast=true]","name":"composer-2.5"}]}}}
         """), sent, masker, () -> true);
-    assertThat(result).containsExactly(new ModelOption("composer-2.5[fast=true]", "composer-2.5 (fast)", true));
+    assertThat(result.models()).containsExactly(new ModelOption("composer-2.5[fast=true]", "composer-2.5 (fast)", true));
     assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"method\":\"authenticate\"", "\"cursor_login\"");
 
     var unchecked = new ByteArrayOutputStream();
@@ -169,7 +284,8 @@ class AgentModelCatalogTest {
         .isInstanceOf(IOException.class).hasMessageNotContaining("private");
     assertThat(unchecked.toString(StandardCharsets.UTF_8)).doesNotContain("authenticate");
     var other = new ByteArrayOutputStream();
-    assertThatThrownBy(() -> AgentModelCatalog.read("acp", scratch, input(refused), other, masker, null))
+    assertThatThrownBy(() -> AgentModelCatalog.read("acp", scratch,
+        input(refused.replace("{\"id\":5,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n", "")), other, masker, null))
         .isInstanceOf(IOException.class);
     assertThat(other.toString(StandardCharsets.UTF_8)).doesNotContain("authenticate");
   }
@@ -201,7 +317,7 @@ class AgentModelCatalogTest {
     String frame = """
         {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[%s]}}}
         """.formatted(entries.replace("\n", ""));
-    return AgentModelCatalog.read("claude-stream", scratch, input(frame), sent, masker);
+    return AgentModelCatalog.read("claude-stream", scratch, input(frame + CLAUDE_LEGACY_SETTINGS), sent, masker).models();
   }
 
   private static ByteArrayInputStream input(String text) {

@@ -159,7 +159,8 @@ public class RunService {
 
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
-      int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
+      int approvals, String mode, String model, String effort, Boolean ultraMode, Boolean fastMode,
+      String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error,
       long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
@@ -737,7 +738,7 @@ public class RunService {
     return AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()), System.getenv());
   }
 
-  public Sent start(String previewId, String message, String modeId, String model, String effort,
+  public Sent start(String previewId, String message, String modeId, String model, String effort, Boolean ultraMode, Boolean fastMode,
       List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch,
       List<MessageAttachment> attachments, boolean turboCode, long turboConcurrency) {
     if (turboConcurrency < 1 || turboConcurrency > 25) throw ProblemException.unprocessable("Worker limit",
@@ -757,6 +758,7 @@ public class RunService {
     List<String> chosen = endpoints(endpointSlugs);
     Pending pending = pending(previewId);
     Preview p = pending.view();
+    checkProviderSettings(p.agent(), ultraMode, fastMode);
     if (turboCode) TurboCode.requireProvider(p.agent());
     List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);
     Set<String> offered = p.skills().stream().map(TaskSkills.Skill::id).collect(java.util.stream.Collectors.toSet());
@@ -836,6 +838,8 @@ public class RunService {
       DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
           p.title(), p.scope(), primary.folder(), pending.agent().id(), account.id(), mode.id(), cleanModel,
           cleanEffort, primary.branch(), primary.baseBranch(), JSON.writeValueAsString(chosen), clock.instant());
+      draft.setUltraMode(ultraMode);
+      draft.setFastMode(fastMode);
       if (turboCode) draft.setTurboConcurrency((int) turboConcurrency);
       draft.setBaseSha(primary.baseSha());
       draft.setWorktree(primary.worktree());
@@ -915,7 +919,7 @@ public class RunService {
         return new Sent(view(rows.get(row.getId())), masked, gitWarnings);
       }
       AgentSession session = factory.create(new AgentSession.Spec(row.getId(), pending.agent(), found.program(),
-          workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
+          workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort, ultraMode, fastMode),
           servers(run, issued.endpoints(), row.getTurboConcurrency() != null), run.broker().paths().readOnly(), null, roots, scratch), run);
       run.session(session);
       if (p.startStatus() != null) moveAtStart(run, p, warnings);
@@ -1511,14 +1515,17 @@ public class RunService {
    * follows it from its next turn; GateRook's own decisions on its requests follow the new mode at once. A run
    * waiting to resume can store the model and effort for its next launch.
    */
-  public RunView configure(String id, String modeId, String model, String effort, String confirm, long agentGeneration) {
+  public RunView configure(String id, String modeId, String model, String effort, Boolean ultraMode, Boolean fastMode,
+      String confirm, long agentGeneration) {
     ActiveRun run = active.get(id == null ? "" : id);
     if (run == null || run.ending()) {
       DevelopmentRunEntity seen = verified(id);
       synchronized (lock(seen.getId())) {
         // A message, agent switch or explicit resume may have opened a session in the meantime.
         run = active.get(id);
-        if (run == null || run.ending()) return configureForResume(id, modeId, model, effort, agentGeneration);
+        if (run == null || run.ending()) {
+          return configureForResume(id, modeId, model, effort, ultraMode, fastMode, agentGeneration);
+        }
       }
     }
     Mode was;
@@ -1531,6 +1538,9 @@ public class RunService {
       mode = modeId == null ? was : mode(modeId);
       String nextModel = model == null ? row.getModel() : model(model);
       String nextEffort = effort == null ? row.getEffort() : effort(effort);
+      checkProviderSettings(row.getAgent(), ultraMode, fastMode);
+      Boolean nextUltra = ultraMode == null ? row.getUltraMode() : ultraMode;
+      Boolean nextFast = fastMode == null ? row.getFastMode() : fastMode;
       if (mode == Mode.BYPASS && was != Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
         throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
             + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
@@ -1539,22 +1549,24 @@ public class RunService {
       if (session == null) {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
-      var previous = new AgentSession.Settings(was, row.getModel(), row.getEffort());
+      var previous = settings(row, was);
       boolean wider = mode.compareTo(was) > 0;
       // An already-dispatched turn can read the provider's settings without this monitor.
       // Commit a wider grant before exposing it there. A failed write leaves the old session intact.
       if (wider) rows.update(id, r -> r.setMode(mode.id()));
       if (mode.compareTo(was) < 0) run.broker().mode(mode);
       try {
-        if (!session.configure(new AgentSession.Settings(mode, nextModel, nextEffort))) {
+        if (!session.configure(new AgentSession.Settings(mode, nextModel, nextEffort, nextUltra, nextFast))) {
           throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
         }
-        if (!wider || model != null || effort != null) {
+        if (!wider || model != null || effort != null || ultraMode != null || fastMode != null) {
           rows.update(id, r -> {
             if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
             r.setMode(mode.id());
             r.setModel(nextModel);
             r.setEffort(nextEffort);
+            r.setUltraMode(nextUltra);
+            r.setFastMode(nextFast);
           });
         }
         if (mode != was) {
@@ -1604,13 +1616,18 @@ public class RunService {
   }
 
   /** Shares the lifecycle lock with restart so the next agent sees every accepted choice. */
-  private RunView configureForResume(String id, String modeId, String model, String effort, long agentGeneration) {
+  private RunView configureForResume(String id, String modeId, String model, String effort, Boolean ultraMode,
+      Boolean fastMode, long agentGeneration) {
     DevelopmentRunEntity saved = rows.update(id, row -> {
       if (row.getAgentGeneration() != agentGeneration) throw recipientChanged();
-      if (!RESUMABLE.contains(row.getState()) || modeId != null || model == null && effort == null) {
-        throw ProblemException.conflict("Run not active", "Only a resumable run can accept model and effort changes "
+      boolean hasSettings = model != null || effort != null || ultraMode != null || fastMode != null;
+      if (!RESUMABLE.contains(row.getState()) || modeId != null || !hasSettings) {
+        throw ProblemException.conflict("Run not active", "Only a resumable run can accept model or effort settings "
             + "while its agent is stopped.");
       }
+      checkProviderSettings(row.getAgent(), ultraMode, fastMode);
+      if (ultraMode != null) row.setUltraMode(ultraMode);
+      if (fastMode != null) row.setFastMode(fastMode);
       if (effort != null) row.setEffort(effort(effort));
       if (model != null) {
         String selected = model(model);
@@ -1999,8 +2016,8 @@ public class RunService {
           return;
         }
         AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
-            found.program(), worktree, runDir, accountEnv, new AgentSession.Settings(mode, starting.getModel(),
-                starting.getEffort()), servers(run, issued.endpoints(), starting.getTurboConcurrency() != null), run.broker().paths().readOnly(),
+            found.program(), worktree, runDir, accountEnv, settings(starting, mode),
+            servers(run, issued.endpoints(), starting.getTurboConcurrency() != null), run.broker().paths().readOnly(),
             starting.getSessionId(), roots, scratch), run);
         run.session(session);
         run.items().flush();
@@ -2057,8 +2074,7 @@ public class RunService {
       Path dir = runDir(privateFolderId(id, row.getAgentGeneration()));
       ItemWriter written = itemWriter(id, rows.maxSeq(id), row.getAgentGeneration());
       try (AgentSession reader = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
-          found.program(), dir, dir, accountEnv, new AgentSession.Settings(Mode.of(row.getMode()), row.getModel(),
-              row.getEffort()), List.of(), List.of(), row.getSessionId()), new Reader(written))) {
+          found.program(), dir, dir, accountEnv, settings(row, Mode.of(row.getMode())), List.of(), List.of(), row.getSessionId()), new Reader(written))) {
         reader.catchUp();
       }
       if (written.flush()) {
@@ -3762,7 +3778,8 @@ public class RunService {
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
-        run == null ? 0 : approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(), r.getBranch(),
+        run == null ? 0 : approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(),
+        r.getUltraMode(), r.getFastMode(), r.getBranch(),
         r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
         run != null ? Math.max(latestSeq, run.items().seq()) : latestSeq, r.getCreatedAt(),
@@ -4231,6 +4248,20 @@ public class RunService {
       throw ProblemException.unprocessable("Effort", "Choose low, medium, high, xhigh or max.", "/effort");
     }
     return effort;
+  }
+
+  private static AgentSession.Settings settings(DevelopmentRunEntity row, Mode mode) {
+    return new AgentSession.Settings(mode, row.getModel(), row.getEffort(), row.getUltraMode(), row.getFastMode());
+  }
+
+  private static void checkProviderSettings(String agent, Boolean ultraMode, Boolean fastMode) {
+    if ("claude-code".equals(agent) || "codex".equals(agent)) return;
+    if (fastMode != null) {
+      throw ProblemException.unprocessable("Fast mode", "This provider configures speed through its available models.", "/fastMode");
+    }
+    if (ultraMode != null) {
+      throw ProblemException.unprocessable("Ultra mode", "Choose a Claude Code or Codex account for Ultra mode.", "/ultraMode");
+    }
   }
 
   private static String text(String text, int max, String pointer) {

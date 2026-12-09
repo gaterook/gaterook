@@ -96,7 +96,7 @@ final class ClaudeLaunch {
    *       as in its worktree. Every other mode turns the sandbox off, so no command skips the ask because it is
    *       sandboxed.</li>
    * </ul>
-   * Bypass permissions, chosen explicitly, adds nothing. Rule paths start with {@code //} (absolute; a single
+   * Bypass permissions, chosen explicitly, adds no permission rules. Rule paths start with {@code //} (absolute; a single
    * {@code /} would be relative to this file's folder); sandbox paths are plain absolute paths.
    */
   static ObjectNode settings(Spec spec, boolean sandbox) {
@@ -105,6 +105,12 @@ final class ClaudeLaunch {
 
   static ObjectNode settings(Spec spec, boolean sandbox, List<WorktreeGit> git) {
     ObjectNode root = JsonNodeFactory.instance.objectNode();
+    if (spec.settings().ultraMode() != null) {
+      root.put("ultracode", spec.settings().ultraMode());
+    }
+    if (spec.settings().fastMode() != null) {
+      root.put("fastMode", spec.settings().fastMode());
+    }
     Mode mode = spec.settings().mode();
     if (mode == Mode.BYPASS) {
       return root;

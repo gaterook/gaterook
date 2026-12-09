@@ -1153,7 +1153,11 @@ class RunsApiIT {
 
   @Test
   void theComposerSavesModelAndEffortBeforeTheNextAgentLaunch() throws Exception {
-    String id = start("say First reply\nexit-after-reply", "ask", ",\"model\":\"sonnet\"").at("/run/id").asString();
+    JsonNode first = start("say First reply\nexit-after-reply", "ask",
+        ",\"model\":\"sonnet\",\"ultraMode\":true,\"fastMode\":false").get("run");
+    assertThat(first.required("ultraMode").booleanValue()).isTrue();
+    assertThat(first.required("fastMode").booleanValue()).isFalse();
+    String id = first.required("id").asString();
     String path = "/api/development/runs/" + id;
     Path launches = runDir(id).resolve("launches.jsonl");
     awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the first agent to exit");
@@ -1161,8 +1165,12 @@ class RunsApiIT {
     CompletableFuture<Void> choose = new CompletableFuture<>();
     var model = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("model", "opus")));
     var effort = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("effort", "high")));
+    var ultra = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("ultraMode", false)));
+    var fast = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("fastMode", true)));
     choose.complete(null);
-    CompletableFuture.allOf(model, effort).get(30, TimeUnit.SECONDS);
+    CompletableFuture.allOf(model, effort, ultra, fast).get(30, TimeUnit.SECONDS);
+    api.expect(422, HttpMethod.PATCH, path, Map.of("ultraMode", "false"));
+    api.expect(409, HttpMethod.PATCH, path, Map.of("ultraMode", true, "agentGeneration", 1));
     api.expect(409, HttpMethod.PATCH, path, Map.of("model", "haiku", "agentGeneration", 1));
     api.expect(409, HttpMethod.PATCH, path, Map.of("mode", "bypass", "confirm", "bypass-permissions", "effort", "low"));
     api.expect(422, HttpMethod.PATCH, path, Map.of("model", "haiku", "effort", "invalid"));
@@ -1171,6 +1179,14 @@ class RunsApiIT {
     assertThat(saved.path("state").asString()).isEqualTo("ready");
     assertThat(saved.path("model").asString()).isEqualTo("opus");
     assertThat(saved.path("effort").asString()).isEqualTo("high");
+    assertThat(saved.required("ultraMode").booleanValue()).isFalse();
+    assertThat(saved.required("fastMode").booleanValue()).isTrue();
+    core.jdbc().update("update development_run set ultra_mode = 1 where id = ?", id);
+    try {
+      api.expect(409, HttpMethod.PATCH, path, Map.of("ultraMode", false));
+    } finally {
+      core.jdbc().update("update development_run set ultra_mode = 0 where id = ?", id);
+    }
     assertThat(saved.path("mode").asString()).isEqualTo("ask");
     assertThat(preview().path("model").asString()).isEqualTo("opus");
     assertThat(lines(launches)).hasSize(1);
@@ -1180,6 +1196,9 @@ class RunsApiIT {
     JsonNode resumed = lines(launches).getLast();
     assertThat(arg(resumed, "--model")).isEqualTo("opus");
     assertThat(arg(resumed, "--effort")).isEqualTo("high");
+    JsonNode nativeSettings = JSON.readTree(runDir(id).resolve("settings.json").toFile());
+    assertThat(nativeSettings.required("ultracode").booleanValue()).isFalse();
+    assertThat(nativeSettings.required("fastMode").booleanValue()).isTrue();
 
     api.expect(200, HttpMethod.POST, path + "/stop", null);
     JsonNode defaults = api.expect(200, HttpMethod.PATCH, path, Map.of("model", "", "effort", ""));
@@ -2251,7 +2270,8 @@ class RunsApiIT {
   @Test
   void aSwitchStartsTheSelectedProviderInTheSameWorktreeAndRetiresThePreviousGrants() throws Exception {
     String id = start("write progress.txt half done\ntodo\nsay previous conversation", "edit",
-        ",\"model\":\"sonnet\",\"effort\":\"high\",\"endpoints\":[\"default\"],\"skills\":[\"/ecc:generating-python-installer\"]")
+        ",\"model\":\"sonnet\",\"effort\":\"high\",\"ultraMode\":true,\"fastMode\":false,"
+            + "\"endpoints\":[\"default\"],\"skills\":[\"/ecc:generating-python-installer\"]")
         .at("/run/id").asString();
     JsonNode reviewed = awaitRun(id, RunsApiIT::idle, "Claude Code to finish");
     assertThat(reviewed.get("needsContext").asBoolean()).isFalse();
@@ -2291,6 +2311,8 @@ class RunsApiIT {
       assertThat(Path.of(switched.get("worktree").asString()).resolve("progress.txt")).hasContent("half done");
       assertThat(switched.get("model").isNull()).isTrue();
       assertThat(switched.get("effort").isNull()).isTrue();
+      assertThat(switched.required("ultraMode").isNull()).isTrue();
+      assertThat(switched.required("fastMode").isNull()).isTrue();
       assertThat(reviewed.get("plan").isNull()).isFalse();
       assertThat(switched.get("plan").isNull()).isTrue();
       assertThat(items(id, "agent-switch")).singleElement().satisfies(item -> {

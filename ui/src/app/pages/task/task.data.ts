@@ -1,6 +1,7 @@
 import { AgentAccount, ChangedFile, DevelopmentAgent, QueuedMessage, Run, RunDiff, RunItem, RunMode, RunPlan } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
 import { clientName } from '../../kit/elements/shared/client-mark';
+import { cursorModelLabel } from './cursor-model';
 
 /** The modes in the kit's order: the label, the start review's hint, and the Run card's sentence. */
 export const MODES: readonly {
@@ -33,6 +34,7 @@ export const EFFORTS: readonly { readonly id: string; readonly label: string }[]
   { id: 'low', label: 'Low' },
   { id: 'medium', label: 'Medium' },
   { id: 'high', label: 'High' },
+  { id: 'xhigh', label: 'Extra high' },
   { id: 'max', label: 'Max' },
 ];
 
@@ -42,14 +44,12 @@ export function modeLabel(mode: string): string {
 
 export function effortLabel(effort: string | null): string {
   if (!effort) return 'Default';
-  return (
-    EFFORTS.find((e) => e.id === effort)?.label ?? (effort === 'xhigh' ? 'Extra high' : effort)
-  );
+  return EFFORTS.find((e) => e.id === effort)?.label ?? effort;
 }
 
 /** "Opus · Max effort", "Default model". */
-export function modelLine(run: Pick<Run, 'model' | 'effort'>): string {
-  const model = run.model || 'Default model';
+export function modelLine(run: Pick<Run, 'model' | 'effort'> & { agent?: string }): string {
+  const model = (run.agent === 'cursor' && run.model ? cursorModelLabel(run.model) : run.model) || 'Default model';
   return run.effort ? `${model} · ${effortLabel(run.effort)} effort` : model;
 }
 

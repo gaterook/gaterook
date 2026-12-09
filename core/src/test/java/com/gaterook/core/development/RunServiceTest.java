@@ -241,7 +241,7 @@ class RunServiceTest {
     run.session(session);
     service.adopt(run, row.getId(), row.getAccountId(), List.of());
 
-    assertThatThrownBy(() -> service.configure(row.getId(), "bypass", null, null, "bypass-permissions", 0))
+    assertThatThrownBy(() -> service.configure(row.getId(), "bypass", null, null, null, null, "bypass-permissions", 0))
         .isInstanceOf(CannotCreateTransactionException.class);
     verify(session, never()).configure(any());
     assertThat(run.broker().mode()).isEqualTo(AgentSession.Mode.EDIT);
@@ -273,7 +273,7 @@ class RunServiceTest {
         return false;
       });
 
-      assertThatThrownBy(() -> service.configure(row.getId(), requested.id(), null, null, "bypass-permissions", 0))
+      assertThatThrownBy(() -> service.configure(row.getId(), requested.id(), null, null, null, null, "bypass-permissions", 0))
           .hasMessageContaining("can't take that change");
       verify(session).close();
       assertThat(run.ending()).isTrue();
@@ -297,7 +297,7 @@ class RunServiceTest {
     run.session(session);
     service.adopt(run, row.getId(), row.getAccountId(), List.of());
 
-    assertThatThrownBy(() -> service.configure(row.getId(), "ask", null, null, null, 0))
+    assertThatThrownBy(() -> service.configure(row.getId(), "ask", null, null, null, null, null, 0))
         .isInstanceOf(CannotCreateTransactionException.class);
     verify(session).configure(new AgentSession.Settings(AgentSession.Mode.ASK, null, null));
     verify(session, never()).configure(new AgentSession.Settings(AgentSession.Mode.BYPASS, null, null));
