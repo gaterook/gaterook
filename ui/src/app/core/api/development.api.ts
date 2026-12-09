@@ -339,6 +339,8 @@ export interface AgentModelList {
   readonly defaultModel?: string | null;
   readonly ultraMode?: boolean | null;
   readonly fastMode?: boolean | null;
+  /** When the core discovered these models from the CLI (used to compute the 12-hour TTL). */
+  readonly loadedAt?: Iso | null;
 }
 
 /** A coding agent of the core's catalog: `state` is ready, tooOld, missing or unknown; `methods`: install, update. */
@@ -935,8 +937,15 @@ export class DevelopmentApi {
     return this.api.post('/api/development/issues/draft', request);
   }
 
-  accountModels(accountId: string, model?: string): Promise<AgentModelList> {
-    return this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`, model ? { model } : undefined);
+  accountModels(accountId: string, modelOrRefresh?: string | boolean, refresh = false): Promise<AgentModelList> {
+    const model = typeof modelOrRefresh === 'string' ? modelOrRefresh : undefined;
+    const force = typeof modelOrRefresh === 'boolean' ? modelOrRefresh : refresh;
+    const params: { model?: string; refresh?: string } = {};
+    if (model) params.model = model;
+    if (force) params.refresh = 'true';
+    return Object.keys(params).length
+      ? this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`, params)
+      : this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`);
   }
 
   agents(): Promise<DevelopmentAgent[]> {

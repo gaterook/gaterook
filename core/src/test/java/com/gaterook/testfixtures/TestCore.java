@@ -48,6 +48,11 @@ public final class TestCore implements AutoCloseable {
     if (java.util.Arrays.stream(extraArgs).noneMatch(a -> a.startsWith("--gateway.clients.user-home="))) {
       args.add("--gateway.clients.user-home=" + home.resolve("user-home"));
     }
+    // Avoid probing real local AI IDE CLIs during unrelated integration tests unless fake programs are supplied.
+    if (java.util.Arrays.stream(extraArgs).noneMatch(a -> a.startsWith("--gateway.development.preload-models=")
+        || a.startsWith("--gateway.development.test-programs="))) {
+      args.add("--gateway.development.preload-models=false");
+    }
     args.addAll(List.of(extraArgs));
     // The launcher's contexts, with every answer of the by-type cache checked against Spring's own.
     ConfigurableApplicationContext context = new SpringApplicationBuilder(GatewayApplication.class)

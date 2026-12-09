@@ -508,16 +508,39 @@ describe('Start review', () => {
       await fixture.whenStable();
     };
     const options = () => Array.from(el.querySelectorAll('#tk-model-menu [role="option"]')).map(o => o.textContent?.trim());
-    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1');
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1', false);
     await openPicker();
     expect(options()).toEqual(['Default', 'Account Sonnet']);
     api.accountModels.mockResolvedValueOnce({ models: [], message: 'The CLI did not offer any models.' });
     host.preview.set(preview({ accountId: 'ac_cc_2' }));
     await fixture.whenStable();
-    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2');
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2', false);
     await openPicker();
     expect(options()).toEqual(['Default']);
     expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
+  });
+
+  it('reuses cached models without showing a spinner or requesting again when switching IDEs back and forth', async () => {
+    api.accountModels.mockImplementation((id: string) =>
+      Promise.resolve({
+        models: [{ id: `model-${id}`, label: `Model ${id}` }],
+        message: null,
+      }),
+    );
+    const { el, fixture, host } = await render();
+    expect(api.accountModels).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('#tk-model .gw-spinner')).toBeNull();
+
+    host.preview.set(preview({ agent: 'cursor', accountId: 'ac_cursor' }));
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenCalledTimes(2);
+
+    // Switching back to Claude Code uses cache immediately with no spinner and no extra request.
+    host.preview.set(preview({ agent: 'claude-code', accountId: 'ac_cc_1' }));
+    TestBed.tick();
+    expect(el.querySelector('#tk-model .gw-spinner')).toBeNull();
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenCalledTimes(2);
   });
 
   it('starts with the last used model and keeps a newer family shortcut after the preview refreshes', async () => {

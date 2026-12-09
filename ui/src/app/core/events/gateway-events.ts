@@ -115,6 +115,8 @@ export interface GatewayEvents {
   'development.trackers': { readonly changed: boolean; readonly connectionId?: string };
   /** Agents or their accounts changed (a scan, an install, a sign-in); never what changed. */
   'development.agents': { readonly changed: boolean };
+  /** A coding agent account's model catalog finished loading in the background. */
+  'development.models': { readonly accountId: string };
   /** A tracker sign-in in the browser moved on: read the flow again. */
   'development.sign-in': { readonly flowId: string; readonly state: string };
   /** A run changed (at most every 250 ms): its state, what it waits for and its latest item; read `items?after=`. */

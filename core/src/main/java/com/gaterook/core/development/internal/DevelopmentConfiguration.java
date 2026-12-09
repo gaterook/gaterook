@@ -29,6 +29,8 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -101,10 +103,10 @@ class DevelopmentConfiguration {
         Duration.ofMinutes(10), accountId -> agents.getObject().checkSignIn(accountId));
   }
 
-  @Bean
+  @Bean(destroyMethod = "close")
   DevelopmentAgents developmentAgents(AgentDetector detector, AgentAccounts accounts, AccountStatus status,
       AccountLogin login, AgentInstaller installer, Jobs jobs, EventBus events, AgentProcessLauncher launcher,
-      GatewayPaths paths, Masker masker,
+      GatewayPaths paths, Masker masker, Clock clock,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       org.springframework.beans.factory.ObjectProvider<RunService> runs) {
     return new DevelopmentAgents(detector, accounts, status, login, installer, jobs, events, System::getenv,
@@ -115,6 +117,15 @@ class DevelopmentConfiguration {
           } else {
             service.removeAccount(id, removal);
           }
-        }, new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT));
+        }, new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT), clock);
+  }
+
+  /** Preloads model lists for connected AI IDEs in the background once the core is ready. */
+  @Bean
+  ApplicationListener<ApplicationReadyEvent> developmentModelPreloader(DevelopmentAgents agents,
+      @Value("${gateway.development.preload-models:true}") boolean preloadModels) {
+    return event -> {
+      if (preloadModels) agents.startBackgroundPreload();
+    };
   }
 }

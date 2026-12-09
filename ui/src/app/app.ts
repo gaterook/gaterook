@@ -280,8 +280,12 @@ export class App {
         this.consents.start();
         this.noticeToasts.start();
         this.development.followRuns();
-        if (again) this.reload();
-        else void this.settings.load();
+        if (again) {
+          this.reload();
+        } else {
+          this.development.preloadModels();
+          void this.settings.load();
+        }
       });
     });
     // Another core instance answers: its event ids start over, so the stream starts fresh (no old Last-Event-ID).
@@ -289,6 +293,7 @@ export class App {
       if (this.core.instanceChanges() === 0) return;
       untracked(() => {
         this.events.restart();
+        this.development.resetModels();
         this.reload();
       });
     });
@@ -343,6 +348,7 @@ export class App {
     void this.consents.refresh();
     void this.settings.load();
     void this.development.refreshSummary();
+    this.development.preloadModels();
   }
 
   /**

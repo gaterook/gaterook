@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
+import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -54,6 +55,7 @@ export interface Refusal {
 })
 export class GwRunComposer {
   private readonly api = inject(DevelopmentApi);
+  private readonly modelStore = inject(AgentModelsStore);
   private readonly toasts = inject(ToastService);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly cdr = inject(ChangeDetectorRef);
@@ -323,6 +325,9 @@ export class GwRunComposer {
         const changed = await this.api.configureRun(run.id, change, run.agentGeneration ?? 0);
         if (field === 'model' && typeof value === 'string' && stillHere()) {
           this.modelChanges.update(ids => [value, ...ids.filter(id => id !== value)].slice(0, 3));
+        }
+        if (field === 'model' && typeof value === 'string' && run.accountId) {
+          this.modelStore.rememberModel(run.accountId, value);
         }
         return changed;
       } catch (e) {

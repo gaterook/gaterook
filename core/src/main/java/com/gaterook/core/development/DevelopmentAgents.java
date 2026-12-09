@@ -15,13 +15,22 @@ import com.gaterook.core.development.internal.session.CursorModelPreferences;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
@@ -29,7 +38,11 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * an account in, installing or updating a program, and the jobs those start. Everything is named by ids the core
  * knows (an agent of the fixed catalog, an account row, a job); no command, URL or path comes in from the caller.
  */
-public class DevelopmentAgents {
+public class DevelopmentAgents implements AutoCloseable {
+
+  /** How long a discovered model list stays valid in memory before refreshing (or until restart). */
+  public static final Duration MODEL_CACHE_TTL = Duration.ofHours(12);
+  private static final Logger log = LoggerFactory.getLogger(DevelopmentAgents.class);
 
   /**
    * One account. {@code folder} is the real folder its program keeps the sign-in in ({@code null}: the OS keyring),
@@ -64,11 +77,24 @@ public class DevelopmentAgents {
       this(id, label, favorite, null, null);
     }
   }
-  /** Provider settings for the probed account/model, or null if the CLI did not report them. */
+
+  /**
+   * Provider settings for the probed account or model. {@code loadedAt} is when this catalog was read from the CLI;
+   * null when the answer was empty or failed and must not be cached.
+   */
   public record ModelList(List<ModelOption> models, String message, List<String> recentModelIds, Boolean ultraMode,
-      String defaultModel, Boolean fastMode) {
+      String defaultModel, Boolean fastMode, Instant loadedAt) {
     public ModelList(List<ModelOption> models, String message) {
-      this(models, message, List.of(), null, null, null);
+      this(models, message, List.of(), null, null, null, null);
+    }
+
+    public ModelList(List<ModelOption> models, String message, List<String> recentModelIds) {
+      this(models, message, recentModelIds, null, null, null, null);
+    }
+
+    public ModelList(List<ModelOption> models, String message, List<String> recentModelIds, Boolean ultraMode,
+        String defaultModel, Boolean fastMode) {
+      this(models, message, recentModelIds, ultraMode, defaultModel, fastMode, null);
     }
   }
 
@@ -100,9 +126,26 @@ public class DevelopmentAgents {
   private final Supplier<Map<String, String>> coreEnv;
   private final Path userHome;
   private final AccountRemoval removal;
+  private final Clock clock;
   private final Map<String, AgentDetector.Detection> detections = new ConcurrentHashMap<>();
   /** What the status commands said, by account id; kept in memory only. */
   private final Map<String, AccountStatus.Result> signIns = new ConcurrentHashMap<>();
+  /** In-memory model catalogs by account id, valid for {@link #MODEL_CACHE_TTL} or until restart. */
+  private final Map<String, CachedModels> modelCache = new ConcurrentHashMap<>();
+  /** Deduplicates concurrent model probes per account id. */
+  private final Map<String, CompletableFuture<ModelList>> inFlightModels = new ConcurrentHashMap<>();
+  /** Monotonic generation per account id so invalidated/removed accounts never accept stale completions. */
+  private final Map<String, AtomicLong> modelGenerations = new ConcurrentHashMap<>();
+  /** Bounds background preloads to two concurrent probes so interactive refreshes keep a catalog slot free. */
+  private final Semaphore preloadSlots = new Semaphore(2);
+  private final Set<Thread> preloadThreads = ConcurrentHashMap.newKeySet();
+  private volatile boolean closed;
+
+  private record CachedModels(ModelList catalog, Instant loadedAt) {
+    boolean fresh(Instant now) {
+      return loadedAt != null && now.isBefore(loadedAt.plus(MODEL_CACHE_TTL));
+    }
+  }
 
   /** How an account is removed: the runs may refuse first, while one of the account's is in progress. */
   public interface AccountRemoval {
@@ -119,6 +162,13 @@ public class DevelopmentAgents {
   public DevelopmentAgents(AgentDetector detector, AgentAccounts accounts, AccountStatus status, AccountLogin login,
       AgentInstaller installer, Jobs jobs, EventBus events, Supplier<Map<String, String>> coreEnv, Path userHome,
       AccountRemoval removal, AgentModelCatalog models) {
+    this(detector, accounts, status, login, installer, jobs, events, coreEnv, userHome, removal, models,
+        Clock.systemUTC());
+  }
+
+  public DevelopmentAgents(AgentDetector detector, AgentAccounts accounts, AccountStatus status, AccountLogin login,
+      AgentInstaller installer, Jobs jobs, EventBus events, Supplier<Map<String, String>> coreEnv, Path userHome,
+      AccountRemoval removal, AgentModelCatalog models, Clock clock) {
     this.models = models;
     this.detector = detector;
     this.accounts = accounts;
@@ -130,6 +180,27 @@ public class DevelopmentAgents {
     this.coreEnv = coreEnv;
     this.userHome = userHome;
     this.removal = removal;
+    this.clock = clock == null ? Clock.systemUTC() : clock;
+  }
+
+  /** Detects connected AI IDEs and preloads their model lists in the background without blocking startup or UI. */
+  public void startBackgroundPreload() {
+    if (closed || detector == null || accounts == null || models == null) return;
+    runPreloadThread("development-models-startup", () -> {
+      if (detections.size() < AgentCatalog.all().size()) {
+        detectAll();
+      }
+      preloadAllReadyAccounts();
+    });
+  }
+
+  @Override
+  public void close() {
+    closed = true;
+    for (Thread thread : preloadThreads) {
+      thread.interrupt();
+    }
+    preloadThreads.clear();
   }
 
   /**
@@ -139,28 +210,41 @@ public class DevelopmentAgents {
   public List<AgentView> agents() {
     if (detections.size() < AgentCatalog.all().size()) {
       detectAll();
+      preloadAllReadyAccounts();
     }
     return view();
   }
 
   /** Looks for the programs again, the login shell's {@code PATH} included. */
   public List<AgentView> scan() {
+    Map<String, AgentDetector.Detection> previous = Map.copyOf(detections);
     LocalPrograms.refresh();
     detectAll();
     announceChange();
+    for (AgentSpec spec : AgentCatalog.all()) {
+      AgentDetector.Detection before = previous.get(spec.id());
+      AgentDetector.Detection after = detections.get(spec.id());
+      boolean changed = before == null || before.state() != after.state()
+          || !Objects.equals(before.program(), after.program()) || !Objects.equals(before.version(), after.version());
+      preloadAgentModels(spec.id(), changed);
+    }
     return view();
   }
 
   /** Looks for one agent's program again and asks its accounts' sign-ins; what an installer's end calls. */
   public void detectAgain(String agent) {
-    AgentCatalog.find(agent).ifPresent(this::detectAndCheck);
-    announceChange();
+    AgentCatalog.find(agent).ifPresent(spec -> {
+      detectAndCheck(spec);
+      announceChange();
+      preloadAgentModels(spec.id(), true);
+    });
   }
 
   /** Asks the account's agent again whether the account is signed in; what the end of a sign-in calls. */
   public void checkSignIn(String accountId) {
+    AgentAccounts.Account account = null;
     try {
-      AgentAccounts.Account account = accounts.get(accountId);
+      account = accounts.get(accountId);
       AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
       AgentDetector.Detection found = detections.get(spec.id());
       check(spec, found != null ? found : detector.detect(spec), account);
@@ -168,15 +252,27 @@ public class DevelopmentAgents {
       // The account was removed meanwhile: there is nothing to ask.
       signIns.remove(accountId);
     }
+    invalidateModels(accountId);
     announceChange();
+    if (account != null && shouldPreload(account)) {
+      preloadAccountModels(account.id());
+    }
   }
 
   public ModelList models(String accountId) {
-    return models(accountId, null);
+    return models(accountId, null, false);
   }
 
   /** Only an intact account row and its checked folder determine which CLI and sign-in answer. */
   public ModelList models(String accountId, String model) {
+    return models(accountId, model, false);
+  }
+
+  /**
+   * Returns a cached catalog while it is inside {@link #MODEL_CACHE_TTL}. {@code model} probes one model's native
+   * settings; {@code refresh} reads that catalog from the CLI again.
+   */
+  public ModelList models(String accountId, String model, boolean refresh) {
     if (model != null && !AgentModelCatalog.validModel(model)) {
       throw ProblemException.unprocessable("Model", "Choose a valid model.", "/model");
     }
@@ -188,25 +284,30 @@ public class DevelopmentAgents {
     Path folder = accounts.folderFor(accountId);
     AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
     if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
+      invalidateModels(accountId);
       return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
     }
-    Map<String, String> env = coreEnv.get();
-    AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
-    Supplier<AccountStatus.Result> signIn = () -> status.check(spec, launch.program(), launch.env());
-    return models.list(spec, launch, model, () -> signIn.get().state() == AccountStatus.State.SIGNED_IN, catalog -> {
-      ModelList grouped = spec.id().equals("cursor") && account.usual()
-          ? CursorModelPreferences.apply(catalog, userHome, env, signIn)
-          : catalog;
-      var offered = grouped.models().stream().map(ModelOption::id).collect(Collectors.toSet());
-      List<String> recent = accounts.recentModels(account.id()).stream()
-          .filter(id -> id.isEmpty() || offered.contains(id)).toList();
-      return new ModelList(grouped.models(), grouped.message(), recent, grouped.ultraMode(), grouped.defaultModel(), grouped.fastMode());
-    });
+    String key = cacheKey(accountId, model);
+    if (refresh) {
+      invalidateModel(key);
+    } else {
+      CachedModels cached = modelCache.get(key);
+      if (cached != null && cached.fresh(clock.instant())) {
+        return withRecent(account.id(), cached.catalog(), cached.loadedAt());
+      }
+    }
+    ModelList loaded = loadOrJoinModels(spec, account, program, folder, model, false);
+    return withRecent(account.id(), loaded, loaded.loadedAt());
   }
 
   public AccountView addAccount(String agent, String name) {
-    AccountView added = view(accounts.add(agent, name));
+    AgentAccounts.Account created = accounts.add(agent, name);
+    AccountView added = view(created);
     announceChange();
+    AgentDetector.Detection detected = detections.get(agent);
+    if (detected == null || detected.state() == AgentDetector.State.READY) {
+      preloadAccountModels(created.id());
+    }
     return added;
   }
 
@@ -226,6 +327,7 @@ public class DevelopmentAgents {
   public void removeAccount(String id, long version) {
     removal.remove(id, () -> accounts.remove(id, version));
     signIns.remove(id);
+    invalidateModels(id);
     announceChange();
   }
 
@@ -323,6 +425,170 @@ public class DevelopmentAgents {
 
   /** Tells the UI that agents or accounts changed ({@code development.agents}); never what changed. */
   public void announceChange() {
-    events.publish("development.agents", JsonNodeFactory.instance.objectNode().put("changed", true));
+    if (events != null) {
+      events.publish("development.agents", JsonNodeFactory.instance.objectNode().put("changed", true));
+    }
+  }
+
+  private void announceModelsLoaded(String accountId) {
+    if (events != null) {
+      events.publish("development.models", JsonNodeFactory.instance.objectNode().put("accountId", accountId));
+    }
+  }
+
+  private void preloadAllReadyAccounts() {
+    if (closed || models == null || accounts == null) return;
+    for (AgentSpec spec : AgentCatalog.all()) {
+      preloadAgentModels(spec.id(), false);
+    }
+  }
+
+  private void preloadAgentModels(String agentId, boolean invalidate) {
+    if (closed || models == null || accounts == null) return;
+    AgentDetector.Detection detection = detections.get(agentId);
+    boolean ready = detection != null && detection.program() != null && detection.state() == AgentDetector.State.READY;
+    for (AgentAccounts.Account account : accounts.list(agentId)) {
+      if (!ready || !shouldPreload(account)) {
+        invalidateModels(account.id());
+        continue;
+      }
+      if (invalidate) {
+        invalidateModels(account.id());
+      }
+      preloadAccountModels(account.id());
+    }
+  }
+
+  private boolean shouldPreload(AgentAccounts.Account account) {
+    if (!account.verified()) return false;
+    AccountStatus.Result signIn = signIns.get(account.id());
+    return signIn == null || signIn.state() != AccountStatus.State.NOT_SIGNED_IN;
+  }
+
+  private void preloadAccountModels(String accountId) {
+    if (closed || models == null || accounts == null) return;
+    CachedModels cached = modelCache.get(accountId);
+    if (cached != null && cached.fresh(clock.instant())) return;
+    if (inFlightModels.containsKey(accountId)) return;
+    runPreloadThread("development-models-" + accountId, () -> {
+      boolean acquired = false;
+      try {
+        preloadSlots.acquire();
+        acquired = true;
+        if (closed) return;
+        CachedModels current = modelCache.get(accountId);
+        if (current != null && current.fresh(clock.instant())) return;
+        AgentAccounts.Account account = accounts.get(accountId);
+        if (!shouldPreload(account)) return;
+        AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
+        Path folder = accounts.folderFor(accountId);
+        AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
+        if (program.program() == null || program.state() != AgentDetector.State.READY) return;
+        loadOrJoinModels(spec, account, program, folder, null, true);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } catch (RuntimeException e) {
+        log.debug("Background model preload skipped for {}: {}", accountId, e.getMessage());
+      } finally {
+        if (acquired) preloadSlots.release();
+      }
+    });
+  }
+
+  private void runPreloadThread(String name, Runnable task) {
+    if (closed) return;
+    Thread.ofVirtual().name(name).start(() -> {
+      Thread self = Thread.currentThread();
+      preloadThreads.add(self);
+      try {
+        if (!closed) task.run();
+      } catch (RuntimeException e) {
+        log.debug("Background task {} ended: {}", name, e.getMessage());
+      } finally {
+        preloadThreads.remove(self);
+      }
+    });
+  }
+
+  private ModelList loadOrJoinModels(AgentSpec spec, AgentAccounts.Account account, AgentDetector.Detection program,
+      Path folder, String model, boolean background) {
+    String accountId = account.id();
+    String key = cacheKey(accountId, model);
+    long gen = generation(accountId).get();
+    CompletableFuture<ModelList> created = new CompletableFuture<>();
+    CompletableFuture<ModelList> existing = inFlightModels.putIfAbsent(key, created);
+    if (existing != null) {
+      return existing.join();
+    }
+    try {
+      ModelList fetched = fetchModels(spec, account, program, folder, model);
+      if (!fetched.models().isEmpty()) {
+        Instant loadedAt = clock.instant();
+        ModelList result = copy(fetched, List.of(), loadedAt);
+        if (!closed && generation(accountId).get() == gen) {
+          modelCache.put(key, new CachedModels(result, loadedAt));
+          if (background && model == null) announceModelsLoaded(accountId);
+        }
+        created.complete(result);
+        return result;
+      }
+      ModelList empty = copy(fetched, List.of(), null);
+      created.complete(empty);
+      return empty;
+    } catch (RuntimeException e) {
+      created.completeExceptionally(e);
+      throw e;
+    } finally {
+      inFlightModels.remove(key, created);
+    }
+  }
+
+  private ModelList fetchModels(AgentSpec spec, AgentAccounts.Account account, AgentDetector.Detection program,
+      Path folder, String model) {
+    Map<String, String> env = coreEnv.get();
+    AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
+    Supplier<AccountStatus.Result> signIn = () -> status.check(spec, launch.program(), launch.env());
+    return models.list(spec, launch, model, () -> signIn.get().state() == AccountStatus.State.SIGNED_IN, catalog -> {
+      ModelList grouped = model == null && spec.id().equals("cursor") && account.usual()
+          ? CursorModelPreferences.apply(catalog, userHome, env, signIn)
+          : catalog;
+      return copy(grouped, List.of(), null);
+    });
+  }
+
+  private ModelList withRecent(String accountId, ModelList catalog, Instant loadedAt) {
+    if (catalog.models().isEmpty()) {
+      return copy(catalog, List.of(), loadedAt);
+    }
+    var offered = catalog.models().stream().map(ModelOption::id).collect(Collectors.toSet());
+    List<String> recent = accounts.recentModels(accountId).stream()
+        .filter(id -> id.isEmpty() || offered.contains(id)).toList();
+    return copy(catalog, recent, loadedAt);
+  }
+
+  private static ModelList copy(ModelList catalog, List<String> recent, Instant loadedAt) {
+    return new ModelList(catalog.models(), catalog.message(), recent, catalog.ultraMode(), catalog.defaultModel(),
+        catalog.fastMode(), loadedAt);
+  }
+
+  private static String cacheKey(String accountId, String model) {
+    return model == null || model.isEmpty() ? accountId : accountId + '\0' + model;
+  }
+
+  private void invalidateModels(String accountId) {
+    generation(accountId).incrementAndGet();
+    modelCache.keySet().removeIf(key -> key.equals(accountId) || key.startsWith(accountId + '\0'));
+    inFlightModels.keySet().removeIf(key -> key.equals(accountId) || key.startsWith(accountId + '\0'));
+  }
+
+  private void invalidateModel(String key) {
+    int split = key.indexOf('\0');
+    generation(split < 0 ? key : key.substring(0, split)).incrementAndGet();
+    modelCache.remove(key);
+    inFlightModels.remove(key);
+  }
+
+  private AtomicLong generation(String accountId) {
+    return modelGenerations.computeIfAbsent(accountId, ignored -> new AtomicLong());
   }
 }

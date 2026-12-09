@@ -22,6 +22,7 @@ import {
   RunMode,
   RunPreview,
 } from '../../core/api/development.api';
+import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -71,6 +72,7 @@ export function worktreeOf(folder: string, branch: string): string {
 })
 export class GwRunStart {
   private readonly api = inject(DevelopmentApi);
+  private readonly modelStore = inject(AgentModelsStore);
   private readonly toasts = inject(ToastService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly handoff = inject(TaskStartAttachments);
@@ -411,6 +413,7 @@ export class GwRunStart {
           title: `${p.key}: not everything was done`,
           body: sent.warnings.join(' '),
         });
+      if (p.accountId) this.modelStore.rememberModel(p.accountId, this.model());
       if (current) this.started.emit(sent.run);
     } catch (err) {
       if (this.lifetime.destroyed) {

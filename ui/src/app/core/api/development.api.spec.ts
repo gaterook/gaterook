@@ -172,7 +172,13 @@ describe('DevelopmentApi', () => {
     await api.removeAccount('aa_1', 3);
     await api.makeDefault('aa_1');
     await api.signIn('aa_1');
-    expect(http.get).toHaveBeenCalledWith('/api/development/agents');
+    await api.accountModels('aa_1');
+    await api.accountModels('aa_1', true);
+    expect(http.get.mock.calls).toEqual([
+      ['/api/development/agents'],
+      ['/api/development/agents/accounts/aa_1/models'],
+      ['/api/development/agents/accounts/aa_1/models', { refresh: 'true' }],
+    ]);
     expect(http.post.mock.calls).toEqual([
       ['/api/development/agents/scan'],
       ['/api/development/agents/claude-code/accounts', { name: 'Work' }],

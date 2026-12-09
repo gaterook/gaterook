@@ -1,22 +1,41 @@
-import { computed, inject, resource } from '@angular/core';
+import { computed, effect, inject, resource, untracked } from '@angular/core';
 import { AgentModelList, AgentModelOption, DevelopmentApi } from '../../core/api/development.api';
-import { problem } from '../tasks/trackers.data';
+import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { cursorModelOption } from './cursor-model';
 
-/** Only the current account's answer can populate its picker, even when another request finishes later. */
+/**
+ * The current account's model list, served from the shared 12-hour cache, plus a live probe when Claude needs
+ * model-specific modes or Cursor needs a saved variant that the cached catalog does not offer.
+ */
 export function accountModels(accountId: () => string | undefined, provider: () => string, selectedModel: () => string) {
   const api = inject(DevelopmentApi);
-  const catalog = resource({
-    params: accountId,
-    loader: async ({ params }): Promise<AgentModelList> => {
-      try {
-        return await api.accountModels(params);
-      } catch (err) {
-        return { models: [], message: problem(err, 'The models didn’t load').detail };
+  const store = inject(AgentModelsStore);
+  effect(() => {
+    const id = accountId();
+    if (!id) return;
+    // A new preview for the same account must not reload a completed empty or failed catalog.
+    untracked(() => {
+      const current = store.entry(id);
+      if (!current) {
+        void store.ensure(id);
+        return;
       }
-    },
+      if (!current.loading && current.loadedAt !== null && current.list?.models.length && !store.isFresh(id)) {
+        void store.ensure(id);
+      }
+    });
   });
-  // Keep the account list visible while Claude checks model-specific modes or Cursor checks a saved variant.
+  const entry = computed(() => {
+    const id = accountId();
+    return id ? store.entry(id) : undefined;
+  });
+  const catalogValue = computed(() => entry()?.list ?? undefined);
+  const loading = computed(() => {
+    const id = accountId();
+    if (!id) return false;
+    const current = entry();
+    return current ? current.loading : true;
+  });
   const pending = new Map<string, Promise<AgentModelList>>();
   function probe(account: string, model: string): Promise<AgentModelList> {
     const key = JSON.stringify([account, model]);
@@ -35,16 +54,16 @@ export function accountModels(accountId: () => string | undefined, provider: () 
     params: () => {
       const account = accountId();
       const model = selectedModel();
-      return account && needsProbe(catalog.value(), model) ? { account, model } : undefined;
+      return account && needsProbe(catalogValue(), model) ? { account, model } : undefined;
     },
     loader: ({ params }) => probe(params.account, params.model),
   });
   const selectedOption = (list: AgentModelList | undefined, model: string) =>
     list?.models.find(option => option.id === (model || list.defaultModel));
   return {
-    defaultModel: computed(() => catalog.value()?.defaultModel ?? ''),
+    defaultModel: computed(() => catalogValue()?.defaultModel ?? ''),
     optionAfterPick(agent: string, model: string): Promise<AgentModelOption | undefined> {
-      const list = catalog.value();
+      const list = catalogValue();
       const account = accountId();
       if (agent === 'claude-code' && account && needsProbe(list, model)) {
         return probe(account, model).then(result => selectedOption(result, model));
@@ -55,16 +74,16 @@ export function accountModels(accountId: () => string | undefined, provider: () 
       if (provider() === 'cursor' && nativeSettings.hasValue() && nativeSettings.value().models.length) {
         return nativeSettings.value().models;
       }
-      return catalog.value()?.models ?? [];
+      return catalogValue()?.models ?? [];
     }),
     recentIds: computed(() => {
-      const list = catalog.value();
-      return list?.recentModelIds?.filter(id => id === '' || list.models.some(m => m.id === id)) ?? [];
+      const current = catalogValue();
+      return current?.recentModelIds?.filter(id => id === '' || current.models.some(m => m.id === id)) ?? [];
     }),
     /** A missing capability or default means the provider could not report this setting. */
     nativeModes(agent: string, model: string, effort: string, ultra: boolean | null, fast: boolean | null) {
       if (agent !== 'codex' && agent !== 'claude-code') return { ultra: null, fast: null };
-      const base = catalog.value();
+      const base = catalogValue();
       const list = agent === 'claude-code' && needsProbe(base, model)
         ? (nativeSettings.hasValue() ? nativeSettings.value() : undefined) : base;
       const option = selectedOption(list, model);
@@ -74,10 +93,13 @@ export function accountModels(accountId: () => string | undefined, provider: () 
         fast: option?.supportsFast ? fast ?? list?.fastMode ?? null : null,
       };
     },
-    loading: catalog.isLoading,
+    loading,
     checkingModes: nativeSettings.isLoading,
-    message: computed(() => catalog.value()?.message ?? null),
-    canRetry: computed(() => !catalog.isLoading() && !!catalog.value()?.message),
-    retry: () => catalog.reload(),
+    message: computed(() => catalogValue()?.message ?? null),
+    canRetry: computed(() => !loading() && !!catalogValue()?.message),
+    retry: () => {
+      const id = accountId();
+      if (id) void store.ensure(id, { force: true });
+    },
   };
 }

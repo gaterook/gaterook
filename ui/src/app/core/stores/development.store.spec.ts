@@ -178,4 +178,41 @@ describe('DevelopmentStore', () => {
     store.setAgents([agent('copilot')]);
     expect(store.agents()?.map((a) => a.id)).toEqual(['copilot']);
   });
+
+  it('preloads ready connected accounts on startup and when development.agents announces a new IDE', async () => {
+    const accountModels = vi.fn().mockResolvedValue({
+      models: [{ id: 'm1', label: 'M1' }],
+      message: null,
+    });
+    (api as Record<string, unknown>)['accountModels'] = accountModels;
+    api.agents.mockResolvedValueOnce([
+      {
+        id: 'codex',
+        name: 'Codex',
+        state: 'ready',
+        accounts: [{ id: 'ac_codex', verified: true, signIn: 'signedIn' }],
+      } as unknown as DevelopmentAgent,
+    ]);
+
+    store.preloadModels();
+    await vi.waitFor(() => expect(accountModels).toHaveBeenCalledWith('ac_codex', false));
+
+    api.agents.mockResolvedValueOnce([
+      {
+        id: 'codex',
+        name: 'Codex',
+        state: 'ready',
+        accounts: [{ id: 'ac_codex', verified: true, signIn: 'signedIn' }],
+      } as unknown as DevelopmentAgent,
+      {
+        id: 'cursor',
+        name: 'Cursor',
+        state: 'ready',
+        accounts: [{ id: 'ac_cursor', verified: true, signIn: 'signedIn' }],
+      } as unknown as DevelopmentAgent,
+    ]);
+    events.emit('development.agents', { changed: true });
+    await vi.waitFor(() => expect(accountModels).toHaveBeenCalledWith('ac_cursor', false));
+    expect(accountModels).toHaveBeenCalledTimes(2);
+  });
 });

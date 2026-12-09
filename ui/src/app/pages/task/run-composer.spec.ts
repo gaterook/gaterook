@@ -658,7 +658,7 @@ describe('Message box', () => {
   it.each(['ready', 'stopped', 'interrupted', 'failed'] as const)(
     'offers the current account’s model and effort for a %s run without changing its permissions', async state => {
       const { el, host, settle } = await render(h => h.run.set(run({ state, agent: 'codex', accountId: 'ac_codex', model: null })));
-      expect(api['accountModels']).toHaveBeenCalledWith('ac_codex');
+      expect(api['accountModels']).toHaveBeenCalledWith('ac_codex', false);
       expect(el.querySelector('#tk-reply-model')?.textContent).toContain('Default model');
       expect(el.querySelector('#tk-reply-model')?.textContent).toContain('Default effort');
       expect(el.querySelector('[aria-controls="tk-reply-mode"]')).toBeNull();
@@ -911,6 +911,26 @@ describe('Message box', () => {
     expect(
       el.querySelector('[aria-controls="tk-reply-mode"] [data-gw-menu-value]')!.textContent,
     ).toBe('Edit in its worktree');
+  });
+
+  it('reuses cached models without a loading spinner or repeat request when switching runs', async () => {
+    api['accountModels'].mockImplementation((id: string) =>
+      Promise.resolve({ models: [{ id: `m-${id}`, label: `Model ${id}` }], message: null }),
+    );
+    const { el, host, settle } = await render((h) =>
+      h.run.set(run({ id: 'run_1', agent: 'cursor', accountId: 'ac_cursor' })),
+    );
+    expect(api['accountModels']).toHaveBeenCalledTimes(1);
+
+    host.run.set(run({ id: 'run_2', agent: 'codex', accountId: 'ac_codex' }));
+    await settle();
+    expect(api['accountModels']).toHaveBeenCalledTimes(2);
+
+    host.run.set(run({ id: 'run_3', agent: 'cursor', accountId: 'ac_cursor' }));
+    TestBed.tick();
+    expect(el.querySelector('#tk-reply-model .gw-spinner')).toBeNull();
+    await settle();
+    expect(api['accountModels']).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a single send button beside the draft during a turn', async () => {

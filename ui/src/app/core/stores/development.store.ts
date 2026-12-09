@@ -8,6 +8,7 @@ import {
   TrackerKind,
 } from '../api/development.api';
 import { EventStream } from '../events/event-stream';
+import { AgentModelsStore } from './agent-models.store';
 
 /** How long a run's events wait before the list is read again: the core sends one at most every 250 ms per run. */
 const RUNS_LATER_MS = 300;
@@ -21,7 +22,9 @@ const RUNS_LATER_MS = 300;
 export class DevelopmentStore {
   private readonly api = inject(DevelopmentApi);
   private readonly events = inject(EventStream);
+  private readonly models = inject(AgentModelsStore);
   private started = false;
+  private agentsFollowed = false;
   private trackersRead = 0;
   private agentsRead = 0;
 
@@ -45,9 +48,32 @@ export class DevelopmentStore {
     if (!this.started) {
       this.started = true;
       this.events.on('development.trackers', () => void this.refreshTrackers());
-      this.events.on('development.agents', () => void this.refreshAgents());
     }
+    this.followAgents();
     await Promise.all([this.refreshTrackers(), this.refreshAgents()]);
+  }
+
+  /** Starts background preloading of connected AI IDE model catalogs at app startup and on new IDEs. */
+  preloadModels(): void {
+    this.followAgents();
+    const current = this.agents();
+    if (current !== null) {
+      this.models.preloadForAgents(current);
+    } else {
+      void this.refreshAgents();
+    }
+  }
+
+  /** Clears cached model lists when the core restarts so fresh startup preloading runs. */
+  resetModels(): void {
+    this.models.clear();
+  }
+
+  private followAgents(): void {
+    if (this.agentsFollowed) return;
+    this.agentsFollowed = true;
+    this.events.on('development.agents', () => void this.refreshAgents());
+    this.events.on('development.models', (e) => this.models.handleModelsEvent(e.accountId));
   }
 
   async refreshTrackers(): Promise<void> {
@@ -74,6 +100,7 @@ export class DevelopmentStore {
       if (read !== this.agentsRead) return;
       this.agents.set(agents);
       this.agentsError.set(null);
+      this.models.preloadForAgents(agents);
     } catch (e) {
       if (read === this.agentsRead) this.agentsError.set(e);
     }
@@ -156,5 +183,6 @@ export class DevelopmentStore {
     ++this.agentsRead;
     this.agents.set(agents);
     this.agentsError.set(null);
+    this.models.preloadForAgents(agents);
   }
 }
