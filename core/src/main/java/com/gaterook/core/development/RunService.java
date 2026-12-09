@@ -2474,15 +2474,19 @@ public class RunService {
       boolean changed = target.hasReviewedDelta();
       Map<String, String> remote = publicationBranches(target, false);
       Map<String, String> local = publicationBranches(target, true);
+      // The right-side merge offers a repository only when the selected local base does not already contain its work.
+      boolean localMergeChanged = needsLocalMerge(target, local.get(repo.baseBranch()));
       String problem = changed ? branchActionProblem(target) : null;
-      if (problem != null) localProblems.add(problem);
+      if (problem != null && localMergeChanged) localProblems.add(problem);
+      if (problem != null) prProblems.add(problem);
       if (changed && remote.isEmpty()) prProblems.add("No pull request targets available for " + display(repo.folder()) + ".");
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(), changed,
-          changed, remote, local, repo.baseBranch(), pushDestinations(target)));
+          localMergeChanged, remote, local, repo.baseBranch(), pushDestinations(target)));
     }
-    prProblems.addAll(localProblems);
-    if (checked.stream().noneMatch(Reviewed::hasReviewedDelta)) {
+    if (plans.stream().noneMatch(RepositoryPlan::localMergeChanged)) {
       localProblems.add("There are no changes to merge.");
+    }
+    if (checked.stream().noneMatch(Reviewed::hasReviewedDelta)) {
       prProblems.add("There are no changes to publish.");
     }
     DiffView diff = diff(row, checked);
@@ -2503,6 +2507,21 @@ public class RunService {
     }
     if (conflictMarkers(target) != null) return "Finish the pending merge in " + folder + " first.";
     return null;
+  }
+
+  /**
+   * Whether merging this review into {@code targetSha} would change that branch. A clean task branch already contained
+   * in the target, including one that only differs from the run's original base, is not a local merge.
+   */
+  private boolean needsLocalMerge(Reviewed target, String targetSha) {
+    if (!target.hasReviewedDelta()) return false;
+    if (target.changes().uncommitted() || targetSha == null) return true;
+    if (targetSha.equals(target.changes().headSha())) return false;
+    try {
+      return !changes.contains(Path.of(target.repo().worktree()), targetSha, target.changes().headSha());
+    } catch (GitException e) {
+      return true;
+    }
   }
 
   private Map<String, String> publicationBranches(Reviewed target, boolean localMerge) {
@@ -2539,6 +2558,8 @@ public class RunService {
         if (!t.hasReviewedDelta()) continue;
         RunRepository repo = t.repo();
         BranchTip target = targets.get(repo.id());
+        if (local && !needsLocalMerge(t, target == null
+            ? publicationBranches(t, true).get(repo.baseBranch()) : target.sha())) continue;
         String problem = branchActionProblem(t);
         if (problem != null) throw ProblemException.conflict("Branch action unavailable", problem);
         if (target == null || !target.sha().equals(publicationBranches(t, local).get(target.branch()))) {

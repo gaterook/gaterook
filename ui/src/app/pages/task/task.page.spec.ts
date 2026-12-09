@@ -1511,6 +1511,31 @@ describe('Task: completed agent turn', () => {
     expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
+  it('offers a local merge only for repositories that still differ from the target', async () => {
+    const unchanged = {
+      id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'develop',
+      changed: true, localMergeChanged: false, defaultTarget: 'develop', pushDestinations: ['origin'],
+      targetBranches: { develop: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
+      targetBranchOrder: ['develop'], localTargetBranchOrder: ['develop'],
+    };
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [PLAN.repositories[0], unchanged] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const [merge, pr] = [...page.el.querySelectorAll('gw-review-branch-action')];
+    expect(merge.textContent).toContain('Merge into develop');
+    expect(merge.textContent).not.toContain('web');
+    expect(merge.querySelectorAll('gw-search-select')).toHaveLength(1);
+    expect(pr.textContent).toContain('app');
+    expect(pr.textContent).toContain('web');
+    const btn = [...merge.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Merge into develop'));
+    await page.click(btn!);
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { app: { branch: 'develop', sha: 'local-tip' } },
+      agentGeneration: idle().agentGeneration ?? 0,
+    });
+  });
+
   it.each(['merge', 'pr'] as const)('asks the current agent for the selected %s action', async action => {
     api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
