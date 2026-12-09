@@ -76,7 +76,9 @@ class IssuesController {
       case "all" -> Trackers.IssueList.ALL;
       case "unassigned" -> Trackers.IssueList.UNASSIGNED;
       case "released" -> Trackers.IssueList.RELEASED;
-      default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all, unassigned or released.", "/scope");
+      case "done" -> Trackers.IssueList.DONE;
+      default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, done, all, unassigned or released.",
+          "/scope");
     };
   }
 

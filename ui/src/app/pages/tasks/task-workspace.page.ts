@@ -9,13 +9,13 @@ import { clientName } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwSearchClearButton } from '../../kit/search';
 import { TaskWorkspaceResize } from '../task/task-workspace-resize';
-import { needsYou, openingRun, inProgress, runStatus } from '../task/task.data';
+import { needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
 import { TaskPage } from '../task/task.page';
-import { inTaskList, statusTone } from './issues.data';
+import { STATUS_VIEWS, StatusView, inTaskList, statusGroup, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { TasksPage } from './tasks.page';
 import { problem } from './trackers.data';
-import { WorkspaceIssues, issueId } from './workspace-issues';
+import { DoneWorkspaceIssues, WorkspaceIssues, issueId } from './workspace-issues';
 
 type Pane = 'list' | 'chat' | 'details';
 type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
@@ -24,7 +24,7 @@ type ReadIssue = { readonly issue: Issue; readonly sourceVersion: number };
 @Component({
   selector: 'gw-task-workspace-page',
   imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
-  providers: [WorkspaceIssues],
+  providers: [WorkspaceIssues, DoneWorkspaceIssues],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { style: 'display: contents' },
   templateUrl: './task-workspace.page.html',
@@ -38,9 +38,12 @@ export class TaskWorkspacePage {
   readonly view = input<string>();
   readonly dialog = input<string>();
   readonly where = input<string>();
+  /** The status view: `todo`, `progress`, `review` or `done`; Open, every issue that isn't done, without it. */
+  readonly status = input<string>();
 
   protected readonly store = inject(DevelopmentStore);
   protected readonly listing = inject(WorkspaceIssues);
+  protected readonly doneListing = inject(DoneWorkspaceIssues);
   protected readonly time = inject(TimeService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -58,7 +61,11 @@ export class TaskWorkspacePage {
       connections?.some(site => site.id === previous?.value) ? previous!.value : '',
   });
   protected readonly typeFilter = signal('');
-  protected readonly statusFilter = signal('');
+  protected readonly views = STATUS_VIEWS;
+  protected readonly statusView = computed<StatusView>(() =>
+    STATUS_VIEWS.find(view => view.id === this.status() && view.id !== 'open')?.id ?? 'open');
+  /** The list whose pages and sync the footer and Load more speak of: the done issues under Done. */
+  private readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
   private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
   private readonly requested = new Set<string>();
   protected readonly catalog = computed(() => this.view() === 'catalog' ||
@@ -91,13 +98,19 @@ export class TaskWorkspacePage {
   protected readonly sourcesReady = computed(() => this.sources().length > 0 &&
     this.sources().every(c => this.listing.sites().has(c.id) && !this.listing.sites().get(c.id)!.pending));
   protected readonly pending = computed(() => this.store.connections() === null && !this.connectionError() ||
-    [...this.listing.sites().values()].some(site => site.pending));
-  protected readonly errors = computed(() => [...this.listing.sites().values()].flatMap(site => site.error ? [site.error] : []));
-  protected readonly more = computed(() => [...this.listing.sites().values()].some(site => site.next));
-  protected readonly synced = computed(() => [...this.listing.sites().values()].map(site => site.syncedAt)
+    [...this.shownListing().sites().values()].some(site => site.pending));
+  protected readonly errors = computed(() => [...this.shownListing().sites().values()].flatMap(site => site.error ? [site.error] : []));
+  protected readonly more = computed(() => [...this.shownListing().sites().values()].some(site => site.next));
+  private readonly openMore = computed(() => [...this.listing.sites().values()].some(site => site.next));
+  protected readonly synced = computed(() => [...this.shownListing().sites().values()].map(site => site.syncedAt)
     .filter((at): at is string => !!at).sort()[0]);
   private readonly siteIssues = computed(() => [...this.listing.sites().values()].flatMap(site =>
     site.items.filter(issue => inTaskList(issue, 'mine'))));
+  /** Read once Done is shown; until then the done issues known are those with runs. */
+  private readonly doneIssues = computed(() => [...this.doneListing.sites().values()].flatMap(site =>
+    site.items.filter(issue => statusGroup(issue) === 'done')));
+  private readonly doneRead = computed(() => this.doneListing.sites().size > 0 &&
+    [...this.doneListing.sites().values()].every(site => !site.pending && !site.error));
   private readonly runsByIssue = computed(() => {
     const groups = new Map<string, Run[]>();
     for (const run of this.store.runs() ?? []) {
@@ -117,6 +130,10 @@ export class TaskWorkspacePage {
   });
   protected readonly rows = computed(() => {
     const issues = new Map(this.siteIssues().map(issue => [issueId(issue), issue]));
+    for (const issue of this.doneIssues()) {
+      const id = issueId(issue);
+      if (!issues.has(id)) issues.set(id, issue);
+    }
     const active = new Set(this.active().map(issueId));
     const selected = this.connection() && this.key() ? issueId({ connectionId: this.connection()!, key: this.key()! }) : '';
     for (const [id, {issue, sourceVersion}] of this.details()) {
@@ -141,7 +158,9 @@ export class TaskWorkspacePage {
       // Activity represents the whole issue. An explicitly selected run still owns the plan readout.
       const opening = openingRun(runs);
       const state = opening && runStatus(opening);
-      const attention = opening && needsYou(opening) ? state : null;
+      const group = issue.status === 'Unavailable' ? 'progress' : statusGroup(issue);
+      // The status is never a reason by itself: a done issue's finished work waits for nothing.
+      const attention = opening && needsYouOn(opening, group === 'done') ? state : null;
       const working = !attention && (opening?.state === 'working' || opening?.state === 'starting');
       const activityLabel = opening && state ? `${clientName(opening.agent)} · ${state.label}` : '';
       const run = (id === selected && this.run() ? runs.find(r => r.id === this.run()) : null) ?? opening;
@@ -156,23 +175,32 @@ export class TaskWorkspacePage {
       const site = this.connections().find(c => c.id === issue.connectionId);
       const type = issue.type || 'Issue';
       const typeIcon = type.toLowerCase() === 'bug' ? 'bug' : type.toLowerCase() === 'story' ? 'bookmark' : 'square-check';
-      return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue),
+      return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue), group,
         attention, working, activityLabel, plan, planText, planHint, host: site ? trackerHost(site.baseUrl) : '', duplicate: duplicateKeys.has(issue.key) };
     }).sort((a, b) => Number(!!b.attention) - Number(!!a.attention));
   });
-  protected readonly attentionCount = computed(() => this.rows().filter(row => row.attention).length);
   protected readonly types = computed(() => [...new Set(this.rows().map(row => row.type))].sort());
-  protected readonly statuses = computed(() => [...new Set(this.rows().map(row => row.issue.status))].filter(Boolean).sort());
+  private readonly inView = (row: { readonly group: string }, view: StatusView): boolean =>
+    view === 'open' ? row.group !== 'done' : row.group === view;
+  /** Each view's count; Done's once its list is read, and a + while more of a list's pages remain. */
+  protected readonly viewCounts = computed(() => new Map(STATUS_VIEWS.map(view => {
+    if (view.id === 'done' && !this.doneRead()) return [view.id, ''];
+    const count = this.rows().filter(row => this.inView(row, view.id)).length;
+    const more = view.id === 'done' ? [...this.doneListing.sites().values()].some(site => site.next) : this.openMore();
+    return [view.id, `${count}${more ? '+' : ''}`];
+  })));
+  protected readonly inThisView = computed(() => this.rows().filter(row => this.inView(row, this.statusView())));
   protected readonly filtered = computed(() => {
     const text = this.query().trim().toLowerCase();
-    return this.rows().filter(({issue, type, attention}) =>
+    return this.inThisView().filter(({issue, type, attention}) =>
       (!this.attentionOnly() || attention) && (!this.siteFilter() || issue.connectionId === this.siteFilter()) &&
-      (!this.statusFilter() || this.statusFilter() === issue.status) && (!this.typeFilter() || this.typeFilter() === type) &&
+      (!this.typeFilter() || this.typeFilter() === type) &&
       (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text)));
   });
-  protected readonly filters = computed(() => [this.siteFilter() ? this.sources()[0]?.name : '', this.statusFilter(), this.typeFilter()]
-    .filter(Boolean).join(' · '));
-  protected readonly narrowing = computed(() => !!(this.query().trim() || this.filters() || this.attentionOnly()));
+  protected readonly filters = computed(() => [this.attentionOnly() ? 'Needs you' : '',
+    this.siteFilter() ? this.sources()[0]?.name : '', this.typeFilter()].filter(Boolean).join(' · '));
+  protected readonly narrowing = computed(() => !!(this.query().trim() || this.filters()));
+  protected readonly emptyView = computed(() => STATUS_VIEWS.find(view => view.id === this.statusView())!.empty);
   protected readonly selected = computed<IssueRef | null>(() => {
     const key = this.key();
     const connection = this.connection();
@@ -187,7 +215,8 @@ export class TaskWorkspacePage {
       if (matches.length === 1) return matches[0].issue;
       return this.sources().length === 1 ? { connectionId: this.sources()[0].id, key } : null;
     }
-    return this.rows().find(row => !connection || row.issue.connectionId === connection)?.issue ?? null;
+    const first = (row: { readonly issue: Issue }) => !connection || row.issue.connectionId === connection;
+    return (this.inThisView().find(first) ?? this.rows().find(first))?.issue ?? null;
   });
 
   constructor() {
@@ -197,12 +226,17 @@ export class TaskWorkspacePage {
       const sources = this.catalog() ? [] : this.sources();
       untracked(() => this.listing.connect(sources));
     });
-    // The tracker applies its saved "mine" filter, but can't search within it.
-    // Walk its cursors only while the current search still needs a first match.
+    // Done issues are read only while Done is shown: the open list leaves them out.
     effect(() => {
-      if (this.catalog() || !this.narrowing() || !this.sourcesReady() ||
+      const sources = this.catalog() || this.statusView() !== 'done' ? [] : this.sources();
+      untracked(() => this.doneListing.connect(sources));
+    });
+    // The tracker applies its saved "mine" filter, but can't search within it.
+    // Walk its cursors only while the current search or status view still needs a first match.
+    effect(() => {
+      if (this.catalog() || !(this.narrowing() || this.statusView() !== 'open') || !this.sourcesReady() ||
           this.errors().length || !this.more() || this.filtered().length) return;
-      untracked(() => this.listing.more());
+      untracked(() => this.shownListing().more());
     });
     effect(() => {
       if (!this.sourcesReady()) return;
@@ -238,7 +272,10 @@ export class TaskWorkspacePage {
         afterNextRender(() => this.newIssue()?.open(null, where), { injector: this.injector });
       });
     });
-    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => this.listing.refresh(event.connectionId)));
+    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => {
+      this.listing.refresh(event.connectionId);
+      this.doneListing.refresh(event.connectionId);
+    }));
   }
 
   protected rememberIssue(issue: Issue): void {
@@ -246,6 +283,7 @@ export class TaskWorkspacePage {
     if (!source || source.state !== 'connected') return;
     this.details.update(rows => new Map(rows).set(issueId(issue), { issue, sourceVersion: source.version }));
     this.listing.updateIssue(issue);
+    this.doneListing.updateIssue(issue);
   }
 
   protected select(issue: IssueRef): void {
@@ -269,9 +307,17 @@ export class TaskWorkspacePage {
     }, { injector: this.injector });
   }
 
+  protected showView(view: StatusView): void {
+    if (view === this.statusView()) return;
+    void this.router.navigate([], { relativeTo: this.route, replaceUrl: true, queryParamsHandling: 'merge',
+      queryParams: { status: view === 'open' ? null : view }, preserveFragment: true });
+  }
+
+  /** Clear search and filters: back to Open, the view Tasks opens on. */
   protected clearFilters(): void {
-    this.query.set(''); this.siteFilter.set(''); this.typeFilter.set(''); this.statusFilter.set('');
+    this.query.set(''); this.siteFilter.set(''); this.typeFilter.set('');
     this.attentionOnly.set(false);
+    this.showView('open');
     this.host.nativeElement.querySelector<HTMLElement>('#work-search')?.focus();
   }
 }

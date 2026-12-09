@@ -265,7 +265,9 @@ public class Trackers {
     /** The open issues nobody is assigned to, matching the query. */
     UNASSIGNED,
     /** Issues whose workflow status is Released. */
-    RELEASED
+    RELEASED,
+    /** The done issues assigned to the account, or the done ones of its saved filter. */
+    DONE
   }
 
   /** {@link #issues(String, IssueList, String, String, IssueSort)} of {@link IssueList#MINE} or {@link IssueList#ALL}. */
@@ -371,6 +373,7 @@ public class Trackers {
       case ALL -> tracker.search(link, text, cursor, sort);
       case UNASSIGNED -> tracker.unassigned(link, text, cursor, sort);
       case RELEASED -> tracker.released(link, text, cursor, sort);
+      case DONE -> tracker.doneIssues(link, cursor, sort);
     };
   }
 

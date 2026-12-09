@@ -22,13 +22,19 @@
             </div>
             <button #filterButton class="gw-btn gw-btn--icon" type="button" aria-haspopup="dialog" aria-controls="work-filters" title="Filter tasks"
               [attr.aria-label]="filters() ? 'Filter tasks, ' + filters() : 'Filter tasks'"
-              (click)="site.value = siteFilter(); status.value = statusFilter(); type.value = typeFilter(); filtersDialog.open(filterButton)">
+              (click)="site.value = siteFilter(); attention.checked = attentionOnly(); type.value = typeFilter(); filtersDialog.open(filterButton)">
               <svg lucideIcon="list-filter" class="gw-icon"></svg>
             </button>
           </div>
-          <div class="gw-segmented gw-segmented--sm gw-segmented--block" role="radiogroup" aria-label="Tasks to show">
-            <label class="gw-segmented__option"><input type="radio" name="work-scope" class="gw-segmented__input" [checked]="!attentionOnly()" (change)="attentionOnly.set(false)"><span class="gw-segmented__label">All <span>{{ rows().length }}{{ more() ? '+' : '' }}</span></span></label>
-            <label class="gw-segmented__option"><input type="radio" name="work-scope" class="gw-segmented__input" [checked]="attentionOnly()" (change)="attentionOnly.set(true)"><span class="gw-segmented__label">Needs you <span>{{ attentionCount() }}</span></span></label>
+          <!-- Open, every task that isn't done, is where Tasks opens; done tasks show only under Done. Whether a task
+               needs you is its badge and a filter, never a view. -->
+          <div class="work-views" role="group" aria-label="Tasks by status">
+            @for (view of views; track view.id) {
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [attr.data-view]="view.id"
+                [attr.aria-pressed]="statusView() === view.id" (click)="showView(view.id)">
+                {{ view.label }} <span class="gw-tabular">{{ viewCounts().get(view.id) }}</span>
+              </button>
+            }
           </div>
           @if (filters()) {
             <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="clearFilters()">Clear · {{ filters() }}</button>
@@ -86,9 +92,12 @@
             </ul>
           } @else if (!pending() && !connectionError() && !errors().length) {
             <div class="gw-empty gw-empty--compact" role="status">
-              <p class="gw-empty__title">{{ narrowing() ? 'No matching tasks' : 'No tasks in this list' }}</p>
+              <p class="gw-empty__title">{{ narrowing() && inThisView().length ? 'No matching tasks' : emptyView() }}</p>
               @if (narrowing()) {
                 <button type="button" class="gw-btn gw-btn--sm" (click)="clearFilters()">Clear search and filters</button>
+              } @else if (statusView() !== 'open') {
+                <p class="gw-empty__text">Tasks move here when their status changes.</p>
+                <button type="button" class="gw-btn gw-btn--sm" (click)="showView('open')">Show open tasks</button>
               } @else {
                 <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Browse the issue catalog</a>
               }
@@ -116,7 +125,7 @@
       }
     </div>
     <dialog id="work-filters" gwDialog #filtersDialog="gwDialog" class="gw-dialog gw-dialog--sm" aria-labelledby="work-filter-title">
-      <form method="dialog" (submit)="siteFilter.set(site.value); statusFilter.set(status.value); typeFilter.set(type.value)">
+      <form method="dialog" (submit)="siteFilter.set(site.value); attentionOnly.set(attention.checked); typeFilter.set(type.value)">
         <header class="gw-dialog__header"><h2 class="gw-dialog__title" id="work-filter-title">Filter tasks</h2></header>
         <div class="gw-dialog__body gw-stack">
           <label class="gw-field" [hidden]="connections().length < 2"><span class="gw-field__label">Ticket system</span>
@@ -124,12 +133,10 @@
               @for (c of connections(); track c.id) { <option [value]="c.id">{{ c.label }} · {{ hostName(c.baseUrl) }}</option> }
             </select>
           </label>
-          <label class="gw-field"><span class="gw-field__label">Task status</span><select class="gw-select" #status autofocus><option value="">All statuses</option>
-            @for (value of statuses(); track value) { <option [value]="value">{{ value }}</option> }
-          </select></label>
-          <label class="gw-field"><span class="gw-field__label">Issue type</span><select class="gw-select" #type><option value="">All types</option>
+          <label class="gw-field"><span class="gw-field__label">Issue type</span><select class="gw-select" #type autofocus><option value="">All types</option>
             @for (value of types(); track value) { <option [value]="value">{{ value }}</option> }
           </select></label>
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" #attention><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Only tasks that need you</span></label>
         </div>
         <footer class="gw-dialog__footer">
           <button type="button" class="gw-btn gw-btn--ghost" gwDialogClose>Cancel</button>

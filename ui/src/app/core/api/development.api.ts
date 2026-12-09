@@ -218,7 +218,8 @@ export interface IssueTransition {
 export interface IssueQuery {
   /** Empty: every connection, merged by time of change (no cursor then). */
   readonly connection?: string;
-  readonly scope: 'mine' | 'all' | 'unassigned' | 'released';
+  /** `done`: the done issues `mine` would list, by the tracker's category of their status. */
+  readonly scope: 'mine' | 'done' | 'all' | 'unassigned' | 'released';
   readonly sort?: IssueSort;
   readonly q?: string;
   readonly cursor?: string;

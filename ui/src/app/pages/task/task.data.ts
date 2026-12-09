@@ -132,8 +132,20 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
 type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan'> & { readonly approvals?: number };
 
+/**
+ * Whether one step of the person's is pending on this run: an answer, an approval, or finished work to hand off.
+ * A question or an approval stops the run until it is answered, whatever the issue's status. Finished work waits for a
+ * hand-off only while the issue isn't done, and a new agent that waits for its first message waits for nothing in
+ * particular.
+ */
 export function needsYou(run: RunState): boolean {
-  return run.state === 'idle' || run.state === 'ready' || (active(run) && (run.waiting !== null || !!run.approvals));
+  return needsYouOn(run, false);
+}
+
+/** {@link needsYou} for a run whose issue's status is known: done or not. */
+export function needsYouOn(run: RunState, issueDone: boolean): boolean {
+  if (active(run) && (run.waiting !== null || !!run.approvals)) return true;
+  return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !issueDone;
 }
 
 /** The runs on an account now: the ones whose agent still runs. */

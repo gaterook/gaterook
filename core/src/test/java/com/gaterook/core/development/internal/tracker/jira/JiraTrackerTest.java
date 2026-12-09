@@ -472,6 +472,36 @@ class JiraTrackerTest {
   }
 
   @Test
+  void theDoneListAsksForTheAccountsIssuesInTheDoneCategoryAndBindsItsCursorToTheList() {
+    cloudSite();
+    server.on("GET", "/rest/api/2/search/jql", r -> asCloud(r,
+        r.getUrl().queryParameter("nextPageToken") == null
+            ? "{\"issues\":[{\"key\":\"PAY-1\"}],\"nextPageToken\":\"next\"}" : "{\"issues\":[],\"isLast\":true}"));
+
+    IssuePage first = jira.doneIssues(cloud(EMAIL), null, IssueSort.UPDATED);
+    assertThat(first.items()).extracting(Issue::key).containsExactly("PAY-1");
+    assertThatThrownBy(() -> jira.myIssues(cloud(EMAIL), first.next(), IssueSort.UPDATED))
+        .isInstanceOf(TrackerException.class);
+    assertThat(jira.doneIssues(cloud(EMAIL), first.next(), IssueSort.UPDATED).next()).isNull();
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsOnly("assignee = currentUser() AND statusCategory = Done ORDER BY updated DESC");
+  }
+
+  @Test
+  void theDoneListOfASavedFilterKeepsItsPredicateAndOrder() {
+    Link account = cloud(EMAIL);
+    Link custom = new Link(account.connectionId(), account.name(), account.baseUrl(), account.deployment(),
+        account.login(), java.util.Map.of("issueJql", "project = PAY ORDER BY priority DESC"), account.allowPrivate(),
+        account.credential());
+    server.on("GET", "/rest/api/2/search/jql", r -> asCloud(r, "{\"issues\":[],\"isLast\":true}"));
+
+    jira.doneIssues(custom, null, IssueSort.FILTER);
+
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly("(project = PAY) AND statusCategory = Done ORDER BY priority DESC");
+  }
+
+  @Test
   void workflowsWithoutAReleasedStatusHaveAnEmptyReleasedList() {
     server.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Done\"},{\"name\":\"Ready to release\"}]");
     assertThat(jira.released(cloud(EMAIL), "", null, IssueSort.UPDATED)).isEqualTo(new IssuePage(List.of(), null));

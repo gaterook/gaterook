@@ -40,6 +40,27 @@ export function statusTone(issue: Pick<Issue, 'status' | 'statusCategory'>): Iss
   return 'info';
 }
 
+/** The Tasks list's views: every issue that isn't done, or one group of statuses. */
+export type StatusView = 'open' | 'todo' | 'progress' | 'review' | 'done';
+export const STATUS_VIEWS: readonly { readonly id: StatusView; readonly label: string; readonly empty: string }[] = [
+  { id: 'open', label: 'Open', empty: 'No open tasks' },
+  { id: 'todo', label: 'To do', empty: 'No tasks to do' },
+  { id: 'progress', label: 'In progress', empty: 'No tasks in progress' },
+  { id: 'review', label: 'In review', empty: 'No tasks in review' },
+  { id: 'done', label: 'Done', empty: 'No done tasks' },
+];
+
+/**
+ * The group of an issue's status, by its tracker's category: To Do is to do, Done is done, and an In Progress status
+ * that names a review or QA (In review, Code review, Ready for QA) is in review.
+ */
+export function statusGroup(issue: Pick<Issue, 'status' | 'statusCategory'>): Exclude<StatusView, 'open'> {
+  const tone = statusTone(issue);
+  if (tone === 'success') return 'done';
+  if (tone === 'neutral') return 'todo';
+  return /review|\bqa\b/i.test(issue.status) ? 'review' : 'progress';
+}
+
 /** "Payments · Bug": the issue's project or repository and its type. */
 export function issueKind(issue: Pick<Issue, 'projectKey' | 'projectName' | 'type'>): string {
   return [issue.projectName || issue.projectKey, issue.type].filter(Boolean).join(' · ');

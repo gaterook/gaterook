@@ -170,16 +170,26 @@ public class GitHubTracker implements IssueTracker {
 
   @Override
   public IssuePage myIssues(Link link, String cursor, IssueSort sort) {
-    String request = sort.cursorKey("mine");
+    return assigned(link, "mine", "open", cursor, sort);
+  }
+
+  /** A closed issue is done on GitHub, whichever reason it was closed for. */
+  @Override
+  public IssuePage doneIssues(Link link, String cursor, IssueSort sort) {
+    return assigned(link, "done", "closed", cursor, sort);
+  }
+
+  private IssuePage assigned(Link link, String list, String state, String cursor, IssueSort sort) {
+    String request = sort.cursorKey(list);
     if (cursor != null && !cursor.isBlank()) {
       JsonNode at = cursors.open("github-issues", link.connectionId(), request, cursor);
       return pageOf(link, request, openUrl(link, at), "issues".equals(at.path("m").asString("")));
     }
-    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=open&sort=" + sort.field() + "&direction="
-        + sort.direction() + "&per_page=" + PAGE));
+    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=" + state + "&sort=" + sort.field()
+        + "&direction=" + sort.direction() + "&per_page=" + PAGE));
     if (reply.status() == 403 || reply.status() == 404 || reply.status() == 422) {
       // A token whose type /issues refuses (fine-grained tokens on some servers): the search finds the same issues.
-      return pageOf(link, request, uri(link, "/search/issues?q=" + enc("is:issue is:open assignee:@me")
+      return pageOf(link, request, uri(link, "/search/issues?q=" + enc("is:issue is:" + state + " assignee:@me")
           + searchOrder(sort) + "&per_page=" + PAGE), false);
     }
     return pageFrom(link, request, http.require(reply, "list your issues"), true);

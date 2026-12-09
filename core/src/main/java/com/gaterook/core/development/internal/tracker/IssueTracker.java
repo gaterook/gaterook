@@ -65,6 +65,17 @@ public interface IssueTracker {
 
   IssuePage myIssues(Link link, String cursor, IssueSort sort);
 
+  /**
+   * The issues {@link #myIssues} would list once they are done: assigned to the account, or matching its saved filter,
+   * with a status in the tracker's done category. A tracker that can't tell contributes none.
+   */
+  default IssuePage doneIssues(Link link, String cursor, IssueSort sort) {
+    if (cursor != null) {
+      throw new TrackerException(TrackerException.Kind.INVALID, "The done ticket list has no next page here.");
+    }
+    return new IssuePage(List.of(), null);
+  }
+
   /** Open issues matching {@code text} (may be blank). */
   default IssuePage search(Link link, String text, String cursor) {
     return search(link, text, cursor, IssueSort.UPDATED);

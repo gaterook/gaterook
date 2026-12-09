@@ -63,7 +63,8 @@ const SEARCH = {
   released: { placeholder: 'Search released tickets', label: 'Search released tickets by key, title or text' },
 } as const;
 
-type Scope = IssueQuery['scope'];
+/** The catalog's lists; Tasks' Done view reads `done`. */
+type Scope = Exclude<IssueQuery['scope'], 'done'>;
 
 interface IssueRow {
   readonly id: string;

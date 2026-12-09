@@ -773,6 +773,31 @@ class TrackersApiIT {
   }
 
   @Test
+  void theDoneListAsksEachTrackerForTheAccountsDoneIssuesAndKeepsThemApartFromTheOpenOnes() {
+    String jr = connectJira("work-jira").get("id").asString();
+    String gh = connectGitHub("gh").get("id").asString();
+    jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(200, r.getUrl().queryParameter("jql")
+        .contains("statusCategory = Done") ? "{\"issues\":[" + issueJson("PAY-9", "2026-12-02T10:00:00.000+0000")
+        + "],\"total\":1}" : "{\"issues\":[" + issueJson("PAY-1", "2026-12-01T10:00:00.000+0000") + "],\"total\":1}"));
+    github.on("GET", "/api/v3/issues", r -> TrackerServer.json(200, "closed".equals(r.getUrl().queryParameter("state"))
+        ? "[{\"number\":7,\"title\":\"g\",\"state\":\"closed\",\"html_url\":\"https://x.test/7\",\"repository_url\":\""
+        + github.address() + "/api/v3/repos/acme/api\",\"updated_at\":\"2026-12-03T10:00:00Z\"}]" : "[]"));
+
+    JsonNode done = api.ok("/api/development/issues?scope=done");
+
+    assertThat(done.path("items")).extracting(i -> i.path("key").asString()).containsExactly("acme/api#7", "PAY-9");
+    assertThat(jira.to("GET", "/rest/api/2/search").getFirst().getUrl().queryParameter("jql"))
+        .isEqualTo("assignee = currentUser() AND statusCategory = Done ORDER BY updated DESC");
+    assertThat(api.ok("/api/development/issues/cached?scope=done&connection=" + jr).get("items"))
+        .extracting(i -> i.get("key").asString()).containsExactly("PAY-9");
+    assertThat(api.ok("/api/development/issues/cached?scope=done&connection=" + gh).get("items"))
+        .extracting(i -> i.get("key").asString()).containsExactly("acme/api#7");
+    // The open list's snapshot is its own: done issues never show up there.
+    assertThat(api.ok("/api/development/issues/cached?connection=" + jr).get("syncedAt").isNull()).isTrue();
+    assertThat(api.get("/api/development/issues?scope=finished").status()).isEqualTo(422);
+  }
+
+  @Test
   void theReleasedListMergesJiraWorkflowResultsAndLeavesGitHubIssuesOut() {
     connectJira("release-jira");
     connectGitHub("gh");

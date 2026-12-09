@@ -55,7 +55,7 @@ public class TrackerIssueCache {
 
   /** Reserve the write before the HTTP request, leaving the previous successful snapshot readable. */
   public Read begin(String id, long version, IssueList list, String text, IssueSort sort) {
-    boolean search = list != IssueList.MINE && !text.isEmpty();
+    boolean search = searchable(list) && !text.isEmpty();
     String slot = list.name() + (search ? "_SEARCH" : "");
     String queryHash = hash(search ? text : "");
     return jdbc.query("""
@@ -67,6 +67,11 @@ public class TrackerIssueCache {
       if (!rs.next()) throw changed();
       return new Read(id, version, slot, rs.getString(1), rs.getLong(2), queryHash, sort);
     }, slot, UUID.randomUUID().toString(), id, version);
+  }
+
+  /** The account's own lists, open or done, take no search text; the others are searches. */
+  private static boolean searchable(IssueList list) {
+    return list != IssueList.MINE && list != IssueList.DONE;
   }
 
   public void save(Read read, String cursor, IssuePage page) {
@@ -179,7 +184,7 @@ public class TrackerIssueCache {
     long version = connection.version();
     Snapshot base = snapshot(id, version, list.name());
     boolean exactSearch = false;
-    if (!query.isEmpty() && list != IssueList.MINE) {
+    if (!query.isEmpty() && searchable(list)) {
       Snapshot searched = snapshot(id, version, list.name() + "_SEARCH");
       if (searched != null && searched.queryHash().equals(hash(query))
           && (base == null || searched.synced() >= base.synced())) {
@@ -193,7 +198,7 @@ public class TrackerIssueCache {
       if (list == IssueList.UNASSIGNED || list == IssueList.RELEASED && "jira".equals(connection.kind())) {
         base = snapshot(id, version, IssueList.ALL.name());
       }
-      if (base == null && (list == IssueList.ALL || list != IssueList.MINE && "jira".equals(connection.kind()))) {
+      if (base == null && (list == IssueList.ALL || searchable(list) && "jira".equals(connection.kind()))) {
         base = snapshot(id, version, IssueList.MINE.name());
       }
     }

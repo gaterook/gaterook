@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateMeta } from '../../core/api/development.api';
-import { issueFieldsFromPrompt, issueKind, preferredTaskType, priorityMark, statusTone } from './issues.data';
+import { issueFieldsFromPrompt, issueKind, preferredTaskType, priorityMark, statusGroup, statusTone } from './issues.data';
 
 describe('issueFieldsFromPrompt', () => {
   it('preserves an unbroken title at the GitHub limit and shortens it safely for Jira', () => {
@@ -24,6 +24,22 @@ describe('preferredTaskType', () => {
     expect(pick(type('Task', 1), type('Subtask', -1), type('Initiative'))).toBeUndefined();
     expect(pick(type('Epic'), type('Story'))?.name).toBe('Story');
     expect(pick()).toBeUndefined();
+  });
+});
+
+describe('statusGroup', () => {
+  it('groups a status by its category, with review and QA statuses in review', () => {
+    expect(statusGroup({ status: 'To Do', statusCategory: 'new' })).toBe('todo');
+    expect(statusGroup({ status: 'In Progress', statusCategory: 'indeterminate' })).toBe('progress');
+    expect(statusGroup({ status: 'In Review', statusCategory: 'indeterminate' })).toBe('review');
+    expect(statusGroup({ status: 'Code review', statusCategory: 'indeterminate' })).toBe('review');
+    expect(statusGroup({ status: 'Ready for QA', statusCategory: 'indeterminate' })).toBe('review');
+    expect(statusGroup({ status: 'Quality check', statusCategory: 'indeterminate' })).toBe('progress');
+    expect(statusGroup({ status: 'Ready for QA', statusCategory: 'done' })).toBe('done');
+    // GitHub: open is to do, closed is done; without a category, the usual names.
+    expect(statusGroup({ status: 'Open', statusCategory: 'new' })).toBe('todo');
+    expect(statusGroup({ status: 'Closed', statusCategory: 'done' })).toBe('done');
+    expect(statusGroup({ status: 'Resolved' })).toBe('done');
   });
 });
 

@@ -187,6 +187,14 @@ public class JiraTracker implements IssueTracker {
   }
 
   @Override
+  public IssuePage doneIssues(Link link, String cursor, IssueSort sort) {
+    String jql = link.settings().get(ISSUE_JQL);
+    Jql.Filter list = jql == null ? new Jql.Filter(Jql.MINE_DONE, "") : Jql.Filter.custom(jql);
+    Jql.Filter done = jql == null ? list : new Jql.Filter(Jql.and(list.predicate(), Jql.DONE), list.order());
+    return page(link, jql == null ? "done" : "done:" + jql, done, cursor, sort, null, false);
+  }
+
+  @Override
   public IssuePage search(Link link, String text, String cursor, IssueSort sort) {
     return page(link, "all:" + (text == null ? "" : text), new Jql.Filter(Jql.matching(text), ""), cursor, sort);
   }

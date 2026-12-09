@@ -76,6 +76,11 @@ In **Ticket systems**, a Jira connection can use a **Custom JQL filter** for its
 | `all` | The search text, or every ticket without one | The search text with `is:issue`, or `is:issue involves:@me` without one |
 | `unassigned`: open tickets nobody is assigned to | `assignee is EMPTY AND resolution = Unresolved`, and the search text | The search text with `is:issue is:open no:assignee`, or `is:issue is:open no:assignee involves:@me` without one |
 | `released` | `status = "Released"`, and the search text | Empty |
+| `done`: the done tickets `mine` would list | `assignee = currentUser() AND statusCategory = Done`, or the custom JQL filter's predicate with `statusCategory = Done` and its own order | `/issues?filter=assigned&state=closed`, or the search `is:issue is:closed assignee:@me` |
+
+The task workspace's list opens on **Open**: every ticket of `mine` that isn't done, with the tickets of the person's runs. Toggle buttons under its search switch to one status group, each with its count: **To do**, **In progress**, **In review** and **Done**. The tracker's status category picks the group: `new` is To do, `done` is Done, and an `indeterminate` status is In review when its name says review or QA (**In review**, **Code review**, **Ready for QA**), otherwise In progress. A done ticket shows only under Done, which reads the `done` list while it is shown: a ticket that becomes done leaves Open and stays there. `?status=todo|progress|review|done` opens a view, and clearing the search and filters returns to Open.
+
+**Needs you** on a row is never a status, nor a view: it marks one pending step of the person's. That is a question or a permission request of the agent, a tool call waiting in Approvals, or finished work to hand off. A question or an approval keeps the badge whatever the ticket's status, since the run can't go on without an answer. Finished work stops waiting for a hand-off once the ticket is done. A run whose new agent waits for its first message, or one that ended, has none. **Only tasks that need you**, in the list's filter dialog, keeps those rows in any view.
 
 Tasks shows active and upcoming Jira sprints in separate collapsible tables. **Backlog** collects GitHub tickets and unscheduled Jira work, including open tickets carried over from a closed sprint. **Released** shows tickets with that exact workflow status in one table across sprints and assignees. Select **Recently updated**, **Newest created** or **Oldest created** to sort within a table.
 
@@ -583,7 +588,7 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | `GET` / `DELETE /api/development/sign-ins/{flowId}` | A sign-in's state, `waiting`, `choose-site`, `done`, `failed` or `cancelled`, with `accountName`; cancel |
 | `POST /api/development/sign-ins/{flowId}/site` `{cloudId}` | The Jira site of an Atlassian sign-in that reaches several |
 | `GET /internal/development-sign-ins/{flowId}/authorization` | Electron main only: the authorization page to open |
-| `GET /api/development/issues?connection&scope&q&sort&cursor` | Lists issues in `mine`, `all`, `unassigned` or `released` with up to 200 characters of search text, the order (`filter`, `updated`, `newest` or `oldest`) and a sealed cursor. Omitting `connection` merges the first page from each tracker and lists failed connections in `failed`. |
+| `GET /api/development/issues?connection&scope&q&sort&cursor` | Lists issues in `mine`, `done`, `all`, `unassigned` or `released` with up to 200 characters of search text, the order (`filter`, `updated`, `newest` or `oldest`) and a sealed cursor. Omitting `connection` merges the first page from each tracker and lists failed connections in `failed`. |
 | `GET /api/development/issues/cached?connection&scope&q&sort` | Reads saved ticket summaries from the local database. Returns `items` and `syncedAt` for display while the live list refreshes. |
 | `GET /api/development/issue?connection&key` | One issue; a key is a query parameter, never a path segment |
 | `GET /api/development/issue/transitions?connection&key` | Lists the issue’s available status changes with their action IDs and destination statuses. |

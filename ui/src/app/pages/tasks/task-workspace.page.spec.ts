@@ -11,6 +11,7 @@ import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
 import { GwNewIssue } from './new-issue';
 import { TaskWorkspacePage } from './task-workspace.page';
+import { WorkspaceIssues } from './workspace-issues';
 
 @Component({ selector: 'gw-task-page', template: '<h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>' })
 class SelectedTask {
@@ -27,8 +28,8 @@ class SelectedTask {
 
 const other = { ...JIRA, id: 'tc_2', name: 'other', baseUrl: 'https://other.atlassian.net' };
 const github = { ...JIRA, id: 'tc_3', name: 'github', baseUrl: 'https://github.com', kind: 'github', label: 'GitHub' };
-const second = { ...ISSUE, connectionId: other.id, title: 'The other refund task', status: 'Open' };
-const stock = { ...ISSUE, key: 'ORD-485', title: 'Release the stock', status: 'To do', type: 'Task' };
+const second = { ...ISSUE, connectionId: other.id, title: 'The other refund task', status: 'Open', statusCategory: 'new' as const };
+const stock = { ...ISSUE, key: 'ORD-485', title: 'Release the stock', status: 'To do', statusCategory: 'new' as const, type: 'Task' };
 const page = (items: Issue[], next: string | null = null): IssuePage => ({ items, next, failed: [] });
 let api: {
   connections: ReturnType<typeof vi.fn>;
@@ -58,6 +59,17 @@ beforeEach(() => {
     ],
   }).overrideComponent(TaskWorkspacePage, { remove: { imports: [TaskPage] }, add: { imports: [SelectedTask] } });
 });
+
+/** Only tasks that need you, in the filter dialog. */
+async function needsYouOnly(root: HTMLElement, harness: RouterTestingHarness, on: boolean) {
+  const form = root.querySelector('#work-filters form')!;
+  form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = on;
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await harness.fixture.whenStable();
+}
+
+const views = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.work-views [data-view]')];
+const view = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`.work-views [data-view="${id}"]`)!;
 
 async function open(url: string) {
   const harness = await RouterTestingHarness.create();
@@ -129,9 +141,7 @@ it('shows activity from any run, gives human decisions priority and keeps the se
   expect(attention()?.title).toBe('Codex · Waiting for approval');
   expect(row().children).toHaveLength(2);
   expect(row().querySelector('.work-plan-readout')?.textContent).toContain('2/5');
-  const scopes = root.querySelectorAll<HTMLInputElement>('input[name="work-scope"]');
-  scopes[1].click();
-  await harness.fixture.whenStable();
+  await needsYouOnly(root, harness, true);
   expect(rows()).toEqual([row()]);
   await refresh(review, { ...live, state: 'working', waiting: 'question' });
   expect(attention()?.title).toBe('Codex · Asked a question');
@@ -140,8 +150,7 @@ it('shows activity from any run, gives human decisions priority and keeps the se
   expect(activity()).toBeNull();
   await refresh({ ...live, state: 'working' });
   expect(rows()).toHaveLength(0);
-  scopes[0].click();
-  await harness.fixture.whenStable();
+  await needsYouOnly(root, harness, false);
   await refresh({ ...live, state: 'changed' }, { ...review, state: 'discarded' });
   expect(rows().every(button => !button.querySelector('[data-working-icon], [data-attention-icon]'))).toBe(true);
 });
@@ -174,7 +183,7 @@ it('ends an empty filtered search when the tracker returns a cursor already read
     q.cursor ? page([], 'unchanged') : page([ISSUE], 'unchanged'));
   const { root, rows, harness } = await open('/tasks?connection=tc_1&key=PAY-311');
   await vi.waitFor(() => expect(rows()).toHaveLength(1));
-  root.querySelectorAll<HTMLInputElement>('input[name="work-scope"]')[1].click();
+  await needsYouOnly(root, harness, true);
   await vi.waitFor(() => expect(root.querySelector('.work-queue')?.textContent).toContain('No matching tasks'));
   await harness.fixture.whenStable();
   expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(['unchanged']);
@@ -200,26 +209,89 @@ it('stops automatic paging when the search is cleared during a pending page', as
   expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(['first']);
 });
 
-it('filters by attention, status and type while the selected conversation stays open', async () => {
+it('filters by attention, status view and type while the selected conversation stays open', async () => {
   const { root, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
-  const scopes = root.querySelectorAll<HTMLInputElement>('input[name="work-scope"]');
-  scopes[1].click();
-  await harness.fixture.whenStable();
+  await needsYouOnly(root, harness, true);
   expect(rows().map(row => row.title)).toEqual([ISSUE.title]);
   expect(pane()?.key()).toBe(stock.key);
-  scopes[0].click();
+  await needsYouOnly(root, harness, false);
+  view(root, 'todo').click();
+  await vi.waitFor(() => expect(rows().map(row => row.title).sort()).toEqual([second.title, stock.title].sort()));
   const filters = root.querySelector('#work-filters form')!;
-  const [, status, type] = filters.querySelectorAll('select');
-  status.value = 'Open';
+  const [, type] = filters.querySelectorAll('select');
   type.value = 'Bug';
   filters.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await harness.fixture.whenStable();
   expect(rows().map(row => row.title)).toEqual([second.title]);
   expect(pane()?.key()).toBe(stock.key);
   [...root.querySelectorAll('button')].find(button => button.textContent.includes('Clear ·'))!.click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(view(root, 'open').getAttribute('aria-pressed')).toBe('true');
+});
+
+it('opens on the tasks that are not done and shows each status group under its own view', async () => {
+  const review = { ...ISSUE, key: 'PAY-320', title: 'Ready for QA task', status: 'Ready for QA' };
+  const done = { ...ISSUE, key: 'PAY-305', title: 'A done task', status: 'Done', statusCategory: 'done' as const };
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
+    q.scope === 'done' ? page([done]) : page([ISSUE, stock, review]));
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(4));
+  const router = TestBed.inject(Router);
+  expect(views(root).map(button => [button.dataset['view'], button.getAttribute('aria-pressed')])).toEqual([
+    ['open', 'true'], ['todo', 'false'], ['progress', 'false'], ['review', 'false'], ['done', 'false']]);
+  expect(views(root).map(button => button.textContent.replace(/\s+/g, ' ').trim()))
+    .toEqual(['Open 4', 'To do 2', 'In progress 1', 'In review 1', 'Done']);
+  // The done list is read only once Done is shown.
+  expect(api.issues.mock.calls.some(([q]) => q.scope === 'done')).toBe(false);
+  view(root, 'review').click();
+  await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([review.title]));
+  expect(router.parseUrl(router.url).queryParams['status']).toBe('review');
+  view(root, 'progress').click();
+  await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([ISSUE.title]));
+  view(root, 'done').click();
+  await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([done.title]));
+  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'done' });
+  expect(view(root, 'done').textContent).toContain('1');
+  view(root, 'open').click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(4));
+  expect(router.parseUrl(router.url).queryParams['status']).toBeUndefined();
   await harness.fixture.whenStable();
-  expect(rows()).toHaveLength(3);
+});
+
+it('a done issue leaves Open, stays under Done, and its finished work no longer needs you', async () => {
+  const review = run({ id: 'run_review', state: 'ready', plan: null });
+  api.runs.mockResolvedValue([review]);
+  const doneIssue = { ...ISSUE, status: 'Done', statusCategory: 'done' as const };
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
+    q.scope === 'done' ? page([]) : page([ISSUE, stock]));
+  api.issue.mockResolvedValue(doneIssue);
+  const { root, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+  const row = () => rows().find(button => button.title === ISSUE.title);
+  await vi.waitFor(() => expect(row()?.querySelector('[data-attention-icon]')?.getAttribute('title')).toBe('Claude Code · Ready for review'));
+  // The issue moves to Done: the open list no longer has it, and its run keeps it known.
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) : page(q.scope === 'done' ? [] : [stock]));
+  pane()!.issueLoaded.emit(doneIssue);
+  harness.routeDebugElement!.injector.get(WorkspaceIssues).refresh();
+  await vi.waitFor(() => expect(row()).toBeUndefined());
+  view(root, 'done').click();
+  await vi.waitFor(() => expect(row()).toBeDefined());
+  expect(row()!.querySelector('.work-issue-meta .gw-badge')?.textContent?.trim()).toBe('Done');
+  expect(row()!.querySelector('[data-attention-icon]')).toBeNull();
+  // A question still stops the run until it is answered.
+  api.runs.mockResolvedValue([{ ...review, state: 'working', waiting: 'question' }]);
+  await TestBed.inject(DevelopmentStore).refreshRuns();
+  await harness.fixture.whenStable();
+  expect(row()!.querySelector('[data-attention-icon]')?.getAttribute('title')).toBe('Claude Code · Asked a question');
+});
+
+it('an empty status view says so and leads back to the open tasks', async () => {
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=review');
+  await vi.waitFor(() => expect(root.querySelector('.work-queue')?.textContent).toContain('No tasks in review'));
+  expect(view(root, 'review').getAttribute('aria-pressed')).toBe('true');
+  [...root.querySelectorAll('button')].find(button => button.textContent.trim() === 'Show open tasks')!.click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  await harness.fixture.whenStable();
 });
 
 it('looks up each active off-list issue once and keeps one row for its multiple runs', async () => {

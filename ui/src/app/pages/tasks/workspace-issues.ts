@@ -19,6 +19,8 @@ interface SitePage {
 /** The merged tracker endpoint has no cursor. Keep each site's snapshot and cursor together. */
 @Injectable()
 export class WorkspaceIssues {
+  /** The account's open issues; {@link DoneWorkspaceIssues} reads its done ones. */
+  protected readonly scope: 'mine' | 'done' = 'mine';
   private readonly api = inject(DevelopmentApi);
   private readonly time = inject(TimeService);
   private readonly destroy = inject(DestroyRef);
@@ -62,7 +64,7 @@ export class WorkspaceIssues {
   private async read(connection: TrackerConnection, append: boolean, initial = false): Promise<void> {
     const request = ++this.sequence;
     const previous = initial ? undefined : this.sites().get(connection.id);
-    const query = { connection: connection.id, scope: 'mine' as const,
+    const query = { connection: connection.id, scope: this.scope,
       ...(connection.settings['issueJql'] ? { sort: 'filter' as const } : {}) };
     const current = () => !this.destroy.destroyed && this.sites().get(connection.id)?.request === request;
     let items = previous?.items ?? [];
@@ -100,4 +102,10 @@ export class WorkspaceIssues {
         error: `${trackerHost(connection.baseUrl)} · ${detail}` });
     }
   }
+}
+
+/** The same sites' done issues, which the open list leaves out. Tasks reads them while its Done view is shown. */
+@Injectable()
+export class DoneWorkspaceIssues extends WorkspaceIssues {
+  protected override readonly scope = 'done';
 }

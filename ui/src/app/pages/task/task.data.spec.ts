@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, othersStay, parseChatChoices, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
+import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -120,6 +120,18 @@ describe('a run’s status', () => {
     expect([working, asked, review].map(needsYou)).toEqual([false, true, true]);
     // An ended run waits for nothing, whatever its last request was.
     expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
+  });
+
+  it('needs you only while one step of yours is pending, never for an issue’s status alone', () => {
+    const review = run({ state: 'ready' });
+    const asked = run({ waiting: 'question' });
+    const calling = run({ approvals: 2 });
+    // A done issue's finished work waits for no hand-off; a question or an approval still stops the run.
+    expect([review, asked, calling].map((r) => needsYouOn(r, true))).toEqual([false, true, true]);
+    expect([review, asked, calling].map((r) => needsYouOn(r, false))).toEqual([true, true, true]);
+    // A new agent waiting for its first message waits for nothing in particular.
+    expect(needsYou(run({ state: 'idle', needsContext: true }))).toBe(false);
+    expect(runStatus(run({ state: 'idle', needsContext: true }))).toMatchObject({ label: 'Ready for your message' });
   });
 
   it('opens an issue on the run that waits for you, else one that works, else the newest; tabs go oldest first', () => {

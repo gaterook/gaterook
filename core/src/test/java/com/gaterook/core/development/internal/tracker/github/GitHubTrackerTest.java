@@ -123,6 +123,27 @@ class GitHubTrackerTest {
   }
 
   @Test
+  void theDoneListIsTheAccountsClosedIssuesInBothListings() {
+    server.json("GET", "/api/v3/issues", 200, "[" + issue(api(), 2) + "]");
+
+    IssuePage page = github.doneIssues(link(Map.of()), null, IssueSort.UPDATED);
+
+    assertThat(page.items()).extracting(i -> i.key()).containsExactly("acme/api#2");
+    var listed = server.to("GET", "/api/v3/issues").getFirst().getUrl();
+    assertThat(listed.queryParameter("filter")).isEqualTo("assigned");
+    assertThat(listed.queryParameter("state")).isEqualTo("closed");
+  }
+
+  @Test
+  void theDoneListFallsBackToTheSearchForClosedIssues() {
+    server.json("GET", "/api/v3/issues", 403, "{\"message\":\"Resource not accessible by personal access token\"}");
+    server.json("GET", "/api/v3/search/issues", 200, "{\"items\":[]}");
+    github.doneIssues(link(Map.of()), null, IssueSort.UPDATED);
+    assertThat(server.to("GET", "/api/v3/search/issues").getFirst().getUrl().queryParameter("q"))
+        .isEqualTo("is:issue is:closed assignee:@me");
+  }
+
+  @Test
   void creationOrderIsSentToBothListingsAndIsBoundToTheCursor() {
     server.on("GET", "/api/v3/issues", r -> new MockResponse.Builder().code(200)
         .addHeader("Link", "<" + api() + "/issues?page=2>; rel=\"next\"").body("[]").build());

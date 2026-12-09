@@ -46,6 +46,8 @@ final class Jql {
 
   static final String MINE = "assignee = currentUser() AND resolution = Unresolved";
   static final String UNASSIGNED = "assignee is EMPTY AND resolution = Unresolved";
+  static final String DONE = "statusCategory = Done";
+  static final String MINE_DONE = "assignee = currentUser() AND " + DONE;
 
   static String matching(String text) {
     if (text == null || text.isBlank()) return "";
