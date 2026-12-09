@@ -13,6 +13,7 @@ import { ConsentStore } from './core/stores/consent.store';
 import { ConnectionImportsStore } from './core/stores/connection-imports.store';
 import { BANNER_REFRESH_MS, CoreStore } from './core/stores/core.store';
 import { DevelopmentStore } from './core/stores/development.store';
+import { TicketFieldCache } from './core/stores/ticket-field-cache';
 import { SettingsStore } from './core/stores/settings.store';
 import { TeamsStore } from './core/stores/teams.store';
 import { UpdatesStore } from './core/stores/updates.store';
@@ -166,6 +167,7 @@ export class App {
   protected readonly updates = inject(UpdatesStore);
   protected readonly teams = inject(TeamsStore);
   private readonly development = inject(DevelopmentStore);
+  private readonly ticketFields = inject(TicketFieldCache);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
@@ -280,8 +282,11 @@ export class App {
         this.consents.start();
         this.noticeToasts.start();
         this.development.followRuns();
-        if (again) this.reload();
-        else void this.settings.load();
+        this.ticketFields.start();
+        if (again) {
+          this.ticketFields.reset();
+          this.reload();
+        } else void this.settings.load();
       });
     });
     // Another core instance answers: its event ids start over, so the stream starts fresh (no old Last-Event-ID).
@@ -289,6 +294,7 @@ export class App {
       if (this.core.instanceChanges() === 0) return;
       untracked(() => {
         this.events.restart();
+        this.ticketFields.reset();
         this.reload();
       });
     });
