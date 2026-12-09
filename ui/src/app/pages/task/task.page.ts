@@ -119,9 +119,6 @@ interface ReplyTarget {
   templateUrl: './task.page.html',
   styles: `
     :host(.tk-workspace) { display: contents; }
-    .work-composition > .gw-composer { position: static; padding: 0; }
-    .work-composition > .gw-composer::before { content: none; }
-    .work-recipient { margin-block-start: var(--gw-space-1); }
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
     .work-inspector.work-inspector--browser { overflow: hidden; }
     .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
@@ -202,6 +199,10 @@ export class TaskPage {
 
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
   protected readonly issueTab = linkedSignal(() => this.query().get('tab') === 'issue');
+  private readonly tabFragment = computed(() => {
+    const id = this.fragment();
+    return id?.startsWith('tk-run-') || (this.workspace() && id === 'work-tab-issue') ? id : null;
+  });
   protected readonly readSource = linkedSignal({
     source: () => [this.key(), this.connection()] as const,
     computation: () => false,
@@ -283,6 +284,7 @@ export class TaskPage {
   });
   /** Start another run's New run tab is in view: the start again, while the other runs go on. */
   protected readonly newRun = computed(() => this.chosen() === 'new');
+  protected readonly anotherRun = computed(() => this.newRun() && this.runs().length > 0);
   /** The selected run, or the default run for this issue. */
   protected readonly run = computed(() => {
     if (this.newRun()) return null;
@@ -298,19 +300,20 @@ export class TaskPage {
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   });
   private readonly conversationId = computed(() => this.conversationRun()?.id ?? null);
-  /** The runs as tabs, which New run ends: whenever the issue has a run. */
+  /** The workspace also offers the issue and first-run setup before any runs exist. */
   protected readonly tabs = computed(() => {
     const runs = this.runs();
-    if (!runs.length) return null;
+    if (!runs.length && !this.workspace()) return null;
     return runs.map((r) => {
       const card = runCard(r, this.store.agents());
       return { id: `tk-run-${r.id}`, card, ended: card.status.rank === 5 ? (r.endedAt ?? r.updatedAt) : null };
     });
   });
-  protected readonly selectedTab = computed(() => {
+  protected readonly chatTab = computed(() => {
     const r = this.run();
-    return this.newRun() ? 'tk-run-new' : r ? `tk-run-${r.id}` : null;
+    return r ? `tk-run-${r.id}` : 'tk-run-new';
   });
+  protected readonly selectedTab = computed(() => this.workspace() && this.issueTab() ? 'work-tab-issue' : this.chatTab());
   /** Dialogs name the run they act on when the issue has others. */
   protected readonly several = computed(() => this.runs().length > 1);
   protected readonly othersNote = computed(() => {
@@ -668,6 +671,13 @@ export class TaskPage {
       this.connection();
       if (this.workspace() && this.issueTab()) this.readSource.set(true);
     });
+    // A cold link can arrive before its run tab exists in the DOM.
+    effect(() => {
+      const tab = this.tabFragment();
+      if (tab && (tab === 'work-tab-issue' || tab === 'tk-run-new' || this.runs().some(r => tab === `tk-run-${r.id}`))) {
+        untracked(() => this.tabSelected(tab));
+      }
+    });
     // The run's items: all of them for another run, then those after the last one read.
     effect(() => {
       const id = this.conversationId();
@@ -678,7 +688,7 @@ export class TaskPage {
     // one's start review.
     effect(() => {
       const of = `${this.connection()}\n${this.key()}`;
-      const [phase, fresh, agent, account] = [this.phase(), this.newRun(), this.agent(), this.account()];
+      const [phase, fresh, agent, account] = [this.phase(), this.anotherRun(), this.agent(), this.account()];
       this.store.agents();
       untracked(() => {
         if (of !== this.previewOf) {
@@ -778,6 +788,7 @@ export class TaskPage {
     // A review opens after its complete history is rendered. Other links keep their own destinations.
     effect(() => {
       const f = this.fragment();
+      if (this.tabFragment()) return;
       if (this.phase() === 'review' && (!f || f === 'tk-review')) {
         if ((this.itemsLoaded() || this.itemsError()) && (this.openingReview || f) && this.arrived !== 'tk-review') {
           untracked(() => this.arrive('tk-review', !!f));
@@ -876,8 +887,7 @@ export class TaskPage {
     this.arrive('tk-start-text');
   }
 
-  protected selectWorkspaceTab(id: string): void {
-    const issue = id === 'work-tab-issue';
+  private showIssue(issue: boolean): void {
     if (issue === this.issueTab()) return;
     this.issueTab.set(issue);
     void this.router.navigate([], {
@@ -887,7 +897,7 @@ export class TaskPage {
   }
 
   protected askInChat(): void {
-    this.selectWorkspaceTab('work-tab-chat');
+    this.showIssue(false);
     this.paneChange.emit('chat');
     afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
   }
@@ -987,21 +997,20 @@ export class TaskPage {
     add();
   }
 
-  /** A run's tab: the page shows that run in place. Leaving New run before its agent starts makes nothing. */
-  protected chooseRun(id: string): void {
-    this.showRun(id);
-  }
-
-  /** The arrows select a tab as they move to it (GwTabs). */
+  /** Selecting a tab changes the view. Only submitting the setup starts an agent. */
   protected tabSelected(tabId: string): void {
+    if (tabId === 'work-tab-issue') {
+      this.showIssue(true);
+      return;
+    }
+    if (tabId === 'tk-run-new') {
+      if (this.store.runs() === null) this.showRun('new');
+      else if (this.newRun() || !this.runs().length) this.showIssue(false);
+      else this.startAnotherRun();
+      return;
+    }
     const run = this.runs().find((r) => `tk-run-${r.id}` === tabId);
-    if (run) this.chooseRun(run.id);
-    else if (tabId === 'tk-run-new') this.openNewRun();
-  }
-
-  /** The New run tab: the start again, kept as it is while it stays in view. */
-  protected openNewRun(): void {
-    if (!this.newRun()) this.startAnotherRun();
+    if (run) this.showRun(run.id);
   }
 
   /** Start another run, and New run: the start again, from the project's defaults and a preview of its own. */
@@ -1554,7 +1563,7 @@ export class TaskPage {
   private arrive(id: string, focus = true): void {
     if (this.workspace()) {
       if (id !== 'tk-reply') this.workspacePinned = false;
-      this.selectWorkspaceTab('work-tab-chat');
+      this.showIssue(false);
       this.paneChange.emit(id === 'tk-review' ? 'details' : 'chat');
     }
     const destination = focus ? id : null;

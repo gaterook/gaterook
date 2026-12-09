@@ -643,6 +643,100 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 
+  it.each(['ready', 'stopped', 'interrupted', 'failed'] as const)(
+    'offers the current account’s model and effort for a %s run without changing its permissions', async state => {
+      const { el, host, settle } = await render(h => h.run.set(run({ state, agent: 'codex', accountId: 'ac_codex', model: null })));
+      expect(api['accountModels']).toHaveBeenCalledWith('ac_codex');
+      expect(el.querySelector('#tk-reply-model')?.textContent).toContain('Default model');
+      expect(el.querySelector('[aria-controls="tk-reply-effort"]')?.textContent).toContain('Default effort');
+      expect(el.querySelector('[aria-controls="tk-reply-mode"]')).toBeNull();
+      expect(api['configureRun']).not.toHaveBeenCalled();
+      host.run.set(run({ state: 'discarded' }));
+      await settle();
+      expect(el.querySelector('#tk-reply-model')).toBeNull();
+      expect(el.querySelector('[aria-controls="tk-reply-effort"]')).toBeNull();
+    },
+  );
+
+  it('waits for both picks before resuming once, even if a run refresh arrives between them', async () => {
+    const ready = run({ state: 'ready', agentGeneration: 2 });
+    const { el, host, box, click, type, settle } = await render(h => h.run.set(ready));
+    let saveModel!: () => void, saveEffort!: () => void;
+    const withModel = { ...ready, model: 'account-model', version: ready.version + 1 };
+    api['configureRun'].mockReturnValueOnce(new Promise(resolve => { saveModel = () => resolve(withModel); }))
+      .mockReturnValueOnce(new Promise(resolve => {
+        saveEffort = () => resolve({ ...withModel, effort: 'max', version: withModel.version + 1 });
+      }));
+    await type('Check the retries');
+    await click(el.querySelector('#tk-reply-model'));
+    await click(el.querySelector('#tk-reply-model-menu .other-models'));
+    await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
+    await click(el.querySelector('[aria-controls="tk-reply-effort"]'));
+    await click(el.querySelector('#tk-reply-effort [data-value="max"]'));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    saveModel();
+    host.run.set(withModel);
+    await settle();
+    expect(api['configureRun'].mock.calls).toEqual([
+      ['run_1', { model: 'account-model' }, 2], ['run_1', { effort: 'max' }, 2],
+    ]);
+    expect(el.querySelector('[aria-controls="tk-reply-effort"]')?.textContent).toContain('Max');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    saveEffort();
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith('run_1', 'Check the retries', [], 2,
+      { onlyAfterSwitch: false, resumeIfNeeded: true });
+    expect(box.value).toBe('');
+  });
+
+  it('retains the draft when a pick is refused and does not send a delayed reply after changing recipients', async () => {
+    const ready = run({ state: 'ready' });
+    const { el, host, box, click, type, settle } = await render(h => h.run.set(ready));
+    let refuse!: () => void;
+    api['configureRun'].mockReturnValueOnce(new Promise((_resolve, reject) => {
+      refuse = () => reject(new Error('Effort unavailable'));
+    }));
+    const pick = async () => {
+      await click(el.querySelector('[aria-controls="tk-reply-effort"]'));
+      await click(el.querySelector('#tk-reply-effort [data-value="high"]'));
+    };
+    const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await type('Check the retries');
+    await pick();
+    enter();
+    refuse();
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(box.value).toBe('Check the retries');
+    expect(el.querySelector('[aria-controls="tk-reply-effort"]')?.textContent).toContain('Default');
+
+    let accept!: () => void;
+    api['configureRun'].mockReturnValueOnce(new Promise(resolve => {
+      accept = () => resolve({ ...ready, effort: 'high', version: ready.version + 1 });
+    }));
+    await pick();
+    enter();
+    host.run.set(run({ id: 'run_2', accountId: 'ac_cc_1' }));
+    await settle();
+    await type('Separate draft');
+    accept();
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(box.value).toBe('Separate draft');
+    expect(el.querySelector('[aria-controls="tk-reply-effort"]')?.textContent).toContain('Default');
+    host.run.set(ready);
+    await settle();
+    expect(box.value).toBe('Check the retries');
+    expect(el.querySelector('[aria-controls="tk-reply-effort"]')?.textContent).toContain('High');
+    enter();
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith('run_1', 'Check the retries', [], 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: true });
+  });
+
   it('changes the run’s model, effort and mode at once, and puts a refused one back', async () => {
     const { el, click, host } = await render();
     const pick = async (menu: string, value: string) => {

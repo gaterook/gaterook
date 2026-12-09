@@ -11,6 +11,8 @@ import {
 import { NavigationEnd, Router } from '@angular/router';
 import { filter } from 'rxjs';
 
+const tabLists = new WeakMap<Element, GwTabs>();
+
 /**
  * `[role=tablist][gwTabs]`: click selects, ←/→ (↑/↓ when `aria-orientation="vertical"`), Home and
  * End move AND select (automatic activation), roving tabindex, each tab's `aria-controls` panel is `hidden` unless
@@ -35,6 +37,7 @@ export class GwTabs {
   readonly selectedChange = output<string>();
 
   constructor() {
+    tabLists.set(this.el, this);
     afterNextRender(() => {
       const wanted = this.gwTabsSelected();
       const sel =
@@ -53,14 +56,7 @@ export class GwTabs {
   }
 
   select(tab: HTMLElement, focus: boolean, notify = true): void {
-    for (const t of this.tabs()) {
-      const on = t === tab;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      const panelId = t.getAttribute('aria-controls');
-      const panel = panelId ? this.doc.getElementById(panelId) : null;
-      if (panel) panel.hidden = !on;
-    }
+    selectTabElement(this.doc, tab, this.el);
     if (focus) tab.focus();
     if (notify) this.selectedChange.emit(tab.id);
   }
@@ -109,24 +105,33 @@ export function selectFromFragment(doc: Document, fragment?: string | null): boo
   const target = doc.getElementById(id);
   if (!target) return false;
   for (let panel = target.closest('[role="tabpanel"]'); panel; panel = panel.parentElement?.closest('[role="tabpanel"]') ?? null) {
-    const owner = doc.querySelector<HTMLElement>(`[role="tab"][aria-controls="${panel.id}"]`);
+    const label = doc.getElementById(panel.getAttribute('aria-labelledby') ?? '');
+    const owner = label?.getAttribute('role') === 'tab' && label.getAttribute('aria-controls') === panel.id
+      ? label : doc.querySelector<HTMLElement>(`[role="tab"][aria-controls="${CSS.escape(panel.id)}"]`);
     if (owner) selectTabElement(doc, owner);
   }
-  if (target.getAttribute('role') === 'tab') selectTabElement(doc, target);
+  if (target.getAttribute('role') === 'tab') {
+    if ((target as HTMLButtonElement).disabled || target.getAttribute('aria-disabled') === 'true') return false;
+    const list = target.closest('[role="tablist"]');
+    const tabs = list && tabLists.get(list);
+    // A tab can replace the contents of a shared panel. Its owner handles an explicit link just like selection.
+    if (tabs) tabs.select(target, false, target.getAttribute('aria-selected') !== 'true');
+    else selectTabElement(doc, target);
+  }
   target.scrollIntoView?.({ block: 'start' });
   return true;
 }
 
-function selectTabElement(doc: Document, tab: HTMLElement): void {
-  const list = tab.closest('[role="tablist"]');
+function selectTabElement(doc: Document, tab: HTMLElement, list = tab.closest('[role="tablist"]')): void {
   if (!list) return;
+  const selectedPanel = tab.getAttribute('aria-controls');
   for (const t of Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'))) {
     const on = t === tab;
     t.setAttribute('aria-selected', String(on));
     t.tabIndex = on ? 0 : -1;
     const panelId = t.getAttribute('aria-controls');
     const panel = panelId ? doc.getElementById(panelId) : null;
-    if (panel) panel.hidden = !on;
+    if (panel) panel.hidden = panelId !== selectedPanel;
   }
 }
 
@@ -145,7 +150,9 @@ export class GwFragmentTabs {
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe(() => {
         const fragment = router.parseUrl(router.url).fragment;
-        if (fragment) setTimeout(() => selectFromFragment(doc, fragment));
+        if (fragment) setTimeout(() => {
+          if (router.parseUrl(router.url).fragment === fragment) selectFromFragment(doc, fragment);
+        });
       });
     inject(DestroyRef).onDestroy(() => sub.unsubscribe());
   }

@@ -9,7 +9,7 @@
     } @else if (compact()) {
       <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>
     }
-    <span class="gw-truncate" data-gw-menu-value>{{ selectedLabel() }}</span>
+    <span class="gw-truncate">{{ selectedLabel() }}</span>
     @if (compact()) {<svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>}
   </button>
   <div class="gw-menu gw-menu--wide" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'"

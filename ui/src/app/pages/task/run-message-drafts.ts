@@ -15,12 +15,43 @@ class MessageDraftTexts<Key> {
   }
 }
 
-/** Unsent instructions and grants stay in this window and belong to one run and agent generation. */
+export type ComposerSetting = 'model' | 'effort' | 'mode';
+
+/** Unsent instructions, their settings and grants belong to one run and agent generation in this window. */
 export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly attachments = signal<readonly DraftAttachment[]>([]);
   readonly sending = signal(false);
   readonly pendingQueueItem = signal<string | null>(null);
   suggestion?: { itemId: string; base: string; answers: Map<number, string>; draft: string };
+  private readonly picks = signal<Partial<Record<ComposerSetting, { value: string; saved: Promise<boolean> }>>>({});
+  private readonly accepted = signal<Partial<Record<ComposerSetting, { value: string; version: number }>>>({});
+
+  setting(run: Run, field: ComposerSetting): string {
+    const pending = this.picks()[field];
+    if (pending) return pending.value;
+    const saved = this.accepted()[field];
+    return saved && saved.version >= run.version ? saved.value : run[field] ?? '';
+  }
+
+  pendingSettings(): Promise<boolean>[] {
+    return Object.values(this.picks()).map(pick => pick.saved);
+  }
+
+  /** Keep picks in order, even if the person leaves this conversation and comes back before a request settles. */
+  saveSetting(field: ComposerSetting, value: string, save: () => Promise<Run | null>): void {
+    const saved = Promise.all(this.pendingSettings()).then(save).then(run => {
+      if (run) this.accepted.update(settings => ({ ...settings, [field]: { value, version: run.version } }));
+      return !!run;
+    }).finally(() => {
+      this.picks.update(picks => {
+        if (picks[field]?.saved !== saved) return picks;
+        const next = { ...picks };
+        delete next[field];
+        return next;
+      });
+    });
+    this.picks.update(picks => ({ ...picks, [field]: { value, saved } }));
+  }
 
   restoreQueued(text: string): void {
     const next = this.texts().get(null)?.text ?? '';

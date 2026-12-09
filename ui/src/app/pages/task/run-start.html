@@ -81,14 +81,14 @@
   }
   <gw-agent-account-picker controlId="tk-agent" [agent]="p.agent" [agentName]="p.agentName" [accountId]="p.accountId"
     [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" [choicesDisabled]="reading()" (picked)="choose.emit($event.choice)" />
-  <gw-model-picker controlId="tk-model" [compact]="true" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
+  <gw-model-picker controlId="tk-model" [compact]="true" [defaultLabel]="compact() ? 'Default model' : 'Default'" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
     [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [loading]="catalog.loading()"
     [note]="catalog.message() || 'The agent\'s models on this account'" (picked)="modelChoice.set($event)" />
   @if (catalog.canRetry()) {
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="catalog.retry()">Refresh models</button>
   }
   <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effort() ? effortLabel(effort()) : 'Default' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu" [attr.aria-label]="'Effort: ' + effortLabel(effort())"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span>{{ compact() && !effort() ? 'Default effort' : effortLabel(effort()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
     <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-effort" role="listbox" aria-label="Effort" hidden (picked)="effort.set($event.value)">
       <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
       <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>

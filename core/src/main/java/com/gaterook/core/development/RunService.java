@@ -1508,10 +1508,19 @@ public class RunService {
 
   /**
    * A new mode, model or effort; {@code null} keeps one, a blank model or effort is the agent's default. The agent
-   * follows it from its next turn; GateRook's own decisions on its requests follow the new mode at once.
+   * follows it from its next turn; GateRook's own decisions on its requests follow the new mode at once. A run
+   * waiting to resume can store the model and effort for its next launch.
    */
   public RunView configure(String id, String modeId, String model, String effort, String confirm, long agentGeneration) {
-    ActiveRun run = active(id);
+    ActiveRun run = active.get(id == null ? "" : id);
+    if (run == null || run.ending()) {
+      DevelopmentRunEntity seen = verified(id);
+      synchronized (lock(seen.getId())) {
+        // A message, agent switch or explicit resume may have opened a session in the meantime.
+        run = active.get(id);
+        if (run == null || run.ending()) return configureForResume(id, modeId, model, effort, agentGeneration);
+      }
+    }
     Mode was;
     Mode mode;
     RuntimeException failure = null;
@@ -1592,6 +1601,25 @@ public class RunService {
       }
     }
     return get(id);
+  }
+
+  /** Shares the lifecycle lock with restart so the next agent sees every accepted choice. */
+  private RunView configureForResume(String id, String modeId, String model, String effort, long agentGeneration) {
+    DevelopmentRunEntity saved = rows.update(id, row -> {
+      if (row.getAgentGeneration() != agentGeneration) throw recipientChanged();
+      if (!RESUMABLE.contains(row.getState()) || modeId != null || model == null && effort == null) {
+        throw ProblemException.conflict("Run not active", "Only a resumable run can accept model and effort changes "
+            + "while its agent is stopped.");
+      }
+      if (effort != null) row.setEffort(effort(effort));
+      if (model != null) {
+        String selected = model(model);
+        accounts.rememberModel(row.getAccountId(), selected);
+        row.setModel(selected);
+      }
+    });
+    events.changed(id, saved.getState(), saved.getWaiting(), saved.getLastSeq());
+    return view(saved);
   }
 
   /** Stops the agent's turn in progress; the run goes on with the person's next message. */

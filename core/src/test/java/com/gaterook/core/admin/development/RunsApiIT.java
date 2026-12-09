@@ -1152,6 +1152,52 @@ class RunsApiIT {
   }
 
   @Test
+  void theComposerSavesModelAndEffortBeforeTheNextAgentLaunch() throws Exception {
+    String id = start("say First reply\nexit-after-reply", "ask", ",\"model\":\"sonnet\"").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    Path launches = runDir(id).resolve("launches.jsonl");
+    awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the first agent to exit");
+
+    CompletableFuture<Void> choose = new CompletableFuture<>();
+    var model = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("model", "opus")));
+    var effort = choose.thenRunAsync(() -> api.expect(200, HttpMethod.PATCH, path, Map.of("effort", "high")));
+    choose.complete(null);
+    CompletableFuture.allOf(model, effort).get(30, TimeUnit.SECONDS);
+    api.expect(409, HttpMethod.PATCH, path, Map.of("model", "haiku", "agentGeneration", 1));
+    api.expect(409, HttpMethod.PATCH, path, Map.of("mode", "bypass", "confirm", "bypass-permissions", "effort", "low"));
+    api.expect(422, HttpMethod.PATCH, path, Map.of("model", "haiku", "effort", "invalid"));
+    api.expect(422, HttpMethod.PATCH, path, Map.of("model", "--invalid"));
+    JsonNode saved = run(id);
+    assertThat(saved.path("state").asString()).isEqualTo("ready");
+    assertThat(saved.path("model").asString()).isEqualTo("opus");
+    assertThat(saved.path("effort").asString()).isEqualTo("high");
+    assertThat(saved.path("mode").asString()).isEqualTo("ask");
+    assertThat(preview().path("model").asString()).isEqualTo("opus");
+    assertThat(lines(launches)).hasSize(1);
+
+    api.expect(200, HttpMethod.POST, path + "/messages", Map.of("text", "say Second reply"));
+    awaitItem(id, "text", item -> "Second reply".equals(item.at("/payload/text").asString()));
+    JsonNode resumed = lines(launches).getLast();
+    assertThat(arg(resumed, "--model")).isEqualTo("opus");
+    assertThat(arg(resumed, "--effort")).isEqualTo("high");
+
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+    JsonNode defaults = api.expect(200, HttpMethod.PATCH, path, Map.of("model", "", "effort", ""));
+    assertThat(defaults.path("state").asString()).isEqualTo("stopped");
+    assertThat(defaults.required("model").isNull()).isTrue();
+    assertThat(defaults.required("effort").isNull()).isTrue();
+    assertThat(preview().required("model").isNull()).isTrue();
+    assertThat(lines(launches)).hasSize(2);
+
+    api.expect(200, HttpMethod.POST, path + "/resume", null);
+    awaitRun(id, RunsApiIT::idle, "the agent to resume with its defaults");
+    List<JsonNode> all = lines(launches);
+    assertThat(all).hasSize(3);
+    assertThat(arg(all.getLast(), "--model")).isNull();
+    assertThat(arg(all.getLast(), "--effort")).isNull();
+  }
+
+  @Test
   void aTurnIsInterruptedAndAStoppedRunRequiresAnIntentionalResume() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
@@ -1499,6 +1545,7 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/stop", null);
     // Nothing acts on it: no resume, no discard that would delete what its row names, no folder to open.
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/resume", null);
+    api.expect(409, HttpMethod.PATCH, "/api/development/runs/" + tampered, Map.of("model", "sonnet"));
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/switch-agent",
         "{\"agent\":\"codex\",\"accountId\":\"next\",\"fromAgent\":\"claude-code\",\"fromAccountId\":\"old\",\"version\":0}");
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/discard", "{\"confirm\":\"x\"}");
@@ -1547,6 +1594,7 @@ class RunsApiIT {
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/discard",
         "{\"confirm\":\"" + firstBranch + "\"}");
     assertThat(run(first).get("state").asString()).isEqualTo("discarded");
+    api.expect(409, HttpMethod.PATCH, "/api/development/runs/" + first, Map.of("effort", "low"));
     assertThat(firstTree).doesNotExist();
     assertThat(TestRepos.git(repo, "branch", "--list", firstBranch)).isEmpty();
     // The other run goes on as it was, in its worktree and on its branch.
@@ -2441,6 +2489,13 @@ class RunsApiIT {
     assertThat(switched.get("accountId").asString()).isEqualTo(account);
     assertThat(rows.get(id).getSessionId()).isNotBlank().isNotEqualTo(originalSession);
     api.expect(200, HttpMethod.POST, url + "/stop", null);
+    JsonNode firstAccountModel = preview().required("model");
+    api.expect(409, HttpMethod.PATCH, url, Map.of("model", "sonnet"));
+    api.expect(200, HttpMethod.PATCH, url, Map.of("model", "haiku", "agentGeneration", 1));
+    JsonNode secondAccount = api.expect(200, HttpMethod.POST, "/api/development/runs/preview",
+        Map.of("connection", connection, "key", "PAY-311", "agent", "claude-code", "accountId", account));
+    assertThat(secondAccount.required("model").asString()).isEqualTo("haiku");
+    assertThat(preview().required("model")).isEqualTo(firstAccountModel);
     api.expect(200, HttpMethod.POST, url + "/resume", null);
     assertThat(awaitRun(id, RunsApiIT::idle, "the second account to resume").get("needsContext").asBoolean()).isTrue();
     api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":\"say second account\",\"agentGeneration\":1}");

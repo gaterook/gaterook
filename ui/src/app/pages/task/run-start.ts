@@ -58,7 +58,8 @@ export function worktreeOf(folder: string, branch: string): string {
     GwRunBaseBranch, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'gw-composer gw-composer--sticky',
+    class: 'gw-composer',
+    '[class.gw-composer--sticky]': '!compact()',
     id: 'tk-start',
     method: 'dialog',
     'aria-labelledby': 'tk-start-t',

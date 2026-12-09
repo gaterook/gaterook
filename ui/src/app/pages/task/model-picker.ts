@@ -42,6 +42,7 @@ export class GwModelPicker implements OnDestroy {
   readonly recentIds = input<readonly string[]>([]);
   readonly loading = input(false);
   readonly compact = input(false);
+  readonly defaultLabel = input(DEFAULT_MODEL.label);
   readonly describedBy = input('');
   readonly note = input<string | null>(null);
   readonly picked = output<string>();
@@ -53,7 +54,7 @@ export class GwModelPicker implements OnDestroy {
   protected readonly query = linkedSignal({ source: this.session, computation: () => '' });
   protected readonly expanded = linkedSignal({ source: this.session, computation: () => false });
   protected readonly selectedLabel = computed(() =>
-    this.options().find(option => option.id === this.value())?.label || this.value() || DEFAULT_MODEL.label,
+    this.options().find(option => option.id === this.value())?.label || this.value() || this.defaultLabel(),
   );
 
   protected readonly latest = computed(() => latestModels(this.agent(), this.options()));

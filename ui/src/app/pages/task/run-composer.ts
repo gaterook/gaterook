@@ -19,7 +19,7 @@ import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
-import { RunMessageDrafts } from './run-message-drafts';
+import { ComposerSetting, RunMessageDrafts } from './run-message-drafts';
 import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
@@ -38,7 +38,8 @@ export interface Refusal {
   imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'gw-composer gw-composer--sticky',
+    class: 'gw-composer',
+    '[class.gw-composer--sticky]': 'sticky()',
     id: 'tk-reply',
     method: 'dialog',
     '[attr.aria-label]': 'label()',
@@ -60,6 +61,8 @@ export class GwRunComposer {
   private readonly drafts = inject(RunMessageDrafts);
 
   readonly run = input.required<Run>();
+  /** A standalone conversation pins the composer. The task workspace already has a fixed footer. */
+  readonly sticky = input(true);
   /** The agent's name: Claude Code, Codex. */
   readonly agent = input.required<string>();
   /** The run's turn ended: the message asks for changes. */
@@ -80,23 +83,24 @@ export class GwRunComposer {
   private readonly draft = computed(() => this.drafts.for(this.run()));
   protected readonly fileDraft = new AttachmentDraft(this.recipient, () => this.replyItem(), undefined, () => this.draft().attachments);
   protected readonly desktop = this.fileDraft.desktop;
-  private readonly sending = computed(() => this.draft().sending());
+  protected readonly sending = computed(() => this.draft().sending());
   protected readonly busy = computed(() => this.sending() || this.fileDraft.pending());
-  protected readonly model = linkedSignal(() => this.run().model ?? '');
-  protected readonly effort = linkedSignal(() => this.run().effort ?? '');
-  protected readonly mode = linkedSignal<string>(() => this.run().mode);
+  protected readonly model = computed(() => this.draft().setting(this.run(), 'model'));
+  protected readonly effort = computed(() => this.draft().setting(this.run(), 'effort'));
+  protected readonly mode = computed(() => this.draft().setting(this.run(), 'mode'));
   protected readonly quiet = computed(() => this.review() || !!this.asked());
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
-  protected readonly canConfigure = computed(() => active(this.run()));
-  protected readonly catalog = accountModels(() => this.canConfigure() ? this.run().accountId : undefined);
+  protected readonly canChangeMode = computed(() => active(this.run()));
+  protected readonly canChooseModel = computed(() => this.canChangeMode() || resumable(this.run()));
+  protected readonly catalog = accountModels(() => this.canChooseModel() ? this.run().accountId : undefined);
   private readonly modelChanges = linkedSignal({
     source: this.recipient,
-    computation: (): { id: string; version: number }[] => [],
+    computation: (): string[] => [],
   });
   protected readonly recentModelIds = computed(() => [
-    ...new Set([...this.modelChanges().map(m => m.id), ...this.catalog.recentIds()]),
+    ...new Set([...this.modelChanges(), ...this.catalog.recentIds()]),
   ].slice(0, 3));
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
@@ -225,6 +229,8 @@ export class GwRunComposer {
     const added = this.attachments();
     owner.sending.set(true);
     try {
+      const settings = owner.pendingSettings();
+      if (settings.length && (!(await Promise.all(settings)).every(Boolean) || !stillHere())) return;
       let updated: Run;
       if (question) {
         updated = await this.api.answer(run.id, question, draft);
@@ -287,44 +293,29 @@ export class GwRunComposer {
   }
 
   /** A new model, effort or mode: the run changes at once; the picker goes back when the core refuses. */
-  protected async change(field: 'model' | 'effort' | 'mode', value: string): Promise<void> {
+  protected change(field: ComposerSetting, value: string): void {
     const run = this.run();
-    const recipient = this.recipient();
-    const slot = field === 'model' ? this.model : field === 'effort' ? this.effort : this.mode;
-    const was = slot();
-    if (value === was) return;
-    slot.set(value);
-    // The menu already shows the pick: render it now, so putting a refused one back reaches the screen.
-    this.cdr.detectChanges();
-    // Bypass permissions never asks, outside the worktree too: only on the person's word.
-    if (field === 'mode' && value === 'bypass' &&
-        (!(await this.confirmBypass()()) || this.recipient() !== recipient)) {
-      if (this.recipient() === recipient && slot() === value) slot.set(was);
-      return;
-    }
-    try {
-      const changed = await this.api.configureRun(
-        run.id,
-        field === 'model'
-          ? { model: value }
-          : field === 'effort'
-            ? { effort: value }
-            : { mode: value as RunMode },
-        run.agentGeneration ?? 0,
-      );
-      if (field === 'model' && this.recipient() === recipient) {
-        // The core's versions keep successful changes in order even if replies arrive out of order.
-        this.modelChanges.update(changes =>
-          [{ id: value, version: changed.version }, ...changes]
-            .sort((a, b) => b.version - a.version)
-            .filter((entry, index, sorted) => sorted.findIndex(m => m.id === entry.id) === index)
-            .slice(0, 3));
+    const draft = this.draft();
+    if (this.sending() || value === draft.setting(run, field)) return;
+    const stillHere = () => !this.owner.destroyed && this.draft() === draft;
+    draft.saveSetting(field, value, async () => {
+      try {
+        if (field === 'mode' && value === 'bypass' &&
+            (!stillHere() || !(await this.confirmBypass()()) || !stillHere())) return null;
+        const changed = await this.api.configureRun(
+          run.id, field === 'mode' ? { mode: value as RunMode } : { [field]: value }, run.agentGeneration ?? 0,
+        );
+        if (field === 'model' && stillHere()) {
+          this.modelChanges.update(ids => [value, ...ids.filter(id => id !== value)].slice(0, 3));
+        }
+        return changed;
+      } catch (e) {
+        const p = problem(e, 'The change wasn’t made');
+        this.toasts.show({ tone: 'danger', title: stillHere() ? p.title : run.key + ' · ' + p.title, body: p.detail });
+        return null;
       }
-    } catch (e) {
-      // A newer pick stays.
-      if (this.recipient() === recipient && slot() === value) slot.set(was);
-      const p = problem(e, 'The change wasn’t made');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    }
+    });
+    // The menu already shows the pick. Render it now so a refused choice returns to its previous label.
+    this.cdr.detectChanges();
   }
 }

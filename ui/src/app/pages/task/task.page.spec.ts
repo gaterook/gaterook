@@ -12,6 +12,7 @@ import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
+import { selectFromFragment } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { GwTaskIssueReader } from './task-issue-reader';
@@ -160,7 +161,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
+async function open(url = '/tasks/task?connection=tc_1&key=PAY-311', waitForWorkspaceRuns = true) {
   const harness = await RouterTestingHarness.create();
   // As in the shell: the page scrolls in main.
   const main = document.body.appendChild(document.createElement('main'));
@@ -174,7 +175,9 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   };
   if (url.includes('workspace=true')) {
     const store = TestBed.inject(DevelopmentStore);
-    await Promise.all([store.load(), store.loadRuns()]);
+    const runs = store.loadRuns();
+    await store.load();
+    if (waitForWorkspaceRuns) await runs;
   }
   await harness.navigateByUrl(url, TaskPage);
   await settle();
@@ -2517,6 +2520,85 @@ describe('Task: not started', () => {
 describe('Task workspace', () => {
   const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
 
+  it('opens the fragment’s run after a cold load, preserves the recipient for reply anchors, and opens New run from its anchor', async () => {
+    let resolve!: (runs: Run[]) => void;
+    api['runs'].mockReturnValue(new Promise(done => { resolve = done; }));
+    api['runItems'].mockImplementation(async (id: string) => ({
+      runId: id, items: [item(1, 'text', { text: 'Conversation of ' + id })], seq: 1, more: false,
+    }));
+    const base = page + ISSUE.key;
+    const { el, harness, settle } = await open(base + '&run=run_1#tk-run-run_2', false);
+    expect(el.querySelector('#tk-run-run_2')).toBeNull();
+    resolve([run(), run({ id: 'run_2' })]);
+    await settle();
+    const chat = el.querySelector<HTMLElement>('#work-chat')!;
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
+    expect(chat.textContent).toContain('Conversation of run_2');
+    expect(TestBed.inject(Router).url).toContain('run=run_2');
+
+    await harness.navigateByUrl(base + '&run=run_2#tk-reply', TaskPage);
+    await settle();
+    expect(selectFromFragment(document, 'tk-reply')).toBe(true);
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
+    expect(document.activeElement?.id).toBe('tk-reply-text');
+
+    expect(selectFromFragment(document, 'tk-run-run_1')).toBe(true);
+    await settle();
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
+    expect(chat.textContent).toContain('Conversation of run_1');
+
+    await harness.navigateByUrl(base + '&run=run_2#tk-run-new', TaskPage);
+    await settle();
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-new');
+    expect(chat.querySelector('form#tk-start')).not.toBeNull();
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit New run choice when the existing runs finish loading', async () => {
+    let resolve!: (runs: Run[]) => void;
+    api['runs'].mockReturnValue(new Promise(done => { resolve = done; }));
+    const { el, click, settle } = await open(page + ISSUE.key, false);
+    await click(el.querySelector('#tk-run-new'));
+    resolve([run()]);
+    await settle();
+    expect(el.querySelector('#tk-run-new')?.getAttribute('aria-selected')).toBe('true');
+    expect(el.querySelector('#work-chat form#tk-start')).not.toBeNull();
+    expect(TestBed.inject(Router).url).toContain('run=new');
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first run’s account and draft when the issue has no other runs', async () => {
+    let resolve!: (runs: Run[]) => void;
+    api['runs'].mockReturnValue(new Promise(done => { resolve = done; }));
+    const { el, click, settle } = await open(page + ISSUE.key + '&agent=codex&account=ac_work', false);
+    await click(el.querySelector('#tk-run-new'));
+    resolve([]);
+    await settle();
+    expect(el.querySelector('#work-chat .gw-empty__title')?.textContent).toContain('Start the first run');
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', ISSUE.key, 'codex', 'ac_work', undefined, undefined);
+    const prompt = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    prompt.value = 'Check webhook retries first';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    await click(el.querySelector('#work-tab-issue'));
+    await click(el.querySelector('#tk-run-new'));
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-start-text')?.value).toBe('Check webhook retries first');
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  it('places the review controls on the conversation surface and associates the recipient with the composer', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready' })]);
+    const { el } = await open(page + ISSUE.key);
+    const footer = el.querySelector('.work-composition')!;
+    const form = footer.querySelector('form[gwRunComposer]')!;
+    expect(form.classList).not.toContain('gw-composer--sticky');
+    const recipient = footer.querySelector('.gw-sr-only#' + form.getAttribute('aria-describedby'));
+    expect(recipient?.textContent).toContain(ISSUE.key);
+    expect(recipient?.textContent).toContain('Claude Code');
+    for (const selector of ['#tk-reply-agent', '#tk-reply-model', '[aria-controls="tk-reply-effort"]']) {
+      expect(form.querySelector(selector)).not.toBeNull();
+    }
+  });
+
   it('offers a new independent run next to the first one and creates it only when Start agent is pressed', async () => {
     const original = run({ waiting: null });
     const another = run({ id: 'run_2', branch: 'gaterook/pay-311-2', createdAt: '2026-10-22T12:45:00Z' });
@@ -2527,33 +2609,50 @@ describe('Task workspace', () => {
       return { run: another, masked: 0, warnings: [] };
     });
     const { el, click, button, settle } = await open(page + ISSUE.key);
-    const tabs = () => Array.from(el.querySelectorAll<HTMLElement>('[aria-label="Runs of PAY-311"] [role="tab"]'));
-    expect(tabs().map(tab => tab.id)).toEqual(['tk-run-run_1', 'tk-run-new']);
-    tabs()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    const lists = el.querySelectorAll('[role="tablist"]');
+    expect(lists.length).toBe(1);
+    const tabs = () => Array.from(lists[0].querySelectorAll<HTMLElement>('[role="tab"]'));
+    const tab = (id: string) => el.querySelector<HTMLElement>('#' + id)!;
+    const chat = el.querySelector<HTMLElement>('#work-chat')!;
+    expect(tabs().map(tab => tab.id)).toEqual(['work-tab-issue', 'tk-run-run_1', 'tk-run-new']);
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
+    tab('tk-run-run_1').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     await settle();
-    expect(document.activeElement).toBe(tabs()[1]);
-    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
-    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(document.activeElement).toBe(tab('tk-run-new'));
+    expect(tab('tk-run-new').getAttribute('aria-selected')).toBe('true');
+    expect(chat.hidden).toBe(false);
+    const setup = el.querySelector('form#tk-start')!;
+    expect(setup.classList).not.toContain('gw-composer--sticky');
+    expect(setup.querySelector('#tk-model')?.textContent).toContain('Default model');
+    expect(setup.querySelector('[aria-controls="tk-effort"]')?.textContent).toContain('Default effort');
     expect(api['startRun']).not.toHaveBeenCalled();
     const instructions = () => el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
     instructions().value = 'Keep using the sandbox account.';
     instructions().dispatchEvent(new Event('input'));
-    tabs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    tab('tk-run-new').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     await settle();
-    expect(document.activeElement).toBe(tabs()[0]);
+    expect(document.activeElement).toBe(tab('work-tab-issue'));
+    expect(tab('work-tab-issue').getAttribute('aria-selected')).toBe('true');
+    expect(chat.hidden).toBe(true);
+    tab('work-tab-issue').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(tab('tk-run-run_1'));
+    expect(chat.hidden).toBe(false);
     expect(el.querySelector('form#tk-start')).toBeNull();
     expect(api['startRun']).not.toHaveBeenCalled();
-    await click(tabs()[1]);
+    await click(tab('tk-run-new'));
     expect(instructions().value).toBe('Keep using the sandbox account.');
     await click(button('Start agent'));
     expect(api['startRun']).toHaveBeenCalledOnce();
     expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({
       message: expect.stringContaining('\n\nKeep using the sandbox account.'),
     }));
-    expect(tabs().map(tab => tab.id)).toEqual(['tk-run-run_1', 'tk-run-run_2', 'tk-run-new']);
-    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(tabs()[1]);
-    await click(tabs()[2]);
+    expect(tabs().map(tab => tab.id)).toEqual(['work-tab-issue', 'tk-run-run_1', 'tk-run-run_2', 'tk-run-new']);
+    expect(tab('tk-run-run_2').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab('tk-run-run_2'));
+    expect(chat.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
+    expect(tabs().filter(tab => tab.tabIndex === 0)).toEqual([tab('tk-run-run_2')]);
+    await click(tab('tk-run-new'));
     expect(instructions().value).toBe('');
     expect(api['startRun']).toHaveBeenCalledOnce();
   });
@@ -2610,12 +2709,12 @@ describe('Task workspace', () => {
     const thread = el.querySelector<HTMLElement>('.work-thread')!;
     Object.defineProperties(thread, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
     expect(thread.scrollTop).toBe(0);
-    await click(el.querySelector('#work-tab-chat'));
+    await click(el.querySelector('#tk-run-run_1'));
     expect(thread.scrollTop).toBe(700);
     thread.scrollTop = 220;
     thread.dispatchEvent(new Event('scroll'));
     await click(el.querySelector('#work-tab-issue'));
-    await click(el.querySelector('#work-tab-chat'));
+    await click(el.querySelector('#tk-run-run_1'));
     expect(thread.scrollTop).toBe(220);
   });
 
@@ -2710,7 +2809,7 @@ describe('Task workspace', () => {
     expect(reader.querySelector('a')?.getAttribute('href')).toBe(ISSUE.url);
     expect(TestBed.inject(Router).url).toContain('tab=issue');
 
-    await click(el.querySelector('#work-tab-chat'));
+    await click(el.querySelector('#tk-run-run_1'));
     expect(reader.hidden).toBe(true);
     expect(el.querySelector('#tk-reply-text')).toBe(composer);
     await click(el.querySelector('#work-tab-issue'));
@@ -2736,7 +2835,7 @@ describe('Task workspace', () => {
     expect(text('#work-title')).toBe(another.title);
     expect(text('#work-issue-reader')).toContain(another.description);
     expect(api['issueDetails']).toHaveBeenCalledExactlyOnceWith('tc_1', another.key);
-    await click(el.querySelector('#work-tab-chat'));
+    await click(el.querySelector('#tk-run-release_run'));
     expect(text('#tk-chat')).toContain('Read the release plan');
     expect(text('#tk-chat')).not.toContain('Message from the old issue');
   });
@@ -2790,7 +2889,8 @@ describe('Task workspace', () => {
     const setup = button('Set up run', el.querySelector('#work-inspector')!);
     expect(setup).not.toBeNull();
     await click(setup);
-    expect(el.querySelector('#work-tab-chat')?.getAttribute('aria-selected')).toBe('true');
+    expect(Array.from(el.querySelectorAll('[role="tab"]'), tab => tab.id)).toEqual(['work-tab-issue', 'tk-run-new']);
+    expect(el.querySelector('#tk-run-new')?.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement?.id).toBe('tk-start-text');
     expect(api['startRun']).not.toHaveBeenCalled();
   });
