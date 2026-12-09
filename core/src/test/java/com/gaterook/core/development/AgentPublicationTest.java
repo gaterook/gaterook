@@ -24,4 +24,24 @@ class AgentPublicationTest {
             "\"task/web\"", web.reviewedHead(), "\"main\"", web.targetSha())
         .doesNotContain("push only the existing target branch");
   }
+
+  @Test
+  void localMergeNamesTheTaskBranchAndItsTarget() {
+    var shop = new AgentPublication.Repository("1-shop", "task/shop", "a".repeat(40), "b".repeat(40),
+        "c".repeat(40), "develop", "d".repeat(40), null);
+    var web = new AgentPublication.Repository("2-web\nquoted \"name\"", "task/web", "1".repeat(40),
+        "2".repeat(40), "3".repeat(40), "develop", "4".repeat(40), null);
+    assertThat(AgentPublication.merge("PAY-311", List.of(shop)))
+        .isEqualTo("Merge the reviewed work for \"PAY-311\" locally using Git. Never force, reset, or push.\n\n"
+            + "Worktree \"1-shop\"\nTask branch \"task/shop\" into \"develop\".")
+        .doesNotContain(shop.baseSha(), shop.reviewedHead(), shop.reviewedTree(), shop.targetSha());
+    var alone = new AgentPublication.Repository(".", shop.branch(), shop.baseSha(), shop.reviewedHead(),
+        shop.reviewedTree(), shop.target(), shop.targetSha(), null);
+    assertThat(AgentPublication.merge("PAY-311", List.of(alone)))
+        .contains("Task branch \"task/shop\" into \"develop\".").doesNotContain("Worktree");
+    assertThat(AgentPublication.merge("PAY-311", List.of(shop, web)))
+        .contains("Worktree \"1-shop\"", "Task branch \"task/shop\" into \"develop\".",
+            "Worktree \"2-web\\nquoted \\\"name\\\"\"", "Task branch \"task/web\" into \"develop\".")
+        .doesNotContain("Reviewed HEAD", "Reviewed tree", "Run base", shop.reviewedHead(), web.targetSha());
+  }
 }
