@@ -2763,6 +2763,74 @@ class RunsApiIT {
   // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void aLocalMergeOffersOnlyTheRepositoryDevelopDoesNotAlreadyContain() throws Exception {
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode previous = pay(scopes);
+    String primary = previous.at("/folders/0/id").asString();
+    String keep = "{\"id\":\"" + primary + "\",\"baseBranch\":\"main\"}";
+    Path frontend = TestRepos.init(userHome.resolve("code/catalog"));
+    TestRepos.git(repo, "branch", "develop", "main");
+    TestRepos.git(frontend, "branch", "develop", "main");
+    String token = core.bean(FileGrants.class).grant(frontend, FileGrants.Purpose.PROJECT_FOLDER);
+    String add = "{\"scope\":\"PAY\",\"folders\":[{\"id\":\"" + primary + "\",\"baseBranch\":\"develop\"},{\"folderToken\":\""
+        + token + "\",\"baseBranch\":\"develop\"}],\"version\":" + previous.get("version") + "}";
+    api.expect(200, HttpMethod.PUT, scopes, add);
+    String id = null;
+    String branch = null;
+    try {
+      JsonNode started = start("say Ready.", "edit", "").get("run");
+      id = started.get("id").asString();
+      branch = started.get("branch").asString();
+      awaitRun(id, RunsApiIT::idle, "the workspace turn to end");
+      JsonNode repos = run(id).get("repositories");
+      Path firstTree = Path.of(repos.get(0).get("worktree").asString());
+      Path secondTree = Path.of(repos.get(1).get("worktree").asString());
+      for (Path tree : List.of(firstTree, secondTree)) {
+        TestRepos.commit(tree, "shared.txt", "already on develop\n", "Move with develop");
+        TestRepos.git(tree, "branch", "-f", "develop", "HEAD");
+      }
+      Files.writeString(firstTree.resolve("only.txt"), "task change\n");
+      JsonNode plan = plan(id);
+      assertThat(plan.at("/repositories/0/changed").asBoolean()).isTrue();
+      assertThat(plan.at("/repositories/1/changed").asBoolean()).isTrue();
+      assertThat(plan.at("/repositories/0/localMergeChanged").asBoolean()).isTrue();
+      assertThat(plan.at("/repositories/1/localMergeChanged").asBoolean()).isFalse();
+      assertThat(plan.path("localMergeProblems")).isEmpty();
+      String firstId = plan.at("/repositories/0/id").asString();
+      String secondId = plan.at("/repositories/1/id").asString();
+      String firstDevelop = plan.at("/repositories/0/localTargetBranches/develop").asString();
+      String secondDevelop = plan.at("/repositories/1/localTargetBranches/develop").asString();
+      var both = JSON.createObjectNode().put("action", "merge")
+          .put("agentGeneration", started.get("agentGeneration").asLong())
+          .put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      var targetNodes = both.putObject("targets");
+      targetNodes.putObject(firstId).put("branch", "develop").put("sha", firstDevelop);
+      targetNodes.putObject(secondId).put("branch", "develop").put("sha", secondDevelop);
+      String publish = "/api/development/runs/" + id + "/agent-publication";
+      api.expect(409, HttpMethod.POST, publish, both);
+      var one = both.deepCopy();
+      ((tools.jackson.databind.node.ObjectNode) one.get("targets")).remove(secondId);
+      api.expect(200, HttpMethod.POST, publish, one);
+      awaitRun(id, RunsApiIT::idle, "the local merge request to reach the agent");
+      String message = said(id).getLast();
+      assertThat(message).contains("into \"develop\"", branch, firstTree.getFileName().toString())
+          .doesNotContain(secondTree.getFileName().toString(), firstDevelop, secondDevelop, "Reviewed HEAD", "Run base");
+    } finally {
+      if (id != null && branch != null) api.send(HttpMethod.POST, "/api/development/runs/" + id + "/discard",
+          Map.of("confirm", branch));
+      JsonNode now = pay(scopes);
+      if (now.get("folders").size() > 1 || !"main".equals(now.at("/folders/0/baseBranch").asString())) {
+        api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep + "],\"version\":"
+            + now.get("version") + "}");
+      }
+      if (!TestRepos.git(repo, "branch", "--list", "develop").isBlank()) TestRepos.git(repo, "branch", "-D", "develop");
+      if (!TestRepos.git(frontend, "branch", "--list", "develop").isBlank()) {
+        TestRepos.git(frontend, "branch", "-D", "develop");
+      }
+    }
+  }
+
+  @Test
   void publicationActionsSendTheReviewedDestinationToTheAgentInTheSameConversation() throws Exception {
     String initial = "write review.txt reviewed\nexit-after-reply";
     JsonNode run = start(initial, "edit", "").get("run");
@@ -2819,7 +2887,8 @@ class RunsApiIT {
       JsonNode local = api.expect(200, HttpMethod.POST, publish, mergeRequest);
       assertThat(local.at("/run/id").asString()).isEqualTo(id);
       awaitRun(id, RunsApiIT::idle, "the local merge request to reach the agent");
-      assertThat(said(id).getLast()).contains("Merge the reviewed work", target, localTip, "Worktree \".\"");
+      assertThat(said(id).getLast()).contains("Merge the reviewed work", "into \"" + target + "\"",
+          run.get("branch").asString()).doesNotContain(localTip, baseSha, "Reviewed HEAD", "Reviewed tree", "Run base");
       assertThat(TestRepos.git(repo, "rev-parse", localRef)).isEqualTo(localTip);
       Path bare = origin("https://github.com/acme/shop.git");
       TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
