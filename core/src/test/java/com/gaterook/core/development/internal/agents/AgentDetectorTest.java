@@ -75,6 +75,25 @@ class AgentDetectorTest {
   }
 
   @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void grokBuildUnifiedSemverMeetsTheCursorDateMinimum() throws Exception {
+    cli("cursor-agent", "echo 'grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]'");
+
+    AgentDetector.Detection cursor = detect("cursor", Duration.ofSeconds(5));
+
+    assertThat(cursor.version()).isEqualTo("2.0.13");
+    assertThat(cursor.state()).isEqualTo(AgentDetector.State.READY);
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aCursorDateBuildBelowTheMinimumIsStillTooOld() throws Exception {
+    cli("cursor-agent", "echo '2026.05.19-deadbeef'");
+
+    assertThat(detect("cursor", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.TOO_OLD);
+  }
+
+  @Test
   void noProgramIsMissing() {
     AgentDetector.Detection d = detect("codex", Duration.ofSeconds(5));
 
@@ -119,6 +138,11 @@ class AgentDetectorTest {
     assertThat(AgentDetector.compare("2026.05.20", "2026.5.20")).isZero();
     assertThat(AgentDetector.compare("1.0", "1.0.0")).isZero();
     assertThat(AgentDetector.compare("1.5.5", "1.5.4")).isPositive();
+    assertThat(AgentDetector.meetsMinimum("2.0.13", "2026.05.20")).isTrue();
+    assertThat(AgentDetector.meetsMinimum("1.0.104", "2026.05.20")).isFalse();
+    assertThat(AgentDetector.meetsMinimum("2026.05.19", "2026.05.20")).isFalse();
+    assertThat(AgentDetector.meetsMinimum("2026.05.20", "2026.05.20")).isTrue();
+    assertThat(AgentDetector.meetsMinimum("0.162.1", "0.136.0")).isTrue();
   }
 
   @Test

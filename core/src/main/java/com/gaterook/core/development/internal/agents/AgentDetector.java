@@ -95,7 +95,7 @@ public final class AgentDetector {
     if (version == null) {
       return new Detection(agent, State.UNKNOWN, program, null);
     }
-    boolean old = agent.minimum() != null && compare(version, agent.minimum()) < 0;
+    boolean old = agent.minimum() != null && !meetsMinimum(version, agent.minimum());
     return new Detection(agent, old ? State.TOO_OLD : State.READY, program, version);
   }
 
@@ -171,6 +171,37 @@ public final class AgentDetector {
       }
     }
     return 0;
+  }
+
+  /**
+   * Whether {@code version} satisfies {@code minimum}. Same-scheme numbers use {@link #compare}. Grok Build's unified
+   * CLI reports semver {@code 2.x} while Cursor's older agent used date builds ({@code 2026.05.20}): a unified
+   * {@code 2.x} (or later major below a calendar year) meets a date minimum, because that CLI is the successor.
+   */
+  static boolean meetsMinimum(String version, String minimum) {
+    if (compare(version, minimum) >= 0) {
+      return true;
+    }
+    return dateVersion(minimum) && unifiedGrokBuild(version);
+  }
+
+  /** A Cursor-style date build: first segment looks like a year ({@code 2026.05.20}). */
+  static boolean dateVersion(String version) {
+    long major = major(version);
+    return major >= 2020 && major <= 2099;
+  }
+
+  /**
+   * Grok Build unified CLI: major {@code 2} and later, but not a calendar year (legacy Grok {@code 1.x} stays below).
+   */
+  static boolean unifiedGrokBuild(String version) {
+    long major = major(version);
+    return major >= 2 && major < 2020;
+  }
+
+  private static long major(String version) {
+    int dot = version.indexOf('.');
+    return Long.parseLong(dot < 0 ? version : version.substring(0, dot));
   }
 
   /**
