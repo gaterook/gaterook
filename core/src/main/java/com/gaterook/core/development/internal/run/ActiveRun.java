@@ -581,7 +581,7 @@ public final class ActiveRun implements SessionSink {
     }
     String before = host.gitRevision(this, git);
     if (before.isEmpty()) return PermissionDecision.deny(null, "The task checkout or Git target could not be verified.");
-    return permission(ask, true, () -> !ending() && allowsWorktreeGit() && before.equals(host.gitRevision(this, git))
+    return permission(ask, () -> !ending() && allowsWorktreeGit() && before.equals(host.gitRevision(this, git))
         ? null : "The task checkout or Git target changed while the request was waiting. Inspect it and ask again.");
   }
 
@@ -592,7 +592,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public PermissionDecision permission(PermissionAsk offered) {
-    return permission(offered, true, null);
+    return permission(offered, null);
   }
 
   @Override
@@ -606,13 +606,15 @@ public final class ActiveRun implements SessionSink {
     WorktreeGit git = host.reviewedGit(this, ask);
     String before = git == null ? null : host.gitRevision(this, git);
     if (git != null && before.isEmpty()) return PermissionDecision.deny(null, "The task checkout or Git target could not be verified.");
-    return permission(ask, git != null, () -> !ending() && (broker.mode() == mode || broker.mode() == AgentSession.Mode.BYPASS)
+    // Confirmed Bypass answers every command of the action; the targets (and a registered Git command's checkout)
+    // are checked when it asks and again before it is released, so a stale review still stops it.
+    return permission(ask, () -> !ending() && (broker.mode() == mode || broker.mode() == AgentSession.Mode.BYPASS)
         && host.reviewedTargetsCurrent(this) && (git == null || git.equals(host.reviewedGit(this, ask))
             && before.equals(host.gitRevision(this, git)))
         ? null : "The run or its selected target changed while the command was waiting.");
   }
 
-  private PermissionDecision permission(PermissionAsk offered, boolean allowByMode, Supplier<String> staleReason) {
+  private PermissionDecision permission(PermissionAsk offered, Supplier<String> staleReason) {
     answering = true;
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
@@ -634,7 +636,7 @@ public final class ActiveRun implements SessionSink {
     Optional<PermissionDecision> auto = ending() ? Optional.of(PermissionDecision.deny(rejectOnce(ask),
         "The run is ending.")) : ask.options().isEmpty() ? Optional.of(PermissionDecision.deny(null, "GateRook "
             + "answers a request once, and this one offered no one-time answer.")) : broker.auto(ask);
-    if (auto.isPresent() && (allowByMode || !auto.get().allowed())) {
+    if (auto.isPresent()) {
       PermissionDecision decision = checkGrant(auto.get(), staleReason, ask.kind() == RunItem.ToolKind.EXECUTE, generation);
       if (!decision.allowed()) {
         // What the mode refused shows in the conversation; what it allowed shows as the tool call itself.
@@ -649,7 +651,7 @@ public final class ActiveRun implements SessionSink {
       fields.put("reason", reason);
     }
     items.put(itemId, "permission", fields.put("state", "waiting"), false);
-    PermissionBroker.Answer answer = broker.await(itemId, ask, generation, allowByMode, () -> {
+    PermissionBroker.Answer answer = broker.await(itemId, ask, generation, () -> {
       items.flush();
       host.changed(this);
     });

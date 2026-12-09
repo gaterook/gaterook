@@ -214,23 +214,52 @@ class ActiveRunTest {
   }
 
   @Test
-  void otherReviewedCommandsRemainManualEvenWhenBypassIsSelectedWhileWaiting() throws Exception {
-    targetsCurrent = true;
+  void confirmedBypassRunsOtherReviewedCommandsWithoutAskingWhileTheTargetsAreCurrent() throws Exception {
+    broker.mode(Mode.BYPASS);
     int id = 0;
-    for (String command : List.of("git -C /workspace/other merge --ff-only refs/heads/develop",
-        "git -C /workspace/shop merge --ff-only refs/heads/another",
+    for (String command : List.of("git -C /workspace/shop status --short",
+        "git -C /workspace/other merge --ff-only refs/heads/develop",
         "/bin/bash -lc 'git -C /workspace/shop merge --ff-only refs/heads/develop && make'")) {
-      String key = "review-" + id++;
-      PermissionAsk ask = new PermissionAsk(key, RunItem.ToolKind.EXECUTE, "Run command", command,
+      PermissionAsk ask = new PermissionAsk("bypass-" + id++, RunItem.ToolKind.EXECUTE, "Run command", command,
           List.of("/workspace/shop"), List.of(new PermissionOption("deny", "Deny", Kind.REJECT_ONCE),
               new PermissionOption("allow", "Allow once", Kind.ALLOW_ONCE)));
+      targetsCurrent = true;
       var result = CompletableFuture.supplyAsync(() -> run.reviewedCommand(ask));
-      for (int i = 0; i < 500 && !broker.waiting("perm:" + key); i++) Thread.sleep(10);
-      broker.mode(Mode.BYPASS);
-      assertThat(broker.waiting("perm:" + key)).isTrue();
-      broker.answer("perm:" + key, "deny");
-      assertThat(result.get(2, TimeUnit.SECONDS).allowed()).isFalse();
+      assertThat(result.get(2, TimeUnit.SECONDS)).isEqualTo(PermissionDecision.allow("allow"));
+      targetsCurrent = false;
+      assertThat(run.reviewedCommand(ask).allowed()).isFalse();
     }
+    assertThat(broker.anyWaiting()).isFalse();
+  }
+
+  @Test
+  void selectingBypassReleasesAnyReviewedCommandWaitingForThePerson() throws Exception {
+    targetsCurrent = true;
+    PermissionAsk ask = new PermissionAsk("other", RunItem.ToolKind.EXECUTE, "Run command",
+        "git -C /workspace/shop log --oneline -5", List.of("/workspace/shop"),
+        List.of(new PermissionOption("deny", "Deny", Kind.REJECT_ONCE),
+            new PermissionOption("allow", "Allow once", Kind.ALLOW_ONCE)));
+    var result = CompletableFuture.supplyAsync(() -> run.reviewedCommand(ask));
+    for (int i = 0; i < 500 && !broker.waiting("perm:other"); i++) Thread.sleep(10);
+    assertThat(broker.waiting("perm:other")).isTrue();
+    broker.mode(Mode.BYPASS);
+    assertThat(result.get(2, TimeUnit.SECONDS).allowed()).isTrue();
+    assertThat(stored("perm:other").path("by").asString()).isEqualTo("mode");
+  }
+
+  @Test
+  void otherReviewedCommandsStillWaitInEdit() throws Exception {
+    targetsCurrent = true;
+    broker.mode(Mode.EDIT);
+    PermissionAsk ask = new PermissionAsk("edit", RunItem.ToolKind.EXECUTE, "Run command",
+        "git -C /workspace/shop status", List.of("/workspace/shop"),
+        List.of(new PermissionOption("deny", "Deny", Kind.REJECT_ONCE),
+            new PermissionOption("allow", "Allow once", Kind.ALLOW_ONCE)));
+    var result = CompletableFuture.supplyAsync(() -> run.reviewedCommand(ask));
+    for (int i = 0; i < 500 && !broker.waiting("perm:edit"); i++) Thread.sleep(10);
+    assertThat(broker.waiting("perm:edit")).isTrue();
+    broker.answer("perm:edit", "deny");
+    assertThat(result.get(2, TimeUnit.SECONDS).allowed()).isFalse();
   }
 
   @Test
