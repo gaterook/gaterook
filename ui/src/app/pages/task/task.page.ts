@@ -381,13 +381,20 @@ export class TaskPage {
     const r = this.conversationRun();
     return r ? accountOf(this.store.agents(), r.agent, r.accountId) : null;
   });
+  /** The agent's turn ended with its plan unfinished: nothing goes on until the person replies. */
+  protected readonly turnOpen = computed(() => {
+    const r = this.run();
+    return !!r && r.id === this.conversationRun()?.id && (r.state === 'idle' || r.state === 'ready')
+      && !r.waiting && !this.awaitingMessage() && this.phase() === 'work';
+  });
   protected readonly entries = computed(() => {
     const r = this.conversationRun();
     if (!r) return [];
-    // A finished turn appears at the end of its conversation during review.
-    const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
+    // A finished turn appears at the end of its conversation during review, and so does one that waits for a reply.
+    const open = this.turnOpen() ? this.currentPlanStep() ?? '' : undefined;
+    const finished = this.phase() === 'review' || open !== undefined ? (r.endedAt ?? r.updatedAt) : null;
     const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review()?.itemId ?? null : null;
-    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId);
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId, open);
   });
   private readonly selectedReply = signal<string | null>(null);
   private readonly replyTargets = computed(() => {

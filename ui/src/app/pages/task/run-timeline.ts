@@ -131,6 +131,8 @@ export class GwRunTimeline {
   readonly replyChoices = input<readonly string[]>([]);
   readonly chatQuestions = input<ChatQuestions | null>(null);
   readonly summaryItemId = input<string>();
+  /** The worktree has changes: a turn that waits for a reply offers them with its last message. */
+  readonly changed = input(false);
   readonly draftAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly reply = output<string>();
