@@ -12,10 +12,10 @@ import com.gaterook.plugin.protocol.GppJson;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -23,6 +23,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,14 +39,20 @@ public final class AgentModelCatalog {
   private static final List<String> CLAUDE_ARGS = List.of("-p", "--safe-mode", "--setting-sources", "user",
       "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--input-format", "stream-json",
       "--output-format", "stream-json", "--verbose");
-  private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,127}");
+  /** A model id, optionally followed by the parameters Cursor's ACP session puts in its values. */
+  private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,127}"
+      + "(?:\\[(?:[A-Za-z0-9_.-]{1,32}=[A-Za-z0-9_.-]{1,32}(?:,[A-Za-z0-9_.-]{1,32}=[A-Za-z0-9_.-]{1,32}){0,15})?\\])?");
+  /** Cursor's ACP values name a model and its variant: {@code grok-4.7[context=256k,reasoning_effort=high,fast=true]}. */
+  private static final Pattern ACP_VARIANT = Pattern.compile("([^\\[]+)\\[([^\\]]*=[^\\]]*)\\]");
+  /** Cursor asks to take up its stored sign-in with this ACP error. */
+  private static final int NOT_SIGNED_IN = -32000;
+  private static final String CURSOR_LOGIN = "cursor_login";
 
   private static final Pattern CLAUDE_FAMILY_LABEL = Pattern.compile("(Fable|Opus|Sonnet|Haiku)(?: \\(1M context\\))?");
   private static final Pattern CLAUDE_RELEASE_ID = Pattern.compile(
       "claude-([a-z]+)-([0-9]{1,2}(?:[-.][0-9]{1,2}){0,2})(?:-[0-9]{8})?(?:\\[1m\\])?\\z");
   private static final Pattern CLAUDE_DESCRIPTION_RELEASE = Pattern.compile(
       "([A-Za-z]+) ([0-9]{1,2}(?:\\.[0-9]{1,2}){0,2})(?= |\\z)");
-  private static final Pattern CURSOR_PRIMARY = Pattern.compile(" \\((?:current, default|current|default)\\)$");
 
   private final AgentProcessLauncher launcher;
   private final Path tmp;
@@ -64,29 +71,24 @@ public final class AgentModelCatalog {
     return id != null && MODEL.matcher(id).matches();
   }
 
-  public ModelList list(AgentSpec agent, Launch launch, UnaryOperator<ModelList> preferences) {
+  /**
+   * Lists the models the account can choose. Cursor's are those its ACP session offers, as for every ACP agent: a run
+   * can set only an offered value, and {@code cursor-agent models} lists names the session doesn't accept.
+   * {@code signedIn} is asked only when Cursor answers that it hasn't taken up its stored sign-in.
+   */
+  public ModelList list(AgentSpec agent, Launch launch, BooleanSupplier signedIn, UnaryOperator<ModelList> preferences) {
     if (!slots.tryAcquire()) {
       return new ModelList(List.of(), "Other model lists are loading. Try again in a moment.");
     }
     Path cwd = null;
     try {
       cwd = Files.createTempDirectory(tmp, "agent-models-");
-      List<String> argv = switch (agent.id()) {
-        case "claude-code" -> CLAUDE_ARGS;
-        case "cursor" -> List.of("--disable-auto-update", "models");
-        default -> launch.args();
-      };
+      List<String> argv = "claude-code".equals(agent.id()) ? CLAUDE_ARGS : launch.args();
       PipedProcess process = launcher.startPiped(launch.program(), argv, cwd, launch.env());
       Path folder = cwd;
-      FutureTask<List<ModelOption>> query = new FutureTask<>(() -> {
-        if ("cursor".equals(agent.id())) {
-          process.stdin().close();
-          List<ModelOption> options = cursor(process.stdout(), masker);
-          if (process.exited().get() != 0) throw new IOException("Model listing failed");
-          return options;
-        }
-        return read(agent.protocol(), folder, process.stdout(), process.stdin(), masker);
-      });
+      BooleanSupplier login = "cursor".equals(agent.id()) ? signedIn : null;
+      FutureTask<List<ModelOption>> query = new FutureTask<>(() ->
+          read(agent.protocol(), folder, process.stdout(), process.stdin(), masker, login));
       List<ModelOption> models;
       try {
         Thread.ofVirtual().name("agent-models").start(query);
@@ -116,28 +118,14 @@ public final class AgentModelCatalog {
     return new ModelList(List.of(), agent.name() + " could not list models. Check its sign-in or use its default.");
   }
 
-  /** Cursor's account inventory prints an English header followed by "id - display name" lines. */
-  static List<ModelOption> cursor(InputStream stdout, Masker masker) throws IOException {
-    byte[] output = stdout.readNBytes(MAX_BYTES + 1);
-    if (output.length > MAX_BYTES) throw new IOException("Model catalog exceeds the listing limit");
-    var models = new LinkedHashMap<String, ModelOption>();
-    boolean listed = false;
-    for (String line : new String(output, StandardCharsets.UTF_8).lines().toList()) {
-      if (!listed) {
-        listed = "Available models".equals(line.strip());
-        continue;
-      }
-      int separator = line.indexOf(" - ");
-      if (separator > 0) {
-        String label = line.substring(separator + 3);
-        add(models, line.substring(0, separator), label, CURSOR_PRIMARY.matcher(label).find(), masker);
-      }
-    }
-    return options(models);
-  }
-
   static List<ModelOption> read(String protocol, Path cwd, InputStream in, OutputStream out, Masker masker)
       throws IOException {
+    return read(protocol, cwd, in, out, masker, null);
+  }
+
+  /** {@code signedIn}, when given, lets an ACP agent that answers -32000 take up its stored sign-in once. */
+  static List<ModelOption> read(String protocol, Path cwd, InputStream in, OutputStream out, Masker masker,
+      BooleanSupplier signedIn) throws IOException {
     Exchange exchange = new Exchange(in, out);
     var models = new LinkedHashMap<String, ModelOption>();
     switch (protocol) {
@@ -180,26 +168,56 @@ public final class AgentModelCatalog {
         ObjectNode init = GppJson.object().put("protocolVersion", 1);
         ObjectNode capabilities = init.putObject("clientCapabilities").put("terminal", false);
         capabilities.putObject("fs").put("readTextFile", false).put("writeTextFile", false);
-        if (exchange.call(1, "initialize", init).path("protocolVersion").asInt(0) != 1) {
+        JsonNode initialized = exchange.call(1, "initialize", init);
+        if (initialized.path("protocolVersion").asInt(0) != 1) {
           throw new IOException("Unsupported ACP version");
         }
         ObjectNode create = GppJson.object().put("cwd", cwd.toString());
         create.putArray("mcpServers");
-        JsonNode session = exchange.call(2, "session/new", create);
+        JsonNode session;
+        try {
+          session = exchange.call(2, "session/new", create);
+        } catch (RefusedException e) {
+          // Cursor's stored sign-in: asked for only when its status says the account is signed in. Otherwise the
+          // request opens a sign-in page and is never answered.
+          boolean offered = initialized.path("authMethods").valueStream()
+              .anyMatch(m -> CURSOR_LOGIN.equals(m.path("id").asString("")));
+          if (e.code != NOT_SIGNED_IN || !offered || signedIn == null || !signedIn.getAsBoolean()) throw e;
+          exchange.call(3, "authenticate", GppJson.object().put("methodId", CURSOR_LOGIN));
+          session = exchange.call(4, "session/new", create);
+        }
         AcpChoices choices = AcpChoices.read(session);
         if (choices.model() != null) {
           choices.model().options().forEach((value, label) ->
-              add(models, value, label, value.equals(choices.model().current()), masker));
+              add(models, value, acpLabel(value, label), value.equals(choices.model().current()), masker));
         }
         for (JsonNode model : session.at("/models/availableModels")) {
           String value = model.path("modelId").asString("");
-          add(models, value, model.path("name").asString(""),
+          add(models, value, acpLabel(value, model.path("name").asString("")),
               value.equals(session.at("/models/currentModelId").asString("")), masker);
         }
       }
       default -> throw new IOException("Unsupported protocol");
     }
     return options(models);
+  }
+
+  /**
+   * Cursor's ACP session names each variant only by its model ({@code grok-4.7}); its value says which variant it is.
+   * The label adds what the parameters say: {@code grok-4.7 (256k, high, fast)}.
+   */
+  static String acpLabel(String value, String label) {
+    Matcher variant = ACP_VARIANT.matcher(value);
+    if (!variant.matches() || !label.equals(variant.group(1))) return label;
+    List<String> details = new ArrayList<>();
+    for (String parameter : variant.group(2).split(",")) {
+      int equals = parameter.indexOf('=');
+      String key = parameter.substring(0, equals);
+      String setting = parameter.substring(equals + 1);
+      if ("true".equals(setting)) details.add(key);
+      else if (!"false".equals(setting) && !setting.isEmpty()) details.add(setting);
+    }
+    return details.isEmpty() ? label : label + " (" + String.join(", ", details) + ")";
   }
 
   private static String claudeLabel(JsonNode model, String value) {
@@ -296,6 +314,16 @@ public final class AgentModelCatalog {
     models.put(value, new ModelOption(value, name, favorite));
   }
 
+  /** The agent answered a request with an error; only its code is kept, never its message. */
+  private static final class RefusedException extends IOException {
+    private final int code;
+
+    RefusedException(int code) {
+      super("The agent refused the model catalog request (" + code + ")");
+      this.code = code;
+    }
+  }
+
   /** Only replies to our known metadata requests count. A request for a client action aborts the probe. */
   private static final class Exchange {
     private final FrameReader reader;
@@ -340,7 +368,9 @@ public final class AgentModelCatalog {
             return reply.path("response");
           }
         } else if (frame.has("id")) {
-          if (frame.has("method") || !id.equals(frame.path("id").asString("")) || !frame.has("result")) break;
+          if (frame.has("method") || !id.equals(frame.path("id").asString(""))) break;
+          if (frame.path("error").isObject()) throw new RefusedException(frame.at("/error/code").asInt(0));
+          if (!frame.has("result")) break;
           return frame.path("result");
         }
       }

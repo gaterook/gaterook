@@ -42,6 +42,22 @@ class CursorModelPreferencesTest {
   }
 
   @Test
+  void desktopVisibilityMarksTheVariantTheSessionOffersForEachModel() throws Exception {
+    var session = new ModelList(List.of(
+        new ModelOption("default[]", "Auto", true),
+        new ModelOption("grok-4.7[context=256k,reasoning_effort=high,fast=true]", "grok-4.7 (256k, high, fast)", false),
+        new ModelOption("gpt-5.2[reasoning=medium,fast=false]", "gpt-5.2 (medium)", false)), null);
+    Path db = state("""
+        {"availableDefaultModels2":[
+          {"name":"default","idAliases":["auto"],"defaultOn":true},
+          {"name":"grok-4.7","defaultOn":true},
+          {"name":"gpt-5.2","defaultOn":false}]}
+        """);
+    assertThat(CursorModelPreferences.read(session, db, EMAIL).models()).extracting(ModelOption::favorite)
+        .containsExactly(true, true, false);
+  }
+
+  @Test
   void usesTheDefaultVariantWhenTheSavedVariantIsNoLongerAvailable() throws Exception {
     Path db = state("""
         {"availableDefaultModels2":[{"name":"family","defaultOn":true,"variants":[
