@@ -776,9 +776,12 @@ export interface ChatQuestions {
   readonly body: string;
 }
 
-/** A nonblocking question is answered by an ordinary message. Stop offering it once the person replies. */
+/**
+ * A nonblocking question is answered by an ordinary message. Codex and Cursor offer suggested answers in chat;
+ * Claude Code uses AskUserQuestion, which pauses for a dedicated answer form. Stop offering once the person replies.
+ */
 export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedMessage[], run: Run): ChatQuestions | null {
-  if (run.agent !== 'codex') return null;
+  if (run.agent !== 'codex' && run.agent !== 'cursor') return null;
   const ordered = conversationItems(items, queue);
   for (let i = ordered.length - 1; i >= 0; i--) {
     const item = ordered[i];
@@ -807,15 +810,47 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
       const formatted = questions.map(q => [q.title, ...q.options.map(s => '- ' + s)].join('\n'));
       return { itemId: item.itemId, questions, body: [formatted.join('\n'), formatted.join('\n\n')].includes(text) ? '' : text };
     }
-    // Earlier Codex app-servers stored async input as a call-ID text item with one title and plain bullet labels.
-    if (item.done && text.length <= 10_000 && /^(?:\d+@)?call_[\w-]+$/.test(item.itemId)) {
-      const [title, ...lines] = text.split(/\r?\n/);
-      if (/^[\p{L}\p{N}].*[?？]$/u.test(title) && lines.length >= 2 && lines.length <= 16 &&
-          lines.every(line => /^- [\p{L}\p{N}][^\r\n]*$/u.test(line))) {
-        const options = lines.map(line => line.slice(2).trim());
-        return { itemId: item.itemId, questions: [{ title, options }], body: '' };
+    if (!item.done || text.length > 10_000) continue;
+    // Earlier Codex app-servers: a call-ID text item with the title first and plain bullet labels only.
+    if (run.agent === 'codex') {
+      if (!/^(?:\d+@)?call_[\w-]+$/.test(item.itemId)) continue;
+      const [title, ...rest] = text.split(/\r?\n/);
+      if (/^[\p{L}\p{N}].*[?？]$/u.test(title) && rest.length >= 2 && rest.length <= 16 &&
+          rest.every(line => /^- [\p{L}\p{N}][^\r\n]*$/u.test(line))) {
+        return { itemId: item.itemId, questions: [{ title, options: rest.map(line => line.slice(2).trim()) }], body: '' };
       }
+      continue;
     }
+    // Cursor: a question title and bullet or numbered options anywhere in the message.
+    const parsed = parseChatChoices(text);
+    if (parsed) return { itemId: item.itemId, questions: [{ title: parsed.title, options: parsed.options }], body: parsed.body };
+  }
+  return null;
+}
+
+/** A question title ending in ?, then two to sixteen bullet or numbered options. */
+export function parseChatChoices(text: string): (ChatQuestion & { readonly body: string }) | null {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const title = lines[i].trim();
+    if (!/^[\p{L}\p{N}].*[?？]$/u.test(title)) continue;
+    const options: string[] = [];
+    let j = i + 1;
+    for (; j < lines.length && options.length < 16; j++) {
+      const line = lines[j].trim();
+      if (!line) {
+        if (options.length) break;
+        continue;
+      }
+      const option = /^[-*•]\s+(.+)$/u.exec(line)?.[1]?.trim()
+        ?? /^\d+[.)]\s+(.+)$/u.exec(line)?.[1]?.trim();
+      // Labels may start with markdown wrappers (`code`, **bold**) before the first letter.
+      if (!option || !/^[\p{L}\p{N}`*_]/u.test(option)) break;
+      options.push(option);
+    }
+    if (options.length < 2) continue;
+    // Keep only the preamble as body; trailing "Reply with 1 or 2" is replaced by the buttons.
+    return { title, options, body: lines.slice(0, i).join('\n').trim() };
   }
   return null;
 }

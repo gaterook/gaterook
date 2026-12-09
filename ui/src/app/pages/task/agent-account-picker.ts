@@ -54,7 +54,7 @@ export class GwAgentAccountPicker {
 
   protected pick(choice: StartChoice, opener: HTMLButtonElement): void {
     if (!this.menu().open || this.disabled() || this.choicesDisabled() || choice.unavailable) return;
-    // Close before GwMenu handles the click. The selected account follows the confirmed run or preview.
+    // Close before GwMenu handles the click. The page updates the start picker at once, then confirms via preview.
     this.menu().close();
     if (!this.selected(choice)) this.picked.emit({ choice, opener });
   }

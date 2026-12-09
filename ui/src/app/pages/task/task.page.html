@@ -305,7 +305,8 @@
           <header class="work-between">
             <h3 class="work-source" id="tk-plan-t"><svg lucideIcon="list-checks" class="gw-icon gw-fg-brand"></svg> AI plan</h3>
             @if (pl) {
-              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" gwToggle [(expanded)]="planOpen" aria-controls="tk-plan" id="tk-plan-n">
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="tk-plan-n" aria-controls="tk-plan"
+                [attr.aria-expanded]="planOpen() ? 'true' : 'false'" (click)="togglePlan()">
                 <span aria-hidden="true" class="gw-mono">{{ progress.done }} / {{ progress.total }}</span>
                 <span class="gw-sr-only">Plan steps, {{ progress.done }} of {{ progress.total }} done</span>
                 <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
@@ -322,7 +323,8 @@
             </div>
             @if (ph === 'review' && pl) {
               <div class="gw-card__actions">
-                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle [(expanded)]="planOpen" aria-controls="tk-plan">Steps<span class="gw-sr-only"> of the plan</span> <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-controls="tk-plan"
+                  [attr.aria-expanded]="planOpen() ? 'true' : 'false'" (click)="togglePlan()">Steps<span class="gw-sr-only"> of the plan</span> <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
               </div>
             }
           </header>

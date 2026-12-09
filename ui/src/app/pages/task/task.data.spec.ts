@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, othersStay, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
+import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, othersStay, parseChatChoices, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -52,6 +52,36 @@ describe('nonblocking chat questions', () => {
     expect(chatQuestions([question], [queued], current)).toBeNull();
     expect(chatQuestions([question], [{ ...queued, gateRook: true }], current)?.itemId).toBe(question.itemId);
     expect(chatQuestions([question], [{ ...queued, afterSeq: 0 }], current)?.itemId).toBe(question.itemId);
+  });
+
+  it('offers Cursor numbered or bullet choices, including markdown-wrapped labels', () => {
+    const cursor = run({ agent: 'cursor', agentGeneration: 0 });
+    const text = [
+      'Which local base should I use?',
+      '',
+      '- `develop` (recommended) — merge develop into the task worktrees.',
+      '- `main` — leave the worktrees as they are.',
+      '',
+      'Reply with **1** or **2**.',
+    ].join('\n');
+    const message = item(1, 'text', { text });
+    expect(chatQuestions([message], [], cursor)).toEqual({
+      itemId: message.itemId,
+      questions: [{
+        title: 'Which local base should I use?',
+        options: [
+          '`develop` (recommended) — merge develop into the task worktrees.',
+          '`main` — leave the worktrees as they are.',
+        ],
+      }],
+      body: '',
+    });
+    expect(chatQuestions([message], [], current)).toBeNull();
+    expect(parseChatChoices([
+      'Pick one?',
+      '1. First choice',
+      '2. Second choice',
+    ].join('\n'))?.options).toEqual(['First choice', 'Second choice']);
   });
 });
 

@@ -437,7 +437,21 @@ export class TaskPage {
     return { starting: false, ...workingOf(this.agentItems()) };
   });
   protected readonly planned = computed(() => planOf(this.agentItems()));
-  protected readonly planOpen = linkedSignal({ source: () => this.run()?.id, computation: () => false });
+  /** Open plan steps, kept per run so an update_plan refresh does not fold a plan the person opened. */
+  private readonly planOpenByRun = signal<ReadonlyMap<string, boolean>>(new Map());
+  protected readonly planOpen = computed(() => {
+    const id = this.run()?.id;
+    return !!id && this.planOpenByRun().get(id) === true;
+  });
+  protected togglePlan(): void {
+    const id = this.run()?.id;
+    if (!id) return;
+    this.planOpenByRun.update((open) => {
+      const next = new Map(open);
+      next.set(id, next.get(id) !== true);
+      return next;
+    });
+  }
   protected readonly currentPlanStep = computed(() => {
     const plan = this.planned();
     return plan ? plan.steps.find(step => step.status === 'current')?.text : this.run()?.plan?.current;
@@ -951,6 +965,17 @@ export class TaskPage {
   }
 
   protected chooseAccount(c: StartChoice): void {
+    // Show the pick at once: the switcher and instructions placeholder must not wait for previewRun.
+    const current = this.preview();
+    if (current && (current.agent !== c.agent || current.accountId !== c.accountId)) {
+      this.preview.set({
+        ...current,
+        agent: c.agent,
+        agentName: c.agentName,
+        accountId: c.accountId,
+        accountName: c.accountName,
+      });
+    }
     void this.readPreview(c.agent, c.accountId, this.previewRequest().folderIds);
   }
 

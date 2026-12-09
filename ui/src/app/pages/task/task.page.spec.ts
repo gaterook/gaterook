@@ -727,6 +727,24 @@ describe('Task: the agent at work', () => {
     expect(button(choices[0])).toBeNull();
   });
 
+  it('offers clickable choices for a Cursor question written as numbered options in chat', async () => {
+    const title = 'Which local base should I use?';
+    const choices = ['`develop` (recommended)', '`main`'];
+    const text = [title, '1. ' + choices[0], '2. ' + choices[1], '', 'Reply with **1** or **2**.'].join('\n');
+    const current = run({ agent: 'cursor', accountId: 'ac_cursor', seq: 1 });
+    api['agents'].mockResolvedValue([
+      ...AGENTS,
+      { ...AGENTS[1], id: 'cursor', name: 'Cursor', accounts: [{ ...AGENTS[1].accounts[0], id: 'ac_cursor' }] },
+    ]);
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [item(1, 'text', { text })], more: false });
+    const { el, button, click } = await open();
+    expect(el.querySelector('.chat-answer-options')?.getAttribute('aria-label')).toBe(title);
+    await click(button(choices[0]));
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe(choices[0]);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it.each(['idle', 'ready'] as const)('drafts several structured Codex questions from the %s summary', async state => {
     const first = { title: 'Which scope?', options: ['Project', 'Repository'] };
     const second = { title: 'Which checks?', options: [] };
@@ -2485,6 +2503,44 @@ describe('Task: not started', () => {
     expect(mode()).toBe('bypass');
   });
 
+  it('shows the chosen agent at once while the new preview is still loading', async () => {
+    let finish!: (value: ReturnType<typeof preview>) => void;
+    api['agents'].mockResolvedValue([
+      AGENTS[0],
+      {
+        ...AGENTS[1],
+        accounts: [{ ...AGENTS[1].accounts[0], signIn: 'signedIn', signedInAs: 'alex@acme.example' }],
+      },
+    ]);
+    api['previewRun']
+      .mockResolvedValueOnce(preview({ key: 'ORD-485' }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { el, harness, settle, squash } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+    const trigger = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!
+      .querySelector<HTMLButtonElement>('[aria-haspopup]')!;
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    expect(squash(trigger.textContent)).toContain('Claude Code · Work');
+    expect(box.placeholder).toBe('Add instructions for Claude Code (optional)');
+
+    trigger.click();
+    await settle();
+    el.querySelector<HTMLElement>('#tk-agent [data-value="codex:ac_cx_1"]')!.click();
+    harness.fixture.detectChanges();
+    await Promise.resolve();
+    harness.fixture.detectChanges();
+
+    expect(squash(trigger.textContent)).toContain('Codex · Work');
+    expect(box.placeholder).toBe('Add instructions for Codex (optional)');
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
+
+    finish(preview({
+      key: 'ORD-485', agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1', accountName: 'Work',
+    }));
+    await settle();
+    expect(squash(trigger.textContent)).toContain('Codex · Work');
+    expect(box.placeholder).toBe('Add instructions for Codex (optional)');
+  });
+
   it('starts with the agent and account Tasks asked for', async () => {
     await open('/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1');
     expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
@@ -2879,6 +2935,39 @@ describe('Task workspace', () => {
     await click(toggle);
     expect(steps.hidden).toBe(false);
     expect(steps.textContent).toContain('Find where failures are dropped');
+    expect(inspector.querySelector('.work-plan-current')).toBeNull();
+  });
+
+  it('keeps an opened AI plan expanded when the agent refreshes its steps', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const { el, click, emit, settle } = await open(page + ISSUE.key);
+    const inspector = el.querySelector('#work-inspector')!;
+    const toggle = inspector.querySelector<HTMLButtonElement>('button[aria-controls="tk-plan"]')!;
+    const steps = () => inspector.querySelector<HTMLElement>('#tk-plan')!;
+    expect(steps().hidden).toBe(true);
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(steps().hidden).toBe(false);
+    api['runItems'].mockResolvedValueOnce({
+      runId: 'run_1',
+      items: [item(10, 'plan', {
+        steps: [
+          { text: 'Read the webhook handler', status: 'completed' },
+          { text: 'Find where failures are dropped', status: 'completed' },
+          { text: 'Choose the retry limit', status: 'completed' },
+          { text: 'Add the retries and tests', status: 'in_progress' },
+        ],
+      })],
+      seq: 10,
+      more: false,
+    });
+    api['runs'].mockResolvedValue([run({ seq: 10 })]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 10 });
+    await settle();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(steps().hidden).toBe(false);
+    expect(steps().textContent).toContain('Add the retries and tests');
     expect(inspector.querySelector('.work-plan-current')).toBeNull();
   });
 
