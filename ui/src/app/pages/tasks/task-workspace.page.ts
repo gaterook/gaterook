@@ -5,8 +5,10 @@ import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { clientName } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwSearchClearButton } from '../../kit/search';
+import { TaskWorkspaceResize } from '../task/task-workspace-resize';
 import { needsYou, openingRun, inProgress, runStatus } from '../task/task.data';
 import { TaskPage } from '../task/task.page';
 import { inTaskList, statusTone } from './issues.data';
@@ -21,7 +23,7 @@ type ReadIssue = { readonly issue: Issue; readonly sourceVersion: number };
 
 @Component({
   selector: 'gw-task-workspace-page',
-  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwSearchClearButton, GwNewIssue, TaskPage, TasksPage],
+  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
   providers: [WorkspaceIssues],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { style: 'display: contents' },
@@ -136,8 +138,13 @@ export class TaskWorkspacePage {
     }
     return [...issues.entries()].map(([id, issue]) => {
       const runs = this.runsByIssue().get(id) ?? [];
-      const urgent = runs.find(needsYou);
-      const run = (id === selected && this.run() ? runs.find(r => r.id === this.run()) : null) ?? openingRun(runs);
+      // Activity represents the whole issue. An explicitly selected run still owns the plan readout.
+      const opening = openingRun(runs);
+      const state = opening && runStatus(opening);
+      const attention = opening && needsYou(opening) ? state : null;
+      const working = !attention && (opening?.state === 'working' || opening?.state === 'starting');
+      const activityLabel = opening && state ? `${clientName(opening.agent)} · ${state.label}` : '';
+      const run = (id === selected && this.run() ? runs.find(r => r.id === this.run()) : null) ?? opening;
       const plan = run?.plan?.total ? run.plan : null;
       const shortPlan = !this.store.runs() ? (this.store.runsError() ? 'Unknown' : 'Loading') :
         !run ? 'No run' : run.state === 'starting' ? 'Planning' : 'No plan';
@@ -149,8 +156,8 @@ export class TaskWorkspacePage {
       const site = this.connections().find(c => c.id === issue.connectionId);
       const type = issue.type || 'Issue';
       const typeIcon = type.toLowerCase() === 'bug' ? 'bug' : type.toLowerCase() === 'story' ? 'bookmark' : 'square-check';
-      return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue), attention: urgent ? runStatus(urgent) : null,
-        plan, planText, planHint, host: site ? trackerHost(site.baseUrl) : '', duplicate: duplicateKeys.has(issue.key) };
+      return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue),
+        attention, working, activityLabel, plan, planText, planHint, host: site ? trackerHost(site.baseUrl) : '', duplicate: duplicateKeys.has(issue.key) };
     }).sort((a, b) => Number(!!b.attention) - Number(!!a.attention));
   });
   protected readonly attentionCount = computed(() => this.rows().filter(row => row.attention).length);

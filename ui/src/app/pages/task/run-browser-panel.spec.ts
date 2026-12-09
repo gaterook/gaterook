@@ -107,6 +107,17 @@ it('folded, a card shows the agent\'s page; Open shows the column over which mai
   await frame(fixture);
   expect(desktop['showRunBrowser']).toHaveBeenCalledTimes(2);
 
+  el.classList.add('gw-split--workspace');
+  el.setAttribute('data-inspector-resizing', '');
+  const pane = vi.spyOn(el.querySelector<HTMLElement>('#tk-browser-pane')!, 'getBoundingClientRect');
+  pane.mockReturnValue(rect(500, 60, 480, 550));
+  await frame(fixture);
+  expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', { x: 500, y: 60, width: 480, height: 550 }, true);
+  el.removeAttribute('data-inspector-resizing');
+  pane.mockReturnValue(rect(330, 60, 650, 550));
+  await frame(fixture);
+  expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', { x: 330, y: 60, width: 650, height: 550 }, false);
+
   button(el, 'Collapse the browser').click();
   await fixture.whenStable();
   fixture.detectChanges();

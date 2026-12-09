@@ -1298,6 +1298,40 @@ describe('Task: scrolling', () => {
     };
   }
 
+  it('keeps a workspace conversation pinned when browser scroll anchoring runs before ResizeObserver', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready' })]);
+    const { el, click } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=PAY-311');
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    const transcript = thread.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    const content = { height: 2600, width: 560 };
+    const scroll = layout(thread, content);
+    Object.defineProperty(thread, 'clientWidth', { get: () => content.width });
+    resize(thread);
+    expect(thread.scrollTop).toBe(1800);
+    content.width = 435;
+    content.height = 3100;
+    scroll(2279.5); // Layout moved the browser's anchor, leaving a gap before the next observer notification.
+    resize(transcript);
+    expect(thread.scrollTop).toBe(2300);
+    content.width = 393;
+    scroll(2270); // A second frame rewraps text without changing total height.
+    resize(thread);
+    expect(thread.scrollTop).toBe(2300);
+    content.height = 3300;
+    scroll(2440); // A late image can change the height alone.
+    resize(transcript);
+    expect(thread.scrollTop).toBe(2500);
+    scroll(2110);
+    content.width = 351;
+    content.height = 3900;
+    scroll(2110);
+    resize(thread);
+    expect(thread.scrollTop).toBe(2110);
+    await click(el.querySelector('#work-tab-issue'));
+    resize(thread);
+    expect(thread.scrollTop).toBe(2110);
+  });
+
   it('moves the header away while the page scrolls down and back as soon as it scrolls up', async () => {
     const { el, settle } = await open();
     const head = el.querySelector<HTMLElement>(':scope > .gw-page__head')!;
@@ -2481,7 +2515,173 @@ describe('Task: not started', () => {
 
 
 describe('Task workspace', () => {
-  const page = '/tasks/task?workspace=true&connection=tc_1&key=';
+  const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
+
+  it('offers a new independent run next to the first one and creates it only when Start agent is pressed', async () => {
+    const original = run({ waiting: null });
+    const another = run({ id: 'run_2', branch: 'gaterook/pay-311-2', createdAt: '2026-10-22T12:45:00Z' });
+    api['runs'].mockResolvedValue([original]);
+    api['previewRun'].mockResolvedValue(preview({ key: ISSUE.key }));
+    api['startRun'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([original, another]);
+      return { run: another, masked: 0, warnings: [] };
+    });
+    const { el, click, button, settle } = await open(page + ISSUE.key);
+    const tabs = () => Array.from(el.querySelectorAll<HTMLElement>('[aria-label="Runs of PAY-311"] [role="tab"]'));
+    expect(tabs().map(tab => tab.id)).toEqual(['tk-run-run_1', 'tk-run-new']);
+    tabs()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(tabs()[1]);
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(api['startRun']).not.toHaveBeenCalled();
+    const instructions = () => el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    instructions().value = 'Keep using the sandbox account.';
+    instructions().dispatchEvent(new Event('input'));
+    tabs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    await settle();
+    expect(document.activeElement).toBe(tabs()[0]);
+    expect(el.querySelector('form#tk-start')).toBeNull();
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(tabs()[1]);
+    expect(instructions().value).toBe('Keep using the sandbox account.');
+    await click(button('Start agent'));
+    expect(api['startRun']).toHaveBeenCalledOnce();
+    expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('\n\nKeep using the sandbox account.'),
+    }));
+    expect(tabs().map(tab => tab.id)).toEqual(['tk-run-run_1', 'tk-run-run_2', 'tk-run-new']);
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs()[1]);
+    await click(tabs()[2]);
+    expect(instructions().value).toBe('');
+    expect(api['startRun']).toHaveBeenCalledOnce();
+  });
+
+  it.each(['ready', 'stopped'] as const)('opens a %s conversation at the newest message as its history pages arrive', async state => {
+    api['runs'].mockResolvedValue([run({ state })]);
+    let first!: (p: unknown) => void, last!: (p: unknown) => void;
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => { first = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { last = resolve; }));
+    const { el, settle, emit, harness } = await open(page + ISSUE.key);
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    // jsdom has no layout. Give each rendered timeline entry one message-height.
+    const transcriptHeight = () => Math.max(300, thread.querySelectorAll('.gw-timeline__item').length * 52);
+    Object.defineProperties(thread, {
+      clientHeight: { configurable: true, value: 300 },
+      scrollHeight: { configurable: true, get: transcriptHeight },
+    });
+    const history = (from: number, count: number, tail: string, more = false) => {
+      const items = Array.from({ length: count }, (_, i) => ({
+        ...item(from + i, 'text', { text: i === count - 1 ? tail : 'Review note ' + (from + i) }),
+        at: '2026-10-22T12:00:00Z',
+      }));
+      return { runId: 'run_1', items, seq: from + count - 1, more };
+    };
+    const older = history(1, 40, 'Older work', true);
+    const latest = history(41, 40, 'Latest result');
+    first(older);
+    await settle();
+    expect(thread.scrollTop).toBeGreaterThan(1_500);
+    expect(thread.scrollTop).toBe(transcriptHeight() - 300);
+    last(latest);
+    await settle();
+    expect(thread.scrollTop).toBeGreaterThan(3_500);
+    expect(thread.scrollTop).toBe(transcriptHeight() - 300);
+    thread.scrollTop = 180;
+    thread.dispatchEvent(new Event('scroll'));
+    const update = history(81, 1, 'Later update');
+    api['runItems'].mockImplementation(async (_id: string, after: number) => after > 0 ? update
+      : { ...update, items: [...older.items, ...latest.items, ...update.items] });
+    emit('development.run', { runId: 'run_1', state, seq: update.seq });
+    await settle();
+    expect(thread.scrollTop).toBe(180);
+    await harness.navigateByUrl(page + 'ORD-485', TaskPage);
+    await settle();
+    await harness.navigateByUrl(page + ISSUE.key, TaskPage);
+    await settle();
+    expect(thread.scrollTop).toBe(transcriptHeight() - 300);
+    expect(thread.scrollTop).toBeGreaterThan(3_500);
+  });
+
+  it('opens history loaded behind the Jira tab at the end, and keeps the reading position on a later tab switch', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready' })]);
+    const { el, click } = await open(page + ISSUE.key + '&tab=issue');
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    Object.defineProperties(thread, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+    expect(thread.scrollTop).toBe(0);
+    await click(el.querySelector('#work-tab-chat'));
+    expect(thread.scrollTop).toBe(700);
+    thread.scrollTop = 220;
+    thread.dispatchEvent(new Event('scroll'));
+    await click(el.querySelector('#work-tab-issue'));
+    await click(el.querySelector('#work-tab-chat'));
+    expect(thread.scrollTop).toBe(220);
+  });
+
+  it('lands on the archived conversation above the next run’s setup', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'discarded' })]);
+    let finish!: (page: unknown) => void;
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { el, settle } = await open(page + ISSUE.key);
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    Object.defineProperties(thread, { clientHeight: { value: 300 }, scrollHeight: { value: 1700 } });
+    const transcript = thread.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    thread.getBoundingClientRect = () => ({ bottom: 300 }) as DOMRect;
+    transcript.getBoundingClientRect = () => ({ bottom: 1050 - thread.scrollTop }) as DOMRect;
+    finish({ runId: 'run_1', items: [item(1, 'text', { text: 'Archived message' })], seq: 1, more: false });
+    await settle();
+    expect(thread.querySelector('form#tk-start')).not.toBeNull();
+    expect(thread.scrollTop).toBe(750);
+  });
+
+  it('keeps an explicit conversation destination in focus when the initial history arrives', async () => {
+    let finish!: (page: unknown) => void;
+    api['runs'].mockResolvedValue([run({ state: 'ready' })]);
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { el, settle } = await open(page + ISSUE.key + '#tk-reply');
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    Object.defineProperties(thread, { clientHeight: { value: 300 }, scrollHeight: { value: 1500 } });
+    finish({ runId: 'run_1', items: ITEMS, seq: 9, more: false });
+    await settle();
+    expect(document.activeElement?.id).toBe('tk-reply-text');
+    expect(thread.scrollTop).toBe(0);
+  });
+
+  it('replaces an open chat and its inspector when selecting a task without a run, even during a history refresh', async () => {
+    const unstarted = { ...ISSUE, key: 'ORD-485', title: 'Billing history' };
+    api['issue'].mockImplementation(async (_connection: string, key: string) => key === unstarted.key ? unstarted : ISSUE);
+    api['previewRun'].mockResolvedValue(preview({ key: unstarted.key, title: unstarted.title }));
+    const { harness, el, settle, text, emit } = await open(page + ISSUE.key);
+    expect(text('#work-chat')).toContain('The handler drops a webhook');
+    expect(text('#work-inspector')).toContain('Choose the retry limit');
+    const reply = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    reply.value = 'Use three retries for the webhook.';
+    reply.dispatchEvent(new Event('input'));
+    let finish!: (value: unknown) => void;
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    emit('development.run', { runId: 'run_1' });
+
+    await harness.navigateByUrl(page + unstarted.key, TaskPage);
+    await settle();
+    finish({ runId: 'run_1', seq: 10, more: false, items: [item(10, 'text', { text: 'Late entry for the previous task' })] });
+    await settle();
+    expect(text('#work-title')).toBe(unstarted.title);
+    expect(text('#work-details-title')).toBe('Run setup');
+    expect(text('#work-chat')).toContain('Start the first run');
+    expect(text('#tk-start-t')).toContain(unstarted.key);
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-start-text')?.value).toBe('');
+    expect(el.querySelector('#tk-reply-text, ol[gwRunTimeline], gw-task-delivery')).toBeNull();
+    expect(text('#work-chat')).not.toContain('Late entry');
+    expect(text('#work-inspector')).not.toContain('Choose the retry limit');
+    expect(text('#work-inspector')).not.toContain(ISSUE.key);
+
+    await harness.navigateByUrl(page + ISSUE.key, TaskPage);
+    await settle();
+    expect(text('#work-chat')).toContain('The handler drops a webhook');
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.value).toBe(reply.value);
+    expect(el.querySelector('#tk-start-text')).toBeNull();
+  });
 
   it('keeps the active run while opening the original Jira fields, description, criteria and comments', async () => {
     api['issue'].mockResolvedValue({ ...ISSUE, description: [ISSUE.description, 'h2. Verification',
@@ -2563,6 +2763,36 @@ describe('Task workspace', () => {
     expect(host.textContent).not.toContain('Old comment');
     expect(host.querySelector('img')).toBeNull();
     expect(api['issueDetails']).toHaveBeenCalledWith('tc_1', 'ORD-470');
+  });
+
+  it('keeps the active plan step and Delivery visible while the full plan and repository details are folded', async () => {
+    const { el, text, click } = await open(page + ISSUE.key);
+    const inspector = el.querySelector('#work-inspector')!;
+    const steps = inspector.querySelector<HTMLElement>('#tk-plan')!;
+    const toggle = inspector.querySelector('button[aria-controls="tk-plan"]');
+    expect(steps.hidden).toBe(true);
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(text('.work-plan-current', inspector)).toContain('Choose the retry limit');
+    const delivery = inspector.querySelector('gw-task-delivery')!;
+    expect(delivery.compareDocumentPosition(inspector.querySelector('#tk-changes-t')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const repository = Array.from(inspector.querySelectorAll('details')).find(details => details.querySelector('summary')?.textContent?.includes('Repository'));
+    expect(repository?.open).toBe(false);
+    await click(toggle);
+    expect(steps.hidden).toBe(false);
+    expect(steps.textContent).toContain('Find where failures are dropped');
+    expect(inspector.querySelector('.work-plan-current')).toBeNull();
+  });
+
+  it('opens the selected unstarted task’s setup from Delivery and focuses the form', async () => {
+    api['runs'].mockResolvedValue([]);
+    api['previewRun'].mockResolvedValue(preview({ key: ISSUE.key }));
+    const { el, button, click } = await open(page + ISSUE.key + '&tab=issue');
+    const setup = button('Set up run', el.querySelector('#work-inspector')!);
+    expect(setup).not.toBeNull();
+    await click(setup);
+    expect(el.querySelector('#work-tab-chat')?.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement?.id).toBe('tk-start-text');
+    expect(api['startRun']).not.toHaveBeenCalled();
   });
 
   it('offers another read of an unavailable source while keeping the run and its inspector available', async () => {

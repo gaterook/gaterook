@@ -45,6 +45,7 @@ import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
 import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
+import { RunMessageDrafts } from './run-message-drafts';
 import { finalReply } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
@@ -55,6 +56,7 @@ import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
+import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
 import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
@@ -110,6 +112,7 @@ interface ReplyTarget {
     GwTicketDescription,
     GwTaskIssueReader,
     GwTaskDelivery,
+    TaskWorkspaceResize,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.gw-page]': '!workspace()', '[class.tk-workspace]': 'workspace()', '[style.--gw-page-head-size]': 'headSize()' },
@@ -120,9 +123,9 @@ interface ReplyTarget {
     .work-composition > .gw-composer::before { content: none; }
     .work-recipient { margin-block-start: var(--gw-space-1); }
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
-    .work-inspector.tk-inspector-browser { overflow: hidden; }
-    .tk-inspector-browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
-    .tk-inspector-browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
+    .work-inspector.work-inspector--browser { overflow: hidden; }
+    .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
+    .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
@@ -174,6 +177,7 @@ export class TaskPage {
   protected readonly browserOpen = computed(() => this.runBrowser()?.open() ?? false);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
+  private readonly transcript = viewChild<ElementRef<HTMLElement>>('transcript');
   /** The start box: its Run card and options show in the second column. */
   protected readonly startForm = viewChild(GwRunStart);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
@@ -233,11 +237,13 @@ export class TaskPage {
   protected readonly apps = signal<readonly OpenInApp[]>([]);
   /** The run's endpoint calls that wait in Approvals. */
   protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
-  /** The plan's steps, folded in Review. */
-  protected readonly planOpen = signal(false);
   protected readonly busy = signal<Busy | 'switch' | null>(null);
   private readonly publishing = signal<readonly string[]>([]);
-  protected readonly publicationPending = computed(() => this.publishing().includes(this.run()?.id ?? ''));
+  private readonly messageDrafts = inject(RunMessageDrafts);
+  protected readonly publicationPending = computed(() => {
+    const run = this.run();
+    return !!run && (this.publishing().includes(run.id) || this.messageDrafts.for(run).sending());
+  });
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
   protected readonly includeSummary = signal(true);
@@ -257,6 +263,8 @@ export class TaskPage {
   private openingReview = false;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
+  private workspacePinned = true;
+  private workspaceLayout: { width: number; height: number; tail: number } | null = null;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
@@ -289,6 +297,7 @@ export class TaskPage {
     return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   });
+  private readonly conversationId = computed(() => this.conversationRun()?.id ?? null);
   /** The runs as tabs, which New run ends: whenever the issue has a run. */
   protected readonly tabs = computed(() => {
     const runs = this.runs();
@@ -425,6 +434,11 @@ export class TaskPage {
     return { starting: false, ...workingOf(this.agentItems()) };
   });
   protected readonly planned = computed(() => planOf(this.agentItems()));
+  protected readonly planOpen = linkedSignal({ source: () => this.run()?.id, computation: () => false });
+  protected readonly currentPlanStep = computed(() => {
+    const plan = this.planned();
+    return plan ? plan.steps.find(step => step.status === 'current')?.text : this.run()?.plan?.current;
+  });
   protected readonly progress = computed(() => {
     const steps = this.planned();
     const summary = this.run()?.plan;
@@ -656,7 +670,7 @@ export class TaskPage {
     });
     // The run's items: all of them for another run, then those after the last one read.
     effect(() => {
-      const id = this.conversationRun()?.id ?? null;
+      const id = this.conversationId();
       untracked(() => this.follow(id));
     });
     // Not started: the preview of the agent and account asked for, or the project's defaults, which another run of the
@@ -711,11 +725,16 @@ export class TaskPage {
       }),
     ];
     inject(DestroyRef).onDestroy(() => offs.forEach((off) => off()));
-    // A chat's auto-scroll: a working run opens at its newest entry, and a page that shows the conversation's end
-    // keeps showing it as entries arrive. A person who scrolled up, or opened steps to read, stays there: the place
-    // is measured before the new entries are drawn.
+    // In Tasks, every conversation opens at its newest message. A standalone review has its own landing point.
     effect(() => {
       this.waitingCalls();
+      if (this.workspace()) {
+        const id = this.conversationId();
+        if (id && this.workspaceChatVisible() && !this.fragment() && this.entries().length) {
+          afterNextRender(() => this.followWorkspaceTail(id), { injector: this.injector });
+        }
+        return;
+      }
       const id = this.phase() === 'work' && this.entries().length ? this.run()!.id : null;
       const end = id ? this.end() : null;
       const opening = id !== this.shownEnd;
@@ -723,8 +742,20 @@ export class TaskPage {
       const scrollTop = end.main.scrollTop;
       this.shownEnd = id;
       afterNextRender(() => {
-        if (end.main.scrollTop === scrollTop) this.toNewest(opening ? 0 : end.below);
+        if (id === this.conversationId() && end.main.scrollTop === scrollTop) this.toNewest(opening ? 0 : end.below);
       }, { injector: this.injector });
+    });
+    // The viewport and message heights can change after rendering, e.g. when a picture loads or the inspector resizes.
+    effect(onCleanup => {
+      if (!this.workspace()) return;
+      const thread = this.thread()?.nativeElement;
+      const transcript = this.transcript()?.nativeElement;
+      const id = this.conversationId();
+      if (!thread || !transcript || !id) return;
+      const resized = new ResizeObserver(() => this.followWorkspaceTail(id));
+      resized.observe(thread);
+      resized.observe(transcript);
+      onCleanup(() => resized.disconnect());
     });
     effect(() => {
       const target = this.focusAfterSwitch();
@@ -839,6 +870,10 @@ export class TaskPage {
   protected retryIssue(): void {
     this.issueError.set(null);
     void this.readIssue(this.connection(), this.key());
+  }
+
+  protected openRunSetup(): void {
+    this.arrive('tk-start-text');
   }
 
   protected selectWorkspaceTab(id: string): void {
@@ -981,7 +1016,7 @@ export class TaskPage {
     this.chosen.set(id);
     if (this.workspace()) {
       this.issueTab.set(false);
-      this.paneChange.emit('chat');
+      if (this.pane() && this.pane() !== 'chat') this.paneChange.emit('chat');
     }
     void this.router.navigate([], {
       relativeTo: this.route,
@@ -1011,6 +1046,9 @@ export class TaskPage {
   private follow(id: string | null): void {
     if (id === this.following) return;
     this.following = id;
+    this.shownEnd = null;
+    this.workspacePinned = true;
+    this.workspaceLayout = null;
     this.arrived = null;
     this.openingReview = !this.workspace() && phaseOf(this.run()) === 'review';
     this.itemRead = null;
@@ -1027,6 +1065,10 @@ export class TaskPage {
     this.waitingCalls.set([]);
     this.seq = 0;
     if (id) void this.pull();
+    else if (this.workspace()) afterNextRender(() => {
+      const thread = this.thread()?.nativeElement;
+      if (thread && !this.conversationRun() && !this.fragment()) thread.scrollTop = 0;
+    }, { injector: this.injector });
     this.catchUp();
     if (this.run()?.approvals) void this.readCalls();
   }
@@ -1450,15 +1492,51 @@ export class TaskPage {
   /** The scrolling page, and how far below its edge the conversation's column ends: 0 where the newest entry shows. */
   private end(): { readonly main: Element; readonly below: number } | null {
     if (this.workspace()) {
-      if (this.issueTab() || this.pane() !== 'chat') return null;
+      if (!this.workspaceChatVisible()) return null;
       const main = this.thread()?.nativeElement;
-      return main ? { main, below: main.scrollHeight - main.clientHeight - main.scrollTop } : null;
+      if (!main) return null;
+      // An archived chat can be followed by the next run's setup in the same viewport.
+      const archived = this.conversationRun()?.state === 'discarded' ? this.transcript()?.nativeElement : null;
+      return { main, below: archived ? archived.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom
+        : main.scrollHeight - main.clientHeight - main.scrollTop };
     }
     const column = this.column()?.nativeElement;
     const main = column?.closest('main');
     return column && main
       ? { main, below: column.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom }
       : null;
+  }
+
+  private workspaceChatVisible(): boolean {
+    // A secondary pane replaces the chat only at narrow widths. Widening the window can reveal both again.
+    const pane = this.pane() ?? 'chat';
+    return !this.issueTab() && (pane === 'chat' || !!this.thread()?.nativeElement.getClientRects().length);
+  }
+
+  private followWorkspaceTail(id: string): void {
+    if (this.conversationId() !== id || this.fragment()) return;
+    if (!this.entries().length || (!this.items().length && !this.itemsLoaded())) return;
+    const end = this.end();
+    if (!end) return;
+    const { main, below } = end;
+    const tail = main.scrollTop + below;
+    this.workspaceLayout = { width: main.clientWidth, height: main.clientHeight, tail };
+    if (!this.workspacePinned) return;
+    if (below) main.scrollTop = tail;
+    this.shownEnd = id;
+  }
+
+  protected workspaceScrolled(): void {
+    if (!this.shownEnd || this.shownEnd !== this.conversationId()) return;
+    const end = this.end();
+    const layout = this.workspaceLayout;
+    if (!end || !layout) return;
+    const { main, below } = end;
+    // While text reflows, the browser can scroll its anchor before ResizeObserver has seen the new dimensions.
+    if (main.clientWidth !== layout.width || main.clientHeight !== layout.height
+        || Math.abs(main.scrollTop + below - layout.tail) > 1) return;
+    // Scroll offsets can be fractional even when the browser is at the last pixel.
+    this.workspacePinned = Math.abs(below) <= 1;
   }
 
   /** In-place updates such as a new command preview keep the reader's position when the end hasn't moved. */
@@ -1475,6 +1553,7 @@ export class TaskPage {
   /** Explicit destinations take keyboard focus. Default review positioning only scrolls. */
   private arrive(id: string, focus = true): void {
     if (this.workspace()) {
+      if (id !== 'tk-reply') this.workspacePinned = false;
       this.selectWorkspaceTab('work-tab-chat');
       this.paneChange.emit(id === 'tk-review' ? 'details' : 'chat');
     }

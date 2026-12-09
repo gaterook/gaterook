@@ -1,0 +1,94 @@
+<section class="work-section" aria-labelledby="tk-delivery-title">
+  <header class="work-between">
+    <h3 id="tk-delivery-title">Delivery</h3>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+      aria-label="Refresh delivery records" title="Refresh delivery records" (click)="refresh()">
+      <svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>
+    </button>
+  </header>
+  @if (records.error()) {
+    <p class="gw-text-caption gw-fg-secondary" role="status">Service records unavailable. Refresh to check deployment requests.</p>
+  } @else if (!records.hasValue()) {
+    <p class="gw-text-caption gw-fg-secondary" role="status">Reading service records…</p>
+  }
+  <ol class="delivery-path">
+    @for (row of rows(); track row.stage.id) {
+      @let stage = row.stage;
+      <li class="work-milestone">
+        <svg [lucideIcon]="stage.icon" class="gw-icon gw-icon--sm gw-fg-secondary"></svg>
+        <div>
+          <div class="work-between work-delivery-action">
+            <strong class="gw-text-small">{{ stage.name }}</strong>
+            @if (row.active; as request) {
+              <a class="gw-btn gw-btn--sm" [class.gw-btn--primary]="request.status === 'pending'"
+                [routerLink]="['/approvals', request.id]">
+                {{ request.status === 'pending' ? 'Review request' : 'View service record' }}
+                <span class="gw-sr-only"> for {{ request.summary || request.tool }}</span>
+              </a>
+            } @else if (row.offer) {
+              <button type="button" class="gw-btn gw-btn--sm" [attr.aria-disabled]="row.disabled ? 'true' : null"
+                [attr.aria-busy]="row.sending ? 'true' : null" [attr.aria-describedby]="row.note ? 'tk-delivery-' + stage.id : null"
+                (click)="requestAction(stage, row.recipient)">
+                @if (row.sending) { <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }
+                {{ stage.label }}
+              </button>
+            }
+          </div>
+          @if (row.note) {
+            <p class="gw-text-caption" [class.gw-fg-danger]="row.error" [id]="'tk-delivery-' + stage.id"
+              [attr.role]="row.error ? 'alert' : 'status'">{{ row.note }}</p>
+          }
+          @if (stage.id === 'review') {
+            @for (link of links(); track link.href) {
+              <p class="gw-text-caption">{{ link.source }} · <a class="gw-link" [href]="link.href" target="_blank" rel="noopener noreferrer"
+                (click)="openLink($event, link.href)" (auxclick)="openLink($event, link.href)">{{ link.label }}</a></p>
+            } @empty {
+              @if (review(); as status) { <p class="gw-text-caption gw-fg-secondary">{{ status }}</p> }
+            }
+          } @else {
+            @if (row.latest; as latest) {
+              <ng-container [ngTemplateOutlet]="record" [ngTemplateOutletContext]="{ $implicit: latest, link: !row.active }" />
+            } @else if (stage.id === 'prod' && row.offer && !row.note) {
+              <p class="gw-text-caption gw-fg-secondary">Approval required for the staged revision.</p>
+            }
+            @if (row.other.length) {
+              <details class="request gw-text-caption">
+                <summary>Other service requests ({{ row.other.length }})</summary>
+                @for (other of row.other; track other.id) {
+                  <ng-container [ngTemplateOutlet]="record" [ngTemplateOutletContext]="{ $implicit: other, link: true }" />
+                }
+              </details>
+            }
+            @if (stage.id === 'prod' && row.latest && !row.latest.outcome) {
+              <p class="gw-text-caption gw-fg-secondary">Deployment outcome unconfirmed.</p>
+            }
+          }
+        </div>
+      </li>
+    }
+  </ol>
+  @if (waiting() && canAsk()) {
+    <div class="work-details-stack">
+      <p class="gw-text-caption gw-fg-secondary">Resolve the pending request to start another action.</p>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="askInChat.emit()">Open conversation</button>
+    </div>
+  } @else if (!canAsk()) {
+    <p class="gw-text-caption gw-fg-secondary">This run cannot receive delivery requests in GateRook.</p>
+  }
+</section>
+
+<ng-template #record let-request let-link="link">
+  <div class="request">
+    <p class="gw-text-caption">{{ statusLabel(request) }} · {{ request.endpoint }}</p>
+    <p class="gw-text-small">{{ request.summary || request.tool }}</p>
+    @if (request.outcome) {
+      <p class="gw-text-caption gw-fg-secondary"><strong>Recorded outcome</strong> · {{ request.outcome }}</p>
+    }
+    @if (link) {
+      <a class="gw-link gw-text-small" [routerLink]="['/approvals', request.id]">
+        {{ request.status === 'pending' ? 'Review request' : 'View service record' }}
+        <span class="gw-sr-only"> for {{ request.summary || request.tool }}</span>
+      </a>
+    }
+  </div>
+</ng-template>

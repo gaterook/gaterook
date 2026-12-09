@@ -35,6 +35,7 @@ import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
+import { RunMessageDrafts } from './run-message-drafts';
 import { EFFORTS, MODES, StartChoice, effortLabel, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
@@ -71,6 +72,7 @@ export class GwRunStart {
   private readonly toasts = inject(ToastService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly handoff = inject(TaskStartAttachments);
+  private readonly startDrafts = inject(RunMessageDrafts).starts;
   private readonly lifetime = inject(DestroyRef);
   private readonly menus = inject(MenuService);
   private readonly repositoryMenu = viewChild<GwMenu>('repoMenu');
@@ -78,7 +80,8 @@ export class GwRunStart {
   protected readonly time = inject(TimeService);
 
   readonly preview = input.required<RunPreview>();
-  private readonly issueKey = computed(() => JSON.stringify([this.preview().connectionId, this.preview().key]));
+  readonly compact = input(false);
+  protected readonly issueKey = computed(() => JSON.stringify([this.preview().connectionId, this.preview().key]));
   protected readonly files = new AttachmentDraft(
     this.issueKey,
     undefined,
@@ -180,7 +183,10 @@ export class GwRunStart {
   /** The first message as the person edited it; null while it is the suggested one. */
   protected readonly edited = this.issueDraft<string>();
   /** What the person adds in the box: it goes after the first message. */
-  protected readonly instructions = this.issueDraft<string>();
+  protected readonly instructions = computed(() => this.startDrafts.texts().get(this.issueKey())?.text ?? '');
+  protected writeInstructions(issue: string, text: string): void {
+    this.startDrafts.write(issue, text);
+  }
   protected readonly editedBranch = this.issueDraft<string>();
   protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
   protected readonly branchError = computed(() => {
@@ -348,7 +354,9 @@ export class GwRunStart {
     if (this.blocked()) return;
     this.starting.set(true);
     const p = this.preview();
-    const extra = this.instructions()?.trim();
+    const issue = this.issueKey();
+    const submitted = this.startDrafts.texts().get(issue);
+    const extra = submitted?.text.trim();
     const files = this.files.items();
     try {
       const sent = await this.api.startRun({
@@ -370,7 +378,9 @@ export class GwRunStart {
           ? { images: p.images.map((i) => i.id).filter((id) => this.images().has(id)) }
           : {}),
       });
-      if (this.preview().connectionId === p.connectionId && this.preview().key === p.key) {
+      if (submitted && this.startDrafts.texts().get(issue) === submitted) this.startDrafts.write(issue, '');
+      const current = !this.lifetime.destroyed && this.issueKey() === issue;
+      if (current) {
         this.files.items.update(current => current.filter(file => !files.includes(file)));
       }
       if (sent.warnings.length)
@@ -379,7 +389,7 @@ export class GwRunStart {
           title: `${p.key}: not everything was done`,
           body: sent.warnings.join(' '),
         });
-      this.started.emit(sent.run);
+      if (current) this.started.emit(sent.run);
     } catch (err) {
       if (this.lifetime.destroyed) {
         this.handoff.restore(p.connectionId, p.key, files);

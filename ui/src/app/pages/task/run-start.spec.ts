@@ -213,6 +213,45 @@ describe('Start review', () => {
     expect(TestBed.inject(TaskStartAttachments).take('tc_1', 'PAY-311')).toEqual([]);
   });
 
+  it('keeps setup instructions with their connection and issue through remounts and late or failed starts', async () => {
+    const first = await render();
+    const field = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    const type = (el: HTMLElement, text: string) => {
+      field(el).value = text;
+      field(el).dispatchEvent(new Event('input'));
+    };
+    let accept!: () => void;
+    api.startRun.mockImplementationOnce(() => new Promise(resolve => {
+      accept = () => resolve({ run: run(), warnings: [] });
+    }));
+    type(first.el, 'Review the webhook');
+    first.el.querySelector<HTMLButtonElement>('[type="submit"]')!.click();
+    first.fixture.destroy();
+
+    const next = await render(preview({ connectionId: 'tc_2' }));
+    expect(field(next.el).value).toBe('');
+    type(next.el, 'Use the second tracker');
+    next.host.preview.set(preview({ key: 'PAY-312' }));
+    await next.fixture.whenStable();
+    expect(field(next.el).value).toBe('');
+    next.host.preview.set(preview());
+    await next.fixture.whenStable();
+    expect(field(next.el).value).toBe('Review the webhook');
+    type(next.el, 'Add the retry test');
+    accept();
+    await next.fixture.whenStable();
+    expect(field(next.el).value).toBe('Add the retry test');
+    expect(next.host.started).toBeNull();
+    api.startRun.mockRejectedValueOnce(new Error('Try again'));
+    await next.submit();
+    expect(field(next.el).value).toBe('Add the retry test');
+    await next.submit();
+    expect(field(next.el).value).toBe('');
+    next.host.preview.set(preview({ connectionId: 'tc_2' }));
+    await next.fixture.whenStable();
+    expect(field(next.el).value).toBe('Use the second tracker');
+  });
+
   it('keeps an unsent attachment when the user leaves the start review to fix the project settings', async () => {
     const file = { attachment: 'gr_log', display: 'order.log', folder: false, preview: null };
     TestBed.inject(TaskStartAttachments).set('tc_1', 'PAY-311', [file]);

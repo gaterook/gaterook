@@ -3,8 +3,9 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { taskWorkspaceMatcher } from '../../app.routes';
-import { DevelopmentApi, Issue, IssuePage, IssueQuery } from '../../core/api/development.api';
+import { DevelopmentApi, Issue, IssuePage, IssueQuery, Run } from '../../core/api/development.api';
 import { EventStream } from '../../core/events/event-stream';
+import { DevelopmentStore } from '../../core/stores/development.store';
 import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
@@ -74,10 +75,13 @@ it('groups by tracker and issue, shows tracker status beside the opening run’s
   const mine = rows().find(row => row.title === ISSUE.title)!;
   expect(mine.children).toHaveLength(2);
   expect(mine.querySelector('.work-issue-title')?.getAttribute('title')).toBe(ISSUE.title);
-  expect(mine.querySelector('.gw-badge')?.textContent?.trim()).toBe(ISSUE.status);
+  expect(mine.querySelector('.work-issue-meta .gw-badge')?.textContent?.trim()).toBe(ISSUE.status);
   expect(mine.querySelector('.work-plan-readout')?.textContent).toContain('2/4');
   expect(mine.querySelector('.work-issue-type')?.textContent).toContain('Bug');
-  expect(mine.querySelector('[data-attention-icon]')).not.toBeNull();
+  const badge = mine.querySelector<HTMLElement>('.work-issue-top [data-attention-icon].gw-badge--warning');
+  expect(badge?.textContent).toContain('Needs you');
+  expect(badge?.title).toContain('Asked a question');
+  expect(badge?.querySelector('.gw-sr-only')?.textContent).toContain('Asked a question');
   const anotherSite = rows().find(row => row.title === second.title)!;
   expect(anotherSite.querySelector('.work-plan-readout')?.textContent).toContain('No run');
   expect(api.issues.mock.calls.map(([q]) => q.connection).sort()).toEqual([JIRA.id, other.id]);
@@ -96,6 +100,50 @@ it('groups by tracker and issue, shows tracker status beside the opening run’s
   expect(rows()).toHaveLength(2);
   expect(api.issues).toHaveBeenCalledTimes(2);
   expect(api.issue).not.toHaveBeenCalled();
+});
+
+it('shows activity from any run, gives human decisions priority and keeps the selected run’s plan', async () => {
+  const selected = run({ id: 'run_selected', state: 'stopped', plan: { done: 2, total: 5, current: null } });
+  const live = run({ id: 'run_live', agent: 'codex', state: 'starting', plan: null });
+  const review = run({ id: 'run_review', state: 'ready', plan: null });
+  api.runs.mockResolvedValue([selected, live]);
+  const { rows, root, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&run=run_selected');
+  const store = TestBed.inject(DevelopmentStore);
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  const row = () => rows().find(button => button.title === ISSUE.title)!;
+  const activity = () => row().querySelector<HTMLElement>('[data-working-icon]');
+  const attention = () => row().querySelector<HTMLElement>('[data-attention-icon]');
+  const refresh = async (...runs: Run[]) => {
+    api.runs.mockResolvedValue([selected, ...runs]);
+    await store.refreshRuns();
+    await harness.fixture.whenStable();
+  };
+  expect(activity()?.title).toBe('Codex · Starting');
+  expect(activity()?.querySelector('.gw-spinner.gw-spinner--sm')?.getAttribute('aria-hidden')).toBe('true');
+  expect(activity()?.querySelector('.gw-sr-only')?.textContent).toBe('AI working');
+  expect(attention()).toBeNull();
+  await refresh({ ...live, state: 'working' });
+  expect(activity()?.title).toBe('Codex · Working');
+  await refresh(review, { ...live, state: 'working', approvals: 1 });
+  expect(activity()).toBeNull();
+  expect(attention()?.title).toBe('Codex · Waiting for approval');
+  expect(row().children).toHaveLength(2);
+  expect(row().querySelector('.work-plan-readout')?.textContent).toContain('2/5');
+  const scopes = root.querySelectorAll<HTMLInputElement>('input[name="work-scope"]');
+  scopes[1].click();
+  await harness.fixture.whenStable();
+  expect(rows()).toEqual([row()]);
+  await refresh(review, { ...live, state: 'working', waiting: 'question' });
+  expect(attention()?.title).toBe('Codex · Asked a question');
+  await refresh(review, { ...live, state: 'working' });
+  expect(attention()?.title).toBe('Claude Code · Ready for review');
+  expect(activity()).toBeNull();
+  await refresh({ ...live, state: 'working' });
+  expect(rows()).toHaveLength(0);
+  scopes[0].click();
+  await harness.fixture.whenStable();
+  await refresh({ ...live, state: 'changed' }, { ...review, state: 'discarded' });
+  expect(rows().every(button => !button.querySelector('[data-working-icon], [data-attention-icon]'))).toBe(true);
 });
 
 it('searches later pages until a match and leaves further pages for Load more', async () => {

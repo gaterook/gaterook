@@ -24,8 +24,10 @@
         [disabled]="starting()" (click)="files.chooseFiles()"><svg lucideIcon="file-plus-2" class="gw-icon"></svg></button>
     }
     <label class="gw-sr-only" for="tk-start-text">Instructions for the agent, added to the first message</label>
-    <textarea #instructionsField class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
-      aria-describedby="tk-start-keys" [value]="instructions() ?? ''" (input)="instructions.set($any($event.target).value)" (keydown)="key($event)"></textarea>
+    @for (issue of [issueKey()]; track issue) {
+      <textarea #instructionsField class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
+        aria-describedby="tk-start-keys" [value]="instructions()" (input)="writeInstructions(issue, $any($event.target).value)" (keydown)="key($event)"></textarea>
+    }
     <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null"
       [attr.aria-describedby]="why() ? why() + ' tk-start-keys' : 'tk-start-keys'">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
   </div>
@@ -146,8 +148,8 @@
       </div>
     </header>
     <div class="gw-card__body gw-stack gw-stack--sm">
-      <dl class="gw-kv gw-kv--dense">
-        <div class="gw-kv__row">
+      <dl [class]="compact() ? 'gw-kv gw-kv--grid work-run-facts' : 'gw-kv gw-kv--dense'">
+        <div class="gw-kv__row gw-kv__row--wide">
           <dt class="gw-kv__key">Works in</dt>
           <dd class="gw-kv__value">
             @let repos = selectedRepositories();
@@ -162,8 +164,8 @@
         </div>
         <div class="gw-kv__row"><dt class="gw-kv__key">You follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Can use</dt><dd class="gw-kv__value">{{ canUse() }}</dd></div>
-        <div class="gw-kv__row"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (files.items().length) {, {{ files.items().length === 1 ? '1 local file' : files.items().length + ' local files' }}}@if (instructions()?.trim()) {, your instructions}@if (pv.rules && edited() === null) { · {{ pv.rules === 1 ? '1 rule for agents' : pv.rules + ' rules for agents' }}}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
-        <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {@if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in GateRook.} @else {Starting keeps the current status.}} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
+        <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (files.items().length) {, {{ files.items().length === 1 ? '1 local file' : files.items().length + ' local files' }}}@if (instructions().trim()) {, your instructions}@if (pv.rules && edited() === null) { · {{ pv.rules === 1 ? '1 rule for agents' : pv.rules + ' rules for agents' }}}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
+        <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {@if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in GateRook.} @else {Starting keeps the current status.}} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
       </dl>
       @if (missingFolder()) {
         <p class="gw-field__error" role="status">Select at least one folder to start the agent.</p>

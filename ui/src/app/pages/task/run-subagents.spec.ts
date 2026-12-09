@@ -14,9 +14,10 @@ import { run } from './task.fixtures';
 
 @Component({
   imports: [GwRunSubagents],
-  template: `<section gwRunSubagents [run]="run()" agent="Claude Code" [subagents]="agents()"></section>`,
+  template: `<section gwRunSubagents [compact]="compact()" [run]="run()" agent="Claude Code" [subagents]="agents()"></section>`,
 })
 class Host {
+  readonly compact = signal(false);
   readonly run = signal<Run>(run({ state: 'working', stopsSubagents: true }));
   readonly agents = signal<readonly Subagent[]>([
     {
@@ -76,6 +77,20 @@ async function render(setup: (h: Host) => void = () => undefined) {
 const squash = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
 
 describe('GwRunSubagents', () => {
+  it('places finished subagents behind a single header disclosure in the workspace inspector', async () => {
+    const { el, click, button } = await render(h => {
+      h.compact.set(true);
+      h.agents.update(agents => agents.filter(agent => agent.status === 'completed'));
+    });
+    const toggle = button('1 finished')!;
+    const body = el.querySelector<HTMLElement>('.gw-card__body')!;
+    expect(el.querySelector('header')?.contains(toggle)).toBe(true);
+    expect(body.hidden).toBe(true);
+    await click(toggle);
+    expect(body.hidden).toBe(false);
+    expect(body.textContent).toContain('Read the docs');
+  });
+
   it('shows the working subagent with its time and Stop, and keeps the finished ones under "2 finished"', async () => {
     const { el, button, click } = await render();
     expect(squash(el.querySelector('.gw-card__description')?.textContent)).toBe(

@@ -35,6 +35,7 @@ export class GwRunSubagents {
   readonly run = input.required<Run>();
   readonly agent = input.required<string>();
   readonly subagents = input.required<readonly Subagent[]>();
+  readonly compact = input(false);
 
   protected readonly working = computed(() => this.subagents().filter((a) => running(a)));
   protected readonly finished = computed(() => this.subagents().filter((a) => !running(a)));

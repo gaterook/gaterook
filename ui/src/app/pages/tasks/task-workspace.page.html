@@ -3,7 +3,7 @@
 } @else {
   <div class="gw-page gw-page--full">
     <div class="gw-split gw-split--workspace" [attr.data-pane]="selected() ? pane() : 'list'">
-      <section class="gw-split__list" aria-label="Task list">
+      <section class="gw-split__list" id="work-issue-list" aria-label="Task list">
         <header class="work-list-head">
           <div class="work-between">
             <h1 class="gw-page-header__title">Tasks</h1>
@@ -57,7 +57,14 @@
                   <span class="work-issue-top"><span class="work-issue-title" [title]="row.issue.title">{{ row.issue.title }}</span>
                     @if (row.duplicate) { <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="row.host">{{ row.host }}</span> }
                     @if (row.attention; as attention) {
-                      <span data-attention-icon [title]="attention.label"><svg [lucideIcon]="attention.icon || 'user-check'" class="gw-icon gw-icon--sm gw-fg-warning"></svg><span class="gw-sr-only">{{ attention.label }}</span></span>
+                      <span class="gw-badge gw-badge--sm gw-badge--warning" data-attention-icon [title]="row.activityLabel">
+                        <svg [lucideIcon]="attention.icon || 'user-check'" class="gw-icon gw-badge__icon" aria-hidden="true"></svg>
+                        Needs you<span class="gw-sr-only">, {{ row.activityLabel }}</span>
+                      </span>
+                    } @else if (row.working) {
+                      <span class="work-source gw-fg-info" data-working-icon [title]="row.activityLabel">
+                        <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-sr-only">AI working</span>
+                      </span>
                     }
                   </span>
                   <span class="work-issue-meta gw-text-caption gw-fg-muted">
@@ -97,6 +104,7 @@
           <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Issue catalog</a>
         </footer>
       </section>
+      <div gwTaskWorkspaceResize="list" class="work-list-resize" aria-label="Resize task list" aria-controls="work-issue-list"></div>
       @if (selected(); as task) {
         <gw-task-page [connection]="task.connectionId" [key]="task.key" [run]="run()" [agent]="agent()" [account]="account()"
           [workspace]="true" [pane]="pane()" (paneChange)="showPane($event)" (issueLoaded)="rememberIssue($event)" />

@@ -1,16 +1,21 @@
 <header class="gw-card__header">
   <div class="gw-card__heading">
     <h2 class="gw-card__title" id="tk-agents-t">Subagents</h2>
-    <p class="gw-card__description">
-      @if (active()) {
-        {{ working().length ? working().length + ' working' : 'None working now' }} · as reported by {{ agent() }}
-      } @else {
-        Last reported by {{ agent() }}
-      }
-    </p>
+    @if (!compact() || working().length || showFinished()) {
+      <p class="gw-card__description">
+        @if (active()) {
+          {{ working().length ? working().length + ' working' : 'None working now' }} · as reported by {{ agent() }}
+        } @else {
+          Last reported by {{ agent() }}
+        }
+      </p>
+    }
   </div>
+  @if (compact() && finished().length) {
+    <div class="gw-card__actions"><ng-container [ngTemplateOutlet]="finishedToggle" /></div>
+  }
 </header>
-<div class="gw-card__body gw-stack gw-stack--sm">
+<div class="gw-card__body gw-stack gw-stack--sm" [hidden]="compact() && !working().length && !showFinished()">
   @if (working().length) {
     <ul class="agents" role="list" [attr.aria-label]="active() ? 'Working subagents' : 'Subagents last reported working'">
       @for (a of working(); track a.id) {
@@ -19,7 +24,7 @@
     </ul>
   }
   @if (finished().length) {
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-controls="tk-agents-done" [attr.aria-expanded]="showFinished()" (click)="showFinished.set(!showFinished())">{{ finished().length }} finished <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    @if (!compact()) {<ng-container [ngTemplateOutlet]="finishedToggle" />}
     <ul class="agents" role="list" id="tk-agents-done" aria-label="Finished subagents" [hidden]="!showFinished()">
       @if (showFinished()) {
         @for (a of finished(); track a.id) {
@@ -29,6 +34,10 @@
     </ul>
   }
 </div>
+
+<ng-template #finishedToggle>
+  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-controls="tk-agents-done" [attr.aria-expanded]="showFinished()" (click)="showFinished.set(!showFinished())">{{ finished().length }} finished <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+</ng-template>
 
 <ng-template #row let-a>
   <li>

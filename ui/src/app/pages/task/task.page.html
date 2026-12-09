@@ -26,12 +26,12 @@
           @let st = runStatus(r);
           <span class="work-source gw-text-small" [class.gw-fg-warning]="st.tone === 'warning'"><svg [lucideIcon]="st.icon ?? 'activity'" class="gw-icon gw-icon--sm"></svg> {{ st.label }}</span>
         } @else if (ph === 'start') {
-          <span class="work-source gw-text-small gw-fg-muted"><svg lucideIcon="circle" class="gw-icon gw-icon--sm"></svg> {{ newRun() ? 'New run' : 'Not started' }}</span>
+          <span class="work-source gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ newRun() ? 'New run' : 'Not started' }}</span>
         }
         <ng-container [ngTemplateOutlet]="runActions" />
       </div>
     </header>
-    @if (several() || newRun()) {<ng-container [ngTemplateOutlet]="runTabs" />}
+    <ng-container [ngTemplateOutlet]="runTabs" />
     <div class="work-between work-tabs-head">
       <div class="gw-tabs__list" role="tablist" gwTabs aria-label="Selected task views" (selectedChange)="selectWorkspaceTab($event)">
         <button class="gw-tabs__tab" type="button" role="tab" id="work-tab-chat" [attr.aria-selected]="!issueTab()" [tabIndex]="issueTab() ? -1 : 0" aria-controls="work-chat"><svg lucideIcon="messages-square" class="gw-icon gw-icon--sm"></svg> Conversation</button>
@@ -40,7 +40,7 @@
       @if (r?.updatedAt; as at) {<time id="work-date" class="gw-text-caption gw-fg-muted" [attr.datetime]="at" [title]="time.absolute(at)">{{ time.relative(at) }}</time>}
     </div>
     <div class="work-chat" id="work-chat" role="tabpanel" aria-labelledby="work-tab-chat" [hidden]="issueTab()">
-      <div class="work-thread" #thread>
+      <div class="work-thread" #thread (scroll)="workspaceScrolled()">
         @if (ph === null) {<ng-container [ngTemplateOutlet]="loading" />}
         @else {<ng-container [ngTemplateOutlet]="threadContent" />}
       </div>
@@ -63,9 +63,10 @@
       </article>
     }
   </section>
-  <aside class="work-inspector" id="work-inspector" aria-label="Selected task details" [class.tk-inspector-browser]="browserOpen()">
+  <div gwTaskWorkspaceResize="inspector" class="work-inspector-resize" aria-label="Resize right panel" aria-controls="work-inspector"></div>
+  <aside class="work-inspector" id="work-inspector" aria-label="Selected task details" [class.work-inspector--browser]="browserOpen()">
     <header class="work-between work-inspector-head">
-      <h2 class="gw-text-h2" id="work-details-title" tabindex="-1">Run details</h2>
+      <h2 class="gw-text-h2" id="work-details-title" tabindex="-1">{{ ph === 'start' ? 'Run setup' : 'Run details' }}</h2>
       <span class="gw-text-caption gw-mono gw-fg-muted">{{ k }}</span>
       <button type="button" class="gw-btn gw-btn--sm" data-pane-target="chat" (click)="paneChange.emit('chat')"><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg> Back</button>
     </header>
@@ -196,6 +197,12 @@
 
 <ng-template #threadContent>
   @if (!r) {
+    @if (workspace() && !conversationRun()) {
+      <div class="gw-empty gw-empty--compact">
+        <p class="gw-empty__title">{{ newRun() ? 'Start another run' : 'Start the first run' }}</p>
+        <p class="gw-empty__text">Choose an agent for {{ k }} to begin the conversation.</p>
+      </div>
+    }
     @if (previewError(); as e) {
       <div class="gw-alert gw-alert--danger" role="alert">
         <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -248,7 +255,7 @@
   }
   @if (!r) {
     @if (preview(); as p) {
-      <form gwRunStart [preview]="p" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
+      <form gwRunStart [preview]="p" [compact]="workspace()" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
         [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
         [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
         [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
@@ -275,13 +282,17 @@
 
 <ng-template #inspector>
   @if (!r) {
-    @if (workspace()) {<ng-container [ngTemplateOutlet]="emptyPlan" />}
     @if (startForm(); as f) {
       <ng-container [ngTemplateOutlet]="f.aside()" />
     }
     @if (workspace()) {
-      <section><h3>Changes</h3><p class="gw-text-small gw-fg-muted">Start a run to see its worktree and changes.</p></section>
-      <section><h3>Delivery</h3><p class="gw-text-small gw-fg-muted">No deployment reported for this task.</p></section>
+      <section class="work-section" aria-labelledby="tk-delivery-title">
+        <h3 id="tk-delivery-title">Delivery</h3>
+        <p class="gw-text-small gw-fg-secondary">Start a run to request code review or deployment.</p>
+        @if (startForm()) {
+          <button type="button" class="gw-btn gw-btn--sm" (click)="openRunSetup()">Set up run</button>
+        }
+      </section>
     }
   } @else {
     @if (conversationRun(); as chatRun) {
@@ -290,11 +301,19 @@
     @if (!workspace()) {<ng-container [ngTemplateOutlet]="quickActions" />}
     @if (progress(); as progress) {
       @let pl = planned();
-      <section class="gw-card" [class.work-plan]="workspace()" aria-labelledby="tk-plan-t">
+      <section [class]="workspace() ? 'work-section work-plan' : 'gw-card'" aria-labelledby="tk-plan-t">
         @if (workspace()) {
           <header class="work-between">
             <h3 class="work-source" id="tk-plan-t"><svg lucideIcon="list-checks" class="gw-icon gw-fg-brand"></svg> AI plan</h3>
-            <span class="gw-mono gw-text-small" id="tk-plan-n"><span aria-hidden="true">{{ progress.done }} / {{ progress.total }}</span><span class="gw-sr-only">{{ progress.done }} of {{ progress.total }} steps done</span></span>
+            @if (pl) {
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" gwToggle [(expanded)]="planOpen" aria-controls="tk-plan" id="tk-plan-n">
+                <span aria-hidden="true" class="gw-mono">{{ progress.done }} / {{ progress.total }}</span>
+                <span class="gw-sr-only">Plan steps, {{ progress.done }} of {{ progress.total }} done</span>
+                <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              </button>
+            } @else {
+              <span class="gw-text-small gw-mono" id="tk-plan-n">{{ progress.done }} / {{ progress.total }}</span>
+            }
           </header>
         } @else {
           <header class="gw-card__header">
@@ -310,9 +329,12 @@
           </header>
         }
         <div [class]="workspace() ? 'gw-stack gw-stack--sm' : 'gw-card__body gw-stack gw-stack--sm'">
-          <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="progress.done === progress.total" role="progressbar" aria-labelledby="tk-plan-n" aria-valuemin="0" [attr.aria-valuemax]="progress.total" [attr.aria-valuenow]="progress.done" [style.--gw-progress]="progress.done / progress.total"><div class="gw-progress__bar"></div></div>
+          <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="progress.done === progress.total" role="progressbar" aria-labelledby="tk-plan-t" aria-valuemin="0" [attr.aria-valuemax]="progress.total" [attr.aria-valuenow]="progress.done" [style.--gw-progress]="progress.done / progress.total"><div class="gw-progress__bar"></div></div>
+          @if (workspace() && (!pl || !planOpen()) && currentPlanStep(); as current) {
+            <p class="work-source work-plan-current gw-text-small" aria-current="step"><svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg><span>{{ current }}</span></p>
+          }
           @if (pl) {
-            <div id="tk-plan" [hidden]="!workspace() && ph === 'review' && !planOpen()">
+            <div id="tk-plan" [hidden]="(workspace() || ph === 'review') && !planOpen()">
             <ol [class]="workspace() ? 'work-plan-steps' : 'gw-stack gw-stack--sm'" [attr.aria-label]="'Steps of ' + agentName() + '\'s plan'">
               @for (st of pl.steps; track $index) {
                 @if (st.status === 'done') {
@@ -337,41 +359,60 @@
                 }
               }
             </ol>
+            @if (workspace()) {<p class="gw-text-caption gw-fg-muted">Reported by {{ agentName() }}</p>}
             </div>
-          } @else if (r.plan?.current; as current) {
+          } @else if (!workspace() && r.plan?.current; as current) {
             <p class="gw-text-small" aria-current="step">{{ current }}</p>
           }
-          @if (workspace()) {<p class="gw-text-caption gw-fg-muted">Reported by {{ agentName() }}</p>}
         </div>
       </section>
-    } @else if (workspace()) {<ng-container [ngTemplateOutlet]="emptyPlan" />}
+    } @else if (workspace()) {
+      <section class="work-section work-plan" aria-labelledby="tk-plan-t">
+        <h3 class="work-source" id="tk-plan-t"><svg lucideIcon="list-checks" class="gw-icon gw-fg-brand"></svg> AI plan</h3>
+        <p class="gw-text-small gw-fg-muted">{{ r.state === 'changed' ? 'This run is managed outside GateRook.' : 'No plan reported yet.' }}</p>
+      </section>
+    }
     @if (workspace()) {
-      <section aria-labelledby="tk-changes-t">
-        <h3 id="tk-changes-t">Changes</h3>
-        @if (r.repositories?.length) {
-          @for (repo of r.repositories; track repo.id) {
-            <div class="work-details-stack">
-              <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg> {{ fileName(repo.folder) }}</p>
-              <p class="work-source work-file-line"><gw-branch-badge [branch]="repo.branch" /></p>
-            </div>
-          }
-        } @else if (r.branch) {
-          @if (r.folderDisplay || r.folder; as folder) {
-            <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg> {{ fileName(folder) }}</p>
-          }
-          <p class="work-source work-file-line"><gw-branch-badge [branch]="r.branch" /></p>
-        }
-        @if (diffError() || changedCount()) {
+      <gw-task-delivery [run]="r" [items]="items()" [busy]="!!busy() || publicationPending()"
+        [pendingReply]="!!replyTarget() || !!approvals()" (askInChat)="askInChat()" (sent)="pull()" />
+      <section class="work-section" aria-labelledby="tk-changes-t">
+        <header class="work-between">
+          <h3 id="tk-changes-t">Changes</h3>
           @if (changedCount()) {
-            <p class="gw-text-small">{{ changesText() }}</p>
             <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
           }
+        </header>
+        @if (diffError()) {
           <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
+        } @else if (changedCount()) {
+          <details class="work-activity">
+            <summary>{{ changesText() }}</summary>
+            <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
+          </details>
         } @else if (diff()) {<p class="gw-text-small gw-fg-muted">No changes in the worktree.</p>}
         @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
         @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
+        @if (r.repositories?.length || r.branch) {
+          <details class="work-activity">
+            <summary>@if (multiRepo) {Repositories ({{ r.repositories?.length }})} @else {Repository}</summary>
+            <ul class="work-details-stack">
+              @for (repo of r.repositories; track repo.id) {
+                <li class="gw-stack gw-stack--sm">
+                  <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ fileName(repo.folder) }}</p>
+                  <gw-branch-badge [branch]="repo.branch" />
+                </li>
+              } @empty {
+                <li class="gw-stack gw-stack--sm">
+                  @if (r.folderDisplay || r.folder; as folder) {
+                    <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ fileName(folder) }}</p>
+                  }
+                  <gw-branch-badge [branch]="r.branch" />
+                </li>
+              }
+            </ul>
+          </details>
+        }
       </section>
-      <gw-task-delivery [run]="r" [items]="items()" (askInChat)="askInChat()" />
       <ng-container [ngTemplateOutlet]="quickActions" />
     } @else {
       @if (ph === 'work' || ph === 'review') {
@@ -400,7 +441,7 @@
       <section gwTurboWorkers [run]="r" [items]="items()"></section>
     }
     @if (subagents().length) {
-      <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+      <section gwRunSubagents [compact]="workspace()" [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
     }
 
     <section class="gw-card" aria-labelledby="tk-run-t">
@@ -414,28 +455,28 @@
         </div>
       </header>
       <div class="gw-card__body gw-stack gw-stack--sm" id="tk-run" [hidden]="!runToggle.expanded()">
-        <dl class="gw-kv gw-kv--dense">
+        <dl [class]="workspace() ? 'gw-kv gw-kv--grid work-run-facts' : 'gw-kv gw-kv--dense'">
           <div class="gw-kv__row"><dt class="gw-kv__key">Agent</dt><dd class="gw-kv__value"><span [gwClientMark]="r.agent" size="sm"></span> {{ agentName() }}</dd></div>
           <div class="gw-kv__row"><dt class="gw-kv__key">Account</dt><dd class="gw-kv__value"><a class="gw-link" routerLink="/clients" [fragment]="appAnchor(r.agent)">{{ runAccount()?.name ?? r.accountId }}</a>@if (runAccount()?.signedInAs; as who) { · {{ who }}}</dd></div>
           <div class="gw-kv__row"><dt class="gw-kv__key">Follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
           @if (r.worktreeDisplay) {
-            <div class="gw-kv__row"><dt class="gw-kv__key">Worktree</dt><dd class="gw-kv__value gw-mono">{{ r.worktreeDisplay }}</dd></div>
+            <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Worktree</dt><dd class="gw-kv__value gw-mono">{{ r.worktreeDisplay }}</dd></div>
           }
           @if (multiRepo) {
             @for (repo of r.repositories; track repo.id) {
-              <div class="gw-kv__row"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }} task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="repo.branch" /> from <gw-branch-badge [branch]="repo.baseBranch" /></dd></div>
+              <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }} task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="repo.branch" /> from <gw-branch-badge [branch]="repo.baseBranch" /></dd></div>
             }
           } @else {
-            <div class="gw-kv__row"><dt class="gw-kv__key">Task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="r.branch" />@if (r.baseBranch) { from <gw-branch-badge [branch]="r.baseBranch" />}</dd></div>
+            <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="r.branch" />@if (r.baseBranch) { from <gw-branch-badge [branch]="r.baseBranch" />}</dd></div>
           }
           @if (phase() === 'work') {
             <div class="gw-kv__row"><dt class="gw-kv__key">Started</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.relative(r.createdAt) }}</time></dd></div>
           } @else if (ended(); as end) {
-            <div class="gw-kv__row"><dt class="gw-kv__key">Ran</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.clock(r.createdAt) }}</time> to <time [attr.datetime]="time.iso(end)" [attr.title]="time.absolute(end)">{{ time.clock(end) }}</time>, {{ ranFor() }}</dd></div>
+            <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Ran</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.clock(r.createdAt) }}</time> to <time [attr.datetime]="time.iso(end)" [attr.title]="time.absolute(end)">{{ time.clock(end) }}</time>, {{ ranFor() }}</dd></div>
           }
-          <div class="gw-kv__row"><dt class="gw-kv__key">Model</dt><dd class="gw-kv__value">{{ modelText() }}</dd></div>
-          <div class="gw-kv__row"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence(r) }}</dd></div>
-          <div class="gw-kv__row"><dt class="gw-kv__key">Endpoints</dt><dd class="gw-kv__value">@for (x of r.endpoints; track x) {<span class="gw-mono">{{ x }}</span>@if (!$last) {{{ $index === r.endpoints.length - 2 ? ' and ' : ', ' }}}} @empty {None}</dd></div>
+          <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Model</dt><dd class="gw-kv__value">{{ modelText() }}</dd></div>
+          <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence(r) }}</dd></div>
+          <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Endpoints</dt><dd class="gw-kv__value">@for (x of r.endpoints; track x) {<span class="gw-mono">{{ x }}</span>@if (!$last) {{{ $index === r.endpoints.length - 2 ? ' and ' : ', ' }}}} @empty {None}</dd></div>
           @if (trackerKind() === 'github') {
             @if (issueLine()) {
               <div class="gw-kv__row"><dt class="gw-kv__key">On GitHub</dt><dd class="gw-kv__value">{{ issueLine() }}</dd></div>
@@ -444,7 +485,7 @@
             <div class="gw-kv__row"><dt class="gw-kv__key">In Jira</dt><dd class="gw-kv__value">{{ s.text }}</dd></div>
           }
           @if (onStart(); as o) {
-            <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">{{ o }}</dd></div>
+            <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">{{ o }}</dd></div>
           }
 
         </dl>
@@ -453,13 +494,6 @@
       </div>
     </section>
   }
-</ng-template>
-
-<ng-template #emptyPlan>
-  <section class="gw-card work-plan" aria-labelledby="tk-plan-t">
-    <h3 class="work-source" id="tk-plan-t"><svg lucideIcon="list-checks" class="gw-icon gw-fg-brand"></svg> AI plan</h3>
-    <p class="gw-text-small gw-fg-muted">{{ r?.state === 'changed' ? 'This run is managed outside GateRook.' : 'No plan reported yet.' }}</p>
-  </section>
 </ng-template>
 
 <ng-template #quickActions>
@@ -553,7 +587,7 @@
 
 <!-- The entry count toggles the history. Current work stays visible in either view. -->
 <ng-template #chat let-chatRun>
-  <section [class.gw-card]="!workspace()" aria-labelledby="tk-chat-t">
+  <section #transcript [class.gw-card]="!workspace()" aria-labelledby="tk-chat-t">
     <header class="gw-card__header" [class.gw-sr-only]="workspace() && chatRun.state !== 'discarded'">
       <div class="gw-card__heading tk-chat-heading">
         <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>

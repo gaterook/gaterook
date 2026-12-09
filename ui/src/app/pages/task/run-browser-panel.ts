@@ -41,6 +41,8 @@ function all(selector: string): Element[] {
  * sight, a modal dialog is open, or a menu, a tooltip, a dialog or a toast lies over it.
  */
 export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
+  // The native view is above the renderer. Park it until the divider releases the pointer.
+  if (pane.closest('.gw-split--workspace[data-inspector-resizing]')) return true;
   const view = pane.closest('main')?.getBoundingClientRect();
   const bottom = Math.min(view?.bottom ?? innerHeight, innerHeight);
   const right = Math.min(view?.right ?? innerWidth, innerWidth);
