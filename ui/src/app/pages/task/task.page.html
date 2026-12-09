@@ -307,12 +307,12 @@
             @if (pl) {
               <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="tk-plan-n" aria-controls="tk-plan"
                 [attr.aria-expanded]="planOpen() ? 'true' : 'false'" (click)="togglePlan()">
-                <span aria-hidden="true" class="gw-mono">{{ progress.done }} / {{ progress.total }}</span>
-                <span class="gw-sr-only">Plan steps, {{ progress.done }} of {{ progress.total }} done</span>
+                <span aria-hidden="true" class="gw-mono">{{ progress.step ?? progress.done }} / {{ progress.total }}</span>
+                <span class="gw-sr-only">@if (progress.step) {Plan, step {{ progress.step }} of {{ progress.total }} in progress} @else {Plan steps, {{ progress.done }} of {{ progress.total }} done}</span>
                 <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
               </button>
             } @else {
-              <span class="gw-text-small gw-mono" id="tk-plan-n">{{ progress.done }} / {{ progress.total }}</span>
+              <span class="gw-text-small gw-mono" id="tk-plan-n">{{ progress.step ?? progress.done }} / {{ progress.total }}</span>
             }
           </header>
         } @else {
