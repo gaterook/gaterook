@@ -1,5 +1,6 @@
 package com.gaterook.core.development;
 
+import com.gaterook.connector.api.ToolResult;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.development.internal.DisplayPaths;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
@@ -261,6 +262,11 @@ public class RunService {
   public record ApprovalRow(String id, String tool, String endpoint, String env, String connection, String summary,
       Instant createdAt, Instant expiresAt) {}
 
+  public record DeliveryView(List<String> pullRequests, List<DeliveryRequest> requests) {}
+
+  public record DeliveryRequest(String id, String env, String endpoint, String tool, String status, String summary,
+      String outcome) {}
+
   /** A task the sidebar can open by its ticket system and issue key. */
   public record ActiveTask(String connectionId, String key, String title) {}
 
@@ -275,7 +281,6 @@ public class RunService {
   static final Duration PREVIEW_TTL = Duration.ofMinutes(15);
   static final int MAX_MESSAGE = 100_000;
   static final int MAX_ANSWER = 10_000;
-  static final int MAX_DESCRIPTION = 20_000;
   static final int MAX_ENDPOINTS = 20;
   /** Previews whose pictures are kept for their start; an older one has to be opened again. */
   static final int MAX_PREVIEWS_WITH_IMAGES = 4;
@@ -614,7 +619,7 @@ public class RunService {
     List<TrackerScopes.Rule> rules = set == null ? List.of() : set.rules();
     Masker.MaskedText message = mask(FirstMessage.withRules(FirstMessage.compose(settings.template(),
         FirstMessage.values(issue, context, settings, repositoryNames.isEmpty() ? Objects.toString(scope, "")
-            : String.join(", ", repositoryNames), branch, MAX_DESCRIPTION)), scope, rules));
+            : String.join(", ", repositoryNames), branch, Issue.MAX_AGENT_DESCRIPTION)), scope, rules));
     Map<String, String> resolvedBranches = new HashMap<>();
     targets.forEach(f -> resolvedBranches.put(f.id(), f.baseBranch()));
     List<Trackers.FolderView> choices = trackers.folderViews(set).stream().map(f -> new Trackers.FolderView(f.id(),
@@ -1046,6 +1051,36 @@ public class RunService {
         a.endpointSlug(), a.env() == null ? null : a.env().id(), a.connectionName(),
         a.action() == null || a.action().summary() == null ? null : mask(a.action().summary()).text(),
         a.createdAt(), a.expiresAt())).toList();
+  }
+
+  /** Handoff links and the latest staging and production service requests of the run's retained session tokens. */
+  public DeliveryView delivery(String id) {
+    DevelopmentRunEntity row = verified(id);
+    Set<String> links = new LinkedHashSet<>();
+    if (row.getPrUrl() != null) links.add(row.getPrUrl());
+    if (row.getHandoff() != null) {
+      try {
+        JsonNode handoff = JSON.readTree(row.getHandoff());
+        handoff.path("repositories").forEach(repo -> {
+          if (repo.path("pullRequestUrl").isString()) links.add(repo.get("pullRequestUrl").asString());
+        });
+        if (handoff.path("pullRequestUrl").isString()) links.add(handoff.get("pullRequestUrl").asString());
+      } catch (JacksonException ignored) {
+        // A legacy handoff without a readable manifest can still have an independently stored PR URL.
+      }
+    }
+    List<DeliveryRequest> requests = tokens.delivery(ids(row.getTokenIds())).stream().map(a -> {
+      ToolResult result = a.result();
+      String outcome = a.error();
+      if (result != null && (a.resultExpiresAt() == null || a.resultExpiresAt().isAfter(clock.instant()))) {
+        outcome = result.content().stream().map(ToolResult.Content::text).filter(t -> t != null && !t.isBlank())
+            .findFirst().orElseGet(() -> result.structuredContent() == null ? null : result.structuredContent().toString());
+      }
+      String summary = a.action() == null ? null : a.action().summary();
+      return new DeliveryRequest(a.id(), a.env().id(), a.endpointSlug(), a.tool(), a.status(),
+          summary == null ? null : cut(mask(summary).text(), 160), outcome == null ? null : cut(mask(outcome).text(), 240));
+    }).toList();
+    return new DeliveryView(links.stream().map(url -> mask(url).text()).toList(), requests);
   }
 
   /**

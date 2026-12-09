@@ -308,7 +308,7 @@ public class GitHubTracker implements IssueTracker {
     // The repository is the project and the workflow supplies the issue status.
     return Optional.of(new Issue(link.connectionId(), key, cut(n.path("title").asString(""), 512),
         status, null, assignee.isEmpty() ? null : assignee, web(link) + "/" + repo + "/issues/" + number,
-        instant(n.path("updated_at").asString("")), withBody ? cut(n.path("body").asString(""), 20_000) : null, repo,
+        instant(n.path("updated_at").asString("")), withBody ? n.path("body").asString("") : null, repo,
         repo, null, "Done".equals(status) ? "done" : "Open".equals(status) ? "new" : "indeterminate",
         instant(n.path("created_at").asString("")), List.of(),
         assignee.isBlank() ? null : http.avatars().github(link, assigned.path("avatar_url").asString("")),

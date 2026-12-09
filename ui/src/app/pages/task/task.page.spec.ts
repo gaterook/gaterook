@@ -14,6 +14,7 @@ import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
+import { GwTaskIssueReader } from './task-issue-reader';
 import { TaskPage } from './task.page';
 import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
 
@@ -90,6 +91,10 @@ beforeEach(() => {
     runs: vi.fn().mockResolvedValue([run({ waiting: 'question' })]),
     summary: vi.fn().mockResolvedValue({ attention: 1 }),
     issue: vi.fn().mockResolvedValue(ISSUE),
+    issueDetails: vi.fn().mockResolvedValue({ acceptanceCriteria: 'Retry at most three times.',
+      comments: [{ author: 'Sam Rivera', at: '2026-10-22T11:00:00Z', body: 'Keep the original event ID.' }],
+      images: [], leftOut: [] }),
+    runDelivery: vi.fn().mockResolvedValue({ pullRequests: [], requests: [] }),
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
@@ -167,6 +172,10 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
       await harness.fixture.whenStable();
     }
   };
+  if (url.includes('workspace=true')) {
+    const store = TestBed.inject(DevelopmentStore);
+    await Promise.all([store.load(), store.loadRuns()]);
+  }
   await harness.navigateByUrl(url, TaskPage);
   await settle();
   const el = harness.routeNativeElement as HTMLElement;
@@ -2467,5 +2476,104 @@ describe('Task: not started', () => {
     await click(button('Try again'));
     expect(api['previewRun']).toHaveBeenCalledTimes(2);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
+  });
+});
+
+
+describe('Task workspace', () => {
+  const page = '/tasks/task?workspace=true&connection=tc_1&key=';
+
+  it('keeps the active run while opening the original Jira fields, description, criteria and comments', async () => {
+    api['issue'].mockResolvedValue({ ...ISSUE, description: [ISSUE.description, 'h2. Verification',
+      '{quote}', 'Use *_the same_* {{eventId}}.', '{quote}'].join('\n\n') });
+    const { click, el, text } = await open(page + 'PAY-311');
+    expect(api['issueDetails']).not.toHaveBeenCalled();
+    const composer = el.querySelector('#tk-reply-text');
+    expect(composer).not.toBeNull();
+    expect(text('.work-inspector')).toContain('AI plan');
+    expect(text('.work-inspector')).toContain('Delivery');
+    await click(el.querySelector('#work-tab-issue'));
+
+    const reader = el.querySelector<HTMLElement>('#work-issue-reader')!;
+    expect(reader.hidden).toBe(false);
+    expect(el.querySelector<HTMLElement>('#work-chat')!.hidden).toBe(true);
+    expect(api['issueDetails']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311');
+    expect(reader.textContent).toContain(ISSUE.assignee);
+    expect(reader.textContent).toContain('Retry them a few times.');
+    expect(reader.querySelector('[role=heading]')?.textContent).toBe('Verification');
+    expect(reader.querySelector('blockquote strong em')?.textContent).toBe('the same');
+    expect(reader.querySelector('blockquote code')?.textContent).toBe('eventId');
+    expect(reader.textContent).toContain('Retry at most three times.');
+    expect(reader.textContent).toContain('Recent Jira comments');
+    expect(reader.textContent).toContain('Sam Rivera');
+    expect(reader.textContent).toContain('Keep the original event ID.');
+    expect(reader.querySelector('a')?.getAttribute('href')).toBe(ISSUE.url);
+    expect(TestBed.inject(Router).url).toContain('tab=issue');
+
+    await click(el.querySelector('#work-tab-chat'));
+    expect(reader.hidden).toBe(true);
+    expect(el.querySelector('#tk-reply-text')).toBe(composer);
+    await click(el.querySelector('#work-tab-issue'));
+    expect(api['issueDetails']).toHaveBeenCalledOnce();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('retains the issue tab and ignores a late conversation and tracker read when another issue is chosen', async () => {
+    const another = { ...ISSUE, key: 'ORD-470', title: 'Release order updates', description: 'Release this change after staging.' };
+    let finishIssue!: (value: typeof ISSUE) => void;
+    let finishChat!: (value: unknown) => void;
+    api['runs'].mockResolvedValue([run(), run({ id: 'release_run', key: another.key, title: another.title })]);
+    api['issue'].mockReturnValueOnce(new Promise(resolve => { finishIssue = resolve; })).mockResolvedValue(another);
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => { finishChat = resolve; }))
+      .mockResolvedValue({ runId: 'release_run', seq: 1, more: false, items: [item(1, 'user', { text: 'Read the release plan' })] });
+    const { harness, el, settle, text, click } = await open(page + 'PAY-311&tab=issue');
+    expect(el.querySelector('#work-tab-issue')?.getAttribute('aria-selected')).toBe('true');
+    await harness.navigateByUrl(page + 'ORD-470&tab=issue', TaskPage);
+    await settle();
+    finishIssue(ISSUE);
+    finishChat({ runId: 'run_1', seq: 1, more: false, items: [item(1, 'user', { text: 'Message from the old issue' })] });
+    await settle();
+    expect(text('#work-title')).toBe(another.title);
+    expect(text('#work-issue-reader')).toContain(another.description);
+    expect(api['issueDetails']).toHaveBeenCalledExactlyOnceWith('tc_1', another.key);
+    await click(el.querySelector('#work-tab-chat'));
+    expect(text('#tk-chat')).toContain('Read the release plan');
+    expect(text('#tk-chat')).not.toContain('Message from the old issue');
+  });
+
+  it('discards late Jira comments and images for the previous selection', async () => {
+    let finish!: (data: unknown) => void;
+    api['issueDetails'].mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ acceptanceCriteria: 'Criteria for the second issue.', comments: [], images: [], leftOut: [] });
+    const fixture = TestBed.createComponent(GwTaskIssueReader);
+    fixture.componentRef.setInput('issue', ISSUE);
+    fixture.componentRef.setInput('tracker', 'Jira');
+    fixture.componentRef.setInput('jira', true);
+    fixture.detectChanges();
+    await new Promise(resolve => setTimeout(resolve));
+    expect(api['issueDetails']).toHaveBeenCalledWith('tc_1', 'PAY-311');
+    fixture.componentRef.setInput('issue', { ...ISSUE, key: 'ORD-470' });
+    fixture.detectChanges();
+    await new Promise(resolve => setTimeout(resolve));
+    finish({ acceptanceCriteria: null, comments: [{ author: 'Sam', at: null, body: 'Old comment' }],
+      images: [{ id: '1', name: 'Old attachment.png', mimeType: 'image/png', data: 'YWJj' }], leftOut: [] });
+    await fixture.whenStable();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Criteria for the second issue.');
+    expect(host.textContent).not.toContain('Old comment');
+    expect(host.querySelector('img')).toBeNull();
+    expect(api['issueDetails']).toHaveBeenCalledWith('tc_1', 'ORD-470');
+  });
+
+  it('offers another read of an unavailable source while keeping the run and its inspector available', async () => {
+    api['issue'].mockRejectedValueOnce(new Error('Tracker offline'));
+    const { el, text, button, click } = await open(page + 'PAY-311&tab=issue');
+    const reader = el.querySelector('#work-issue-reader')!;
+    expect(text('[role="alert"]', reader)).toContain('The issue didn’t load');
+    expect(text('#work-title')).toBe(ISSUE.title);
+    expect(el.querySelector('#work-inspector')).not.toBeNull();
+    await click(button('Try again', reader));
+    expect(text('#work-issue-reader')).toContain(ISSUE.description?.split('\n')[0]);
+    expect(api['issueDetails']).toHaveBeenCalledOnce();
   });
 });

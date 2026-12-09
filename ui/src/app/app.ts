@@ -168,7 +168,6 @@ export class App {
   private readonly development = inject(DevelopmentStore);
 
   protected readonly nav = NAV;
-  protected readonly activeTasks = this.development.activeTasks;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
     const name = task.repository.split(/[\\/]/).filter(Boolean).at(-1) ?? task.repository;
     const paused = !!task.progress && this.time.now() - Date.parse(task.progress.updatedAt) > 15 * 60_000;
@@ -191,7 +190,6 @@ export class App {
   );
   protected current(link: NavLink): boolean {
     const path = this.path();
-    if (link.route === '/tasks' && this.currentTask()) return false;
     const on = (route: string) => path === route || path.startsWith(route + '/');
     return (link.exact ? path === link.route : on(link.route)) || !!link.also?.some(on);
   }
@@ -205,11 +203,6 @@ export class App {
     { initialValue: null },
   );
   private readonly routeData = computed(() => this.currentRoute()?.data as Partial<GwRouteData> | undefined);
-  protected readonly currentTask = computed(() => {
-    if (this.path() !== '/tasks/task') return undefined;
-    const params = this.currentRoute()?.queryParamMap;
-    return this.activeTasks().find(task => task.connectionId === params?.get('connection') && task.key === params?.get('key'));
-  });
   protected readonly companyLinks = [
     { label: 'Team', path: 'people', icon: 'users' },
     { label: 'Endpoint sharing', path: 'shares', icon: 'share-2' },

@@ -39,6 +39,7 @@ import tools.jackson.databind.JsonNode;
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
     RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
+    RunService.DeliveryView.class, RunService.DeliveryRequest.class,
     RunService.SwitchContext.class,
     RunsController.WorktreePath.class})
 class RunsController {
@@ -293,6 +294,11 @@ class RunsController {
   @GetMapping("/api/development/runs/{id}/approvals")
   List<RunService.ApprovalRow> approvals(@PathVariable String id) {
     return runs.approvals(id);
+  }
+
+  @GetMapping("/api/development/runs/{id}/delivery")
+  RunService.DeliveryView delivery(@PathVariable String id) {
+    return runs.delivery(id);
   }
 
   @GetMapping("/api/development/summary")

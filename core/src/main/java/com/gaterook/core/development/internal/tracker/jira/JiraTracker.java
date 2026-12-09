@@ -70,7 +70,6 @@ public class JiraTracker implements IssueTracker {
   private static final int PAGE = 25;
   private static final int MAX_SUMMARY = 255;
   private static final int MAX_TEXT = 32_000;
-  private static final int MAX_DESCRIPTION_SHOWN = 20_000;
   private static final int MAX_TYPES_WITH_FIELDS = 10;
   private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,created,project,issuetype,resolution";
   private static final Set<String> STATUS_CATEGORIES = Set.of("new", "indeterminate", "done");
@@ -398,7 +397,7 @@ public class JiraTracker implements IssueTracker {
       return Optional.empty();
     }
     JsonNode f = node.path("fields");
-    String description = withDescription ? cut(f.path("description").asString(""), MAX_DESCRIPTION_SHOWN) : null;
+    String description = withDescription ? f.path("description").asString("") : null;
     // The key names the project (Jira gives a moved issue a new key); the answer's name only when it says the same.
     String project = scopeOf(key);
     String projectName = project.equals(f.path("project").path("key").asString(""))

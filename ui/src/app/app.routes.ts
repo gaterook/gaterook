@@ -24,6 +24,12 @@ export function approvalsMatcher(segments: UrlSegment[]): UrlMatchResult | null 
   return { consumed: segments, posParams: segments[1] ? { id: segments[1] } : {} };
 }
 
+/** Reuse the task list and its filters across the workspace and links to a specific task. */
+export function taskWorkspaceMatcher(segments: UrlSegment[]): UrlMatchResult | null {
+  if (segments[0]?.path !== 'tasks' || segments.length > 2 || (segments[1] && segments[1].path !== 'task')) return null;
+  return { consumed: segments };
+}
+
 /**
  * The kit's pages (ARCHITECTURE.md §8.1), one lazy component each in `pages/<page>/` (U1–U16 replace the stubs).
  * Query parameters (`?type=`, `?tab=`, `?q=`) and route parameters reach the page as inputs
@@ -206,10 +212,10 @@ export const routes: Routes = [
       },
       {
         // ?dialog=new-issue opens New ticket (the palette's action), as the kit's tasks.html?dialog=new-issue.
-        path: 'tasks',
+        matcher: taskWorkspaceMatcher,
         title: 'Tasks',
         data: data('Tasks'),
-        loadComponent: () => import('./pages/tasks/tasks.page').then((m) => m.TasksPage),
+        loadComponent: () => import('./pages/tasks/task-workspace.page').then((m) => m.TaskWorkspacePage),
       },
       {
         path: 'tasks/trackers',
@@ -222,13 +228,6 @@ export const routes: Routes = [
         title: 'Prepare task',
         data: data('Tasks'),
         loadComponent: () => import('./pages/task/task-draft.page').then(m => m.TaskDraftPage),
-      },
-      {
-        // `?connection=&key=`: an issue's key may hold a slash (acme/web#412), which a path segment can't.
-        path: 'tasks/task',
-        title: 'Task',
-        data: data('Tasks'),
-        loadComponent: () => import('./pages/task/task.page').then((m) => m.TaskPage),
       },
       {
         path: 'agents/skills',

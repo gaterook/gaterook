@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { ApiClient } from './api-client';
+import type { ApprovalStatus } from './approvals.api';
 import { Iso } from './types';
 
 /** What a kind of tracker can do (`development.Capabilities`): pages offer a field only when its capability says so. */
@@ -184,6 +185,14 @@ export interface Issue {
   readonly type?: string | null;
   /** The tracker's category of the status: GitHub's open is `new`, closed is `done`. */
   readonly statusCategory?: 'new' | 'indeterminate' | 'done' | null;
+}
+
+/** Additional fields for the open issue. Picture data is validated raster content encoded in base64. */
+export interface IssueDetails {
+  readonly acceptanceCriteria: string | null;
+  readonly comments: readonly { readonly author: string; readonly at: Iso | null; readonly body: string }[];
+  readonly images: readonly { readonly id: string; readonly name: string; readonly mimeType: string; readonly data: string }[];
+  readonly leftOut: readonly string[];
 }
 
 /** `next`: a sealed cursor to pass back unchanged; `failed`: connections a merged list couldn't read. */
@@ -733,6 +742,21 @@ export interface RunApproval {
   readonly expiresAt: Iso;
 }
 
+export interface DeliveryRequest {
+  readonly id: string;
+  readonly env: 'stage' | 'prod';
+  readonly endpoint: string;
+  readonly tool: string;
+  readonly status: ApprovalStatus;
+  readonly summary: string | null;
+  readonly outcome: string | null;
+}
+
+export interface RunDelivery {
+  readonly pullRequests: readonly string[];
+  readonly requests: readonly DeliveryRequest[];
+}
+
 /** A part of an issue an agent may get; `placeholder` is where the template puts it, null for pictures. */
 export interface RunPart {
   readonly id: string;
@@ -875,6 +899,10 @@ export class DevelopmentApi {
   /** One issue with its description, as its tracker has it. */
   issue(connection: string, key: string): Promise<Issue> {
     return this.api.get('/api/development/issue', { connection, key });
+  }
+
+  issueDetails(connection: string, key: string): Promise<IssueDetails> {
+    return this.api.get('/api/development/issue/details', { connection, key });
   }
 
   issueTransitions(connection: string, key: string): Promise<readonly IssueTransition[]> {
@@ -1169,6 +1197,10 @@ export class DevelopmentApi {
   /** The run's endpoint calls that wait in Approvals, the closest to their end first. */
   runApprovals(id: string): Promise<RunApproval[]> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/approvals`);
+  }
+
+  runDelivery(id: string): Promise<RunDelivery> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/delivery`);
   }
 
   /** The active issues in the sidebar and the number of runs waiting for the person. */

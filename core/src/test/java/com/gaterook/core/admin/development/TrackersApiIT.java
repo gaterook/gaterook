@@ -967,6 +967,33 @@ class TrackersApiIT {
   }
 
   @Test
+  void issueReaderGetsCriteriaAndRecentCommentsFromTheSelectedConnection() {
+    String id = connectJira("jira").path("id").asString();
+    String description = "a".repeat(22_000) + " final acceptance case";
+    jira.json("GET", "/rest/api/2/field", 200, """
+        [{"id":"customfield_42","name":"Acceptance Criteria"}]
+        """);
+    jira.json("GET", "/rest/api/2/issue/PAY-1", 200, """
+        {"key":"PAY-1","fields":{"summary":"Track refund","project":{"key":"PAY"},"description":"%s",
+          "customfield_42":"Send one refund notification.","attachment":[]}}
+        """.formatted(description));
+    jira.json("GET", "/rest/api/2/issue/PAY-1/comment", 200, """
+        {"comments":[{"author":{"displayName":"Ada"},"body":"Retest delayed refunds."}]}
+        """);
+
+    JsonNode details = api.ok("/api/development/issue/details?connection=" + id + "&key=PAY-1");
+
+    assertThat(api.ok("/api/development/issue?connection=" + id + "&key=PAY-1").path("description").asString())
+        .isEqualTo(description);
+    assertThat(core.bean(Trackers.class).runIssue(id, "PAY", "PAY-1").description()).hasSize(20_000);
+    assertThat(details.path("acceptanceCriteria").asString()).isEqualTo("Send one refund notification.");
+    assertThat(details.path("comments").get(0).path("author").asString()).isEqualTo("Ada");
+    assertThat(details.path("comments").get(0).path("body").asString()).isEqualTo("Retest delayed refunds.");
+    assertThat(details.path("images")).isEmpty();
+    assertThat(details.path("leftOut")).isEmpty();
+  }
+
+  @Test
   void anIssueIsReadByAKeyThatIsAQueryParameterAndABadKeyIsRefusedBeforeTheTracker() {
     String id = connectGitHub("gh").path("id").asString();
     github.on("GET", "/api/v3/repos/acme/api/issues/7", r -> TrackerServer.json(200, "{\"number\":7,\"title\":\"t\","

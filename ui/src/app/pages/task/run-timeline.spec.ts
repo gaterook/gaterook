@@ -14,6 +14,7 @@ import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
 import { Entry, Working, conversation } from './task.data';
 import { ITEMS, item, run } from './task.fixtures';
+import { RunMessageDrafts } from './run-message-drafts';
 
 const PERMISSION = item(8, 'permission', {
   kind: 'execute',
@@ -38,6 +39,7 @@ const PERMISSION = item(8, 'permission', {
     [calls]="calls()"
     (diff)="diffs = diffs + 1"
     (runChanged)="changed = $event"
+    (edit)="edits = edits + 1"
     (viewBrowser)="browsed.push($event)"
   ></ol>`,
 })
@@ -48,6 +50,7 @@ class Host {
   readonly working = signal<Working | null>(null);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
+  edits = 0;
   changed: Run | null = null;
   readonly browsed: { tabId: string; url?: string }[] = [];
 }
@@ -118,6 +121,36 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Conversation', () => {
+
+  it.each(['other run', 'new generation', 'destroyed timeline'])(
+    'restores an edited queue item only to its original draft after navigating to a %s', async destination => {
+      const source = run();
+      const next = destination === 'new generation' ? run({ agentGeneration: 1 }) : run({ id: 'run_2', key: 'OPS-4' });
+      let finish!: (value: Run) => void;
+      api['removeQueued'] = vi.fn().mockReturnValue(new Promise(done => finish = done));
+      const { fixture, host, el, settle } = await render(h => {
+        h.run.set(source);
+        h.entries.set([{ id: 'queued-1', at: source.createdAt, kind: 'you', text: 'Original instruction', attachments: [], delivery: 'queued' }]);
+      });
+      const drafts = TestBed.inject(RunMessageDrafts);
+      const firstDraft = drafts.for(source);
+      firstDraft.write(null, 'Work in progress');
+      el.querySelector<HTMLButtonElement>('[aria-label^="Edit the waiting message"]')!.click();
+      expect(api['removeQueued']).toHaveBeenCalledWith(source.id, 'queued-1');
+      if (destination === 'destroyed timeline') fixture.destroy();
+      else {
+        host.run.set(next);
+        await settle();
+        expect(el.querySelector('[aria-label^="Edit the waiting message"]')?.getAttribute('aria-disabled')).toBeNull();
+      }
+      drafts.for(next).write(null, 'Other instruction');
+      finish(source);
+      await vi.waitFor(() => expect(firstDraft.pendingQueueItem()).toBeNull());
+      expect(firstDraft.texts().get(null)?.text).toBe('Original instruction\n\nWork in progress');
+      expect(drafts.for(next).texts().get(null)?.text).toBe('Other instruction');
+      expect(host.edits).toBe(0);
+      expect(host.changed).toBeNull();
+    });
 
   it('keeps historical stderr out of the exit title and shows plain text on demand', async () => {
     const { el, titles } = await render((h) => h.entries.set(conversation([

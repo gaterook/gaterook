@@ -1,0 +1,270 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild } from '@angular/core';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { DevelopmentApi, Issue, Run, trackerHost } from '../../core/api/development.api';
+import { EventStream } from '../../core/events/event-stream';
+import { DevelopmentStore } from '../../core/stores/development.store';
+import { TimeService } from '../../core/time/time.service';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwIcon } from '../../kit/icons';
+import { GwSearchClearButton } from '../../kit/search';
+import { needsYou, openingRun, inProgress, runStatus } from '../task/task.data';
+import { TaskPage } from '../task/task.page';
+import { inTaskList, statusTone } from './issues.data';
+import { GwNewIssue } from './new-issue';
+import { TasksPage } from './tasks.page';
+import { problem } from './trackers.data';
+import { WorkspaceIssues, issueId } from './workspace-issues';
+
+type Pane = 'list' | 'chat' | 'details';
+type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
+type ReadIssue = { readonly issue: Issue; readonly sourceVersion: number };
+
+@Component({
+  selector: 'gw-task-workspace-page',
+  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwSearchClearButton, GwNewIssue, TaskPage, TasksPage],
+  providers: [WorkspaceIssues],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { style: 'display: contents' },
+  templateUrl: './task-workspace.page.html',
+})
+export class TaskWorkspacePage {
+  readonly connection = input<string>();
+  readonly key = input<string>();
+  readonly run = input<string>();
+  readonly agent = input<string>();
+  readonly account = input<string>();
+  readonly view = input<string>();
+  readonly dialog = input<string>();
+  readonly where = input<string>();
+
+  protected readonly store = inject(DevelopmentStore);
+  protected readonly listing = inject(WorkspaceIssues);
+  protected readonly time = inject(TimeService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  private readonly api = inject(DevelopmentApi);
+  private readonly injector = inject(Injector);
+  private readonly destroy = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  protected readonly newIssue = viewChild(GwNewIssue);
+  protected readonly pane = signal<Pane>('chat');
+  protected readonly query = signal('');
+  protected readonly attentionOnly = signal(false);
+  protected readonly siteFilter = linkedSignal({
+    source: () => this.store.connections(),
+    computation: (connections, previous): string =>
+      connections?.some(site => site.id === previous?.value) ? previous!.value : '',
+  });
+  protected readonly typeFilter = signal('');
+  protected readonly statusFilter = signal('');
+  private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
+  private readonly requested = new Set<string>();
+  protected readonly catalog = computed(() => this.view() === 'catalog' ||
+    (this.store.connections()?.length === 0 && !this.key()));
+  protected readonly connections = computed(() => this.store.connections() ?? []);
+  private readonly defaultSites = computed(() => {
+    const all = this.connections();
+    const jira = all.filter(site => site.kind === 'jira');
+    return jira.length ? jira : all;
+  });
+  protected readonly defaultLabel = computed(() => [...new Set(this.defaultSites().map(c => c.label))].join(' · ') || 'ticket');
+  protected readonly sources = computed(() => {
+    const chosen = this.connections().find(site => site.id === this.siteFilter());
+    return chosen ? [chosen] : this.defaultSites();
+  });
+  protected readonly sourceLabel = computed(() => {
+    const labels = new Set(this.sources().map(c => c.label));
+    const pinned = this.connections().find(c => c.id === this.connection() && this.key());
+    if (pinned && !this.siteFilter()) labels.add(pinned.label);
+    return [...labels].join(' · ') || 'Ticket systems';
+  });
+  protected readonly listLabel = computed(() => {
+    if (this.sources().some(c => c.settings['issueJql'])) return 'Saved filter';
+    const assigned = new Set(this.siteIssues().map(issueId));
+    return this.rows().some(row => !assigned.has(row.id)) ? 'My workspace' : 'Assigned to me';
+  });
+  protected readonly hostName = trackerHost;
+  protected readonly connectionError = computed(() => this.store.connections() === null && this.store.trackersError()
+    ? problem(this.store.trackersError(), 'Ticket systems did not load').detail : null);
+  protected readonly sourcesReady = computed(() => this.sources().length > 0 &&
+    this.sources().every(c => this.listing.sites().has(c.id) && !this.listing.sites().get(c.id)!.pending));
+  protected readonly pending = computed(() => this.store.connections() === null && !this.connectionError() ||
+    [...this.listing.sites().values()].some(site => site.pending));
+  protected readonly errors = computed(() => [...this.listing.sites().values()].flatMap(site => site.error ? [site.error] : []));
+  protected readonly more = computed(() => [...this.listing.sites().values()].some(site => site.next));
+  protected readonly synced = computed(() => [...this.listing.sites().values()].map(site => site.syncedAt)
+    .filter((at): at is string => !!at).sort()[0]);
+  private readonly siteIssues = computed(() => [...this.listing.sites().values()].flatMap(site =>
+    site.items.filter(issue => inTaskList(issue, 'mine'))));
+  private readonly runsByIssue = computed(() => {
+    const groups = new Map<string, Run[]>();
+    for (const run of this.store.runs() ?? []) {
+      if (run.state === 'discarded') continue;
+      const id = issueId(run);
+      const group = groups.get(id) ?? [];
+      group.push(run);
+      groups.set(id, group);
+    }
+    return groups;
+  });
+  /** Active work can be on someone else's ticket or on a later page of the saved Jira search. */
+  private readonly active = computed(() => {
+    const sourceIds = new Set(this.sources().map(c => c.id));
+    return [...this.runsByIssue().values()].filter(runs => sourceIds.has(runs[0].connectionId) && runs.some(inProgress))
+      .map(runs => runs[0]);
+  });
+  protected readonly rows = computed(() => {
+    const issues = new Map(this.siteIssues().map(issue => [issueId(issue), issue]));
+    const active = new Set(this.active().map(issueId));
+    const selected = this.connection() && this.key() ? issueId({ connectionId: this.connection()!, key: this.key()! }) : '';
+    for (const [id, {issue, sourceVersion}] of this.details()) {
+      const source = this.connections().find(c => c.id === issue.connectionId);
+      if (source?.state === 'connected' && source.version === sourceVersion &&
+          !issues.has(id) && (active.has(id) || id === selected)) issues.set(id, issue);
+    }
+    // A locally known running task stays reachable while its remote Jira fields are unavailable.
+    for (const run of this.active()) {
+      const id = issueId(run);
+      if (!issues.has(id)) issues.set(id, { connectionId: run.connectionId, key: run.key, title: run.title,
+        type: 'Unknown', status: 'Unavailable', priority: null, assignee: null, url: run.url ?? '', updatedAt: run.updatedAt });
+    }
+    const duplicateKeys = new Set<string>();
+    const keys = new Set<string>();
+    for (const issue of issues.values()) {
+      if (keys.has(issue.key)) duplicateKeys.add(issue.key);
+      keys.add(issue.key);
+    }
+    return [...issues.entries()].map(([id, issue]) => {
+      const runs = this.runsByIssue().get(id) ?? [];
+      const urgent = runs.find(needsYou);
+      const run = (id === selected && this.run() ? runs.find(r => r.id === this.run()) : null) ?? openingRun(runs);
+      const plan = run?.plan?.total ? run.plan : null;
+      const shortPlan = !this.store.runs() ? (this.store.runsError() ? 'Unknown' : 'Loading') :
+        !run ? 'No run' : run.state === 'starting' ? 'Planning' : 'No plan';
+      const planText = plan ? `${plan.done}/${plan.total}` : shortPlan;
+      const planHint = plan ? `${plan.done} of ${plan.total} AI plan steps complete` : {
+        Unknown: 'Runs could not be loaded', Loading: 'Loading runs', 'No run': 'No run yet',
+        Planning: 'Starting the agent', 'No plan': 'No plan reported',
+      }[shortPlan];
+      const site = this.connections().find(c => c.id === issue.connectionId);
+      const type = issue.type || 'Issue';
+      const typeIcon = type.toLowerCase() === 'bug' ? 'bug' : type.toLowerCase() === 'story' ? 'bookmark' : 'square-check';
+      return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue), attention: urgent ? runStatus(urgent) : null,
+        plan, planText, planHint, host: site ? trackerHost(site.baseUrl) : '', duplicate: duplicateKeys.has(issue.key) };
+    }).sort((a, b) => Number(!!b.attention) - Number(!!a.attention));
+  });
+  protected readonly attentionCount = computed(() => this.rows().filter(row => row.attention).length);
+  protected readonly types = computed(() => [...new Set(this.rows().map(row => row.type))].sort());
+  protected readonly statuses = computed(() => [...new Set(this.rows().map(row => row.issue.status))].filter(Boolean).sort());
+  protected readonly filtered = computed(() => {
+    const text = this.query().trim().toLowerCase();
+    return this.rows().filter(({issue, type, attention}) =>
+      (!this.attentionOnly() || attention) && (!this.siteFilter() || issue.connectionId === this.siteFilter()) &&
+      (!this.statusFilter() || this.statusFilter() === issue.status) && (!this.typeFilter() || this.typeFilter() === type) &&
+      (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text)));
+  });
+  protected readonly filters = computed(() => [this.siteFilter() ? this.sources()[0]?.name : '', this.statusFilter(), this.typeFilter()]
+    .filter(Boolean).join(' · '));
+  protected readonly narrowing = computed(() => !!(this.query().trim() || this.filters() || this.attentionOnly()));
+  protected readonly selected = computed<IssueRef | null>(() => {
+    const key = this.key();
+    const connection = this.connection();
+    if (key && connection) {
+      // The detail can return before its connection metadata on a cold deep link.
+      // Mount it once we can retain its authorized issue under the right connection version.
+      return this.store.connections() || this.connectionError() ? { connectionId: connection, key } : null;
+    }
+    if (!this.sourcesReady()) return null;
+    if (key) {
+      const matches = this.rows().filter(row => row.issue.key === key);
+      if (matches.length === 1) return matches[0].issue;
+      return this.sources().length === 1 ? { connectionId: this.sources()[0].id, key } : null;
+    }
+    return this.rows().find(row => !connection || row.issue.connectionId === connection)?.issue ?? null;
+  });
+
+  constructor() {
+    void this.store.load();
+    void this.store.loadRuns();
+    effect(() => {
+      const sources = this.catalog() ? [] : this.sources();
+      untracked(() => this.listing.connect(sources));
+    });
+    // The tracker applies its saved "mine" filter, but can't search within it.
+    // Walk its cursors only while the current search still needs a first match.
+    effect(() => {
+      if (this.catalog() || !this.narrowing() || !this.sourcesReady() ||
+          this.errors().length || !this.more() || this.filtered().length) return;
+      untracked(() => this.listing.more());
+    });
+    effect(() => {
+      if (!this.sourcesReady()) return;
+      const known = new Set(this.siteIssues().map(issueId));
+      const selected = this.selected();
+      if (selected) known.add(issueId(selected)); // The detail pane already reads it.
+      for (const run of this.active()) {
+        const id = issueId(run);
+        const source = this.sources().find(c => c.id === run.connectionId);
+        if (!source || source.state !== 'connected') continue;
+        const read = JSON.stringify([id, source.version]);
+        if (known.has(id) || this.details().get(id)?.sourceVersion === source.version || this.requested.has(read)) continue;
+        this.requested.add(read);
+        void this.api.issue(run.connectionId, run.key).then(issue => {
+          const current = this.connections().find(c => c.id === source.id);
+          if (!this.destroy.destroyed && current?.state === 'connected' && current.version === source.version) this.rememberIssue(issue);
+        }, () => undefined).finally(() => this.requested.delete(read));
+      }
+    });
+    effect(() => {
+      const selected = this.selected();
+      if (!this.catalog() && selected && (!this.connection() || !this.key()) && !this.dialog()) {
+        void this.router.navigate([], { relativeTo: this.route, replaceUrl: true, queryParamsHandling: 'merge',
+          queryParams: { connection: selected.connectionId, key: selected.key }, preserveFragment: true });
+      }
+    });
+    effect(() => {
+      if (this.catalog() || this.dialog() !== 'new-issue' || !this.store.connections()?.length) return;
+      const where = this.where() ?? this.connection() ?? null;
+      untracked(() => {
+        void this.router.navigate([], { relativeTo: this.route, replaceUrl: true, queryParamsHandling: 'merge',
+          queryParams: { dialog: null, where: null }, preserveFragment: true });
+        afterNextRender(() => this.newIssue()?.open(null, where), { injector: this.injector });
+      });
+    });
+    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => this.listing.refresh(event.connectionId)));
+  }
+
+  protected rememberIssue(issue: Issue): void {
+    const source = this.connections().find(c => c.id === issue.connectionId);
+    if (!source || source.state !== 'connected') return;
+    this.details.update(rows => new Map(rows).set(issueId(issue), { issue, sourceVersion: source.version }));
+    this.listing.updateIssue(issue);
+  }
+
+  protected select(issue: IssueRef): void {
+    this.pane.set('chat');
+    const current = this.selected();
+    if (current?.connectionId !== issue.connectionId || current.key !== issue.key) {
+      void this.router.navigate(['/tasks/task'], { queryParamsHandling: 'merge',
+        queryParams: { connection: issue.connectionId, key: issue.key, run: null, agent: null, account: null } });
+    }
+    afterNextRender(() => {
+      const queue = this.host.nativeElement.querySelector<HTMLElement>('.gw-split__list');
+      if (!queue?.getClientRects().length) this.host.nativeElement.querySelector<HTMLElement>('#work-title')?.focus();
+    }, { injector: this.injector });
+  }
+
+  protected showPane(pane: Pane): void {
+    this.pane.set(pane);
+    afterNextRender(() => {
+      const target = { list: '#work-search', chat: '#work-title', details: '#work-details-title' }[pane];
+      this.host.nativeElement.querySelector<HTMLElement>(target)?.focus();
+    }, { injector: this.injector });
+  }
+
+  protected clearFilters(): void {
+    this.query.set(''); this.siteFilter.set(''); this.typeFilter.set(''); this.statusFilter.set('');
+    this.attentionOnly.set(false);
+    this.host.nativeElement.querySelector<HTMLElement>('#work-search')?.focus();
+  }
+}

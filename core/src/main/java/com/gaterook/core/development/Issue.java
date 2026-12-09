@@ -20,6 +20,8 @@ public record Issue(String connectionId, String key, String title, String status
     String url, Instant updatedAt, String description, String projectKey, String projectName, String type,
     String statusCategory, Instant createdAt, List<Sprint> sprints, String assigneeAvatar, boolean openAndUnassigned) {
 
+  static final int MAX_AGENT_DESCRIPTION = 20_000;
+
   public Issue {
     sprints = sprints == null ? List.of() : List.copyOf(sprints);
   }

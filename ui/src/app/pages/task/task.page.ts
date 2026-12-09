@@ -6,11 +6,13 @@ import {
   ElementRef,
   Injector,
   afterNextRender,
+  booleanAttribute,
   computed,
   effect,
   inject,
   input,
   linkedSignal,
+  output,
   signal,
   untracked,
   viewChild,
@@ -52,8 +54,10 @@ import { pictureSrc } from './attachment-image';
 import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
+import { GwTaskDelivery } from './task-delivery';
+import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
-import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -104,11 +108,22 @@ interface ReplyTarget {
     GwRunSubagents,
     GwTurboWorkers,
     GwTicketDescription,
+    GwTaskIssueReader,
+    GwTaskDelivery,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
+  host: { '[class.gw-page]': '!workspace()', '[class.tk-workspace]': 'workspace()', '[style.--gw-page-head-size]': 'headSize()' },
   templateUrl: './task.page.html',
   styles: `
+    :host(.tk-workspace) { display: contents; }
+    .work-composition > .gw-composer { position: static; padding: 0; }
+    .work-composition > .gw-composer::before { content: none; }
+    .work-recipient { margin-block-start: var(--gw-space-1); }
+    .work-thread > * + * { margin-block-start: var(--gw-space-4); }
+    .work-inspector.tk-inspector-browser { overflow: hidden; }
+    .tk-inspector-browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
+    .tk-inspector-browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
+    .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
     .tk-chat-heading { flex: 1 1 12rem; }
@@ -169,6 +184,10 @@ export class TaskPage {
   /** Its height: the sticky sidebar stays under it while it shows. */
   protected readonly headSize = signal<string | null>(null);
 
+  readonly workspace = input(false, { transform: booleanAttribute });
+  readonly pane = input<'chat' | 'list' | 'details'>('chat');
+  readonly paneChange = output<'chat' | 'list' | 'details'>();
+  readonly issueLoaded = output<Issue>();
   readonly connection = input<string | undefined>();
   readonly key = input<string | undefined>();
   /** Start with this agent and account: Tasks' Start agent menu. */
@@ -177,7 +196,16 @@ export class TaskPage {
   /** The run in view, by its id, or `new` for another run being prepared. */
   readonly runParam = input<string | undefined>(undefined, { alias: 'run' });
 
+  private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  protected readonly issueTab = linkedSignal(() => this.query().get('tab') === 'issue');
+  protected readonly readSource = linkedSignal({
+    source: () => [this.key(), this.connection()] as const,
+    computation: () => false,
+  });
+  private readonly thread = viewChild<ElementRef<HTMLElement>>('thread');
   protected readonly issue = signal<Issue | null>(null);
+  protected readonly issueError = signal<{ readonly title: string; readonly detail: string } | null>(null);
+  protected readonly runStatus = runStatus;
   protected readonly statusChange = signal<Promise<Issue | null> | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
   /** The Run card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
@@ -592,9 +620,15 @@ export class TaskPage {
       this.bypassDialog().open();
     });
 
+  ngOnInit(): void {
+    // The workspace owns the queue's shared connections, agents and runs.
+    if (!this.workspace()) {
+      void this.store.load();
+      void this.store.loadRuns();
+    }
+  }
+
   constructor() {
-    void this.store.load();
-    void this.store.loadRuns();
     this.desktop.listOpenInApps().then(
       (apps) => this.apps.set(apps),
       () => undefined,
@@ -603,11 +637,22 @@ export class TaskPage {
     effect(() => {
       const [c, k] = [this.connection(), this.key()];
       untracked(() => {
+        if (this.workspace()) {
+          // Browser back or a deep link can switch tasks while a confirmation is open.
+          for (const dialog of this.pageEl.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close();
+        }
         this.issue.set(null);
+        this.issueReadAt.set(null);
+        this.issueError.set(null);
         this.statusChange.set(null);
         void this.readIssue(c, k);
         void this.readStart(c);
       });
+    });
+    effect(() => {
+      this.key();
+      this.connection();
+      if (this.workspace() && this.issueTab()) this.readSource.set(true);
     });
     // The run's items: all of them for another run, then those after the last one read.
     effect(() => {
@@ -718,6 +763,7 @@ export class TaskPage {
    * scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker it.
    */
   private watchScroll(): void {
+    if (this.workspace()) return;
     const main = this.pageEl.closest<HTMLElement>('.gw-shell__main');
     if (!main) return;
     const head = this.head().nativeElement;
@@ -763,7 +809,12 @@ export class TaskPage {
     if (updated.connectionId !== this.connection() || updated.key !== this.key()) return;
     // A read started before the tracker confirmed the change may still be in flight.
     ++this.issueReads;
-    this.issue.update(issue => issue && { ...issue, status: updated.status, statusCategory: updated.statusCategory });
+    const issue = this.issue();
+    if (issue) {
+      const current = { ...issue, status: updated.status, statusCategory: updated.statusCategory };
+      this.issue.set(current);
+      this.issueLoaded.emit(current);
+    }
   }
 
   private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {
@@ -772,13 +823,38 @@ export class TaskPage {
     try {
       const issue = await this.api.issue(connection, key);
       // The last read wins: another ticket opened, or a start moved this one, while it was read.
-      if (read === this.issueReads) {
+      if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
         this.issue.set(issue);
+        this.issueError.set(null);
+        this.issueLoaded.emit(issue);
         this.issueReadAt.set(new Date(this.time.now()).toISOString());
       }
-    } catch {
-      // The header falls back to the run's or the preview's title; the From card says nothing.
+    } catch (error) {
+      if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
+        this.issueError.set(problem(error, 'The issue didn’t load'));
+      }
     }
+  }
+
+  protected retryIssue(): void {
+    this.issueError.set(null);
+    void this.readIssue(this.connection(), this.key());
+  }
+
+  protected selectWorkspaceTab(id: string): void {
+    const issue = id === 'work-tab-issue';
+    if (issue === this.issueTab()) return;
+    this.issueTab.set(issue);
+    void this.router.navigate([], {
+      relativeTo: this.route, queryParams: { tab: issue ? 'issue' : null },
+      queryParamsHandling: 'merge', replaceUrl: true,
+    });
+  }
+
+  protected askInChat(): void {
+    this.selectWorkspaceTab('work-tab-chat');
+    this.paneChange.emit('chat');
+    afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
   }
 
 
@@ -857,6 +933,11 @@ export class TaskPage {
   }
 
   protected async started(run: Run): Promise<void> {
+    if (run.key !== this.key() || run.connectionId !== this.connection()) {
+      this.store.setRun(run);
+      void this.store.refreshRuns();
+      return;
+    }
     this.preview.set(null);
     // The start may have moved the ticket: the header and the In Jira card show its status without a reload.
     void this.readIssue(this.connection(), this.key());
@@ -898,9 +979,13 @@ export class TaskPage {
   /** Shows a run, `new` for the one being prepared or null for the one the task opens with, and the address names it. */
   private showRun(id: string | null): void {
     this.chosen.set(id);
+    if (this.workspace()) {
+      this.issueTab.set(false);
+      this.paneChange.emit('chat');
+    }
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { run: id },
+      queryParams: this.workspace() ? { run: id, tab: null } : { run: id },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
@@ -927,7 +1012,7 @@ export class TaskPage {
     if (id === this.following) return;
     this.following = id;
     this.arrived = null;
-    this.openingReview = phaseOf(this.run()) === 'review';
+    this.openingReview = !this.workspace() && phaseOf(this.run()) === 'review';
     this.itemRead = null;
     this.diffRead = null;
     this.initialSeq = this.run()?.seq ?? 0;
@@ -1301,6 +1386,7 @@ export class TaskPage {
 
   /** View in browser from the conversation: the run's browser beside it, at the tab of that page or at the page again. */
   protected viewBrowser(page: { tabId: string; url?: string }): void {
+    if (this.workspace()) this.paneChange.emit('details');
     this.runBrowser()?.openAt(page.tabId, page.url);
   }
 
@@ -1318,6 +1404,7 @@ export class TaskPage {
     } catch {
       // The address as it is.
     }
+    if (this.workspace()) this.askInChat();
     composer.mention(`[${pick.label} · ref ${pick.ref} in browser tab ${pick.tabId} · ${page}]`);
   }
 
@@ -1351,9 +1438,9 @@ export class TaskPage {
     }
   }
 
-  /** A waiting message taken back to edit goes to the message box. */
-  protected editQueued(text: string): void {
-    this.composer()?.restore(text);
+  /** The timeline restored the queued message into this run’s own draft. */
+  protected editQueued(): void {
+    this.composer()?.focus();
   }
 
   protected showMoreDiffs(): void {
@@ -1362,6 +1449,11 @@ export class TaskPage {
 
   /** The scrolling page, and how far below its edge the conversation's column ends: 0 where the newest entry shows. */
   private end(): { readonly main: Element; readonly below: number } | null {
+    if (this.workspace()) {
+      if (this.issueTab() || this.pane() !== 'chat') return null;
+      const main = this.thread()?.nativeElement;
+      return main ? { main, below: main.scrollHeight - main.clientHeight - main.scrollTop } : null;
+    }
     const column = this.column()?.nativeElement;
     const main = column?.closest('main');
     return column && main
@@ -1382,6 +1474,10 @@ export class TaskPage {
 
   /** Explicit destinations take keyboard focus. Default review positioning only scrolls. */
   private arrive(id: string, focus = true): void {
+    if (this.workspace()) {
+      this.selectWorkspaceTab('work-tab-chat');
+      this.paneChange.emit(id === 'tk-review' ? 'details' : 'chat');
+    }
     const destination = focus ? id : null;
     this.arrived = destination;
     this.openingReview = false;
@@ -1396,7 +1492,7 @@ export class TaskPage {
               ? this.doc.getElementById('tk-review-t')
               : this.doc.getElementById(id);
         if (!target) return;
-        if (id === 'tk-review') this.positionReview(this.doc.getElementById('tk-summary') ?? target, focus);
+        if (id === 'tk-review' && !this.workspace()) this.positionReview(this.doc.getElementById('tk-summary') ?? target, focus);
         else target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
         if (focus) target.focus({ preventScroll: true });
       },

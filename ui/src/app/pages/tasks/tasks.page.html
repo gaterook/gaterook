@@ -2,6 +2,7 @@
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
       <h1 class="gw-page-header__title">Tasks</h1>
+      @if (inUse()) { <a class="gw-link gw-text-small" routerLink="/tasks">Open task workspace</a> }
       @if (firstRun()) {
         <p class="gw-page-header__description">Start an AI agent on a ticket from your ticket system, follow its work and answer it here, then hand the result back to the ticket system. It starts with your tickets.</p>
       } @else {

@@ -1,0 +1,103 @@
+import { DestroyRef, Injectable, inject, signal } from '@angular/core';
+import { DevelopmentApi, Issue, IssuePage, TrackerConnection, trackerHost } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { problem } from './trackers.data';
+
+export const issueId = (issue: Pick<Issue, 'connectionId' | 'key'>): string => JSON.stringify([issue.connectionId, issue.key]);
+
+interface SitePage {
+  readonly connection: TrackerConnection;
+  readonly items: readonly Issue[];
+  readonly next: string | null;
+  readonly visited: ReadonlySet<string>;
+  readonly pending: boolean;
+  readonly syncedAt: string | null;
+  readonly error: string | null;
+  readonly request: number;
+}
+
+/** The merged tracker endpoint has no cursor. Keep each site's snapshot and cursor together. */
+@Injectable()
+export class WorkspaceIssues {
+  private readonly api = inject(DevelopmentApi);
+  private readonly time = inject(TimeService);
+  private readonly destroy = inject(DestroyRef);
+  private sequence = 0;
+  readonly sites = signal<ReadonlyMap<string, SitePage>>(new Map());
+
+  connect(connections: readonly TrackerConnection[]): void {
+    const active = new Set(connections.map(c => c.id));
+    if ([...this.sites().keys()].some(id => !active.has(id))) {
+      this.sites.update(sites => new Map([...sites].filter(([id]) => active.has(id))));
+    }
+    for (const connection of connections) {
+      const previous = this.sites().get(connection.id)?.connection;
+      if (previous?.version === connection.version && previous.state === connection.state) continue;
+      void this.read(connection, false, true);
+    }
+  }
+
+  refresh(connectionId?: string): void {
+    for (const [id, site] of this.sites()) {
+      if (!connectionId || connectionId === id) void this.read(site.connection, false);
+    }
+  }
+
+  more(): void {
+    for (const site of this.sites().values()) {
+      if (site.next && !site.pending) void this.read(site.connection, true);
+    }
+  }
+
+  updateIssue(issue: Issue): void {
+    const site = this.sites().get(issue.connectionId);
+    if (!site || !site.items.some(row => row.key === issue.key)) return;
+    this.write({ ...site, items: site.items.map(row => row.key === issue.key ? issue : row) });
+  }
+
+  private write(site: SitePage): void {
+    this.sites.update(sites => new Map(sites).set(site.connection.id, site));
+  }
+
+  private async read(connection: TrackerConnection, append: boolean, initial = false): Promise<void> {
+    const request = ++this.sequence;
+    const previous = initial ? undefined : this.sites().get(connection.id);
+    const query = { connection: connection.id, scope: 'mine' as const,
+      ...(connection.settings['issueJql'] ? { sort: 'filter' as const } : {}) };
+    const current = () => !this.destroy.destroyed && this.sites().get(connection.id)?.request === request;
+    let items = previous?.items ?? [];
+    let syncedAt = previous?.syncedAt ?? null;
+    const next = previous?.next ?? null;
+    const visited = append && previous ? previous.visited : new Set<string>();
+    const pending = { connection, request, items, next, visited, syncedAt, pending: true, error: null };
+    this.write(pending);
+
+    // Let a local snapshot paint while Jira is being contacted. A live answer always wins.
+    if (initial) void this.api.cachedIssues(query).then(cache => {
+      if (current() && this.sites().get(connection.id)?.pending && cache.syncedAt) {
+        this.write({ ...pending, items: cache.items, syncedAt: cache.syncedAt });
+      }
+    }, () => undefined);
+    try {
+      const page: IssuePage = await this.api.issues(append && next ? { ...query, cursor: next } : query);
+      if (!current()) return;
+      const unique = new Map((append ? items : []).map(row => [issueId(row), row]));
+      for (const row of page.items) unique.set(issueId(row), row);
+      const completed = append && next ? new Set(visited).add(next) : visited;
+      this.write({ ...pending, items: [...unique.values()], visited: completed,
+        next: page.next && !completed.has(page.next) ? page.next : null, pending: false,
+        syncedAt: new Date(this.time.now()).toISOString(), error: null });
+    } catch (error) {
+      // The core invalidates the snapshot when access is revoked. Read it again before showing it.
+      const cache = await this.api.cachedIssues(query).catch(() => null);
+      if (!current()) return;
+      items = cache?.items ?? [];
+      syncedAt = cache?.syncedAt ?? null;
+      const samePage = append && previous && items.length === previous.items.length &&
+        items.every((row, i) => issueId(row) === issueId(previous.items[i]));
+      const detail = problem(error, 'Tasks did not load').detail;
+      this.write({ ...pending, items, syncedAt, pending: false, next: samePage ? next : null,
+        error: `${trackerHost(connection.baseUrl)} · ${detail}` });
+    }
+  }
+}

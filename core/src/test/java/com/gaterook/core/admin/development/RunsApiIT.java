@@ -1632,6 +1632,16 @@ class RunsApiIT {
     assertThat(approvals.get(0).get("tool").asString()).isEqualTo("sql_execute");
     assertThat(approvals.get(0).get("endpoint").asString()).isEqualTo("default");
     assertThat(approvals.get(0).get("connection").asString()).isEqualTo("shop-db");
+    String delivery = "/api/development/runs/" + id + "/delivery";
+    assertThat(api.ok(delivery).path("requests")).isEmpty(); // A dev call is only in the conversation.
+    core.jdbc().update("update approval set env = 'prod' where id = ?", approval);
+    String other = core.pendingApproval(endpointId, "default", null, "shop-db", "sql_execute", "tok_another_run");
+    core.jdbc().update("update approval set env = 'prod', status = 'rejected' where id = ?", other);
+    JsonNode requests = api.ok(delivery).path("requests");
+    assertThat(requests).hasSize(1);
+    assertThat(requests.get(0).path("id").asString()).isEqualTo(approval);
+    assertThat(requests.get(0).path("status").asString()).isEqualTo("pending");
+    assertThat(requests.get(0).path("outcome").isNull()).isTrue();
     assertThat(run(id).get("approvals").asInt()).isEqualTo(1);
     assertThat(api.ok("/api/development/runs").valueStream().filter(x -> id.equals(x.get("id").asString()))
         .findFirst().orElseThrow().get("approvals").asInt()).isEqualTo(1);
@@ -1644,6 +1654,7 @@ class RunsApiIT {
     assertThat(core.jdbc().queryForObject("select status from approval where id = ?", String.class, approval))
         .isEqualTo("rejected");
     assertThat(api.ok("/api/development/runs/" + id + "/approvals")).isEmpty();
+    assertThat(api.ok(delivery).at("/requests/0/status").asString()).isEqualTo("rejected");
     assertThat(run(id).get("approvals").asInt()).isZero();
     assertThat(api.ok("/api/development/summary").get("attention").asInt()).isZero();
     assertThat(api.ok("/api/endpoints/default/tokens").valueStream().filter(t -> tokenId.equals(t.get("id")

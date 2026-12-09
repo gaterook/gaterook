@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, linkedSignal, output, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, WritableSignal, computed, inject, input, linkedSignal, output, untracked } from '@angular/core';
 import { ClipboardPng, IssueImage } from '../../core/api/development.api';
 import { DesktopBridge, PastedAgentFile, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
@@ -59,7 +59,10 @@ export class AttachmentDraft {
   readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   private readonly owner = inject(DestroyRef);
-  readonly items;
+  private readonly localItems;
+  get items(): WritableSignal<readonly DraftAttachment[]> {
+    return this.savedItems?.() ?? this.localItems;
+  }
   private readonly reads;
   readonly pending = computed(() => this.reads().length > 0);
   readonly tooMany = computed(() => this.items().length > MAX_ATTACHMENTS);
@@ -68,11 +71,12 @@ export class AttachmentDraft {
     recipient: () => string = () => '',
     context: () => string | null = () => null,
     initialItems: () => readonly DraftAttachment[] = () => [],
+    private readonly savedItems?: () => WritableSignal<readonly DraftAttachment[]>,
   ) {
     // Refreshing a preview of the same issue must preserve the draft and any reads in flight.
     const recipientId = computed(recipient);
     const replyContext = computed(context);
-    this.items = linkedSignal({ source: recipientId, computation: () => untracked(initialItems) });
+    this.localItems = linkedSignal({ source: recipientId, computation: () => untracked(initialItems) });
     // A different recipient or a text-only reply invalidates outstanding clipboard and picker requests.
     this.reads = linkedSignal({
       source: () => [recipientId(), replyContext()],

@@ -1,5 +1,8 @@
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { ToastService } from '../../kit/toast.service';
+import { openOutside } from '../tasks/trackers.data';
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Pipe, booleanAttribute, computed, inject, input } from '@angular/core';
 
 interface TicketList {
   readonly kind: 'list';
@@ -7,7 +10,51 @@ interface TicketList {
   readonly items: { lines: string[]; children: TicketList[] }[];
 }
 
-type TicketBlock = TicketList | { kind: 'paragraph' | 'code'; lines: string[] };
+type TicketBlock = TicketList | { kind: 'paragraph' | 'code'; lines: string[] }
+  | { kind: 'quote'; blocks: TicketBlock[] } | { kind: 'heading'; level: number; text: string };
+
+type Inline = { kind: 'text' | 'code'; text: string }
+  | { kind: 'strong' | 'em'; children: Inline[] }
+  | { kind: 'link'; text: string; href: string };
+
+const ENTITIES: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#92;': '\\', '&#123;': '{', '&#125;': '}' };
+const decode = (text: string) => text.replace(/&(?:amp|lt|gt|#92|#123|#125);/g, match => ENTITIES[match]);
+
+/** Jira's v2 issue API represents editor marks as wiki text. Keep the text in DOM nodes, including literal HTML. */
+@Pipe({ name: 'jiraInline' })
+class JiraInline {
+  transform(line: string): Inline[] {
+    const stack: { mark: string; children: Inline[] }[] = [{ mark: '', children: [] }];
+    const append = (text: string) => { if (text) stack.at(-1)!.children.push({ kind: 'text', text: decode(text) }); };
+    let end = 0;
+    for (const match of line.matchAll(/\\[\\*_+^~{}\[\]!|?#-]|\{\{([^}\n]*)\}\}|\[(?:([^\[\]|\n]+)\|)?(https?:\/\/[^\s\[\]|]+)\]|[*_]/gi)) {
+      append(line.slice(end, match.index));
+      const token = match[0];
+      end = match.index + token.length;
+      const frame = stack.at(-1)!;
+      if (token.startsWith('\\')) append(token.slice(1));
+      else if (match[1] !== undefined) frame.children.push({ kind: 'code', text: decode(match[1]) });
+      else if (match[3]) frame.children.push({ kind: 'link', text: decode(match[2] ?? match[3]), href: decode(match[3]) });
+      else {
+        const before = line[match.index - 1] ?? '';
+        const after = line[end] ?? '';
+        if (frame.mark === token && /\S/.test(before) && !/[\p{L}\p{N}]/u.test(after)) {
+          stack.pop();
+          stack.at(-1)!.children.push({ kind: token === '*' ? 'strong' : 'em', children: frame.children });
+        } else if (!/[\p{L}\p{N}]/u.test(before) && /\S/.test(after) && !stack.some(open => open.mark === token)) {
+          stack.push({ mark: token, children: [] });
+        } else append(token);
+      }
+    }
+    append(line.slice(end));
+    while (stack.length > 1) {
+      const open = stack.pop()!;
+      append(open.mark);
+      for (const child of open.children) stack.at(-1)!.children.push(child);
+    }
+    return stack[0].children;
+  }
+}
 
 /** Jira spells out the list type at every level, e.g. "#*" is a bullet under a numbered item. */
 function appendItem(blocks: TicketBlock[], lists: TicketList[], path: string, lines: string[]): boolean {
@@ -28,7 +75,7 @@ function appendItem(blocks: TicketBlock[], lists: TicketList[], path: string, li
   return true;
 }
 
-function descriptionBlocks(text: string, jira: boolean): TicketBlock[] {
+function descriptionBlocks(text: string, jira: boolean, rich: boolean): TicketBlock[] {
   const blocks: TicketBlock[] = [];
   const lists: TicketList[] = [];
   const lines = text.split(/\r\n?|\n/);
@@ -37,6 +84,21 @@ function descriptionBlocks(text: string, jira: boolean): TicketBlock[] {
     let line = lines[i];
     const content: string[] = [];
     if (jira) {
+      const heading = rich && /^h([1-6])\. (.+)$/.exec(line);
+      if (heading) {
+        blocks.push({ kind: 'heading', level: Number(heading[1]), text: heading[2] });
+        lists.length = 0;
+        paragraph = undefined;
+        continue;
+      }
+      if (rich && line.trim() === '{quote}') {
+        const quote: string[] = [];
+        while (++i < lines.length && lines[i].trim() !== '{quote}') quote.push(lines[i]);
+        blocks.push({ kind: 'quote', blocks: descriptionBlocks(quote.join('\n'), jira, rich) });
+        lists.length = 0;
+        paragraph = undefined;
+        continue;
+      }
       const fence = /^\{(code|noformat)(?::[^}]*)?\}$/.exec(line.trim());
       if (fence) {
         const literal: string[] = [];
@@ -75,13 +137,16 @@ function descriptionBlocks(text: string, jira: boolean): TicketBlock[] {
 
 @Component({
   selector: 'gw-ticket-description',
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, JiraInline],
   changeDetection: ChangeDetectionStrategy.OnPush,
   preserveWhitespaces: false,
   host: { class: 'gw-stack gw-stack--sm gw-text-body-read' },
   templateUrl: './ticket-description.html',
   styles: `
     ol, ul { margin-block: 0; padding-inline-start: var(--gw-space-6); }
+    ol { list-style: decimal; }
+    ul { list-style: disc; }
+    blockquote { margin: 0; padding-inline-start: var(--gw-space-3); border-inline-start: var(--gw-border-width-strong) solid var(--gw-color-border-default); }
     li + li { margin-block-start: var(--gw-space-1); }
     pre { white-space: pre-wrap; }
     :host { overflow-wrap: anywhere; }
@@ -90,5 +155,12 @@ function descriptionBlocks(text: string, jira: boolean): TicketBlock[] {
 export class GwTicketDescription {
   readonly text = input.required<string | null | undefined>();
   readonly jira = input.required<boolean>();
-  protected readonly blocks = computed(() => descriptionBlocks(this.text() ?? '', this.jira()));
+  readonly rich = input(false, { transform: booleanAttribute });
+  private readonly desktop = inject(DesktopBridge);
+  private readonly toasts = inject(ToastService);
+  protected readonly blocks = computed(() => descriptionBlocks(this.text() ?? '', this.jira(), this.rich()));
+  protected openLink(event: MouseEvent, href: string): void {
+    event.preventDefault();
+    void openOutside(this.desktop, this.toasts, href);
+  }
 }

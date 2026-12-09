@@ -232,6 +232,13 @@ public class ApprovalService {
     return readTx.execute(s -> approvals.findById(id).map(rows::view));
   }
 
+  /** Recent decisions and service results for named tokens in one environment. */
+  public List<ApprovalView> recentForTokens(List<String> ids, Env env) {
+    if (ids.isEmpty()) return List.of();
+    return readTx.execute(s -> approvals.findTop5ByPrincipalKindAndPrincipalIdInAndEnvOrderByCreatedAtDescIdDesc(
+        Caller.Kind.LOCAL_TOKEN, ids, env).stream().map(rows::view).toList());
+  }
+
   // ── Lists (Approvals screen) ───────────────────────────────────────────────────────────────────────────────
 
   /** A page of the history; {@code nextCursor} continues it, {@code null} when there is no more. */

@@ -2,13 +2,13 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   inject,
   input,
   linkedSignal,
   output,
-  signal,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
@@ -19,6 +19,7 @@ import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
+import { RunMessageDrafts } from './run-message-drafts';
 import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
@@ -55,6 +56,8 @@ export class GwRunComposer {
   private readonly toasts = inject(ToastService);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly owner = inject(DestroyRef);
+  private readonly drafts = inject(RunMessageDrafts);
 
   readonly run = input.required<Run>();
   /** The agent's name: Claude Code, Codex. */
@@ -74,14 +77,10 @@ export class GwRunComposer {
   readonly refreshRun = output<void>();
 
   private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
-  /** Keep the next message (null key) while a question or permission request uses the same text box. */
-  private readonly drafts = linkedSignal({
-    source: this.recipient,
-    computation: (): ReadonlyMap<string | null, string> => new Map(),
-  });
-  protected readonly fileDraft = new AttachmentDraft(this.recipient, () => this.replyItem());
+  private readonly draft = computed(() => this.drafts.for(this.run()));
+  protected readonly fileDraft = new AttachmentDraft(this.recipient, () => this.replyItem(), undefined, () => this.draft().attachments);
   protected readonly desktop = this.fileDraft.desktop;
-  private readonly sending = signal(false);
+  private readonly sending = computed(() => this.draft().sending());
   protected readonly busy = computed(() => this.sending() || this.fileDraft.pending());
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
@@ -105,7 +104,7 @@ export class GwRunComposer {
   /** The request the text refuses: none while a question waits, which is answered first. */
   protected readonly refusing = computed(() => (this.question() ? null : this.refusal()));
   private readonly replyItem = computed(() => this.question() ?? this.refusing()?.itemId ?? null);
-  protected readonly text = computed(() => this.drafts().get(this.replyItem()) ?? '');
+  protected readonly text = computed(() => this.draft().texts().get(this.replyItem())?.text ?? '');
   protected readonly attachments = computed(() => (this.replyItem() ? [] : this.fileDraft.items()));
   private readonly instead = computed(() =>
     `Tell ${this.agent()} what to do instead`,
@@ -152,16 +151,14 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
-  private suggestion?: { recipient: string; itemId: string; base: string; answers: Map<number, string>; draft: string };
-
   /** Picking another option replaces our own insertion only while the draft still matches it. */
   draftAnswer(itemId: string, index: number, answer: string): void {
     if (this.replyItem() || this.sending()) return;
     const draft = this.text();
-    const recipient = this.recipient();
-    let group = this.suggestion;
-    if (!group || group.recipient !== recipient || group.itemId !== itemId || group.draft !== draft) {
-      this.suggestion = group = { recipient, itemId, base: draft, answers: new Map(), draft };
+    const owner = this.draft();
+    let group = owner.suggestion;
+    if (!group || group.itemId !== itemId || group.draft !== draft) {
+      owner.suggestion = group = { itemId, base: draft, answers: new Map(), draft };
     }
     group.answers.set(index, answer);
     group.draft = [group.base, ...group.answers.values()].filter(Boolean).join('\n\n');
@@ -190,13 +187,6 @@ export class GwRunComposer {
     this.focus();
   }
 
-  /** A waiting message taken back to edit: its text goes before what the message box holds. */
-  restore(text: string): void {
-    const draft = this.drafts().get(null) ?? '';
-    this.writeDraft(draft.trim() ? `${text}\n\n${draft}` : text, null);
-    this.focus();
-  }
-
   focusAfterSwitch(): void {
     if (this.offerContinuation()) {
       this.host.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
@@ -206,12 +196,7 @@ export class GwRunComposer {
   }
 
   protected writeDraft(text: string, item = this.replyItem()): void {
-    this.drafts.update((drafts) => {
-      const next = new Map(drafts);
-      if (text) next.set(item, text);
-      else next.delete(item);
-      return next;
-    });
+    this.draft().write(item, text);
   }
 
   protected key(e: KeyboardEvent): void {
@@ -228,28 +213,28 @@ export class GwRunComposer {
   protected async submit(e: Event, later = false): Promise<void> {
     e.preventDefault();
     if (this.blocked()) return;
-    const draft = this.text().trim();
     const continuing = this.offerContinuation();
-    this.sending.set(true);
     const run = this.run();
-    const recipient = this.recipient();
+    const owner = this.draft();
+    const stillHere = () => !this.owner.destroyed && this.draft() === owner;
     const question = this.question();
     const refusal = this.refusing();
     const item = this.replyItem();
+    const entry = owner.texts().get(item);
+    const draft = entry?.text.trim() ?? '';
     const added = this.attachments();
+    owner.sending.set(true);
     try {
       let updated: Run;
       if (question) {
         updated = await this.api.answer(run.id, question, draft);
-        if (this.recipient() !== recipient) return;
-        this.toasts.show({
+        if (stillHere()) this.toasts.show({
           title: 'Answer sent',
           body: `${this.agent()} goes on with your answer.`,
         });
       } else if (refusal) {
         updated = await this.api.decide(run.id, refusal.itemId, refusal.optionId, draft);
-        if (this.recipient() !== recipient) return;
-        this.toasts.show({
+        if (stillHere()) this.toasts.show({
           title: 'Request denied',
           body: `${this.agent()} gets your note.`,
         });
@@ -260,27 +245,26 @@ export class GwRunComposer {
           run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
           { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run), ...(later ? { later } : {}) },
         );
-        if (this.recipient() !== recipient) return;
-        if (this.run() === run) {
+        if (stillHere() && this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }
         updated = sent.run;
-        if (sent.queued && resumable(run)) {
+        if (stillHere() && sent.queued && resumable(run)) {
           this.toasts.show({
             title: 'Message queued',
             body: `${this.agent()} is continuing ${run.key} with your message.`,
           });
-        } else if (!sent.queued) {
+        } else if (stillHere() && !sent.queued) {
           this.toasts.show({
             title: 'Message sent',
             body: `${this.agent()} goes on with your message.`,
           });
         }
       }
-      // What was typed or attached while sending stays for the next message.
-      if (this.drafts().get(item)?.trim() === draft) this.writeDraft('', item);
-      this.fileDraft.items.update((now) => now.filter((a) => !added.includes(a)));
-      this.sent.emit(updated);
+      // Settle the original submission even after navigation. Later edits and additions belong to the next message.
+      if (entry && owner.texts().get(item) === entry) owner.write(item, '');
+      if (added.length) owner.attachments.update(now => now.filter(a => !added.includes(a)));
+      if (stillHere()) this.sent.emit(updated);
     } catch (err) {
       const p = problem(
         err,
@@ -290,10 +274,10 @@ export class GwRunComposer {
             ? 'The note wasn’t sent'
             : 'The message wasn’t sent',
       );
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      if (continuing && err instanceof ApiError && err.status === 409) this.refreshRun.emit();
+      this.toasts.show({ tone: 'danger', title: stillHere() ? p.title : run.key + ' · ' + p.title, body: p.detail });
+      if (stillHere() && continuing && err instanceof ApiError && err.status === 409) this.refreshRun.emit();
     } finally {
-      this.sending.set(false);
+      owner.sending.set(false);
     }
   }
 

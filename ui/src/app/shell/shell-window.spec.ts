@@ -5,7 +5,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from '../app';
-import { routes } from '../app.routes';
+import { routes, taskWorkspaceMatcher } from '../app.routes';
 import { problemJsonInterceptor } from '../core/api/problem-json.interceptor';
 import { Onboarding } from '../core/api/overview.api';
 import { ConnectionImportTask } from '../core/api/connection-imports.api';
@@ -124,9 +124,8 @@ describe('the sidebar’s sections', () => {
   beforeEach(() => {
     configure([
       { path: 'overview', component: Page, data: { section: 'Overview' } },
-      { path: 'tasks', component: Page, data: { section: 'Tasks' } },
+      { matcher: taskWorkspaceMatcher, component: Page, data: { section: 'Tasks' } },
       { path: 'tasks/trackers', component: Page, data: { section: 'Tasks' } },
-      { path: 'tasks/task', component: Page, data: { section: 'Tasks' } },
       { path: 'agents/skills', component: Page, data: { section: 'Skill sets' } },
     ]);
   });
@@ -177,7 +176,7 @@ describe('the sidebar’s sections', () => {
     expect(el.querySelector('a.gw-nav__item[href="/tasks"] .gw-counter')).toBeNull();
   });
 
-  it('opens active tasks from Overview and keeps the current ticket selected as the list changes', async () => {
+  it('keeps individual tickets inside Tasks even when open runs and their attention count change', async () => {
     const { fixture, http, el } = await runningApp();
     const router = TestBed.inject(Router);
     await router.navigateByUrl('/overview');
@@ -189,41 +188,27 @@ describe('the sidebar’s sections', () => {
     await fixture.whenStable();
 
     const tasks = el.querySelector<HTMLAnchorElement>('nav a[href="/tasks"]')!;
-    const list = tasks.parentElement!.querySelector('ul[aria-label="Active tasks"]')!;
-    expect(list.closest('.gw-nav__list--section')).toBeNull();
-    const links = Array.from(list.querySelectorAll<HTMLAnchorElement>('a'));
-    expect(links).toHaveLength(2);
-    for (const [index, task] of [first, second].entries()) {
-      const link = links[index];
-      expect(text(link)).toContain(key);
-      expect(text(link)).toContain(task.title);
-      const target = new URL(link.href);
-      expect(target.pathname).toBe('/tasks/task');
-      expect(target.searchParams.get('connection')).toBe(task.connectionId);
-      expect(target.searchParams.get('key')).toBe(key);
-      link.click();
-      await vi.waitFor(() => expect(router.url).toBe(target.pathname + target.search));
-      await fixture.whenStable();
-      expect(current(el)).toEqual([text(link)]);
-    }
-
-    const detail = router.url + '&tab=activity#tk-review';
+    const nav = tasks.closest('nav')!;
+    expect(nav.querySelector('a[href^="/tasks/task?"]')).toBeNull();
+    expect(text(nav)).not.toContain(key);
+    const detail = '/tasks/task?connection=tc_two&key=example%2Fweb%2342&tab=activity#tk-review';
     await router.navigateByUrl(detail);
     await fixture.whenStable();
-    expect(current(el)).toEqual([text(links[1])]);
+    expect(current(el)).toEqual(['Tasks']);
     TestBed.inject(EventStream).emit('development.run', { runId: 'run_two', state: 'stopped', waiting: null, seq: 5 });
     const refresh = await vi.waitFor(() => http.expectOne(summary));
-    refresh.flush({ attention: 0, activeTasks: [first] });
-    await vi.waitFor(() => expect(list.querySelectorAll('a')).toHaveLength(1));
-    expect(text(list)).toContain(first.title);
-    expect(current(el)).toEqual(['Tasks']);
+    refresh.flush({ attention: 1, activeTasks: [first] });
+    await vi.waitFor(() => expect(text(tasks)).toContain('1 waiting for you'));
+    expect(tasks.getAttribute('aria-current')).toBe('page');
+    expect(text(nav)).not.toContain(first.title);
     expect(router.url).toBe(detail);
   });
 
   it('routes the sections with the kit’s window titles and section names', () => {
     const pages = routes.find((r) => r.children)!.children!;
     const route = (path: string) => pages.find((r) => r.path === path)!;
-    expect([route('tasks').title, route('tasks').data]).toEqual([
+    const workspace = pages.find(r => r.matcher === taskWorkspaceMatcher)!;
+    expect([workspace.title, workspace.data]).toEqual([
       'Tasks',
       { section: 'Tasks', shell: 'app' },
     ]);

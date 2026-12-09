@@ -1,5 +1,6 @@
 package com.gaterook.core.development.internal.run;
 
+import com.gaterook.connector.api.Env;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.development.internal.session.AgentSession;
@@ -79,6 +80,12 @@ public final class RunTokens {
   /** What the run's tokens wait for: requests a person approves or declines. */
   public List<ApprovalView> pending(List<String> ids) {
     return approvals.forPrincipals(ids);
+  }
+
+  public List<ApprovalView> delivery(List<String> ids) {
+    List<ApprovalView> requests = new ArrayList<>(approvals.recentForTokens(ids, Env.STAGE));
+    requests.addAll(approvals.recentForTokens(ids, Env.PROD));
+    return requests;
   }
 
   /** {@code <issue>-<agent>-<4 random>}, at most 40 characters, as token names are. */

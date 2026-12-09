@@ -391,6 +391,16 @@ public class Trackers {
     return call(connectionId, (tracker, link) -> tracker.get(link, key));
   }
 
+  /** Additional tracker fields for the person's issue reader, loaded only when opened. */
+  public record IssueDetails(String acceptanceCriteria, List<IssueContext.Comment> comments,
+      List<IssueContext.Image> images, List<String> leftOut) {}
+
+  public IssueDetails issueDetails(String connectionId, String key) {
+    IssueContext details = context(connectionId, key, Set.of(RunOptions.ACCEPTANCE_CRITERIA, RunOptions.COMMENTS,
+        RunOptions.IMAGES));
+    return new IssueDetails(details.acceptanceCriteria(), details.comments(), details.images(), details.leftOut());
+  }
+
   public List<IssueTransition> transitions(String connectionId, String key) {
     return call(connectionId, (tracker, link) -> tracker.statusChoices(link, key).transitions());
   }
@@ -496,8 +506,12 @@ public class Trackers {
   }
 
   private Issue maskedIssue(Issue i) {
+    String description = masked(i.description());
+    if (description != null && description.length() > Issue.MAX_AGENT_DESCRIPTION) {
+      description = description.substring(0, Issue.MAX_AGENT_DESCRIPTION);
+    }
     return new Issue(i.connectionId(), masked(i.key()), masked(i.title()), masked(i.status()), masked(i.priority()),
-        masked(i.assignee()), masked(i.url()), i.updatedAt(), masked(i.description()), masked(i.projectKey()),
+        masked(i.assignee()), masked(i.url()), i.updatedAt(), description, masked(i.projectKey()),
         masked(i.projectName()), masked(i.type()), masked(i.statusCategory()), i.createdAt(), i.sprints().stream()
             .map(s -> new Issue.Sprint(masked(s.id()), masked(s.name()), masked(s.state()), s.startDate(), s.endDate()))
             .toList());

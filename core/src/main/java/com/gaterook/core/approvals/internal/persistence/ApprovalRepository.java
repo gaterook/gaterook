@@ -1,5 +1,7 @@
 package com.gaterook.core.approvals.internal.persistence;
 
+import com.gaterook.connector.api.Env;
+import com.gaterook.core.platform.Caller;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -21,6 +23,9 @@ public interface ApprovalRepository extends JpaRepository<ApprovalEntity, String
 
   List<ApprovalEntity> findByPrincipalIdInAndStatusOrderByExpiresAtAsc(java.util.Collection<String> principalIds,
       ApprovalStatus status);
+
+  List<ApprovalEntity> findTop5ByPrincipalKindAndPrincipalIdInAndEnvOrderByCreatedAtDescIdDesc(
+      Caller.Kind principalKind, java.util.Collection<String> principalIds, Env env);
 
   List<ApprovalEntity> findByStatusAndExpiresAtBefore(ApprovalStatus status, Instant now);
 

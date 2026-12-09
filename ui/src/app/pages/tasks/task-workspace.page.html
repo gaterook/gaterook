@@ -1,0 +1,134 @@
+@if (catalog()) {
+  <gw-tasks-page [dialog]="dialog()" [where]="where()" />
+} @else {
+  <div class="gw-page gw-page--full">
+    <div class="gw-split gw-split--workspace" [attr.data-pane]="selected() ? pane() : 'list'">
+      <section class="gw-split__list" aria-label="Task list">
+        <header class="work-list-head">
+          <div class="work-between">
+            <h1 class="gw-page-header__title">Tasks</h1>
+            @if (connections().length) {
+              <button #create type="button" class="gw-btn gw-btn--sm gw-btn--icon" title="New ticket" aria-label="New ticket" aria-haspopup="dialog"
+                (click)="newIssue()?.open(create, siteFilter() || selected()?.connectionId || null)"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+            }
+          </div>
+          <p class="work-source gw-text-small gw-fg-muted"><svg lucideIcon="layers" class="gw-icon gw-icon--sm"></svg> {{ sourceLabel() }} · {{ listLabel() }}</p>
+          <div class="work-search">
+            <div class="gw-search" role="search">
+              <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+              <input #search type="search" class="gw-search__input" id="work-search" placeholder="Find task…" aria-label="Find a task by ID or title" aria-keyshortcuts="/" autocomplete="off" [value]="query()" (input)="query.set(search.value)">
+              <button class="gw-search__clear" type="button" aria-label="Clear search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+              <kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
+            </div>
+            <button #filterButton class="gw-btn gw-btn--icon" type="button" aria-haspopup="dialog" aria-controls="work-filters" title="Filter tasks"
+              [attr.aria-label]="filters() ? 'Filter tasks, ' + filters() : 'Filter tasks'"
+              (click)="site.value = siteFilter(); status.value = statusFilter(); type.value = typeFilter(); filtersDialog.open(filterButton)">
+              <svg lucideIcon="list-filter" class="gw-icon"></svg>
+            </button>
+          </div>
+          <div class="gw-segmented gw-segmented--sm gw-segmented--block" role="radiogroup" aria-label="Tasks to show">
+            <label class="gw-segmented__option"><input type="radio" name="work-scope" class="gw-segmented__input" [checked]="!attentionOnly()" (change)="attentionOnly.set(false)"><span class="gw-segmented__label">All <span>{{ rows().length }}{{ more() ? '+' : '' }}</span></span></label>
+            <label class="gw-segmented__option"><input type="radio" name="work-scope" class="gw-segmented__input" [checked]="attentionOnly()" (change)="attentionOnly.set(true)"><span class="gw-segmented__label">Needs you <span>{{ attentionCount() }}</span></span></label>
+          </div>
+          @if (filters()) {
+            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="clearFilters()">Clear · {{ filters() }}</button>
+          }
+        </header>
+        <div class="work-queue">
+          @if (connectionError(); as error) {
+            <div class="gw-empty gw-empty--compact" role="alert">
+              <p class="gw-empty__title">Ticket systems did not load</p><p class="gw-empty__text">{{ error }}</p>
+              <button type="button" class="gw-btn gw-btn--sm" (click)="store.refreshTrackers()">Try again</button>
+            </div>
+          }
+          @if (errors().length) {
+            <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert"><div class="gw-alert__content">
+              <p class="gw-alert__title">Some tasks could not be refreshed</p>
+              @for (error of errors(); track $index) { <p class="gw-alert__body">{{ error }}</p> }
+              <button type="button" class="gw-btn gw-btn--sm" (click)="listing.refresh()">Retry sync</button>
+            </div></div>
+          }
+          @if (filtered().length) {
+            <ul aria-label="Issues">
+              @for (row of filtered(); track row.id) {
+                <li><button type="button" class="work-issue" [title]="row.issue.title"
+                  [attr.aria-current]="selected()?.connectionId === row.issue.connectionId && selected()?.key === row.issue.key ? 'true' : null"
+                  (click)="select(row.issue)">
+                  <span class="work-issue-top"><span class="work-issue-title" [title]="row.issue.title">{{ row.issue.title }}</span>
+                    @if (row.duplicate) { <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="row.host">{{ row.host }}</span> }
+                    @if (row.attention; as attention) {
+                      <span data-attention-icon [title]="attention.label"><svg [lucideIcon]="attention.icon || 'user-check'" class="gw-icon gw-icon--sm gw-fg-warning"></svg><span class="gw-sr-only">{{ attention.label }}</span></span>
+                    }
+                  </span>
+                  <span class="work-issue-meta gw-text-caption gw-fg-muted">
+                    <span class="work-key gw-mono" [title]="row.issue.key">{{ row.issue.key }}</span>
+                    <span class="work-issue-type" [title]="row.type">
+                      <svg [lucideIcon]="row.typeIcon" class="gw-icon gw-icon--sm" [class.gw-fg-danger]="row.typeIcon === 'bug'" [class.gw-fg-success]="row.typeIcon === 'bookmark'" [class.gw-fg-info]="row.typeIcon === 'square-check'"></svg><span>{{ row.type }}</span>
+                    </span>
+                    <span [class]="'gw-badge gw-badge--sm gw-badge--' + row.tone" [title]="row.issue.status">{{ row.issue.status }}</span>
+                    <span class="work-plan-readout" [title]="row.planHint">
+                      <span>AI<span class="work-plan-word"> plan</span></span>
+                      @if (row.plan; as plan) {
+                        <span class="gw-progress gw-progress--sm" [class.gw-progress--success]="plan.done === plan.total" [style.--gw-progress]="plan.done / plan.total" aria-hidden="true"><span class="gw-progress__bar"></span></span>
+                      }
+                      <span class="gw-tabular">{{ row.planText }}</span>
+                    </span>
+                  </span>
+                </button></li>
+              }
+            </ul>
+          } @else if (!pending() && !connectionError() && !errors().length) {
+            <div class="gw-empty gw-empty--compact" role="status">
+              <p class="gw-empty__title">{{ narrowing() ? 'No matching tasks' : 'No tasks in this list' }}</p>
+              @if (narrowing()) {
+                <button type="button" class="gw-btn gw-btn--sm" (click)="clearFilters()">Clear search and filters</button>
+              } @else {
+                <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Browse the issue catalog</a>
+              }
+            </div>
+          }
+          @if (pending()) { <p class="gw-empty gw-empty--compact gw-text-small" role="status">{{ narrowing() && more() && !filtered().length ? 'Searching more tasks…' : 'Loading tasks…' }}</p> }
+          @if (more()) {
+            <div class="gw-empty gw-empty--compact"><button type="button" class="gw-btn gw-btn--sm" (click)="listing.more()" [disabled]="pending()">Load more tasks</button></div>
+          }
+        </div>
+        <footer class="work-list-footer gw-text-caption gw-fg-muted">
+          <span>@if (errors().length) { Sync incomplete } @else if (synced(); as at) { Synced at {{ time.clock(at) }} }</span>
+          <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Issue catalog</a>
+        </footer>
+      </section>
+      @if (selected(); as task) {
+        <gw-task-page [connection]="task.connectionId" [key]="task.key" [run]="run()" [agent]="agent()" [account]="account()"
+          [workspace]="true" [pane]="pane()" (paneChange)="showPane($event)" (issueLoaded)="rememberIssue($event)" />
+      } @else {
+        <section class="gw-split__detail" aria-label="Selected task"><div class="gw-empty gw-empty--compact">
+          <p class="gw-empty__title">{{ pending() ? 'Loading tasks…' : 'Select a task' }}</p>
+          <p class="gw-empty__text">Select an issue to open its conversation and details.</p>
+        </div></section>
+      }
+    </div>
+    <dialog id="work-filters" gwDialog #filtersDialog="gwDialog" class="gw-dialog gw-dialog--sm" aria-labelledby="work-filter-title">
+      <form method="dialog" (submit)="siteFilter.set(site.value); statusFilter.set(status.value); typeFilter.set(type.value)">
+        <header class="gw-dialog__header"><h2 class="gw-dialog__title" id="work-filter-title">Filter tasks</h2></header>
+        <div class="gw-dialog__body gw-stack">
+          <label class="gw-field" [hidden]="connections().length < 2"><span class="gw-field__label">Ticket system</span>
+            <select class="gw-select" #site><option value="">All {{ defaultLabel() }} sites</option>
+              @for (c of connections(); track c.id) { <option [value]="c.id">{{ c.label }} · {{ hostName(c.baseUrl) }}</option> }
+            </select>
+          </label>
+          <label class="gw-field"><span class="gw-field__label">Task status</span><select class="gw-select" #status autofocus><option value="">All statuses</option>
+            @for (value of statuses(); track value) { <option [value]="value">{{ value }}</option> }
+          </select></label>
+          <label class="gw-field"><span class="gw-field__label">Issue type</span><select class="gw-select" #type><option value="">All types</option>
+            @for (value of types(); track value) { <option [value]="value">{{ value }}</option> }
+          </select></label>
+        </div>
+        <footer class="gw-dialog__footer">
+          <button type="button" class="gw-btn gw-btn--ghost" gwDialogClose>Cancel</button>
+          <button type="submit" class="gw-btn gw-btn--primary">Apply filters</button>
+        </footer>
+      </form>
+    </dialog>
+    <gw-new-issue (created)="listing.refresh()" />
+  </div>
+}

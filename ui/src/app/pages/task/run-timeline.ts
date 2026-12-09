@@ -2,6 +2,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   inject,
   input,
@@ -23,6 +24,7 @@ import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
+import { RunMessageDrafts } from './run-message-drafts';
 import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, trackerName, trackerWhere } from './task.data';
 
 @Component({
@@ -110,6 +112,8 @@ export class GwRunTimeline {
   protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
+  private readonly owner = inject(DestroyRef);
+  private readonly drafts = inject(RunMessageDrafts);
   protected readonly time = inject(TimeService);
 
   readonly entries = input.required<readonly Entry[]>();
@@ -134,15 +138,16 @@ export class GwRunTimeline {
   readonly diff = output<HTMLElement>();
   /** The current server state after a timeline action or an answer to a waiting item. */
   readonly runChanged = output<Run>();
-  /** The text of a waiting message taken back to edit in the message box. */
-  readonly edit = output<string>();
+  /** The current run's queued text was restored. Focus its composer. */
+  readonly edit = output<void>();
   readonly refresh = output<void>();
   /**
    * View in browser: the run's browser at the tab of a page the agent opened ('' for the current one), or that page
    * again at its address once its tab has closed.
    */
   readonly viewBrowser = output<{ tabId: string; url?: string }>();
-  protected readonly queueAction = signal<string | null>(null);
+  private readonly draft = computed(() => this.drafts.for(this.run()));
+  protected readonly queueAction = computed(() => this.draft().pendingQueueItem());
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {
     const run = this.run();
@@ -196,21 +201,26 @@ export class GwRunTimeline {
   /** Edit takes the message out of the queue, then puts its text in the message box. */
   protected async changeQueued(id: string, action: 'send' | 'remove' | 'edit', text = ''): Promise<void> {
     const run = this.run();
-    if (this.queueAction() || (action === 'send' && run.state === 'starting')) return;
-    this.queueAction.set(id);
+    const draft = this.draft();
+    const stillHere = () => !this.owner.destroyed && this.draft() === draft;
+    if (draft.pendingQueueItem() || (action === 'send' && run.state === 'starting')) return;
+    draft.pendingQueueItem.set(id);
     try {
       const updated = action === 'send'
         ? await this.api.sendQueuedNow(run.id, id)
         : await this.api.removeQueued(run.id, id);
+      if (updated.id !== run.id || (updated.agentGeneration ?? 0) !== (run.agentGeneration ?? 0)) return;
+      if (action === 'edit') draft.restoreQueued(text);
+      if (!stillHere()) return;
       this.runChanged.emit(updated);
-      if (action === 'edit') this.edit.emit(text);
+      if (action === 'edit' && stillHere()) this.edit.emit();
     } catch (e) {
       const p = problem(e, action === 'send' ? 'The message wasn’t sent'
         : action === 'edit' ? 'The message can’t be edited' : 'The message wasn’t removed');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      this.refresh.emit();
+      this.toasts.show({ tone: 'danger', title: stillHere() ? p.title : run.key + ' · ' + p.title, body: p.detail });
+      if (stillHere()) this.refresh.emit();
     } finally {
-      this.queueAction.set(null);
+      draft.pendingQueueItem.set(null);
     }
   }
 

@@ -1,15 +1,36 @@
-@for (block of blocks(); track $index) {
+<ng-container *ngTemplateOutlet="documentBlocks; context: { $implicit: blocks() }" />
+<ng-template #documentBlocks let-source>
+@for (block of source; track $index) {
   @switch (block.kind) {
     @case ('paragraph') {<p><ng-container *ngTemplateOutlet="lines; context: { $implicit: block.lines }" /></p>}
+    @case ('heading') {<div role="heading" [attr.aria-level]="block.level" class="gw-text-h3"><ng-container *ngTemplateOutlet="inline; context: { $implicit: block.text | jiraInline }" /></div>}
+    @case ('quote') {<blockquote><ng-container *ngTemplateOutlet="documentBlocks; context: { $implicit: block.blocks }" /></blockquote>}
     @case ('code') {<pre><code>{{ block.lines.join('\n') }}</code></pre>}
     @case ('list') {<ng-container *ngTemplateOutlet="list; context: { $implicit: block }" />}
   }
 } @empty {
   <p class="gw-fg-muted">No description.</p>
 }
+</ng-template>
+
+<ng-template #inline let-parts>
+  @for (part of parts; track $index) {
+    @switch (part.kind) {
+      @case ('text') {{{ part.text }}}
+      @case ('code') {<code>{{ part.text }}</code>}
+      @case ('strong') {<strong><ng-container *ngTemplateOutlet="inline; context: { $implicit: part.children }" /></strong>}
+      @case ('em') {<em><ng-container *ngTemplateOutlet="inline; context: { $implicit: part.children }" /></em>}
+      @case ('link') {<a class="gw-link" [href]="part.href" (click)="openLink($event, part.href)">{{ part.text }}</a>}
+    }
+  }
+</ng-template>
 
 <ng-template #lines let-content>
-  @for (line of content; track $index) {@if (!$first) {<br>}{{ line }}}
+  @for (line of content; track $index) {
+    @if (!$first) {<br>}
+    @if (rich() && jira()) {<ng-container *ngTemplateOutlet="inline; context: { $implicit: line | jiraInline }" />}
+    @else {{{ line }}}
+  }
 </ng-template>
 <ng-template #list let-group>
   @if (group.marker === '#') {

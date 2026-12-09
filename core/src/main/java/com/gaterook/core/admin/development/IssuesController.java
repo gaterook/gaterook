@@ -3,6 +3,7 @@ package com.gaterook.core.admin.development;
 import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.Issue;
+import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
@@ -32,7 +33,8 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RegisterReflectionForBinding({IssuePage.class, Trackers.CachedIssues.class, Issue[].class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
-    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class,
+    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, Trackers.IssueDetails.class,
+    IssueContext.Image.class, IssueContext.Comment.class,
     IssueDrafts.Question.class, IssueDrafts.Proposal.class})
 class IssuesController {
 
@@ -91,6 +93,12 @@ class IssuesController {
   @GetMapping("/api/development/issue")
   Issue issue(@RequestParam("connection") String connection, @RequestParam("key") String key) {
     return trackers.issue(connection, key);
+  }
+
+  @GetMapping("/api/development/issue/details")
+  ResponseEntity<Trackers.IssueDetails> issueDetails(@RequestParam("connection") String connection,
+      @RequestParam("key") String key) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(trackers.issueDetails(connection, key));
   }
 
   @GetMapping("/api/development/connections/{connection}/avatars/{id:[a-f0-9]{64}}")

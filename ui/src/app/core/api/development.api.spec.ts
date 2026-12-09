@@ -138,6 +138,13 @@ describe('DevelopmentApi', () => {
     });
   });
 
+  it('reads additional issue fields from the selected connection and key', async () => {
+    await api.issueDetails('tc_2', 'acme/api#7');
+    expect(http.get).toHaveBeenCalledExactlyOnceWith('/api/development/issue/details', {
+      connection: 'tc_2', key: 'acme/api#7',
+    });
+  });
+
   it('sends the original request and clarification history to the selected drafting account', async () => {
     const request = { agent: 'codex', accountId: 'acct_1', prompt: 'Simplify the handoff page',
       images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],

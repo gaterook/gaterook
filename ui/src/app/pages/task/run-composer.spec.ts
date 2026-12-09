@@ -200,6 +200,74 @@ describe('Message box', () => {
     expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1, { onlyAfterSwitch: false, resumeIfNeeded: false });
   });
 
+  it('restores a message, its file and a separate question draft when returning to the task', async () => {
+    const first = await render();
+    await first.type('Review the attached trace');
+    paste(first.box, new File([], 'notes.md'));
+    await first.settle();
+    first.host.question.set('question_1');
+    await first.settle();
+    await first.type('Use the short timeout');
+    first.fixture.destroy();
+
+    const other = await render(h => {
+      h.run.set(run({ id: 'run_2', key: 'OPS-4' }));
+      h.question.set('question_1');
+    });
+    expect(other.box.value).toBe('');
+    await other.type('Independent answer');
+    other.host.run.set(run());
+    await other.settle();
+    expect(other.box.value).toBe('Use the short timeout');
+    await other.click(other.el.querySelector('button[type="submit"]'));
+    expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'question_1', 'Use the short timeout');
+    other.host.question.set(null);
+    await other.settle();
+    expect(other.box.value).toBe('Review the attached trace');
+    expect(other.el.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
+    other.host.run.set(run({ id: 'run_2', key: 'OPS-4' }));
+    await other.settle();
+    expect(other.box.value).toBe('');
+    expect(other.el.querySelector('.gw-composer__added')).toBeNull();
+    other.host.question.set('question_1');
+    await other.settle();
+    expect(other.box.value).toBe('Independent answer');
+  });
+
+  it('settles an outstanding send in its original run after navigation and keeps a concurrent draft intact', async () => {
+    const first = await render();
+    await first.type('For PAY-311 only');
+    paste(first.box, new File([], 'notes.md'));
+    await first.settle();
+    let finish!: (value: { run: ReturnType<typeof run> }) => void;
+    api['sendMessage'].mockReturnValueOnce(new Promise(done => finish = done));
+    await first.click(first.el.querySelector('button[type="submit"]'));
+    first.fixture.destroy();
+
+    const second = await render(h => h.run.set(run({ id: 'run_2', key: 'OPS-4' })));
+    await second.type('For OPS-4 only');
+    expect(second.el.querySelector('button[type="submit"]')?.getAttribute('aria-busy')).toBeNull();
+    second.host.run.set(run());
+    await second.settle();
+    expect(second.el.querySelector('button[type="submit"]')?.getAttribute('aria-busy')).toBe('true');
+    await second.click(second.el.querySelector('button[type="submit"]'));
+    expect(api['sendMessage']).toHaveBeenCalledTimes(1);
+    second.host.run.set(run({ id: 'run_2', key: 'OPS-4' }));
+    await second.settle();
+    finish({ run: run() });
+    await second.settle();
+    expect(second.host.sent).toBe(0);
+    expect(second.box.value).toBe('For OPS-4 only');
+    await second.click(second.el.querySelector('button[type="submit"]'));
+    expect(api['sendMessage'].mock.calls.map(call => call.slice(0, 3))).toEqual([
+      ['run_1', 'For PAY-311 only', ['gr_paste']], ['run_2', 'For OPS-4 only', []],
+    ]);
+    second.host.run.set(run());
+    await second.settle();
+    expect(second.box.value).toBe('');
+    expect(second.el.querySelector('.gw-composer__added')).toBeNull();
+  });
+
   it('sends the next message with the files and folders added, once, on Enter', async () => {
     const { el, box, type, click, settle, host, lastToast } = await render();
     const form = el.querySelector('form')!;
