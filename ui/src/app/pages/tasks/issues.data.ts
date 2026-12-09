@@ -40,14 +40,15 @@ export function statusTone(issue: Pick<Issue, 'status' | 'statusCategory'>): Iss
   return 'info';
 }
 
-/** The Tasks list's views: every issue that isn't done, or one group of statuses. */
+/** The Tasks list's views: every issue that isn't done (All), or one group of statuses. */
 export type StatusView = 'open' | 'todo' | 'progress' | 'review' | 'done';
-export const STATUS_VIEWS: readonly { readonly id: StatusView; readonly label: string; readonly empty: string }[] = [
-  { id: 'open', label: 'Open', empty: 'No open tasks' },
-  { id: 'todo', label: 'To do', empty: 'No tasks to do' },
-  { id: 'progress', label: 'In progress', empty: 'No tasks in progress' },
-  { id: 'review', label: 'In review', empty: 'No tasks in review' },
-  { id: 'done', label: 'Done', empty: 'No done tasks' },
+/** In display order; `menu` views are picked from More views rather than shown as toggles. */
+export const STATUS_VIEWS: readonly { readonly id: StatusView; readonly label: string; readonly empty: string; readonly menu: boolean }[] = [
+  { id: 'todo', label: 'To do', empty: 'No tasks to do', menu: false },
+  { id: 'progress', label: 'In progress', empty: 'No tasks in progress', menu: false },
+  { id: 'review', label: 'In review', empty: 'No tasks in review', menu: false },
+  { id: 'open', label: 'All', empty: 'No open tasks', menu: true },
+  { id: 'done', label: 'Done', empty: 'No done tasks', menu: true },
 ];
 
 /**

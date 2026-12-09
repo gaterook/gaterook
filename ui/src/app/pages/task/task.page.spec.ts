@@ -1045,6 +1045,15 @@ describe('Task: the agent at work', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('keeps each file of the whole-run diff at its full height so the drawer scrolls through them', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button } = await open();
+    await click(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!));
+    const files = Array.from(el.querySelectorAll<HTMLElement>('#tk-diff-results > [gwRunDiff]'));
+    expect(files).toHaveLength(DIFF.files.length);
+    expect(files.map((f) => getComputedStyle(f).flexShrink)).toEqual(DIFF.files.map(() => '0'));
+  });
+
   it('says a start leaves the status as it is when the connection names no move', async () => {
     api['runSettings'].mockResolvedValue({ ...JIRA_SETTINGS, startStatus: null });
     const { kv } = await open();
@@ -1509,6 +1518,31 @@ describe('Task: completed agent turn', () => {
     await click(row);
     expect(panel.querySelector('dialog[open]')?.textContent).toContain('Protected');
     expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
+  });
+
+  it('offers a local merge only for repositories that still differ from the target', async () => {
+    const unchanged = {
+      id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'develop',
+      changed: true, localMergeChanged: false, defaultTarget: 'develop', pushDestinations: ['origin'],
+      targetBranches: { develop: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
+      targetBranchOrder: ['develop'], localTargetBranchOrder: ['develop'],
+    };
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [PLAN.repositories[0], unchanged] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const [merge, pr] = [...page.el.querySelectorAll('gw-review-branch-action')];
+    expect(merge.textContent).toContain('Merge into develop');
+    expect(merge.textContent).not.toContain('web');
+    expect(merge.querySelectorAll('gw-search-select')).toHaveLength(1);
+    expect(pr.textContent).toContain('app');
+    expect(pr.textContent).toContain('web');
+    const btn = [...merge.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Merge into develop'));
+    await page.click(btn!);
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { app: { branch: 'develop', sha: 'local-tip' } },
+      agentGeneration: idle().agentGeneration ?? 0,
+    });
   });
 
   it.each(['merge', 'pr'] as const)('asks the current agent for the selected %s action', async action => {
@@ -3040,6 +3074,28 @@ describe('Task workspace', () => {
     expect(steps.hidden).toBe(false);
     expect(steps.textContent).toContain('Find where failures are dropped');
     expect(inspector.querySelector('.work-plan-current')).toBeNull();
+  });
+
+  it.each([
+    [['completed', 'in_progress', 'pending', 'pending', 'pending', 'pending'], '2 / 6', 'Plan, step 2 of 6 in progress', '1'],
+    [['completed', 'completed', 'completed'], '3 / 3', 'Plan steps, 3 of 3 done', '3'],
+    [['completed', 'pending', 'pending'], '1 / 3', 'Plan steps, 1 of 3 done', '1'],
+    [['pending', 'pending'], '0 / 2', 'Plan steps, 0 of 2 done', '0'],
+  ])('numbers the AI plan header by the step in progress, not by the steps done (%j)', async (statuses, shown, spoken, done) => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 1, more: false,
+      items: [item(1, 'plan', { steps: statuses.map((status, i) => ({ text: `Step ${i + 1}`, status })) })] });
+    const { el } = await open(page + ISSUE.key);
+    const header = el.querySelector('#tk-plan-n')!;
+    expect(header.querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe(shown);
+    expect(header.querySelector('.gw-sr-only')?.textContent?.trim()).toBe(spoken);
+    expect(el.querySelector('[role="progressbar"][aria-labelledby="tk-plan-t"]')?.getAttribute('aria-valuenow')).toBe(done);
+  });
+
+  it('numbers the AI plan header by the summary’s step in progress until the detailed plan arrives', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [], seq: 0, more: false });
+    api['runs'].mockResolvedValue([run({ plan: { done: 1, total: 6, current: 'Add a regression test' } })]);
+    const { text } = await open(page + ISSUE.key);
+    expect(text('#tk-plan-n')).toBe('2 / 6');
   });
 
   it('keeps an opened AI plan expanded when the agent refreshes its steps', async () => {

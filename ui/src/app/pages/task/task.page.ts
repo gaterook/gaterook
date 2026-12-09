@@ -125,6 +125,8 @@ interface ReplyTarget {
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    /* A diff clips its overflow, so without this the drawer would squeeze each file to fit instead of scrolling. */
+    .diff-files > * { flex-shrink: 0; }
     .switch-summary { white-space: pre-wrap; }
     .tk-chat-heading { flex: 1 1 12rem; }
     @media (min-width: 1280px) {
@@ -467,11 +469,18 @@ export class TaskPage {
     const plan = this.planned();
     return plan ? plan.steps.find(step => step.status === 'current')?.text : this.run()?.plan?.current;
   });
+  /** Steps done and in all, and the 1-based number of the step in progress (null between steps). */
   protected readonly progress = computed(() => {
     const steps = this.planned();
     const summary = this.run()?.plan;
-    if (steps?.steps.length) return { done: steps.done, total: steps.steps.length };
-    return summary?.total ? summary : null;
+    if (steps?.steps.length) {
+      const at = steps.steps.findIndex(step => step.status === 'current');
+      return { done: steps.done, total: steps.steps.length, step: at < 0 ? null : at + 1 };
+    }
+    // The summary names the step in progress but not where it is: it follows the ones done.
+    return summary?.total
+      ? { done: summary.done, total: summary.total, step: summary.current ? Math.min(summary.done + 1, summary.total) : null }
+      : null;
   });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => finalReply(this.agentItems()));
