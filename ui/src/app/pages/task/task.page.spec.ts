@@ -1026,9 +1026,9 @@ describe('Task: the agent at work', () => {
     expect(api['runFileDiff']).toHaveBeenCalledTimes(3);
   });
 
-  it('opens the whole-run diff from Changes so far and restores focus after searching', async () => {
+  it('opens the whole-run diff from Changes so far with every file collapsed and restores focus after searching', async () => {
     api['runDiff'].mockResolvedValue(DIFF);
-    const { el, click, button, searchFiles } = await open();
+    const { el, click, button, searchFiles, squash } = await open();
     expect(el.querySelector('#tk-diff [gwRunDiff]')).toBeNull();
     const opener = button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!)!;
     await click(opener);
@@ -1036,6 +1036,12 @@ describe('Task: the agent at work', () => {
     expect(dialog.open).toBe(true);
     const names = () => Array.from(dialog.querySelectorAll('.gw-diff__filename'), (name) => name.textContent);
     expect(names()).toEqual(DIFF.files.map((f) => f.path));
+    const headers = Array.from(dialog.querySelectorAll('[gwRunDiff] > button[aria-expanded]'));
+    expect(headers.map((h) => [squash(h.textContent), h.getAttribute('aria-expanded')])).toEqual([
+      ['src/refunds/retry.ts +12 −2', 'false'],
+      ['src/refunds/webhook.test.ts +2 −1', 'false'],
+    ]);
+    expect(dialog.querySelector('.gw-diff__line')).toBeNull();
     await searchFiles(dialog, 'refunds/webhook');
     expect(names()).toEqual([DIFF.files[1].path]);
     await searchFiles(dialog, '');
@@ -1052,6 +1058,89 @@ describe('Task: the agent at work', () => {
     const files = Array.from(el.querySelectorAll<HTMLElement>('#tk-diff-results > [gwRunDiff]'));
     expect(files).toHaveLength(DIFF.files.length);
     expect(files.map((f) => getComputedStyle(f).flexShrink)).toEqual(DIFF.files.map(() => '0'));
+  });
+
+  it('expands one file of the whole-run diff on click and opens the drawer collapsed again', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button, text, searchFiles } = await open();
+    const opener = button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!)!;
+    await click(opener);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
+    const headers = () => Array.from(dialog.querySelectorAll<HTMLButtonElement>('[gwRunDiff] > button[aria-expanded]'));
+    const expanded = () => headers().map((h) => h.getAttribute('aria-expanded'));
+    await click(headers()[0]);
+    expect(expanded()).toEqual(['true', 'false']);
+    const lines = dialog.querySelector<HTMLElement>('#' + headers()[0].getAttribute('aria-controls'))!;
+    expect(lines.hidden).toBe(false);
+    expect(text('.gw-diff__line--add .gw-diff__text', lines)).toBe('retry(limit);');
+    expect(dialog.querySelectorAll('[gwRunDiff]')[1].querySelector('.gw-diff__line')).toBeNull();
+
+    await searchFiles(dialog, 'refunds/');
+    expect(expanded()).toEqual(['true', 'false']);
+    await click(headers()[0]);
+    expect(expanded()).toEqual(['false', 'false']);
+    expect(dialog.querySelector('.gw-diff__line')).toBeNull();
+
+    await click(headers()[1]);
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(opener);
+    expect(expanded()).toEqual(['false', 'false']);
+    expect(dialog.querySelector('.gw-diff__line')).toBeNull();
+  });
+
+  it('expands and collapses every shown file of the whole-run diff at once', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button } = await open();
+    await click(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
+    const headers = () => Array.from(dialog.querySelectorAll<HTMLButtonElement>('[gwRunDiff] > button[aria-expanded]'));
+    const expanded = () => headers().map((h) => h.getAttribute('aria-expanded'));
+    await click(headers()[1]);
+    await click(button('Expand all', dialog));
+    expect(expanded()).toEqual(['true', 'true']);
+    expect(dialog.querySelectorAll('.gw-diff__line--add')).toHaveLength(2);
+    expect(button('Expand all', dialog)).toBeNull();
+    await click(button('Collapse all', dialog));
+    expect(expanded()).toEqual(['false', 'false']);
+    expect(dialog.querySelector('.gw-diff__line')).toBeNull();
+    expect(button('Expand all', dialog)).not.toBeNull();
+  });
+
+  it('expands the only file a search of the whole-run diff finds and leaves it as the person sets it', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button, text, searchFiles } = await open();
+    await click(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
+    const headers = () => Array.from(dialog.querySelectorAll<HTMLButtonElement>('[gwRunDiff] > button[aria-expanded]'));
+    const expanded = () => headers().map((h) => h.getAttribute('aria-expanded'));
+    await searchFiles(dialog, 'refunds/');
+    expect(expanded()).toEqual(['false', 'false']);
+    await searchFiles(dialog, 'webhook');
+    expect(expanded()).toEqual(['true']);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    await searchFiles(dialog, '');
+    expect(expanded()).toEqual(['false', 'true']);
+
+    await searchFiles(dialog, 'webhook');
+    await click(headers()[0]);
+    await searchFiles(dialog, 'webhook.test');
+    expect(expanded()).toEqual(['false']);
+  });
+
+  it('shows the whole-run diff a hundred files at a time', async () => {
+    const files = Array.from({ length: 150 }, (_, index) => file(`packages/${index}/webhook.test.ts`, 1, 0));
+    api['runDiff'].mockResolvedValue({ ...DIFF, files, insertions: 150, deletions: 0 });
+    const { el, click, button } = await open();
+    await click(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
+    const shown = () => dialog.querySelectorAll('[gwRunDiff]').length;
+    expect(shown()).toBe(100);
+    await click(button('Expand all', dialog));
+    await click(button('Show more files', dialog));
+    expect(shown()).toBe(150);
+    expect(button('Show more files', dialog)).toBeNull();
+    expect(dialog.querySelectorAll('[gwRunDiff] > button[aria-expanded="true"]')).toHaveLength(100);
+    expect(button('Expand all', dialog)).not.toBeNull();
   });
 
   it('says a start leaves the status as it is when the connection names no move', async () => {
