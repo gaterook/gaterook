@@ -95,6 +95,8 @@ class TrackerSignInsIT {
       "read:jira-work", "write:jira-work");
   private static final String TWO = site(SITE_TWO, "https://example-two.atlassian.net", "Example Two",
       "read:jira-work", "write:jira-work");
+  private static final String THREE = site("1a2b3c4d-0000-4000-8000-000000000003",
+      "https://example-three.atlassian.net", "Example Three", "read:jira-work", "write:jira-work");
 
   private static TestCore core;
   private static AdminMvc api;
@@ -1018,8 +1020,41 @@ class TrackerSignInsIT {
     sites.set("[" + TWO + "]");
     Started otherSite = again(id);
     assertThat(allow(otherSite, "atl-code-other-site").statusCode()).isEqualTo(400);
-    assertThat(view(otherSite).path("error").asString()).startsWith("Your Atlassian account didn't allow GateRook on "
-        + "the site of jira-example-one (example-one.atlassian.net).");
+    assertThat(view(otherSite).path("error").asString()).isEqualTo("Your Atlassian account has allowed GateRook on "
+        + "example-two.atlassian.net, not on example-one.atlassian.net. Sign in again and choose "
+        + "example-one.atlassian.net on Atlassian's page; if it isn't offered there, your account can't use that site.");
+
+    // Atlassian signs in with the account the browser is signed in to: one that allowed only sites of its own is
+    // named as another account, with the account to switch to.
+    atlassianAccount.set("6c21bd9e93f16c33dd8e5f06");
+    sites.set("[" + TWO + "," + THREE + "]");
+    Started otherAccountsSites = again(id);
+    assertThat(allow(otherAccountsSites, "atl-code-other-accounts-sites").statusCode()).isEqualTo(400);
+    assertThat(view(otherAccountsSites).path("error").asString()).isEqualTo("You signed in to Atlassian as another "
+        + "account than Ada: it has allowed GateRook on example-two.atlassian.net and example-three.atlassian.net, not "
+        + "on example-one.atlassian.net. In your browser, switch Atlassian to Ada, then sign in again and choose "
+        + "example-one.atlassian.net.");
+
+    // Who signed in can't be told: what to check is said all the same, and long lists are cut short.
+    myselfDown.add(SITE_TWO);
+    sites.set("[" + TWO + "," + THREE + "," + site("1a2b3c4d-0000-4000-8000-000000000004",
+        "https://example-four.atlassian.net", "Example Four", "read:jira-work") + "," + site(
+        "1a2b3c4d-0000-4000-8000-000000000005", "https://example-five.atlassian.net", "Example Five",
+        "read:jira-work") + "]");
+    Started unknown = again(id);
+    assertThat(allow(unknown, "atl-code-unknown-account").statusCode()).isEqualTo(400);
+    assertThat(view(unknown).path("error").asString()).isEqualTo("The Atlassian account you signed in with has "
+        + "allowed GateRook on example-two.atlassian.net, example-three.atlassian.net, example-four.atlassian.net and "
+        + "1 more site, not on example-one.atlassian.net. Make sure your browser is signed in to Atlassian as Ada, "
+        + "then sign in again and choose example-one.atlassian.net.");
+
+    sites.set("[]");
+    Started noSite = again(id);
+    assertThat(allow(noSite, "atl-code-again-no-site").statusCode()).isEqualTo(400);
+    assertThat(view(noSite).path("error").asString()).isEqualTo("The Atlassian account you signed in with has "
+        + "allowed GateRook on no Jira site. Make sure your browser is signed in to Atlassian as Ada, then sign in "
+        + "again and choose example-one.atlassian.net.");
+    atlassianAccount.set(ATLASSIAN_ACCOUNT);
 
     assertThat(stored(id)).isEqualTo(before);
     assertThat(issues(id).status()).isEqualTo(200);
@@ -1053,6 +1088,22 @@ class TrackerSignInsIT {
         .contains("sign in with Atlassian");
     assertThat(state(id)).isEqualTo("token-refused");
     assertThat(published()).anySatisfy(e -> assertThat(e.type()).isEqualTo("development.trackers"));
+
+    // The browser was signed in to Atlassian as another account, which allowed GateRook on a site of its own only:
+    // the person reads which account to switch to, in GateRook and on the browser's page, and the token stays.
+    String host = URI.create(cloudSite.address()).getHost();
+    String elsewhere = "You signed in to Atlassian as another account than " + CLOUD_EMAIL + ": it has allowed "
+        + "GateRook on example-two.atlassian.net, not on " + host + ". In your browser, switch Atlassian to "
+        + CLOUD_EMAIL + ", then sign in again and choose " + host + ".";
+    sites.set("[" + TWO + "]");
+    atlassianAccount.set("5b10ac8d82e05b22cc7d0000");
+    Started otherAccountsSite = again(id);
+    HttpResponse<String> page = allow(otherAccountsSite, "atl-code-other-accounts-site");
+    assertThat(page.statusCode()).isEqualTo(400);
+    assertThat(page.body()).contains("switch Atlassian to " + CLOUD_EMAIL);
+    assertThat(view(otherAccountsSite).path("error").asString()).isEqualTo(elsewhere);
+    assertThat(state(id)).isEqualTo("token-refused");
+    assertThat(sql("select field from secret where owner_kind = 'tracker' and owner_id = ?", id)).isEqualTo("token");
 
     // Another account can't take the connection over: it keeps its token.
     sites.set("[" + site(SITE_ONE, cloudSite.address(), "Example Local", "read:jira-work", "write:jira-work") + "]");
