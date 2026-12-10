@@ -27,11 +27,11 @@
             </button>
           </div>
           <!-- All, every task that isn't done, is where Tasks opens; done tasks show only under Done. Both are under
-               More views, after the To do, In progress and In review toggles. Whether a task needs you is its badge
-               and a filter, never a view. -->
-          <div class="work-views" role="group" aria-label="Tasks by status">
+               More views, after the To do, In progress and In review toggles; a toggle that doesn't fit the line moves
+               there too. Whether a task needs you is its badge and a filter, never a view. -->
+          <div #statusViews class="work-views" role="group" aria-label="Tasks by status">
             @for (view of views; track view.id) {
-              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [attr.data-view]="view.id"
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [attr.data-view]="view.id" [attr.data-overflow]="$index < fitting() ? null : ''"
                 [attr.aria-pressed]="statusView() === view.id" (click)="showView(view.id)">
                 {{ view.label }} <span class="gw-tabular">{{ viewCounts().get(view.id) }}</span>
               </button>
@@ -43,7 +43,8 @@
                 <svg lucideIcon="ellipsis" class="gw-icon"></svg>
               </button>
               <div class="gw-menu" gwMenu #moreViews="gwMenu" id="work-views-menu" role="menu" aria-label="More views" hidden>
-                @for (view of menuViews; track view.id) {
+                @for (view of menuViews(); track view.id) {
+                  @if ($index && $index === views.length - fitting()) { <div class="gw-menu__divider" role="separator"></div> }
                   <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1" [attr.data-view]="view.id"
                     [attr.aria-checked]="statusView() === view.id" (click)="showView(view.id)">
                     <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ view.label }}</span>
