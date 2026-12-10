@@ -304,10 +304,8 @@ describe('Message box', () => {
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await settle();
     expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
-    expect(lastToast()).toMatchObject({
-      title: 'Message sent',
-      body: 'Claude Code goes on with your message.',
-    });
+    // The conversation shows the message: no toast repeats it.
+    expect(lastToast()).toBeUndefined();
     expect(host.sent).toBe(1);
     // The grants went once: nothing keeps them.
     expect(box.value).toBe('');
@@ -315,7 +313,7 @@ describe('Message box', () => {
   });
 
   it('answers the question that waits, with text only', async () => {
-    const { el, box, type, click } = await render((h) => h.question.set('it_7'));
+    const { el, box, type, click, lastToast } = await render((h) => h.question.set('it_7'));
     expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
     expect(el.querySelector('label[for="tk-reply-text"]')!.textContent).toBe(
       'Your answer to Claude Code',
@@ -326,6 +324,7 @@ describe('Message box', () => {
     await click(el.querySelector('button[type="submit"]'));
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times, then give up');
     expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(lastToast()).toBeUndefined();
   });
 
   it.each(['idle', 'ready'] as const)('waits for pasted files before sending from %s in Review', async state => {
@@ -564,10 +563,7 @@ describe('Message box', () => {
     await click(el.querySelector('button[type="submit"]'));
     expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'deny', 'Run the unit tests only');
     expect(api['sendMessage']).not.toHaveBeenCalled();
-    expect(lastToast()).toMatchObject({
-      title: 'Request denied',
-      body: 'Claude Code gets your note.',
-    });
+    expect(lastToast()).toBeUndefined();
 
 
   });
@@ -588,10 +584,9 @@ describe('Message box', () => {
     expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Changed outside GateRook' });
     expect(box.value).toBe('Also log the retries');
     await click(el.querySelector('button[type="submit"]'));
-    expect(lastToast()).toMatchObject({
-      title: 'Message sent',
-      body: 'Claude Code goes on with your message.',
-    });
+    expect(api['sendMessage']).toHaveBeenCalledTimes(2);
+    expect(box.value).toBe('');
+    expect(TestBed.inject(ToastService).toasts().map(t => t.title)).toEqual(['Changed outside GateRook']);
   });
 
   it('applies the attachment limit to the message and keeps its draft while replying to the agent', async () => {

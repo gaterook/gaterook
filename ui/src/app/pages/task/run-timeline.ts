@@ -197,7 +197,7 @@ export class GwRunTimeline {
   protected readonly questionMeta = questionMeta;
 
   protected sendPicked(itemId: string, options: readonly QuestionOption[], selected: ReadonlySet<string>): void {
-    void this.answering.sendPicked(this.run().id, this.agent(), itemId, options, selected);
+    void this.answering.sendPicked(this.run().id, itemId, options, selected);
   }
 
   /** Edit takes the message out of the queue, then puts its text in the message box. */
@@ -245,6 +245,6 @@ export class GwRunTimeline {
   }
 
   protected choose(itemId: string, choice: string): Promise<void> {
-    return this.answering.answer(this.run().id, this.agent(), itemId, choice);
+    return this.answering.answer(this.run().id, itemId, choice);
   }
 }

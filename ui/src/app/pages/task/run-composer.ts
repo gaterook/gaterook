@@ -238,19 +238,12 @@ export class GwRunComposer {
     try {
       const settings = owner.pendingSettings();
       if (settings.length && (!(await Promise.all(settings)).every(Boolean) || !stillHere())) return;
+      // What was sent shows in the conversation, so only a failure gets a toast.
       let updated: Run;
       if (question) {
         updated = await this.api.answer(run.id, question, draft);
-        if (stillHere()) this.toasts.show({
-          title: 'Answer sent',
-          body: `${this.agent()} goes on with your answer.`,
-        });
       } else if (refusal) {
         updated = await this.api.decide(run.id, refusal.itemId, refusal.optionId, draft);
-        if (stillHere()) this.toasts.show({
-          title: 'Request denied',
-          body: `${this.agent()} gets your note.`,
-        });
       } else {
         const attachments = added.map(a => a.attachment);
         const generation = run.agentGeneration ?? 0;
@@ -262,17 +255,6 @@ export class GwRunComposer {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }
         updated = sent.run;
-        if (stillHere() && sent.queued && resumable(run)) {
-          this.toasts.show({
-            title: 'Message queued',
-            body: `${this.agent()} is continuing ${run.key} with your message.`,
-          });
-        } else if (stillHere() && !sent.queued) {
-          this.toasts.show({
-            title: 'Message sent',
-            body: `${this.agent()} goes on with your message.`,
-          });
-        }
       }
       // Settle the original submission even after navigation. Later edits and additions belong to the next message.
       if (entry && owner.texts().get(item) === entry) owner.write(item, '');

@@ -45,12 +45,12 @@ export class RunAnswering {
     }
   }
 
-  async answer(runId: string, agent: string, itemId: string, choice: string): Promise<void> {
+  /** The answer shows in the conversation, so only a failure gets a toast. */
+  async answer(runId: string, itemId: string, choice: string): Promise<void> {
     if (this.busy()) return;
     this.busy.set(itemId);
     try {
       this.changed(await this.api.answer(runId, itemId, choice));
-      this.toasts.show({ title: 'Answer sent', body: `${agent} goes on with your answer.` });
     } catch (e) {
       const p = problem(e, 'The answer wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
@@ -62,12 +62,11 @@ export class RunAnswering {
   /** The picks in the order the agent offered them, one per line. */
   async sendPicked(
     runId: string,
-    agent: string,
     itemId: string,
     options: readonly QuestionOption[],
     selected: ReadonlySet<string>,
   ): Promise<void> {
     const picks = options.filter((o) => selected.has(o.label)).map((o) => o.label);
-    if (picks.length) await this.answer(runId, agent, itemId, picks.join('\n'));
+    if (picks.length) await this.answer(runId, itemId, picks.join('\n'));
   }
 }

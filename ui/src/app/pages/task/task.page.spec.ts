@@ -2071,7 +2071,7 @@ describe('Task: a run that ended', () => {
       );
       expect(api['answer']).not.toHaveBeenCalled();
       expect(api['resumeRun']).not.toHaveBeenCalled();
-      expect(lastToast()?.body).toBe('Claude Code is continuing PAY-311 with your message.');
+      expect(lastToast()).toBeUndefined();
       expect(box.value).toBe('');
     },
   );
