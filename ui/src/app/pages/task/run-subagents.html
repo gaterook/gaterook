@@ -55,7 +55,7 @@
       }
       <button class="gw-btn gw-btn--ghost gw-btn--sm agents__open" type="button" [attr.aria-controls]="'tk-agent-' + a.id" [attr.aria-expanded]="open().has(a.id)" [attr.title]="a.title" (click)="toggle(a.id)"><span class="gw-truncate">{{ a.title }}</span><span class="gw-sr-only">, {{ running(a) ? (active() ? 'working' : 'last reported working') : a.status === 'failed' ? 'failed' : a.status === 'stopped' ? 'stopped' : 'finished' }}</span></button>
       @if (running(a) && active()) {
-        <span class="gw-text-caption gw-fg-muted gw-tabular">{{ since(a) }}</span>
+        <span class="agents__time gw-text-caption gw-fg-muted gw-tabular">{{ since(a) }}</span>
         @if (run().stopsSubagents) {
           <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Stop the subagent: ' + a.title" [attr.aria-disabled]="stopping() ? 'true' : null" [attr.aria-busy]="stopping() === a.id ? 'true' : null" (click)="stop(a)"><svg lucideIcon="circle-stop" class="gw-icon"></svg></button>
         }

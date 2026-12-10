@@ -24,6 +24,7 @@ import { Subagent } from './task.data';
     .agents { display: flex; flex-direction: column; gap: var(--gw-space-1); margin: 0; padding: 0; list-style: none; }
     .agents__row { display: flex; align-items: center; gap: var(--gw-space-2); min-width: 0; }
     .agents__open { flex: 1 1 auto; min-width: 0; justify-content: flex-start; }
+    .agents__time { flex: none; white-space: nowrap; }
     .agents__detail { margin: 0 0 var(--gw-space-2) var(--gw-space-6); }
   `,
 })

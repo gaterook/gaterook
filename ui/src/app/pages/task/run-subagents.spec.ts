@@ -98,7 +98,10 @@ describe('GwRunSubagents', () => {
     );
     const working = el.querySelector('[aria-label="Working subagents"]')!;
     expect(squash(working.textContent)).toContain('Find the tests');
-    expect(squash(working.textContent)).toContain('4 min');
+    const time = working.querySelector('.agents__time') as HTMLElement;
+    expect(time.textContent?.trim()).toBe('4 min');
+    expect(getComputedStyle(time).whiteSpace).toBe('nowrap');
+    expect(getComputedStyle(time).flexShrink).toBe('0');
     expect(squash(working.textContent)).toContain('Running rg retry');
     expect(squash(working.textContent)).not.toContain('Read the docs');
 
