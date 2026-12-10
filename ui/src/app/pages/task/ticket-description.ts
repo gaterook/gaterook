@@ -1,6 +1,7 @@
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { ToastService } from '../../kit/toast.service';
 import { openOutside } from '../tasks/trackers.data';
+import { GwAttachmentImage } from './attachment-image';
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, Pipe, booleanAttribute, computed, inject, input } from '@angular/core';
 
@@ -15,7 +16,11 @@ type TicketBlock = TicketList | { kind: 'paragraph' | 'code'; lines: string[] }
 
 type Inline = { kind: 'text' | 'code'; text: string }
   | { kind: 'strong' | 'em'; children: Inline[] }
-  | { kind: 'link'; text: string; href: string };
+  | { kind: 'link'; text: string; href: string }
+  | { kind: 'image'; name: string; wiki: string };
+
+/** A picture of the issue's own attachments, by name: what a Jira `!name!` in its text shows. */
+export type TicketPicture = (name: string) => { readonly url: string; readonly alt: string } | undefined;
 
 const ENTITIES: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#92;': '\\', '&#123;': '{', '&#125;': '}' };
 const decode = (text: string) => text.replace(/&(?:amp|lt|gt|#92|#123|#125);/g, match => ENTITIES[match]);
@@ -27,7 +32,8 @@ class JiraInline {
     const stack: { mark: string; children: Inline[] }[] = [{ mark: '', children: [] }];
     const append = (text: string) => { if (text) stack.at(-1)!.children.push({ kind: 'text', text: decode(text) }); };
     let end = 0;
-    for (const match of line.matchAll(/\\[\\*_+^~{}\[\]!|?#-]|\{\{([^}\n]*)\}\}|\[(?:([^\[\]|\n]+)\|)?(https?:\/\/[^\s\[\]|]+)\]|[*_]/gi)) {
+    // A picture is `!name!` or `!name|thumbnail!`: an attachment's name, never an address.
+    for (const match of line.matchAll(/\\[\\*_+^~{}\[\]!|?#-]|\{\{([^}\n]*)\}\}|\[(?:([^\[\]|\n]+)\|)?(https?:\/\/[^\s\[\]|]+)\]|!([^|!\s:/\\][^|!\n:/\\]*?)(?:\|[^!\n]*)?!|[*_]/gi)) {
       append(line.slice(end, match.index));
       const token = match[0];
       end = match.index + token.length;
@@ -35,6 +41,7 @@ class JiraInline {
       if (token.startsWith('\\')) append(token.slice(1));
       else if (match[1] !== undefined) frame.children.push({ kind: 'code', text: decode(match[1]) });
       else if (match[3]) frame.children.push({ kind: 'link', text: decode(match[2] ?? match[3]), href: decode(match[3]) });
+      else if (match[4] !== undefined) frame.children.push({ kind: 'image', name: decode(match[4]), wiki: token });
       else {
         const before = line[match.index - 1] ?? '';
         const after = line[end] ?? '';
@@ -137,7 +144,7 @@ function descriptionBlocks(text: string, jira: boolean, rich: boolean): TicketBl
 
 @Component({
   selector: 'gw-ticket-description',
-  imports: [NgTemplateOutlet, JiraInline],
+  imports: [NgTemplateOutlet, JiraInline, GwAttachmentImage],
   changeDetection: ChangeDetectionStrategy.OnPush,
   preserveWhitespaces: false,
   host: { class: 'gw-stack gw-stack--sm gw-text-body-read' },
@@ -156,9 +163,14 @@ export class GwTicketDescription {
   readonly text = input.required<string | null | undefined>();
   readonly jira = input.required<boolean>();
   readonly rich = input(false, { transform: booleanAttribute });
+  /** The issue's own pictures, which a `!name!` in the text shows in its place; else the markup stays as text. */
+  readonly picture = input<TicketPicture | undefined>(undefined);
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   protected readonly blocks = computed(() => descriptionBlocks(this.text() ?? '', this.jira(), this.rich()));
+  protected pictureOf(name: string) {
+    return this.picture()?.(name);
+  }
   protected openLink(event: MouseEvent, href: string): void {
     event.preventDefault();
     void openOutside(this.desktop, this.toasts, href);

@@ -43,7 +43,7 @@
 @if (!editable || !byId().has('description')) {
   <section aria-labelledby="tk-source-description">
     <h3 id="tk-source-description" class="gw-text-h2">Description</h3>
-    <gw-ticket-description rich [text]="ticket.description" [jira]="jira()" />
+    <gw-ticket-description rich [picture]="pictureByName()" [text]="ticket.description" [jira]="jira()" />
   </section>
 }
 @for (f of texts(); track f.id) {
@@ -52,7 +52,7 @@
     @if (open() === f.id) {
       <ng-container *ngTemplateOutlet="editor; context: { $implicit: f }" />
     } @else if (f.text) {
-      <gw-ticket-description rich [text]="f.text" [jira]="jira()" />
+      <gw-ticket-description rich [picture]="pictureByName()" [text]="f.text" [jira]="jira()" />
     } @else {<p class="gw-text-small gw-fg-muted">{{ f.id === 'description' ? 'No description.' : 'None.' }}</p>}
   </section>
 }
@@ -61,7 +61,7 @@
   @if (!criteriaField() && (jira() || detail.acceptanceCriteria)) {
     <section aria-labelledby="tk-source-criteria">
       <h3 id="tk-source-criteria" class="gw-text-h2">Acceptance criteria</h3>
-      @if (detail.acceptanceCriteria; as criteria) {<gw-ticket-description rich [text]="criteria" [jira]="jira()" />}
+      @if (detail.acceptanceCriteria; as criteria) {<gw-ticket-description rich [picture]="pictureByName()" [text]="criteria" [jira]="jira()" />}
       @else {<p class="gw-text-small gw-fg-muted">No separate acceptance criteria.</p>}
     </section>
   }
@@ -99,7 +99,7 @@
               <p class="work-message-by gw-text-small"><strong>{{ comment.author }}</strong>
                 @if (comment.at; as at) {<time class="gw-text-caption gw-fg-muted" [attr.datetime]="at" [title]="time.absolute(at)">{{ time.relative(at) }}</time>}
               </p>
-              <gw-ticket-description rich [text]="comment.body" [jira]="jira()" />
+              <gw-ticket-description rich [picture]="pictureByName()" [text]="comment.body" [jira]="jira()" />
             </div>
           </li>
         }
