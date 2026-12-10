@@ -735,10 +735,8 @@ describe('Conversation', () => {
     button('3 times').click();
     await settle();
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times');
-    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
-      title: 'Answer sent',
-      body: 'Claude Code goes on with your answer.',
-    });
+    // The answer shows in the conversation: no toast repeats it.
+    expect(TestBed.inject(ToastService).toasts()).toEqual([]);
   });
 
   it('shows a question’s header, its place and what each answer means', async () => {
@@ -800,6 +798,7 @@ describe('Conversation', () => {
     button('Send answers').click();
     await settle();
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'Tests\nDocs');
+    expect(TestBed.inject(ToastService).toasts()).toEqual([]);
 
     host.entries.set(
       conversation(
