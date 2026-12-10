@@ -39,6 +39,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +89,8 @@ class TrackerSignInsIT {
   private static final String ATLASSIAN_ACCOUNT = "5b10ac8d82e05b22cc7d4ef5";
   private static final String GITHUB_LOGIN = "ada-dev";
   private static final String DC_TOKEN = "dc-pat-0a1b2c3d4e5f6a7b";
+  private static final String CLOUD_EMAIL = "ada@example.test";
+  private static final String CLOUD_TOKEN = "cloud-api-token-7f3e9a1b2c4d";
   private static final String ONE = site(SITE_ONE, "https://example-one.atlassian.net", "Example One",
       "read:jira-work", "write:jira-work");
   private static final String TWO = site(SITE_TWO, "https://example-two.atlassian.net", "Example Two",
@@ -101,6 +104,9 @@ class TrackerSignInsIT {
   private static TrackerServer atlassian;
   /** GitHub's API. */
   private static TrackerServer github;
+  /** A Jira Cloud site connected with an email and an API token, which Jira stops taking once it is revoked. */
+  private static TrackerServer cloudSite;
+  private static final AtomicBoolean cloudTokenRevoked = new AtomicBoolean();
   private static int atlassianPort;
   private static ListAppender<ILoggingEvent> logs;
   private static Level previous;
@@ -151,6 +157,20 @@ class TrackerSignInsIT {
     github.on("GET", "/user", r -> account(r) == null ? unauthorized()
         : TrackerServer.json(200, "{\"login\":\"" + account(r) + "\",\"name\":\"Ada\"}"));
     github.on("GET", "/issues", r -> account(r) == null ? unauthorized() : TrackerServer.json(200, "[]"));
+    cloudSite = new TrackerServer();
+    cloudSite.json("GET", "/rest/api/2/serverInfo", 200, "{\"deploymentType\":\"Cloud\"}");
+    cloudSite.on("GET", "/rest/api/2/", r -> cloudToken(r) ? TrackerServer.json(404, "{\"errorMessages\":[\"Not here\"]}")
+        : anonymous(404, "{\"errorMessages\":[\"Issue does not exist or you do not have permission to see it.\"]}"));
+    cloudSite.on("GET", "/rest/api/2/myself", r -> cloudToken(r) ? TrackerServer.json(200, "{\"accountId\":\""
+        + ATLASSIAN_ACCOUNT + "\",\"displayName\":\"Ada\"}")
+        : anonymous(401, "{\"errorMessages\":[\"Client must be authenticated to access this resource.\"]}"));
+    cloudSite.on("GET", "/rest/api/2/field", r -> cloudToken(r) ? TrackerServer.json(200, "[]") : anonymous(200, "[]"));
+    cloudSite.on("GET", "/rest/api/2/status", r -> cloudToken(r) ? TrackerServer.json(200, "[]") : anonymous(200, "[]"));
+    // Jira answers a token it doesn't take as it answers someone signed out: an empty list, with a success.
+    cloudSite.on("GET", "/rest/api/2/search/jql", r -> cloudToken(r)
+        ? TrackerServer.json(200, "{\"issues\":[{\"key\":\"PAY-1\",\"fields\":{\"summary\":\"First\",\"status\":"
+            + "{\"name\":\"Open\"},\"updated\":\"2026-12-02T09:15:30.000+0000\"}}],\"isLast\":true}")
+        : anonymous(200, "{\"issues\":[],\"isLast\":true}"));
     core = TestCore.start("tracker-sign-ins", "--gateway.development.sign-in.url=" + service.address(),
         "--gateway.development.atlassian.api-url=" + atlassian.address(),
         "--gateway.development.github.api-url=" + github.address(),
@@ -173,6 +193,7 @@ class TrackerSignInsIT {
     service.close();
     atlassian.close();
     github.close();
+    cloudSite.close();
   }
 
   @BeforeEach
@@ -188,6 +209,7 @@ class TrackerSignInsIT {
     challenge.set(null);
     displayName.set("Ada");
     myselfDown.clear();
+    cloudTokenRevoked.set(false);
     answers.clear();
     answers.put("atlassian authorization_code", b -> b.path("redirectUri").asString("")
         .equals("http://localhost:" + atlassianPort + "/callback") && !b.has("codeVerifier")
@@ -314,6 +336,19 @@ class TrackerSignInsIT {
           + "{\"name\":\"Open\"},\"updated\":\"2026-12-02T09:15:30.000+0000\"}}],\"isLast\":true}");
     }
     return TrackerServer.json(404, "{\"errorMessages\":[\"Not here\"]}");
+  }
+
+  /** The cloud site's token, as long as it isn't revoked. */
+  private static boolean cloudToken(RecordedRequest r) {
+    String basic = "Basic " + Base64.getEncoder().encodeToString((CLOUD_EMAIL + ":" + CLOUD_TOKEN)
+        .getBytes(StandardCharsets.UTF_8));
+    return !cloudTokenRevoked.get() && basic.equals(r.getHeaders().get("Authorization"));
+  }
+
+  /** Jira's answer to a token it didn't take: as to someone who isn't signed in, saying so in a header. */
+  private static MockResponse anonymous(int status, String body) {
+    return new MockResponse.Builder().code(status).addHeader("Content-Type", "application/json")
+        .addHeader("X-Seraph-LoginReason", "AUTHENTICATED_FAILED").body(body).build();
   }
 
   private static String account(RecordedRequest r) {
@@ -992,6 +1027,59 @@ class TrackerSignInsIT {
         .isEqualTo("Bearer " + before.path("access").asString());
     assertThat(sql("select count(*) from setup_change where subject like '%signed in again'"))
         .isEqualTo(signedInAgain);
+  }
+
+  @Test
+  void aCloudTokenJiraNoLongerTakesIsSaidAsRefusedAndASignInTakesItsPlaceForTheSameAccountAndSite() throws Exception {
+    secret(CLOUD_TOKEN);
+    JsonNode made = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"jira\",\"name\":"
+        + "\"cloud-token\",\"baseUrl\":\"" + cloudSite.address() + "\",\"fields\":{\"email\":\"" + CLOUD_EMAIL
+        + "\",\"token\":\"" + CLOUD_TOKEN + "\"}}");
+    String id = made.path("id").asString();
+    assertThat(made.path("auth").asString()).isEqualTo("token");
+    assertThat(made.path("deployment").asString()).isEqualTo("cloud");
+    assertThat(issues(id).status()).isEqualTo(200);
+    assertThat(state(id)).isEqualTo("connected");
+    // A wrong token typed into Replace token is refused, and says nothing of the stored one.
+    secret("typed-wrong-token-1234");
+    api.expect(422, HttpMethod.PUT, "/api/development/connections/" + id + "/credential",
+        "{\"token\":\"typed-wrong-token-1234\",\"reason\":\"rotate\"}");
+    assertThat(state(id)).isEqualTo("connected");
+
+    cloudTokenRevoked.set(true);
+    AdminMvc.Answer refused = issues(id);
+    assertThat(refused.status()).as("not an empty list").isEqualTo(422);
+    assertThat(refused.json().path("detail").asString()).contains("didn't accept the token")
+        .contains("sign in with Atlassian");
+    assertThat(state(id)).isEqualTo("token-refused");
+    assertThat(published()).anySatisfy(e -> assertThat(e.type()).isEqualTo("development.trackers"));
+
+    // Another account can't take the connection over: it keeps its token.
+    sites.set("[" + site(SITE_ONE, cloudSite.address(), "Example Local", "read:jira-work", "write:jira-work") + "]");
+    atlassianAccount.set("5b10ac8d82e05b22cc7d0000");
+    Started other = again(id);
+    assertThat(allow(other, "atl-code-other-account").statusCode()).isEqualTo(400);
+    assertThat(view(other).path("error").asString()).contains("another account");
+    assertThat(state(id)).isEqualTo("token-refused");
+    assertThat(sql("select field from secret where owner_kind = 'tracker' and owner_id = ?", id)).isEqualTo("token");
+
+    atlassianAccount.set(ATLASSIAN_ACCOUNT);
+    Started s = again(id);
+    assertThat(allow(s, "atl-code-token-to-sign-in").statusCode()).isEqualTo(200);
+    JsonNode switched = view(s).path("connection");
+
+    assertThat(switched.path("id").asString()).as("the same connection, with its tasks").isEqualTo(id);
+    assertThat(switched.path("name").asString()).isEqualTo("cloud-token");
+    assertThat(switched.path("auth").asString()).isEqualTo("oauth");
+    assertThat(switched.path("login").isNull()).isTrue();
+    assertThat(state(id)).isEqualTo("connected");
+    assertThat(sql("select field from secret where owner_kind = 'tracker' and owner_id = ?", id))
+        .as("the token is deleted").isEqualTo(SignInTokens.FIELD);
+    assertThat(issues(id).status()).isEqualTo(200);
+    assertThat(searches(SITE_ONE)).singleElement().satisfies(r -> assertThat(r.getHeaders().get("Authorization"))
+        .startsWith("Bearer "));
+    assertThat(sql("select subject from setup_change where subject like '%instead of its token'"))
+        .isEqualTo("Ticket system cloud-token signs in with Atlassian instead of its token");
   }
 
   @Test

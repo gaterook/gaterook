@@ -56,7 +56,8 @@ export interface TrackerKind {
 /**
  * A connected tracker (`development.ConnectionView`). `deployment` is `cloud` or `datacenter` for Jira, null for
  * GitHub; `auth` is `oauth` for a sign-in in the browser; `state` is `changed` when its row was changed outside
- * GateRook, `needs-sign-in` when the tracker no longer accepts its sign-in.
+ * GateRook, `needs-sign-in` when the tracker no longer accepts its sign-in, `token-refused` when the tracker refused
+ * its token the last time it was used.
  */
 export interface TrackerConnection {
   readonly id: string;
@@ -72,7 +73,7 @@ export interface TrackerConnection {
   readonly connectedAt: Iso;
   readonly version: number;
   readonly auth: 'token' | 'oauth';
-  readonly state: 'connected' | 'changed' | 'needs-sign-in';
+  readonly state: 'connected' | 'changed' | 'needs-sign-in' | 'token-refused';
 }
 
 /** The token travels in `fields.token`; the core takes it out of the request at once. */

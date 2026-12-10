@@ -9,6 +9,7 @@ import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
 import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.Bootstrap;
+import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.Masker;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -18,9 +19,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -77,12 +81,39 @@ public class TrackerHttp {
   private final boolean loopback;
   private final Map<String, EgressSpec> specs = new ConcurrentHashMap<>();
   private final TrackerAvatars avatars = new TrackerAvatars(this);
+  /** The connections whose token the tracker refused at its last use, until a request with one is accepted. */
+  private final Set<String> refused = ConcurrentHashMap.newKeySet();
+  private final Consumer<String> refusedChanged;
 
+  @Autowired
   public TrackerHttp(EgressClients egress, JsonMapper json, Bootstrap bootstrap,
-      @Value("${gateway.development.allow-loopback:false}") boolean allowLoopback) {
+      @Value("${gateway.development.allow-loopback:false}") boolean allowLoopback, EventBus events) {
+    // The pages read the connections again, which then say whether the token is refused: ids only, never a value.
+    this(egress, json, bootstrap, allowLoopback, id -> events.publish("development.trackers",
+        json.createObjectNode().put("changed", true).put("connectionId", id)));
+  }
+
+  /** Without the pages: a refused token is noted, and nobody is told. */
+  public TrackerHttp(EgressClients egress, JsonMapper json, Bootstrap bootstrap, boolean allowLoopback) {
+    this(egress, json, bootstrap, allowLoopback, id -> { });
+  }
+
+  private TrackerHttp(EgressClients egress, JsonMapper json, Bootstrap bootstrap, boolean allowLoopback,
+      Consumer<String> refusedChanged) {
     this.egress = egress;
     this.json = json;
     this.loopback = allowLoopback && bootstrap.dev() && !BuildFlags.RELEASE;
+    this.refusedChanged = refusedChanged;
+  }
+
+  /** The tracker refused the token of connection {@code connectionId} the last time it was used. */
+  public boolean tokenRefused(String connectionId) {
+    return refused.contains(connectionId);
+  }
+
+  /** Connection {@code connectionId} has another credential now, or none: what was refused is forgotten. */
+  public void credentialChanged(String connectionId) {
+    refused.remove(connectionId);
   }
 
   /** Whether {@code http} to a loopback address is allowed (development cores only). */
@@ -162,20 +193,55 @@ public class TrackerHttp {
     try (Credential.Held held = link.credential().open()) {
       reply = send(link, authorized(request, authorization.apply(held.chars())), followMoved);
       if (reply.status() != 401 || !link.oauth()) {
-        return reply;
+        return accepted(link, reply);
       }
       refused = held.chars().clone();
     }
     try {
       if (!link.credential().renew(refused)) {
-        return reply;
+        return accepted(link, reply);
       }
     } finally {
       Arrays.fill(refused, '\0');
     }
     try (Credential.Held held = link.credential().open()) {
-      return send(link, authorized(request, authorization.apply(held.chars())), followMoved);
+      return accepted(link, send(link, authorized(request, authorization.apply(held.chars())), followMoved));
     }
+  }
+
+  /**
+   * The reply of a signed request, once the tracker took its token. Jira that doesn't take a token answers as to
+   * someone who isn't signed in, often with a success (an empty list, "issue does not exist") and
+   * {@code X-Seraph-LoginReason: AUTHENTICATED_FAILED}: that is a refused token, said as one. A connection's stored
+   * token the tracker refused (that, or a 401) marks the connection until a request with it succeeds; a typed token
+   * being tried marks nothing. A request that set out before the token was replaced may mark it once more: the next
+   * success clears it.
+   */
+  private Reply accepted(Link link, Reply reply) {
+    String login = reply.header("X-Seraph-LoginReason").orElse("");
+    boolean failed = login.contains("AUTHENTICATED_FAILED");
+    boolean captcha = login.contains("AUTHENTICATION_DENIED");
+    boolean token = !link.oauth();
+    boolean stored = token && link.credential().stored();
+    if (failed || captcha || reply.status() == 401) {
+      if (stored && refused.add(link.connectionId())) {
+        refusedChanged.accept(link.connectionId());
+      }
+      if (captcha) {
+        throw new TrackerException(Kind.REJECTED, "Jira asks for a CAPTCHA after sign-ins that failed, so it doesn't "
+            + "take the token now. Sign in to Jira in your browser once, then try again.");
+      }
+      if (failed) {
+        throw new TrackerException(Kind.REJECTED, "Jira didn't accept the token, so it answered as to someone who isn't "
+            + "signed in. The token may have expired or been revoked. "
+            + (token && "cloud".equals(link.deployment())
+                ? "In Ticket systems, sign in with Atlassian instead, which renews itself, or replace the token."
+                : token ? "Replace the token in Ticket systems." : "Sign in again in Ticket systems."));
+      }
+    } else if (reply.status() >= 200 && reply.status() < 300 && stored && refused.remove(link.connectionId())) {
+      refusedChanged.accept(link.connectionId());
+    }
+    return reply;
   }
 
   /** Sends {@code request} once and hands back what came, a redirect too, for a caller that reads every status. */

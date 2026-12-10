@@ -365,6 +365,7 @@ public class TrackerConnections {
           .findFirst().orElseThrow(() -> ProblemException.conflict("No token stored", "This connection has no "
               + "token. Disconnect it and connect it again."));
       secrets.replace(stored.id(), token.clone(), false, reason);
+      http.credentialChanged(id);
       ticketFields.forget(id);
       changed(id, true);
       return get(id);
@@ -391,25 +392,39 @@ public class TrackerConnections {
     rows.forget(id);
     signIns.forget(id);
     http.evict(id);
+    http.credentialChanged(id);
     ticketFields.forget(id);
     changed(id);
   }
 
   // ── Sign-in in the browser ──────────────────────────────────────────────────────────────────────────────────
 
-  /** What signing in again needs to know of a connection, read from its verified row. */
-  public record SignInTarget(String id, String kind, String name, String accountId, String cloudId, String baseUrl) {}
+  /**
+   * What signing in again needs to know of a connection, read from its verified row. {@code token}: the connection
+   * uses an API token, which the sign-in replaces on the same site.
+   */
+  public record SignInTarget(String id, String kind, String name, String accountId, String cloudId, String baseUrl,
+      boolean token) {}
 
-  /** Connection {@code id} for a sign-in again: 409 for a token's connection and for a row changed outside GateRook. */
+  /**
+   * Connection {@code id} for a sign-in again, or for its first one when a Jira Cloud site connected with an API token
+   * moves to signing in: 409 for another token's connection and for a row changed outside GateRook.
+   */
   public SignInTarget signInTarget(String id) {
     TrackerConnectionEntity row = readTx.execute(s -> row(id));
     requireVerified(row);
-    if (!oauth(row)) {
+    boolean token = !oauth(row);
+    if (token && !switchable(row)) {
       throw ProblemException.conflict("Connected with a token", "This connection uses a token. Replace the token "
           + "instead of signing in.");
     }
     return new SignInTarget(row.getId(), row.getKind(), row.getName(), row.getAccountId(), cloudId(row),
-        row.getBaseUrl());
+        row.getBaseUrl(), token);
+  }
+
+  /** A Jira Cloud site connected with an API token, which can sign in with Atlassian in its place. */
+  private boolean switchable(TrackerConnectionEntity row) {
+    return "jira".equals(row.getKind()) && "cloud".equals(row.getDeployment()) && apps.app("jira") != null;
   }
 
   /**
@@ -444,27 +459,69 @@ public class TrackerConnections {
     return get(id);
   }
 
-  /** Stores the tokens of a sign-in again: the same account on the same site, or nothing changes. */
+  /**
+   * Stores the tokens of a sign-in again: the same account on the same site, or nothing changes. A connection that used
+   * an API token signs in from then on: its name, settings and tasks stay, and its token is deleted.
+   */
   ConnectionView signedInAgain(SignInTarget target, String cloudId, Identity who, SignInTokens.Bundle bundle) {
     signIns.replace(target.id(), bundle, () -> writeTx.executeWithoutResult(s -> {
       TrackerConnectionEntity row = row(target.id());
       requireVerified(row);
-      if (!oauth(row) || !row.getKind().equals(target.kind()) || !Objects.equals(cloudId(row), cloudId)) {
+      boolean token = !oauth(row);
+      boolean same = token
+          ? target.token() && switchable(row) && cloudId != null && sameSite(row.getBaseUrl(), target.baseUrl())
+          : !target.token() && Objects.equals(cloudId(row), cloudId);
+      if (!same || !row.getKind().equals(target.kind())) {
         throw ProblemException.conflict("Changed meanwhile", "This connection changed while you signed in. Reload "
             + "and try again.");
       }
       if (row.getAccountId() == null || !row.getAccountId().equals(who.accountId())) {
-        throw ProblemException.conflict("Another account", "You signed in as another account than the one "
-            + "connected. To switch accounts, disconnect this connection and connect it again.");
+        // The token's email names its account where two accounts share a display name.
+        String whose = row.getLogin() != null ? row.getLogin() : row.getAccountName();
+        throw ProblemException.conflict("Another account", token
+            ? "You signed in as another account than the one whose token this connection uses. Sign in to "
+                + apps.app(row.getKind()).name() + " as " + (whose == null ? "that account" : whose) + " and try "
+                + "again, or disconnect this connection and connect it again."
+            : "You signed in as another account than the one connected. To switch accounts, disconnect this "
+                + "connection and connect it again.");
+      }
+      if (token) {
+        Map<String, Object> stored = new LinkedHashMap<>(row.getSettings());
+        stored.put(AUTH, OAUTH);
+        stored.put(CLOUD_ID, cloudId);
+        // A sign-in reaches Atlassian's public API only.
+        stored.put(ALLOW_PRIVATE, false);
+        row.reconfigure(row.getName(), row.getBaseUrl(), row.getDeployment(), null, row.getAccountId(), who.name(),
+            stored);
+        rows.saveSigned(row);
+        secrets.deleteForOwnerFields(owner(row.getId()), List.of(TOKEN_FIELD));
       }
       signIns.store(row.getId(), row.getName(), bundle);
       issueCache.clear(row.getId());
-      record("Ticket system " + row.getName() + " signed in again", null, null, null);
+      record(token ? "Ticket system " + row.getName() + " signs in with " + apps.app(row.getKind()).name()
+          + " instead of its token" : "Ticket system " + row.getName() + " signed in again", null, null, null);
     }));
     http.evict(target.id());
+    http.credentialChanged(target.id());
     ticketFields.forget(target.id());
     changed(target.id(), true);
     return get(target.id());
+  }
+
+  /** Two addresses of the same site: scheme, host and port, a default port written or not. */
+  static boolean sameSite(String a, String b) {
+    try {
+      URI one = URI.create(a);
+      URI two = URI.create(b);
+      return one.getScheme() != null && one.getScheme().equalsIgnoreCase(two.getScheme()) && one.getHost() != null
+          && one.getHost().equalsIgnoreCase(two.getHost()) && port(one) == port(two);
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
+  }
+
+  private static int port(URI uri) {
+    return uri.getPort() != -1 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
   }
 
   /** A name the connection pattern accepts: the kind, then the site or the account in lower case. */
@@ -502,7 +559,7 @@ public class TrackerConnections {
 
   /** The token of connection {@code id}, opened when a provider builds a request and zeroed when it closes it. */
   private Credential credential(String id) {
-    return () -> {
+    return Credential.stored(() -> {
       Taint taint = new Taint();
       ScopedSecretResolver resolver = secrets.resolver(owner(id), List.of(TOKEN_FIELD), taint);
       try {
@@ -528,7 +585,7 @@ public class TrackerConnections {
         throw new TrackerException(TrackerException.Kind.REJECTED, "The token of this connection can't be read: "
             + TrackerHttp.clean(e.getMessage()) + " Replace the token.");
       }
-    };
+    });
   }
 
   private ConnectionView view(TrackerConnectionEntity row) {
@@ -536,7 +593,8 @@ public class TrackerConnections {
     String label = registry.all().stream().filter(t -> t.kind().equals(row.getKind())).map(IssueTracker::label)
         .findFirst().orElse(row.getKind());
     boolean signedIn = oauth(row);
-    String state = !ok ? "changed" : signedIn && signIns.needsSignIn(row.getId()) ? "needs-sign-in" : "connected";
+    String state = !ok ? "changed" : signedIn ? (signIns.needsSignIn(row.getId()) ? "needs-sign-in" : "connected")
+        : http.tokenRefused(row.getId()) ? "token-refused" : "connected";
     return new ConnectionView(row.getId(), row.getKind(), label, row.getName(), row.getBaseUrl(), row.getDeployment(),
         row.getLogin(), row.getAccountName(), allowPrivate(row), strings(row), row.getConnectedAt(), row.getVersion(),
         signedIn ? OAUTH : "token", state);

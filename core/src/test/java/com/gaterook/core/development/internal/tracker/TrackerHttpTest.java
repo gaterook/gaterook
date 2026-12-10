@@ -36,6 +36,38 @@ class TrackerHttpTest {
   }
 
   @Test
+  void aTokenJiraAnswersAsSignedOutIsRefusedAndOnlyTheStoredTokenMarksItsConnection() {
+    try (TrackerServer s = new TrackerServer(); TrackerHarness h = new TrackerHarness()) {
+      var answer = new java.util.concurrent.atomic.AtomicReference<String>("AUTHENTICATED_FAILED");
+      s.on("GET", "/", r -> new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+          .addHeader("X-Seraph-LoginReason", answer.get()).body("{\"issues\":[],\"isLast\":true}").build());
+      Credential stored = Credential.stored(Credential.of("stored-token-value-1".toCharArray()));
+      Link link = new Link("tk_httptest00002", "t", s.address(), "cloud", "ada@example.test", Map.of(), true, stored);
+      Link typed = new Link("tk_httptest00002", "t", s.address(), "cloud", "ada@example.test", Map.of(), true,
+          Credential.of("typed-token-value-1".toCharArray()));
+
+      assertThatThrownBy(() -> h.http.signed(typed, get(s.address() + "/x"), t -> "Basic x", false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.REJECTED));
+      assertThat(h.http.tokenRefused("tk_httptest00002")).as("a typed token says nothing of the stored one").isFalse();
+
+      assertThatThrownBy(() -> h.http.signed(link, get(s.address() + "/x"), t -> "Basic x", false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.getMessage())
+              .contains("didn't accept the token").contains("sign in with Atlassian"));
+      assertThat(h.http.tokenRefused("tk_httptest00002")).isTrue();
+
+      answer.set("AUTHENTICATION_DENIED");
+      assertThatThrownBy(() -> h.http.signed(link, get(s.address() + "/x"), t -> "Basic x", false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.getMessage()).contains("CAPTCHA"));
+
+      answer.set("OK");
+      assertThat(h.http.signed(typed, get(s.address() + "/x"), t -> "Basic x", false).status()).isEqualTo(200);
+      assertThat(h.http.tokenRefused("tk_httptest00002")).as("nor does a typed token that works").isTrue();
+      assertThat(h.http.signed(link, get(s.address() + "/x"), t -> "Basic x", false).status()).isEqualTo(200);
+      assertThat(h.http.tokenRefused("tk_httptest00002")).isFalse();
+    }
+  }
+
+  @Test
   void loopbackIsBlockedUnlessADevelopmentCoreAllowsIt() {
     try (TrackerServer s = new TrackerServer()) {
       s.json("GET", "/", 200, "{}");

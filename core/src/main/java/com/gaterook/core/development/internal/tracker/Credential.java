@@ -23,6 +23,34 @@ public interface Credential {
     return false;
   }
 
+  /**
+   * The token a connection keeps, whose refusal its state says; a typed one being tried, or a sign-in's, says nothing
+   * of a connection's token.
+   */
+  default boolean stored() {
+    return false;
+  }
+
+  /** {@code credential}, as the token its connection keeps. */
+  static Credential stored(Credential credential) {
+    return new Credential() {
+      @Override
+      public Held open() {
+        return credential.open();
+      }
+
+      @Override
+      public boolean renew(char[] refused) {
+        return credential.renew(refused);
+      }
+
+      @Override
+      public boolean stored() {
+        return true;
+      }
+    };
+  }
+
   /** The token's characters until {@link #close()}. */
   interface Held extends AutoCloseable {
     char[] chars();
