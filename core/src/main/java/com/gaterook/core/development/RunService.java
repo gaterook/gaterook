@@ -285,10 +285,10 @@ public class RunService {
   static final int MAX_ENDPOINTS = 20;
   /** Previews whose pictures are kept for their start; an older one has to be opened again. */
   static final int MAX_PREVIEWS_WITH_IMAGES = 4;
-  /** Runs active at once, whatever their account. */
-  static final int MAX_ACTIVE = 10;
   /** Runs of one account active at once, unless {@code development.runsPerAccount} says otherwise. */
-  static final int RUNS_PER_ACCOUNT = 3;
+  static final int RUNS_PER_ACCOUNT = 10;
+  /** Runs active at once, whatever their account: {@link #RUNS_PER_ACCOUNT} for each AI IDE. */
+  static final int MAX_ACTIVE = RUNS_PER_ACCOUNT * AgentCatalog.all().size();
   static final int MAX_ATTACHMENTS = 10;
   static final long MAX_ATTACHMENT = 10L * 1024 * 1024;
   static final long MAX_ATTACHMENTS_SIZE = 25L * 1024 * 1024;
@@ -3470,7 +3470,7 @@ public class RunService {
    * Holds a place for a run of {@code account} under {@code key}; 409 when GateRook or the account runs as many as
    * they may at once.
    */
-  private void reserve(String key, AgentAccounts.Account account) {
+  void reserve(String key, AgentAccounts.Account account) {
     reserve(key, account, null);
   }
 
@@ -3496,7 +3496,7 @@ public class RunService {
   }
 
   /** Why a run of {@code account} couldn't start now, or {@code null}. */
-  private String capProblem(AgentAccounts.Account account) {
+  String capProblem(AgentAccounts.Account account) {
     int limit = perAccount();
     synchronized (slots) {
       if (slots.size() >= MAX_ACTIVE) {
