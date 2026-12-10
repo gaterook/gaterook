@@ -289,6 +289,51 @@ public class TrackerSignIns implements DisposableBean {
     return out;
   }
 
+  /**
+   * Why a sign-in again can't use its connection's site, as what to do. Atlassian signs in with the account the browser
+   * is signed in to, which may be another one than the connection's: a site the sign-in reached says who it was.
+   */
+  private String notItsSite(String flowId, OAuthApps.App app, TrackerConnections.SignInTarget target,
+      List<SignInView.Site> listed, SignInBroker.Issued issued) {
+    String host = URI.create(target.baseUrl()).getHost();
+    String whose = target.whose() != null ? target.whose() : "this connection's account";
+    if (listed.isEmpty()) {
+      return "The Atlassian account you signed in with has allowed GateRook on no Jira site. Make sure your browser "
+          + "is signed in to Atlassian as " + whose + ", then sign in again and choose " + host + ".";
+    }
+    String allowed = hosts(listed);
+    String accountId;
+    try {
+      accountId = identify(flowId, app, issued, listed.get(0)).accountId();
+    } catch (RuntimeException e) {
+      accountId = null;
+    }
+    if (accountId == null || target.accountId() == null) {
+      return "The Atlassian account you signed in with has allowed GateRook on " + allowed + ", not on " + host
+          + ". Make sure your browser is signed in to Atlassian as " + whose + ", then sign in again and choose "
+          + host + ".";
+    }
+    if (!accountId.equals(target.accountId())) {
+      return "You signed in to Atlassian as another account than " + whose + ": it has allowed GateRook on "
+          + allowed + ", not on " + host + ". In your browser, switch Atlassian to " + whose + ", then sign in "
+          + "again and choose " + host + ".";
+    }
+    return "Your Atlassian account has allowed GateRook on " + allowed + ", not on " + host + ". Sign in again and "
+        + "choose " + host + " on Atlassian's page; if it isn't offered there, your account can't use that site.";
+  }
+
+  /** The hosts of the sites a sign-in reached, for a message: three at most, then how many more. */
+  private static String hosts(List<SignInView.Site> sites) {
+    List<String> named = sites.stream().map(s -> URI.create(s.url()).getHost()).distinct().toList();
+    List<String> shown = named.subList(0, Math.min(3, named.size()));
+    int more = named.size() - shown.size();
+    if (more > 0) {
+      return String.join(", ", shown) + " and " + more + " more " + (more == 1 ? "site" : "sites");
+    }
+    return shown.size() == 1 ? shown.getFirst()
+        : String.join(", ", shown.subList(0, shown.size() - 1)) + " and " + shown.getLast();
+  }
+
   /** What the person reads when a sign-in fails: the service's refusal in GateRook's words, or the tracker's. */
   private String failure(OAuthApps.App app, RuntimeException e) {
     if (e instanceof SignInBroker.Failure f) {
@@ -397,10 +442,10 @@ public class TrackerSignIns implements DisposableBean {
           if (target != null) {
             // A connection that used a token has no site id yet: its site is the one at its address.
             site = listed.stream().filter(s -> target.cloudId() != null ? s.cloudId().equals(target.cloudId())
-                : TrackerConnections.sameSite(s.url(), target.baseUrl())).findFirst().orElseThrow(
-                () -> new TrackerException(Kind.REJECTED, "Your Atlassian account didn't allow GateRook on the "
-                    + "site of " + target.name() + " (" + URI.create(target.baseUrl()).getHost() + "). Sign in "
-                    + "again and allow that site."));
+                : TrackerConnections.sameSite(s.url(), target.baseUrl())).findFirst().orElse(null);
+            if (site == null) {
+              throw new TrackerException(Kind.REJECTED, notItsSite(id, app, target, listed, got));
+            }
           } else if (listed.isEmpty()) {
             throw new TrackerException(Kind.REJECTED, "Your Atlassian account allowed GateRook on no Jira Cloud "
                 + "site. Sign in again and choose a site, or connect with an API token.");

@@ -346,8 +346,9 @@ describe('Ticket systems', () => {
       expect(openSignIn).toHaveBeenCalledWith('f9');
       expect(lastToast()).toMatchObject({
         title: 'Sign in with Atlassian',
-        body: "Atlassian's sign-in opens in your browser for alex@acme.example. Once you allow GateRook on "
-          + 'acme.atlassian.net, the connection signs in instead of using its token and renews itself; its tasks stay.',
+        body: "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it "
+          + 'shows another. Once you allow GateRook on acme.atlassian.net, the connection signs in instead of using its '
+          + 'token and renews itself; its tasks stay.',
       });
     });
   });
@@ -438,7 +439,8 @@ describe('Ticket systems', () => {
       expect(openSignIn).toHaveBeenCalledWith('f9');
       expect(lastToast()).toMatchObject({
         title: 'Sign in again',
-        body: "Atlassian's sign-in opens in your browser for alex@acme.example. Until you finish, the connection keeps working.",
+        body: "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it "
+          + 'shows another. Until you finish, the connection keeps working.',
       });
       api['signInFlow'].mockResolvedValue({
         flowId: 'f9',

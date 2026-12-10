@@ -400,10 +400,11 @@ public class TrackerConnections {
   // ── Sign-in in the browser ──────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * What signing in again needs to know of a connection, read from its verified row. {@code token}: the connection
-   * uses an API token, which the sign-in replaces on the same site.
+   * What signing in again needs to know of a connection, read from its verified row. {@code whose}: how the person
+   * knows its account, the token's email or the account's name, {@code null} when neither is known. {@code token}: the
+   * connection uses an API token, which the sign-in replaces on the same site.
    */
-  public record SignInTarget(String id, String kind, String name, String accountId, String cloudId, String baseUrl,
+  public record SignInTarget(String id, String kind, String whose, String accountId, String cloudId, String baseUrl,
       boolean token) {}
 
   /**
@@ -418,8 +419,8 @@ public class TrackerConnections {
       throw ProblemException.conflict("Connected with a token", "This connection uses a token. Replace the token "
           + "instead of signing in.");
     }
-    return new SignInTarget(row.getId(), row.getKind(), row.getName(), row.getAccountId(), cloudId(row),
-        row.getBaseUrl(), token);
+    return new SignInTarget(row.getId(), row.getKind(), row.getLogin() != null ? row.getLogin()
+        : row.getAccountName(), row.getAccountId(), cloudId(row), row.getBaseUrl(), token);
   }
 
   /** A Jira Cloud site connected with an API token, which can sign in with Atlassian in its place. */

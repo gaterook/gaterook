@@ -513,12 +513,14 @@ export class TrackersPage {
         return;
       }
       const who = row.c.login ?? row.c.accountName;
+      // The provider signs in with the account the browser is signed in to, which may be another one.
+      const as = who ? ` Sign in as ${who}, switching accounts if it shows another.` : '';
       this.toasts.show(row.oauth ? {
         title: 'Sign in again',
-        body: `${row.provider}'s sign-in opens in your browser${who ? ` for ${who}` : ''}. Until you finish, the connection keeps working.`,
+        body: `${row.provider}'s sign-in opens in your browser.${as} Until you finish, the connection keeps working.`,
       } : {
         title: `Sign in with ${row.provider}`,
-        body: `${row.provider}'s sign-in opens in your browser${who ? ` for ${who}` : ''}. Once you allow GateRook on ${row.host}, the connection signs in instead of using its token and renews itself; its tasks stay.`,
+        body: `${row.provider}'s sign-in opens in your browser.${as} Once you allow GateRook on ${row.host}, the connection signs in instead of using its token and renews itself; its tasks stay.`,
       });
     } catch (err) {
       const p = problem(err, failed);
