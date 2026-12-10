@@ -85,6 +85,8 @@ interface Row {
   /** Who the sign-in is with: Atlassian or GitHub. */
   readonly provider: string;
   readonly access: string;
+  /** A Jira Cloud site connected with an API token, which can sign in with Atlassian in its place. */
+  readonly canSignIn: boolean;
 }
 
 interface FolderDraft {
@@ -170,8 +172,9 @@ export class TrackersPage {
 
   protected readonly kinds = KIT_KINDS;
 
-  protected readonly rows = computed<readonly Row[]>(() =>
-    (this.store.connections() ?? []).map((c) => {
+  protected readonly rows = computed<readonly Row[]>(() => {
+    const atlassian = !!this.store.kinds()?.find((k) => k.kind === 'jira')?.connectForm.signIn?.available;
+    return (this.store.connections() ?? []).map((c) => {
       const kind = kitKindInfo(kitKind(c));
       const oauth = c.auth === 'oauth';
       const provider = kind.kind === 'jira' ? 'Atlassian' : 'GitHub';
@@ -185,9 +188,10 @@ export class TrackersPage {
         oauth,
         provider,
         access: c.accountName ? `${access} ${as} ${c.accountName}` : access,
+        canSignIn: !oauth && kind.kind === 'jira' && c.deployment === 'cloud' && atlassian,
       };
-    }),
-  );
+    });
+  });
   protected readonly names = computed(() => this.rows().map((r) => r.c.name));
   protected readonly hosts = computed(() => this.rows().map((r) => r.host));
   protected readonly firstRun = computed(() => this.store.connections()?.length === 0);
@@ -474,12 +478,13 @@ export class TrackersPage {
   // ── Sign in again ────────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * The tracker's sign-in again, for the same account and site; until it finishes, the connection keeps working. The
-   * desktop opens its page from the flow id; until the desktop can, the button is laid out without acting. A failure
-   * says what the core says; success shows in the row, read again on the core's event.
+   * The tracker's sign-in again, for the same account and site; until it finishes, the connection keeps working. A
+   * Jira Cloud site connected with an API token signs in the same way, and the sign-in takes the token's place: the
+   * connection and its tasks stay, and it renews itself from then on. The desktop opens its page from the flow id. A
+   * failure says what the core says; success shows in the row, read again on the core's event.
    */
   protected async signInAgain(row: Row): Promise<void> {
-    const failed = `${row.host} wasn’t signed in again`;
+    const failed = row.oauth ? `${row.host} wasn’t signed in again` : `${row.host} didn’t move to signing in`;
     const id = row.c.id;
     const under = this.following.get(id);
     if (under) {
@@ -508,9 +513,12 @@ export class TrackersPage {
         return;
       }
       const who = row.c.login ?? row.c.accountName;
-      this.toasts.show({
+      this.toasts.show(row.oauth ? {
         title: 'Sign in again',
         body: `${row.provider}'s sign-in opens in your browser${who ? ` for ${who}` : ''}. Until you finish, the connection keeps working.`,
+      } : {
+        title: `Sign in with ${row.provider}`,
+        body: `${row.provider}'s sign-in opens in your browser${who ? ` for ${who}` : ''}. Once you allow GateRook on ${row.host}, the connection signs in instead of using its token and renews itself; its tasks stay.`,
       });
     } catch (err) {
       const p = problem(err, failed);

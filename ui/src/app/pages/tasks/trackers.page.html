@@ -94,6 +94,9 @@
                   <span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Changed outside GateRook</span></span>
                 } @else if (r.c.state === 'needs-sign-in') {
                   <span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Sign-in needed</span></span>
+                } @else if (r.c.state === 'token-refused') {
+                  <span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Token refused</span></span>
+                  <div class="gw-text-caption gw-fg-muted">{{ r.kind.kind === 'jira' ? 'Jira' : 'The ticket system' }} no longer takes it: it may have expired or been revoked.</div>
                 } @else {
                   <span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Connected</span></span>
                 }
@@ -103,6 +106,10 @@
                   <!-- Laid out until the desktop can open a tracker's sign-in page: then it starts signInAgain(r). -->
                   <button class="gw-btn gw-btn--sm" type="button" (click)="signInAgain(r)" [attr.aria-busy]="starting() === r.c.id ? 'true' : null" [attr.aria-disabled]="starting() === r.c.id ? 'true' : null">@if (starting() === r.c.id) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>} Sign in again<span class="gw-sr-only"> to {{ r.host }}</span></button>
                 } @else {
+                  @if (r.canSignIn) {
+                    <!-- The sign-in takes the token's place on the same site and account, and renews itself. -->
+                    <button class="gw-btn gw-btn--sm" type="button" (click)="signInAgain(r)" [attr.aria-busy]="starting() === r.c.id ? 'true' : null" [attr.aria-disabled]="starting() === r.c.id ? 'true' : null">@if (starting() === r.c.id) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>} Sign in with {{ r.provider }}<span class="gw-sr-only"> to {{ r.host }}</span></button>
+                  }
                   <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openReplace(r, $event.currentTarget)"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg> Replace token<span class="gw-sr-only"> of {{ r.host }}</span></button>
                 }
                 <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openDisconnect(r, $event.currentTarget)">Disconnect<span class="gw-sr-only"> {{ r.host }}</span></button>

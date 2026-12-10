@@ -320,6 +320,38 @@ describe('Ticket systems', () => {
     expect(el.querySelector('#tr-tab-github-com-2')!.getAttribute('aria-selected')).toBe('true');
   });
 
+  describe('A Jira Cloud token Jira no longer takes', () => {
+    it('says the token was refused and offers Sign in with Atlassian in its place, beside Replace token', async () => {
+      api['trackers'].mockResolvedValue([
+        { kind: 'jira', label: 'Jira', connectForm: { fields: [], signIn: { available: true, label: 'Sign in with Atlassian',
+          deployment: 'cloud', hint: '' } } },
+        { kind: 'github', label: 'GitHub', connectForm: { fields: [] } },
+      ]);
+      api['connections'].mockResolvedValue([
+        { ...JIRA, state: 'token-refused' },
+        { ...JIRA, id: 'tc_3', name: 'data-center', baseUrl: 'https://jira.acme.example', deployment: 'datacenter',
+          login: null },
+      ]);
+      const { el, click, button, lastToast } = await render();
+      const rows = Array.from(el.querySelectorAll('#tr-conns tbody tr'));
+      expect(rows[0].querySelector('.gw-status--warning')!.textContent!.trim()).toBe('Token refused');
+      expect(rows[0].textContent).toContain('Jira no longer takes it: it may have expired or been revoked.');
+      expect(button('Replace token of acme.atlassian.net')).toBeDefined();
+      expect(rows[1].textContent).toContain('Replace token');
+      expect(rows[1].textContent).not.toContain('Sign in with');
+
+      await click(button('Sign in with Atlassian to acme.atlassian.net'));
+
+      expect(api['signInAgain']).toHaveBeenCalledWith('tc_1');
+      expect(openSignIn).toHaveBeenCalledWith('f9');
+      expect(lastToast()).toMatchObject({
+        title: 'Sign in with Atlassian',
+        body: "Atlassian's sign-in opens in your browser for alex@acme.example. Once you allow GateRook on "
+          + 'acme.atlassian.net, the connection signs in instead of using its token and renews itself; its tasks stay.',
+      });
+    });
+  });
+
   describe('A connection made by signing in', () => {
     const SIGNED_IN: TrackerConnection = { ...JIRA, auth: 'oauth' };
 

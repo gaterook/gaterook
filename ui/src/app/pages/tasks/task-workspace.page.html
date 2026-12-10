@@ -70,6 +70,8 @@
               <p class="gw-alert__title">Some tasks could not be refreshed</p>
               @for (error of errors(); track $index) { <p class="gw-alert__body">{{ error }}</p> }
               <button type="button" class="gw-btn gw-btn--sm" (click)="listing.refresh()">Retry sync</button>
+              <!-- A token the ticket system refused is replaced, or a sign-in takes its place, in Ticket systems. -->
+              <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks/trackers">Open Ticket systems</a>
             </div></div>
           }
           @if (filtered().length) {

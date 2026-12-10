@@ -97,7 +97,10 @@ public class TrackerSignIns implements DisposableBean {
     return open(app, null);
   }
 
-  /** Starts a sign-in again for connection {@code id}, which keeps it for the same account and site. */
+  /**
+   * Starts a sign-in again for connection {@code id}, which keeps it for the same account and site; for a Jira Cloud
+   * site connected with an API token, the sign-in takes the token's place.
+   */
   public SignInView again(String id) {
     TrackerConnections.SignInTarget target = connections.signInTarget(id);
     OAuthApps.App app = apps.app(target.kind());
@@ -392,7 +395,9 @@ public class TrackerSignIns implements DisposableBean {
         if (app.kind().equals("jira")) {
           List<SignInView.Site> listed = sites(this, got);
           if (target != null) {
-            site = listed.stream().filter(s -> s.cloudId().equals(target.cloudId())).findFirst().orElseThrow(
+            // A connection that used a token has no site id yet: its site is the one at its address.
+            site = listed.stream().filter(s -> target.cloudId() != null ? s.cloudId().equals(target.cloudId())
+                : TrackerConnections.sameSite(s.url(), target.baseUrl())).findFirst().orElseThrow(
                 () -> new TrackerException(Kind.REJECTED, "Your Atlassian account didn't allow GateRook on the "
                     + "site of " + target.name() + " (" + URI.create(target.baseUrl()).getHost() + "). Sign in "
                     + "again and allow that site."));
