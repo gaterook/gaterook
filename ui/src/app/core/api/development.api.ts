@@ -241,13 +241,22 @@ export interface IssueFieldEdit {
   readonly key: string;
   readonly field: string;
   readonly from: IssueFieldValue;
+  /** Null when the new text comes as `toDoc`. */
   readonly to: IssueFieldValue;
+  /** A formatted text from the visual editor, written as the tracker's markup by the core. */
+  readonly toDoc?: IssueDescriptionNode;
+  /** Pictures pasted into `toDoc`, attached to the issue; its screenshot indices refer to them. */
+  readonly images?: readonly IssueImage[];
 }
 
-/** The field as the tracker has it after the change (null when it couldn't be read back), and the values masked. */
+/**
+ * The field as the tracker has it after the change (null when it couldn't be read back), the values masked and what
+ * the person should check (a picture that wasn't attached).
+ */
 export interface IssueFieldEdited {
   readonly field: IssueField | null;
   readonly masked: number;
+  readonly warnings?: readonly string[];
 }
 
 /** The core refused a change because the field changed in the tracker after the person read it. */
@@ -319,14 +328,18 @@ export interface IssueImage {
   readonly data: string;
 }
 
-/** The rich-text nodes accepted by issue creation. Screenshot indices refer to the request's images. */
+/**
+ * The rich-text nodes accepted by issue creation and by a change of a formatted field. Screenshot indices refer to the
+ * request's images. `raw` (in a line) and `raw_block` (a whole block at the top) carry Jira markup the editor kept
+ * as it was, written back unchanged: only Jira takes them.
+ */
 export interface IssueDescriptionNode {
   readonly type: 'doc' | 'paragraph' | 'heading' | 'blockquote' | 'bullet_list' | 'ordered_list' | 'list_item' | 'code_block'
-    | 'text' | 'hard_break' | 'screenshot';
+    | 'text' | 'hard_break' | 'screenshot' | 'raw' | 'raw_block';
   readonly content?: readonly IssueDescriptionNode[];
   readonly text?: string;
   readonly marks?: readonly { readonly type: 'em' | 'strong' | 'code' }[];
-  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: number };
+  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: number; readonly wiki?: string };
 }
 
 export interface CreateIssue {

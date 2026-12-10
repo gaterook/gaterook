@@ -189,6 +189,14 @@ public interface IssueTracker {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " issues can't be changed in GateRook.");
   }
 
+  /**
+   * Attaches pictures to the verified issue and answers, for each in order, the name the tracker confirmed, or
+   * {@code null}. Only a tracker that takes pictures can.
+   */
+  default List<String> attachImages(Link link, StatusTarget target, List<CreateRequest.Image> images) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't take pictures from GateRook.");
+  }
+
   /** Writes {@code value}, already checked against fresh choices, into {@code field} of the verified target. */
   default void applyField(Link link, StatusTarget target, IssueFields.Field field, FieldValue value) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " issues can't be changed in GateRook.");

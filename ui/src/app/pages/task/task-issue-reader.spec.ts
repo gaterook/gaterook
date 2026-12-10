@@ -70,6 +70,7 @@ async function render(editing = true) {
   fixture.componentRef.setInput('tracker', 'Jira');
   fixture.componentRef.setInput('jira', true);
   fixture.componentRef.setInput('editing', editing);
+  fixture.componentRef.setInput('pictureUploads', true);
   const edited: IssueField[] = [];
   fixture.componentInstance.edited.subscribe(f => edited.push(f));
   const host = fixture.nativeElement as HTMLElement;
@@ -95,7 +96,24 @@ async function render(editing = true) {
     await settle();
   };
   const emit = (type: string, e: unknown) => handlers.filter(([t]) => t === type).forEach(([, fn]) => fn(e));
-  return { fixture, host, settle, squash, button, click, type, edited, emit };
+  /** The visual editor of a formatted field, once it has loaded. */
+  const visual = async (id: string) => {
+    await vi.waitFor(() => expect(host.querySelector(`#tk-edit-${id}-desc[contenteditable=true]`)).not.toBeNull());
+    await settle();
+    return host.querySelector<HTMLElement>(`#tk-edit-${id}-desc`)!;
+  };
+  /** Pastes text, or pictures, where the cursor is in the visual editor. */
+  const paste = async (editor: HTMLElement, text: string, files: File[] = []) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { files, getData: (t: string) => t === 'text/plain' ? text : '' } });
+    editor.dispatchEvent(event);
+    await settle();
+  };
+  const press = async (editor: HTMLElement, init: KeyboardEventInit) => {
+    editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    await settle();
+  };
+  return { fixture, host, settle, squash, button, click, type, edited, emit, visual, paste, press };
 }
 
 describe('The issue tab: changing fields', () => {
@@ -163,8 +181,8 @@ describe('The issue tab: changing fields', () => {
     expect(TestBed.inject(ToastService).toasts().at(-1)?.body).toContain('masked 1 value');
   });
 
-  it('edits the description as Jira markup and keeps the draft when Jira changed it in between', async () => {
-    const { host, button, click, type, settle } = await render();
+  it('edits the description in the visual editor and keeps the draft when Jira changed it in between', async () => {
+    const { host, button, click, settle, visual, paste, press } = await render();
     const changed = { type: 'urn:gaterook:development:issue-field-changed', title: 'The field has changed',
       detail: 'Description changed in Jira after you opened it. Check its new value before you change it.' };
     api['editIssueField'].mockRejectedValueOnce(new ApiError('conflict', 409, changed, changed));
@@ -173,38 +191,94 @@ describe('The issue tab: changing fields', () => {
       f.id === 'description' ? { ...f, text: 'Webhooks retry three times.' } : f) });
 
     await click(button('Edit Description'));
-    const box = host.querySelector<HTMLTextAreaElement>('textarea#tk-edit-description')!;
-    expect(box.value).toBe('Refund webhooks that fail are lost.');
-    expect(host.textContent).toContain('Jira formatting');
-    await type(box, 'h2. Why\nRefunds are lost.');
-    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
-    await settle();
+    const editor = await visual('description');
+    expect(editor.textContent).toBe('Refund webhooks that fail are lost.');
+    expect(editor.getAttribute('aria-labelledby')).toBe('tk-edit-description-desc-l');
+    expect(host.querySelector('#tk-edit-description-desc-l')?.textContent).toBe('Description');
+    // The cursor starts at the end of the text.
+    await paste(editor, ' Retry them.');
+    await press(editor, { key: 'Enter', metaKey: true });
 
+    const toDoc = { type: 'doc', content: [{ type: 'paragraph',
+      content: [{ type: 'text', text: 'Refund webhooks that fail are lost. Retry them.' }] }] };
     expect(api['editIssueField']).toHaveBeenCalledExactlyOnceWith({ connection: 'tc_1', key: 'PAY-311',
-      field: 'description', from: 'Refund webhooks that fail are lost.', to: 'h2. Why\nRefunds are lost.' });
+      field: 'description', from: 'Refund webhooks that fail are lost.', to: null, toDoc });
     expect(host.querySelector('[role=alert]')?.textContent).toContain('Jira now has: Webhooks retry three times.');
     expect(api['issueFields']).toHaveBeenCalledTimes(2);
-    expect(host.querySelector<HTMLTextAreaElement>('textarea#tk-edit-description')?.value)
-      .toBe('h2. Why\nRefunds are lost.');
+    expect(host.querySelector('#tk-edit-description-desc')?.textContent).toBe('Refund webhooks that fail are lost. Retry them.');
 
     // The newer value was shown, so the next Save replaces it knowingly: from is what the person has now seen.
-    api['editIssueField'].mockResolvedValue({ field: null, masked: 0 });
+    api['editIssueField'].mockResolvedValue({ field: null, masked: 0, warnings: [] });
     await click(button('Save over it Description'));
+    await settle();
     expect(api['editIssueField']).toHaveBeenLastCalledWith({ connection: 'tc_1', key: 'PAY-311',
-      field: 'description', from: 'Webhooks retry three times.', to: 'h2. Why\nRefunds are lost.' });
+      field: 'description', from: 'Webhooks retry three times.', to: null, toDoc });
+  });
+
+  it('keeps Jira formatting the editor can’t show, shows the issue’s pictures and sends back blocks left alone', async () => {
+    const png = 'iVBORw0KGgo=';
+    api['issueDetails'].mockResolvedValue({ acceptanceCriteria: null, comments: [], leftOut: [],
+      images: [{ id: '1', name: 'screenshot-1.png', mimeType: 'image/png', data: png }] });
+    const text = 'h2. Steps\n||Step||Result||\n|1|ok|\n\nSee [the log|https://example.test/log] !screenshot-1.png|thumbnail!';
+    api['issueFields'].mockResolvedValue({ ...FIELDS, fields: FIELDS.fields.map(f =>
+      f.id === 'description' ? { ...f, text } : f) });
+    const { host, button, click, settle, visual, paste } = await render();
+    api['editIssueField'].mockResolvedValue({ field: null, masked: 0,
+      warnings: ['Not every picture was attached. Check the issue’s attachments.'] });
+
+    await click(button('Edit Description'));
+    const editor = await visual('description');
+    expect(editor.querySelector('div[data-kept] pre')?.textContent).toBe('||Step||Result||\n|1|ok|');
+    expect(editor.querySelector('code[data-kept]')?.textContent).toBe('[the log|https://example.test/log]');
+    expect(editor.querySelector('img[data-kept]')?.getAttribute('src')).toBe(`data:image/png;base64,${png}`);
+    expect(editor.querySelector('img[data-kept]')?.getAttribute('alt')).toBe('screenshot-1.png');
+    expect(host.textContent).toContain('Tables, panels and other Jira formatting');
+
+    // Nothing changed: Save closes the editor without a request.
+    await click(button('Save Description'));
+    expect(api['editIssueField']).not.toHaveBeenCalled();
+    expect(host.querySelector('#tk-edit-description-desc')).toBeNull();
+
+    await click(button('Edit Description'));
+    const again = await visual('description');
+    // The last paragraph changes: its link and picture stay as written in it, the blocks above go back as they were.
+    await paste(again, ' Repro: ');
+    const picture = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' });
+    await paste(again, '', [picture]);
+    await vi.waitFor(() => expect(again.querySelector('img[alt="Screenshot 1"]')).not.toBeNull());
+    await click(button('Save Description'));
+    await settle();
+
+    const sent = api['editIssueField'].mock.calls[0][0];
+    expect(sent).toMatchObject({ field: 'description', from: text, to: null });
+    expect(sent.toDoc.content).toEqual([
+      { type: 'raw_block', attrs: { wiki: 'h2. Steps' } },
+      { type: 'raw_block', attrs: { wiki: '||Step||Result||\n|1|ok|' } },
+      { type: 'paragraph', content: [{ type: 'text', text: 'See ' },
+        { type: 'raw', attrs: { wiki: '[the log|https://example.test/log]' } }, { type: 'text', text: ' ' },
+        { type: 'raw', attrs: { wiki: '!screenshot-1.png|thumbnail!' } }, { type: 'text', text: ' Repro: ' },
+        { type: 'screenshot', attrs: { index: 0 } }] },
+    ]);
+    expect(sent.images).toEqual([{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }]);
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({ tone: 'warning',
+      body: 'Not every picture was attached. Check the issue’s attachments.' });
   });
 
   it('cancels a description draft only with Cancel, not with Escape', async () => {
-    const { host, button, click, type, settle } = await render();
+    const { host, button, click, visual, paste, press } = await render();
 
     await click(button('Edit Description'));
-    const box = host.querySelector<HTMLTextAreaElement>('textarea#tk-edit-description')!;
-    await type(box, 'A draft');
-    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await settle();
-    expect(host.querySelector('textarea#tk-edit-description')).not.toBeNull();
+    const editor = await visual('description');
+    await press(editor, { key: 'Escape' });
+    expect(host.querySelector('#tk-edit-description-desc')).toBeNull();
+
+    await click(button('Edit Description'));
+    const again = await visual('description');
+    await paste(again, 'A draft ');
+    await press(again, { key: 'Escape' });
+    expect(host.querySelector('#tk-edit-description-desc')).not.toBeNull();
     await click(button('Cancel', host.querySelector('gw-issue-field-editor')!));
-    expect(host.querySelector('textarea#tk-edit-description')).toBeNull();
+    expect(host.querySelector('#tk-edit-description-desc')).toBeNull();
     expect(document.activeElement).toBe(button('Edit Description'));
   });
 
@@ -225,10 +299,10 @@ describe('The issue tab: changing fields', () => {
   });
 
   it('keeps the fields and an open editor when reading them again fails', async () => {
-    const { host, button, click, type, settle, emit } = await render();
+    const { host, button, click, settle, emit, visual, paste } = await render();
 
     await click(button('Edit Description'));
-    await type(host.querySelector<HTMLTextAreaElement>('textarea#tk-edit-description')!, 'Draft text');
+    await paste(await visual('description'), ' Draft text');
     api['issueFields'].mockRejectedValueOnce(new ApiError('network', 0, {}));
     // The editor is open, so another window's change doesn't read the fields again; a conflict does.
     emit('development.issue-changed', { connectionId: 'tc_1', key: 'PAY-311', field: 'description' });
@@ -242,7 +316,7 @@ describe('The issue tab: changing fields', () => {
     await settle();
 
     expect(api['issueFields']).toHaveBeenCalledTimes(2);
-    expect(host.querySelector<HTMLTextAreaElement>('textarea#tk-edit-description')?.value).toBe('Draft text');
+    expect(host.querySelector('#tk-edit-description-desc')?.textContent).toBe('Refund webhooks that fail are lost. Draft text');
     expect(button('Medium, change Priority')).not.toBeNull();
     expect(host.querySelector('.gw-alert--warning[role=alert]')).not.toBeNull();
   });

@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { NodeSelection, Selection } from '@atlaskit/editor-prosemirror/state';
+import type { EditorView } from '@atlaskit/editor-prosemirror/view';
 import { provideKitIcons } from '../../kit/icons';
 import { GwIssueDescription } from './issue-description';
 
@@ -174,5 +176,40 @@ describe('Issue description editor', () => {
     remove.click();
     expect(fixture.componentInstance.unsupportedImages()).toBe(false);
     expect(read().description).toBe('BeforeAfter');
+  });
+
+  it('pastes a copy that held kept Jira markup back as kept markup, not as text', async () => {
+    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    const fixture = TestBed.createComponent(GwIssueDescription);
+    fixture.componentRef.setInput('initialDraft', {
+      document: { type: 'doc', version: 1, content: [
+        { type: 'jiraRawBlock', attrs: { wiki: '||a||b||\n|1|2|' } },
+        { type: 'paragraph', content: [{ type: 'text', text: 'end' }] },
+      ] },
+      images: new Map(),
+      text: '',
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const host = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => expect(host.querySelector('[role=textbox] div[data-kept]')).not.toBeNull());
+    const editor = host.querySelector<HTMLElement>('[role=textbox]')!;
+    const view = (fixture.componentInstance as unknown as { view: EditorView }).view;
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+    let copied = '';
+    const copy = new Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(copy, 'clipboardData', { value: { setData: (_: string, text: string) => (copied = text) } });
+    editor.dispatchEvent(copy);
+    expect(copied).toBe('||a||b||\n|1|2|');
+
+    view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [], getData: (type: string) => type === 'text/plain' ? copied : '' } });
+    editor.dispatchEvent(paste);
+    await fixture.whenStable();
+
+    expect(editor.querySelectorAll('div[data-kept]')).toHaveLength(2);
+    expect(fixture.componentInstance.read().descriptionDoc.content?.filter(node => node.type === 'raw_block'))
+      .toEqual([{ type: 'raw_block', attrs: { wiki: '||a||b||\n|1|2|' } }, { type: 'raw_block', attrs: { wiki: '||a||b||\n|1|2|' } }]);
   });
 });

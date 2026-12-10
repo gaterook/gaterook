@@ -143,13 +143,25 @@ class IssuesController {
    */
   @PostMapping("/api/development/issue/fields")
   Trackers.FieldEdited editField(@RequestBody JsonNode body) {
-    JsonNode request = StrictBody.object(body, Set.of("connection", "key", "field", "from", "to"));
+    JsonNode request = StrictBody.object(body, Set.of("connection", "key", "field", "from", "to", "toDoc", "images"));
     if (!request.has("from") || !request.has("to")) {
       throw ApiRequestException.unprocessable("Field value", "Send the value you saw as from and the new one as to.",
           request.has("from") ? "/to" : "/from");
     }
+    // A formatted text from the visual editor comes as toDoc, with the pictures pasted into it.
+    List<Trackers.ImageInput> images = new ArrayList<>();
+    JsonNode pictures = request.path("images");
+    if (!pictures.isMissingNode()) {
+      if (!pictures.isArray() || pictures.size() > Trackers.MAX_IMAGES) {
+        throw ApiRequestException.unprocessable("Pictures", "Send up to " + Trackers.MAX_IMAGES + " pictures.", "/images");
+      }
+      for (JsonNode item : pictures) {
+        JsonNode picture = StrictBody.object(item, Set.of("mimeType", "data"));
+        images.add(new Trackers.ImageInput(StrictBody.text(picture, "mimeType"), StrictBody.text(picture, "data")));
+      }
+    }
     return trackers.editIssueField(StrictBody.text(request, "connection"), StrictBody.text(request, "key"),
-        StrictBody.text(request, "field"), request.get("from"), request.get("to"));
+        StrictBody.text(request, "field"), request.get("from"), request.get("to"), request.get("toDoc"), images);
   }
 
   /** People a person field of the issue can be set to; {@code q} narrows them by name. */

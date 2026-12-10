@@ -47,7 +47,7 @@
     @if (readSource() && issue(); as ticket) {
       <gw-task-issue-reader role="tabpanel" id="work-issue-reader" aria-labelledby="work-tab-issue" tabindex="0"
         [hidden]="!issueTab()" [issue]="ticket" [tracker]="tracker()" [jira]="trackerKind() === 'jira'"
-        [editing]="issueEditing()" [statusBusy]="!!statusChange()" (edited)="issueEdited()"
+        [editing]="issueEditing()" [pictureUploads]="issuePictures()" [statusBusy]="!!statusChange()" (edited)="issueEdited()"
         (statusChanged)="ticketStatusChanged($event)" />
     } @else {
       <article class="work-reader" id="work-issue-reader" role="tabpanel" aria-labelledby="work-tab-issue" tabindex="0" [hidden]="!issueTab()">

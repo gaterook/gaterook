@@ -33,7 +33,8 @@ class BodyLimit implements WebMvcConfigurer {
 
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
-    registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues");
+    // An issue's text with its pictures: a new one, or a field changed in the issue tab.
+    registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues", "/api/development/issue/fields");
     registry.addInterceptor(limit(DRAFT_BODY)).addPathPatterns("/api/development/issues/draft");
     registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs",
         "/api/development/runs/{id}/messages");

@@ -356,6 +356,10 @@ export class TaskPage {
   protected readonly issueEditing = computed(
     () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.editing,
   );
+  /** The issue's tracker takes pictures pasted into a formatted field. */
+  protected readonly issuePictures = computed(
+    () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.attachments,
+  );
   protected readonly title = computed(
     () => this.issue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
   );

@@ -54,6 +54,10 @@ gw-issue-description {
     .ProseMirror-selectednode {
       outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
     }
+    // A block of Jira markup kept as written (issue-description-model.ts) stands apart from the text around it.
+    div[data-kept] {
+      margin-block: var(--gw-space-3);
+    }
     code,
     pre {
       font-family: var(--gw-font-family-mono);
