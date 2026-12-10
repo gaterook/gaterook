@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.internal.agents.AgentAccounts;
+import com.gaterook.core.development.internal.agents.AgentCatalog;
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
@@ -34,7 +35,9 @@ import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
+import com.gaterook.core.platform.SettingStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -88,8 +91,33 @@ class RunServiceTest {
   }
 
   private static RunService service(List<AgentSession.Factory> factories) {
+    return service(factories, null);
+  }
+
+  private static RunService service(List<AgentSession.Factory> factories, SettingStore settings) {
     return new RunService(null, null, null, null, null, factories, null, null, null, null, null, null,
-        null, null, null, null, null, null, null, null, null, null, WINDOW, null, null);
+        settings, null, null, null, null, null, null, null, null, null, WINDOW, null, null);
+  }
+
+  private static final List<AgentSession.Factory> SESSIONS = List.of(
+      factory("claude-stream"), factory("acp"), factory("codex-app-server"));
+
+  private static AgentAccounts.Account account(String id, String name) {
+    return new AgentAccounts.Account(id, "claude-code", name, Path.of("/accounts", id), false, false,
+        null, null, null, Instant.EPOCH, 1, true);
+  }
+
+  private static RunService openRuns(SettingStore.Setting development) {
+    SettingStore settings = mock(SettingStore.class);
+    when(settings.find("development")).thenReturn(Optional.ofNullable(development));
+    return service(SESSIONS, settings);
+  }
+
+  /** Holds {@code n} places for {@code name} and returns that account. */
+  private static AgentAccounts.Account hold(RunService runs, String name, int n) {
+    AgentAccounts.Account account = account("acct-" + name, name);
+    for (int i = 0; i < n; i++) runs.reserve(name + "-" + i, account);
+    return account;
   }
 
   @Test
@@ -117,6 +145,46 @@ class RunServiceTest {
         .isInstanceOf(IllegalStateException.class).hasMessageContaining("acp");
     assertThatCode(() -> service(List.of(factory("claude-stream"), factory("acp"), factory("codex-app-server"))))
         .doesNotThrowAnyException();
+  }
+
+  @Test
+  void anAccountRunsTenTasksAndEveryIdeCanDoThatAtOnce() {
+    assertThat(AgentCatalog.all()).hasSize(5);
+    assertThat(RunService.RUNS_PER_ACCOUNT).isEqualTo(10);
+    assertThat(RunService.MAX_ACTIVE).isEqualTo(50);
+
+    RunService runs = openRuns(null);
+    AgentAccounts.Account claude = hold(runs, "Claude Code", 10);
+    String full = "10 runs of Claude Code are active, the most it runs at once. Stop one to start another.";
+    assertThat(runs.capProblem(claude)).isEqualTo(full);
+    assertThatThrownBy(() -> runs.reserve("claude-extra", claude))
+        .isInstanceOf(ProblemException.class)
+        .hasMessage(full)
+        .extracting(ex -> ((ProblemException) ex).title())
+        .isEqualTo("Too many runs");
+
+    for (String ide : List.of("Codex", "Cursor", "GitHub Copilot", "Antigravity")) hold(runs, ide, 10);
+    AgentAccounts.Account another = account("acct-another", "Another account");
+    String overall = "50 runs are active, the most GateRook runs at once. Stop one to start another.";
+    assertThat(runs.capProblem(another)).isEqualTo(overall);
+    assertThatThrownBy(() -> runs.reserve("over-the-cap", another)).hasMessage(overall);
+  }
+
+  @Test
+  void aStoredPerAccountLimitInsideTheOverallCapWinsAndOnePastItDoesNot() {
+    var four = new SettingStore.Setting("development",
+        JsonNodeFactory.instance.objectNode().put("runsPerAccount", 4), 1, Instant.EPOCH);
+    RunService limited = openRuns(four);
+    AgentAccounts.Account claude = hold(limited, "Claude Code", 4);
+    assertThatThrownBy(() -> limited.reserve("fifth", claude))
+        .hasMessage("4 runs of Claude Code are active, the most it runs at once. Stop one to start another.");
+
+    var pastTheCap = new SettingStore.Setting("development",
+        JsonNodeFactory.instance.objectNode().put("runsPerAccount", 51), 1, Instant.EPOCH);
+    RunService ignored = openRuns(pastTheCap);
+    AgentAccounts.Account cursor = hold(ignored, "Cursor", 10);
+    assertThatThrownBy(() -> ignored.reserve("eleventh", cursor))
+        .hasMessage("10 runs of Cursor are active, the most it runs at once. Stop one to start another.");
   }
 
   @Test
