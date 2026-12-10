@@ -63,11 +63,14 @@ export class TaskWorkspacePage {
   });
   protected readonly typeFilter = signal('');
   protected readonly views = STATUS_VIEWS.filter(view => !view.menu);
-  protected readonly menuViews = STATUS_VIEWS.filter(view => view.menu);
+  /** How many toggles fit on one line before More views; the others move to the top of its menu, in order. */
+  protected readonly fitting = signal(this.views.length);
+  protected readonly menuViews = computed(() => [...this.views.slice(this.fitting()), ...STATUS_VIEWS.filter(view => view.menu)]);
   protected readonly statusView = computed<StatusView>(() =>
     STATUS_VIEWS.find(view => view.id === this.status() && view.id !== 'open')?.id ?? 'open');
   /** The shown view if it is under More views, which is then pressed and named after it. */
-  protected readonly menuView = computed(() => this.menuViews.find(view => view.id === this.statusView()) ?? null);
+  protected readonly menuView = computed(() => this.menuViews().find(view => view.id === this.statusView()) ?? null);
+  private readonly viewsRow = viewChild<ElementRef<HTMLElement>>('statusViews');
   /** The list whose pages and sync the footer and Load more speak of: the done issues under Done. */
   private readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
   private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
@@ -280,6 +283,30 @@ export class TaskWorkspacePage {
       this.listing.refresh(event.connectionId);
       this.doneListing.refresh(event.connectionId);
     }));
+    // Watch the toggles as well as the row: a count that gains a digit can push one out of it.
+    effect(onCleanup => {
+      const row = this.viewsRow()?.nativeElement;
+      if (!row) return;
+      const observer = new ResizeObserver(() => this.fitViews(row));
+      observer.observe(row);
+      for (const toggle of row.querySelectorAll(':scope > [data-view]')) observer.observe(toggle);
+      onCleanup(() => observer.disconnect());
+    });
+  }
+
+  private fitViews(row: HTMLElement): void {
+    const width = row.getBoundingClientRect().width;
+    if (!width) return;
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+    let used = row.querySelector('.gw-menu-host')!.getBoundingClientRect().width;
+    let fitting = 0;
+    for (const toggle of row.querySelectorAll(':scope > [data-view]')) {
+      used += gap + toggle.getBoundingClientRect().width;
+      // Half a pixel absorbs subpixel rounding of the measured widths.
+      if (used > width + 0.5) break;
+      fitting++;
+    }
+    this.fitting.set(fitting);
   }
 
   protected rememberIssue(issue: Issue): void {

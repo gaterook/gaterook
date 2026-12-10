@@ -42,7 +42,7 @@ export function statusTone(issue: Pick<Issue, 'status' | 'statusCategory'>): Iss
 
 /** The Tasks list's views: every issue that isn't done (All), or one group of statuses. */
 export type StatusView = 'open' | 'todo' | 'progress' | 'review' | 'done';
-/** In display order; `menu` views are picked from More views rather than shown as toggles. */
+/** In display order; `menu` views are picked from More views, the others are toggles while they fit its line. */
 export const STATUS_VIEWS: readonly { readonly id: StatusView; readonly label: string; readonly empty: string; readonly menu: boolean }[] = [
   { id: 'todo', label: 'To do', empty: 'No tasks to do', menu: false },
   { id: 'progress', label: 'In progress', empty: 'No tasks in progress', menu: false },

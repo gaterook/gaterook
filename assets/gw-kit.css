@@ -2903,7 +2903,7 @@ table {
 
 .gw-split.gw-split--workspace {
   --work-list-min: calc(var(--gw-space-16) * 3 + var(--gw-space-8));
-  --work-list-default: clamp(calc(var(--gw-layout-sidebar-width) + var(--gw-space-6)), 22%, calc(var(--gw-space-16) * 5));
+  --work-list-default: clamp(calc(var(--gw-space-16) * 5 + var(--gw-space-8)), 22%, calc(var(--gw-space-16) * 6));
   --work-chat-min: calc(var(--gw-space-16) * 5);
   --work-inspector-min: calc(var(--gw-space-16) * 4);
   --work-inspector-default: clamp(calc(var(--gw-space-16) * 4 + var(--gw-space-12)), 28%, calc(var(--gw-space-16) * 6));
@@ -3021,9 +3021,14 @@ table {
   font-variant-numeric: tabular-nums;
 }
 .gw-split.gw-split--workspace .work-views {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
   gap: var(--gw-space-1-5);
+  min-width: 0;
+}
+.gw-split.gw-split--workspace .work-views > [data-overflow] {
+  position: absolute;
+  visibility: hidden;
 }
 .gw-split.gw-split--workspace .work-queue, .gw-split.gw-split--workspace .work-thread, .gw-split.gw-split--workspace .work-inspector {
   overflow-y: auto;
