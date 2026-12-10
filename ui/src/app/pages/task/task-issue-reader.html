@@ -140,6 +140,6 @@
 </ng-template>
 
 <ng-template #editor let-f>
-  <gw-issue-field-editor [field]="f" [issue]="issue()" [tracker]="tracker()"
-    (saved)="saved(f, $event)" (closed)="close(f)" (conflicted)="fields.reload()" />
+  <gw-issue-field-editor [field]="f" [issue]="issue()" [tracker]="tracker()" [pictures]="pictureUploads()"
+    [picture]="pictureByName()" (saved)="saved(f, $event)" (closed)="close(f)" (conflicted)="fields.reload()" />
 </ng-template>

@@ -17,6 +17,23 @@ const containers = new Map<string, IssueDescriptionNode['type']>([
   ['listItem', 'list_item'],
 ]);
 
+/** A kept Jira picture (`!name!`, `!name|thumbnail!`): the attachment it shows, never an address. */
+export const KEPT_PICTURE = /^!([^|!\n:/\\]+)(?:\|[^!\n]*)?!$/;
+
+/** The document holds Jira formatting the editor keeps as markup, other than the issue's own pictures. */
+export function keptMarkup(node: IssueAdfNode): boolean {
+  if (node.type === 'jiraRawBlock') return true;
+  if (node.type === 'jiraRaw') return !KEPT_PICTURE.test(String(node.attrs?.['wiki'] ?? ''));
+  return (node.content ?? []).some(keptMarkup);
+}
+
+/** The Jira markup a kept node carries, as Jira had it. */
+function kept(node: IssueAdfNode): string {
+  const wiki = node.attrs?.['wiki'];
+  if (typeof wiki !== 'string' || !wiki) throw new Error('The issue editor contains an empty kept element.');
+  return wiki;
+}
+
 /** Serialize the editor model. Attachment bytes come exclusively from the draft's local file registry. */
 export function readIssueAdf(
   doc: IssueAdfNode,
@@ -37,6 +54,8 @@ export function readIssueAdf(
       }
       case 'hardBreak':
         return [{ type: 'hard_break' }];
+      case 'jiraRaw':
+        return [{ type: 'raw', attrs: { wiki: kept(node) } }];
       case 'localScreenshot':
       case 'mediaInline':
       case 'media': {
@@ -54,6 +73,11 @@ export function readIssueAdf(
     const children = node.content ?? [];
     const container = containers.get(node.type);
     if (container) return { type: container, content: children.map(block) };
+    if (node.type === 'jiraRawBlock') {
+      const wiki = kept(node);
+      plain.push(wiki);
+      return { type: 'raw_block', attrs: { wiki } };
+    }
 
     let type: IssueDescriptionNode['type'];
     let attrs: IssueDescriptionNode['attrs'];
@@ -78,7 +102,9 @@ export function readIssueAdf(
     }
     const content = children.flatMap(inline);
     plain.push(
-      content.map((part) => (part.type === 'hard_break' ? '\n' : (part.text ?? ''))).join(''),
+      content
+        .map((part) => (part.type === 'hard_break' ? '\n' : (part.text ?? part.attrs?.wiki ?? '')))
+        .join(''),
     );
     return { type, ...(attrs ? { attrs } : {}), ...(content.length ? { content } : {}) };
   }

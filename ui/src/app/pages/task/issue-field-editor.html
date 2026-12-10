@@ -3,10 +3,16 @@
 <form class="gw-stack gw-stack--sm" novalidate [attr.aria-label]="'Change ' + f.name" (submit)="save($event)">
   @switch (f.kind) {
     @case ('markup') {
-      <label class="gw-sr-only" [for]="id">{{ f.name }}</label>
-      <textarea class="gw-textarea" rows="10" [id]="id" [attr.maxlength]="f.maxLength" [value]="text()"
-        [attr.aria-describedby]="id + '-hint'" (input)="text.set($any($event.target).value)" (keydown)="textKey($event)"></textarea>
-      <p class="gw-field__hint" [id]="id + '-hint'">{{ tracker() }} formatting: *bold*, _italic_, {{ '{{' }}code{{ '}}' }}, h2. for a heading, * or # at the start of a line for a list. ⌘ or Ctrl+Enter saves.</p>
+      @defer (on immediate) {
+        <gw-issue-description #visual [label]="f.name" [hideLabel]="true" [idPrefix]="id" [allowImages]="pictures()"
+          [initialDraft]="rich?.draft ?? null" [picture]="picture()" [autofocus]="true" [fieldShortcuts]="true"
+          (submitted)="save()" (cancelled)="escaped()" />
+      } @loading (after 200ms) {
+        <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading the editor…</p>
+      } @error {
+        <p class="gw-field__error" role="alert">The editor couldn’t load. Cancel, then edit again to retry.</p>
+      }
+      <p class="gw-field__hint">@if (rich?.kept) {Tables, panels and other {{ tracker() }} formatting this editor can’t show stay as they are: change them in {{ tracker() }}. }⌘ or Ctrl+Enter saves.</p>
     }
     @case ('select') {
       <label class="gw-sr-only" [for]="id">{{ f.name }}</label>

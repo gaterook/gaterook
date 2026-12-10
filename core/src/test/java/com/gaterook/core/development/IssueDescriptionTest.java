@@ -125,4 +125,72 @@ class IssueDescriptionTest {
     assertThatThrownBy(() -> render(paragraph.formatted("{\"type\":\"screenshot\",\"attrs\":{\"index\":0}}"),
         false, 1)).isInstanceOf(ProblemException.class);
   }
+
+  @Test
+  void keptJiraMarkupIsWrittenAsItWasAndTheTextAroundItAsEver() {
+    String doc = """
+        {"type":"doc","content":[
+          {"type":"raw_block","attrs":{"wiki":"||Step||Result||\\n|1|*ok*|"}},
+          {"type":"paragraph","content":[{"type":"text","text":"See "},
+            {"type":"raw","attrs":{"wiki":"!screenshot-1.png|thumbnail!"}},{"type":"text","text":" and a*b"}]}
+        ]}
+        """;
+
+    assertThat(render(doc, true, 0).text()).isEqualTo("||Step||Result||\n|1|*ok*|\n\nSee !screenshot-1.png|thumbnail! and a\\*b");
+  }
+
+  @Test
+  void aMaskedParagraphKeepsItsKeptMarkupAndPictureInPlace() {
+    String doc = """
+        {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"See "},
+          {"type":"raw","attrs":{"wiki":"[PROJ-1|https://example.test/y]"}},
+          {"type":"text","text":" key AKIAIOSFODNN7EXAMPLE "},{"type":"screenshot","attrs":{"index":0}},
+          {"type":"text","text":" *end*","marks":[{"type":"strong"}]}]}]}
+        """;
+
+    IssueDescription.Rendered result = render(doc, true, 1);
+
+    assertThat(result.text()).isEqualTo("See [PROJ-1|https://example.test/y] key ‹masked›  \\*end\\*");
+    assertThat(result.imagePositions()).singleElement()
+        .satisfies(at -> assertThat(at.offset()).isEqualTo(result.text().indexOf(" \\*end")));
+    assertThat(result.flattened()).isFalse();
+  }
+
+  @Test
+  void aValueRunningAcrossBlocksIsReportedWithTheTextWrittenPlain() {
+    String doc = """
+        {"type":"doc","content":[
+          {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Key"}]},
+          {"type":"paragraph","content":[{"type":"text","text":"-----BEGIN OPENSSH PRIVATE KEY-----"}]},
+          {"type":"paragraph","content":[{"type":"text","text":"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"}]},
+          {"type":"paragraph","content":[{"type":"text","text":"-----END OPENSSH PRIVATE KEY-----"}]}]}
+        """;
+
+    IssueDescription.Rendered result = render(doc, true, 0);
+
+    assertThat(result.flattened()).isTrue();
+    assertThat(result.text()).doesNotContain("b3BlbnNzaC1rZXktdjEA").doesNotContain("h2.");
+  }
+
+  @Test
+  void keptMarkupIsMaskedAndOnlyJiraTakesItAndOnlyAsAWholeBlockAtTheTop() {
+    String secret = """
+        {"type":"doc","content":[{"type":"raw_block","attrs":{"wiki":"{panel}AKIAIOSFODNN7EXAMPLE{panel}"}}]}
+        """;
+    IssueDescription.Rendered masked = render(secret, true, 0);
+    assertThat(masked.text()).doesNotContain("AKIAIOSFODNN7EXAMPLE");
+    assertThat(masked.masked()).isPositive();
+
+    String inline = """
+        {"type":"doc","content":[{"type":"paragraph","content":[{"type":"raw","attrs":{"wiki":"%s"}}]}]}
+        """;
+    assertThatThrownBy(() -> render(inline.formatted("[link|https://example.com]"), false, 0))
+        .as("GitHub's Markdown has no Jira markup").isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> render(inline.formatted("two\\nlines"), true, 0)).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> render(inline.formatted(""), true, 0)).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> render("""
+        {"type":"doc","content":[{"type":"bullet_list","content":[{"type":"list_item","content":[
+          {"type":"paragraph","content":[{"type":"text","text":"a"}]},{"type":"raw_block","attrs":{"wiki":"|x|"}}]}]}]}
+        """, true, 0)).as("a kept block only at the top").isInstanceOf(ProblemException.class);
+  }
 }

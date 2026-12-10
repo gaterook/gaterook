@@ -13,7 +13,15 @@ import tools.jackson.databind.JsonNode;
 /** Validates the description editor's small document schema and writes the selected tracker's text format. */
 final class IssueDescription {
 
-  record Rendered(String text, int masked, List<CreateRequest.ImageAt> imagePositions) {}
+  /**
+   * The written text. {@code flattened}: a masked value ran across blocks, so the whole text was written as masked plain
+   * text, without its formatting or kept markup.
+   */
+  record Rendered(String text, int masked, List<CreateRequest.ImageAt> imagePositions, boolean flattened) {
+    Rendered(String text, int masked, List<CreateRequest.ImageAt> imagePositions) {
+      this(text, masked, imagePositions, false);
+    }
+  }
   private record Block(JsonNode node, String text, String prefix, String indent, boolean inList,
       String separator, String suffix) {}
 
@@ -59,8 +67,24 @@ final class IssueDescription {
         textBlock(block, prefix + marker, indent, inList, null, "");
       }
       case "code_block", "paragraph" -> textBlock(block, prefix, indent, inList, null, "");
+      case "raw_block" -> {
+        // Jira markup the editor kept as it was (a table, a panel, a block nobody changed): written back as is.
+        check(jira && prefix.isEmpty() && indent.isEmpty() && !inList);
+        String wiki = raw(block, true);
+        length += 1 + wiki.length();
+        check(length <= 65_001);
+        blocks.add(new Block(block, wiki, prefix, indent, inList, null, ""));
+      }
       default -> throw invalid();
     }
+  }
+
+  /** The kept markup of a {@code raw} or {@code raw_block} node: one line, or lines for a block. */
+  private static String raw(JsonNode node, boolean lines) {
+    JsonNode wiki = node.path("attrs").path("wiki");
+    check(wiki.isString() && !wiki.asString().isEmpty() && wiki.asString().length() <= 32_000);
+    check(wiki.asString().chars().noneMatch(c -> c < 0x20 && c != '\t' && !(lines && c == '\n')));
+    return wiki.asString();
   }
 
   private void list(JsonNode block, boolean ordered, String listPath, String indent) {
@@ -127,6 +151,11 @@ final class IssueDescription {
           check(jira && !code && index.isIntegralNumber() && index.canConvertToInt()
               && index.asInt() >= 0 && index.asInt() < images && seenImages.add(index.asInt()));
         }
+        case "raw" -> {
+          // Jira markup the editor can't hold (a picture already attached, a link): kept, and masked like text.
+          check(jira && !code);
+          plain.append(raw(inline, false));
+        }
         default -> throw invalid();
       }
     }
@@ -144,7 +173,7 @@ final class IssueDescription {
       clean = clean.stream().map(s -> mask.apply(s).text()).toList();
       if (!String.join("\n", clean).equals(safe.text())) {
         // A match crosses blocks (for example, a private key). Only the whole-document result is safe.
-        return new Rendered(escape(safe.text()), safe.outcome().fields(), List.of());
+        return new Rendered(escape(safe.text()), safe.outcome().fields(), List.of(), true);
       }
     }
     for (int i = 0; i < blocks.size(); i++) {
@@ -154,17 +183,55 @@ final class IssueDescription {
         out.append(b.separator() == null ? between : b.separator());
       }
       out.append(b.prefix());
-      if ("code_block".equals(b.node().path("type").asString())) {
+      if ("raw_block".equals(b.node().path("type").asString())) {
+        out.append(clean.get(i));
+      } else if ("code_block".equals(b.node().path("type").asString())) {
         codeBlock(clean.get(i), b.indent());
       } else if (!clean.get(i).equals(b.text())) {
         // Offsets inside a replaced token no longer exist. Other blocks keep their marks and images.
-        out.append(escape(clean.get(i)).replace("\n", "\n" + b.indent()));
+        writeMasked(b, clean.get(i), mask);
       } else {
         writeParagraph(b);
       }
       out.append(b.suffix());
     }
     return new Rendered(out.toString(), safe.outcome().fields(), List.copyOf(positions));
+  }
+
+  /**
+   * A block the masker changed, as plain masked text. Its kept markup and its pictures keep their places when masking
+   * each piece between them alone gives the same text, so no masked value runs across them; else the block loses them.
+   */
+  private void writeMasked(Block block, String masked, Function<String, Masker.MaskedText> mask) {
+    record Piece(String kind, String text, int index) {}
+    List<Piece> pieces = new ArrayList<>();
+    StringBuilder run = new StringBuilder();
+    for (JsonNode inline : children(block.node(), false)) {
+      switch (inline.path("type").asString()) {
+        case "text" -> run.append(inline.path("text").asString());
+        case "hard_break" -> run.append('\n');
+        default -> {
+          pieces.add(new Piece("text", run.toString(), -1));
+          run.setLength(0);
+          pieces.add("raw".equals(inline.path("type").asString())
+              ? new Piece("raw", inline.at("/attrs/wiki").asString(), -1)
+              : new Piece("picture", "", inline.at("/attrs/index").asInt()));
+        }
+      }
+    }
+    pieces.add(new Piece("text", run.toString(), -1));
+    List<String> clean = pieces.stream().map(p -> p.text().isEmpty() ? "" : mask.apply(p.text()).text()).toList();
+    if (!String.join("", clean).equals(masked)) {
+      out.append(escape(masked).replace("\n", "\n" + block.indent()));
+      return;
+    }
+    for (int i = 0; i < pieces.size(); i++) {
+      switch (pieces.get(i).kind()) {
+        case "raw" -> out.append(clean.get(i));
+        case "picture" -> positions.add(new CreateRequest.ImageAt(out.length(), pieces.get(i).index()));
+        default -> out.append(escape(clean.get(i)).replace("\n", "\n" + block.indent()));
+      }
+    }
   }
 
   private void writeParagraph(Block block) {
@@ -176,6 +243,8 @@ final class IssueDescription {
         active = List.of();
         if (kind.equals("screenshot")) {
           positions.add(new CreateRequest.ImageAt(out.length(), inline.at("/attrs/index").asInt()));
+        } else if (kind.equals("raw")) {
+          out.append(inline.at("/attrs/wiki").asString());
         } else {
           out.append(jira ? "\\\\\n" : "  \n").append(block.indent());
         }

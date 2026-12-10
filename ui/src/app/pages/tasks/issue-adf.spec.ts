@@ -65,4 +65,35 @@ describe('Issue editor document', () => {
       readIssueAdf({ type: 'doc', content: [{ type: 'table' }] }, () => undefined),
     ).toThrow();
   });
+
+  it('passes Jira markup the editor kept to the core unchanged, in its line or as a whole block', () => {
+    const doc: IssueAdfNode = {
+      type: 'doc',
+      content: [
+        { type: 'jiraRawBlock', attrs: { wiki: '||Step||Result||\n|1|ok|' } },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'See ' },
+            { type: 'jiraRaw', attrs: { wiki: '[the log|https://example.test/log]' } },
+          ],
+        },
+      ],
+    };
+    const result = readIssueAdf(doc, () => undefined);
+    expect(result.descriptionDoc.content).toEqual([
+      { type: 'raw_block', attrs: { wiki: '||Step||Result||\n|1|ok|' } },
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'See ' },
+          { type: 'raw', attrs: { wiki: '[the log|https://example.test/log]' } },
+        ],
+      },
+    ]);
+    expect(result.description).toBe('||Step||Result||\n|1|ok|\nSee [the log|https://example.test/log]');
+    expect(() =>
+      readIssueAdf({ type: 'doc', content: [{ type: 'jiraRawBlock', attrs: { wiki: '' } }] }, () => undefined),
+    ).toThrow();
+  });
 });

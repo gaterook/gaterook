@@ -1031,6 +1031,119 @@ class TrackersApiIT {
   }
 
   @Test
+  void aTextFromTheVisualEditorKeepsItsUntouchedMarkupAndAttachesItsNewPicturesFirst() {
+    String connection = connectJira("team-jira").path("id").asString();
+    String path = "/api/development/issue/fields";
+    jira.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, """
+        {"fields":{
+          "summary":{"required":true,"schema":{"type":"string","system":"summary"},"name":"Summary",
+            "operations":["set"]},
+          "description":{"schema":{"type":"string","system":"description"},"name":"Description",
+            "operations":["set"]}}}
+        """);
+    var description = new AtomicReference<>("||Step||Result||\n|1|ok|\n\nOld text");
+    jira.on("GET", "/rest/api/2/issue/PAY-2", r -> TrackerServer.json(200, """
+        {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"},
+          "summary":"Refunds","description":%s}}
+        """.formatted(JSON.writeValueAsString(description.get()))));
+    List<String> attached = new ArrayList<>();
+    jira.on("POST", "/rest/api/2/issue/10002/attachments", r -> {
+      var name = java.util.regex.Pattern.compile("filename=\"([^\"]+)\"").matcher(r.getBody().utf8());
+      while (name.find()) {
+        attached.add(name.group(1));
+      }
+      return TrackerServer.json(200, JSON.writeValueAsString(attached.stream().map(n -> Map.of("filename", n))
+          .toList()));
+    });
+    jira.on("PUT", "/rest/api/2/issue/10002", r -> {
+      description.set(JSON.readTree(r.getBody().utf8()).at("/fields/description").asString());
+      return TrackerServer.empty(204);
+    });
+    String table = "{\"type\":\"raw_block\",\"attrs\":{\"wiki\":\"||Step||Result||\\n|1|ok|\"}}";
+    String paragraph = """
+        {"type":"paragraph","content":[{"type":"text","text":"New *text* "},
+          {"type":"screenshot","attrs":{"index":0}},{"type":"text","text":" end"}]},
+        {"type":"paragraph","content":[{"type":"text","text":"Key AKIAIOSFODNN7EXAMPLE "},
+          {"type":"screenshot","attrs":{"index":1}}]}
+        """;
+    var request = JSON.createObjectNode();
+    request.put("connection", connection).put("key", "PAY-2").put("field", "description")
+        .put("from", description.get()).putNull("to");
+    request.set("toDoc", JSON.readTree("{\"type\":\"doc\",\"content\":[" + table + "," + paragraph + "]}"));
+    request.putArray("images").add(JSON.readTree(image(PNG, "image/png"))).add(JSON.readTree(image(PNG, "image/png")));
+
+    var both = request.deepCopy();
+    both.put("to", "Old text");
+    api.expect(422, HttpMethod.POST, path, both.toString());
+    var summary = request.deepCopy();
+    summary.put("field", "summary").put("from", "Refunds");
+    api.expect(422, HttpMethod.POST, path, summary.toString());
+    var plain = request.deepCopy();
+    plain.remove("toDoc");
+    assertThat(api.expect(422, HttpMethod.POST, path, plain.toString()).path("detail").asString())
+        .contains("formatted text");
+    var tooLong = request.deepCopy();
+    String half = "{\"type\":\"raw_block\",\"attrs\":{\"wiki\":\"" + "x".repeat(17_000) + "\"}}";
+    tooLong.set("toDoc", JSON.readTree("{\"type\":\"doc\",\"content\":[" + half + "," + half + "," + paragraph + "]}"));
+    api.expect(422, HttpMethod.POST, path, tooLong.toString());
+    var crossing = request.deepCopy();
+    crossing.set("toDoc", JSON.readTree("""
+        {"type":"doc","content":[
+          {"type":"paragraph","content":[{"type":"text","text":"-----BEGIN OPENSSH PRIVATE KEY-----"}]},
+          {"type":"paragraph","content":[{"type":"text","text":"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"}]},
+          {"type":"paragraph","content":[{"type":"text","text":"-----END OPENSSH PRIVATE KEY-----"}]}]}
+        """));
+    crossing.remove("images");
+    assertThat(api.expect(422, HttpMethod.POST, path, crossing.toString()).path("detail").asString())
+        .as("an issue's formatting isn't flattened to mask a value").contains("runs across paragraphs");
+    var stale = request.deepCopy();
+    stale.put("from", "Older text");
+    assertThat(api.expect(409, HttpMethod.POST, path, stale.toString()).path("type").asString())
+        .isEqualTo(Trackers.FIELD_CHANGED);
+    assertThat(jira.to("POST", "/rest/api/2/issue/10002/attachments")).as("nothing attached for a refused text")
+        .isEmpty();
+    assertThat(jira.to("PUT", "/rest/api/2/issue/10002")).isEmpty();
+
+    JsonNode edited = api.expect(200, HttpMethod.POST, path, request.toString());
+
+    assertThat(attached).hasSize(2).allMatch(n -> n.matches("screenshot-\\d{8}-\\d{6}-\\d{3}-[12]\\.png"));
+    assertThat(edited.path("masked").asInt()).isEqualTo(1);
+    assertThat(edited.path("warnings")).isEmpty();
+    assertThat(description.get()).as("the masked paragraph keeps its picture in place")
+        .isEqualTo("||Step||Result||\n|1|ok|\n\nNew \\*text\\* !" + attached.get(0) + "|thumbnail! end\n\n"
+            + "Key ‹masked› !" + attached.get(1) + "|thumbnail!");
+    assertThat(edited.at("/field/text").asString()).isEqualTo(description.get());
+  }
+
+  @Test
+  void aPictureTheTrackerDidNotConfirmIsLeftOutOfTheTextWithAWarning() {
+    String connection = connectJira("team-jira").path("id").asString();
+    jira.json("GET", "/rest/api/2/issue/PAY-2/editmeta", 200, """
+        {"fields":{"description":{"schema":{"type":"string","system":"description"},"name":"Description",
+          "operations":["set"]}}}
+        """);
+    jira.json("GET", "/rest/api/2/issue/PAY-2", 200, """
+        {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"},"description":null}}
+        """);
+    jira.json("POST", "/rest/api/2/issue/10002/attachments", 200, "[]");
+    jira.on("PUT", "/rest/api/2/issue/10002", r -> TrackerServer.empty(204));
+    var request = JSON.createObjectNode();
+    request.put("connection", connection).put("key", "PAY-2").put("field", "description").putNull("from")
+        .putNull("to");
+    request.set("toDoc", JSON.readTree("""
+        {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Before "},
+          {"type":"screenshot","attrs":{"index":0}},{"type":"text","text":" after"}]}]}
+        """));
+    request.putArray("images").add(JSON.readTree(image(PNG, "image/png")));
+
+    JsonNode edited = api.expect(200, HttpMethod.POST, "/api/development/issue/fields", request.toString());
+
+    assertThat(edited.path("warnings")).singleElement().satisfies(w -> assertThat(w.asString()).contains("attach"));
+    assertThat(JSON.readTree(jira.to("PUT", "/rest/api/2/issue/10002").getFirst().getBody().utf8())
+        .at("/fields/description").asString()).isEqualTo("Before  after");
+  }
+
+  @Test
   void peopleForAPersonFieldComeFromTheIssuesTrackerAndTheSearchIsChecked() {
     String connection = connectJira("team-jira").path("id").asString();
     String path = "/api/development/issue/users?connection=" + connection + "&key=PAY-2&field=assignee";

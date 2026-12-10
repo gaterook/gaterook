@@ -1,29 +1,35 @@
 import {
   ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, inject, input, output,
-  signal,
+  signal, viewChild,
 } from '@angular/core';
 import {
-  DevelopmentApi, Issue, IssueField, IssueFieldEdited, IssueFieldOption, IssueFieldValue, issueFieldChanged,
+  DevelopmentApi, Issue, IssueField, IssueFieldEdit, IssueFieldEdited, IssueFieldOption, IssueFieldValue,
+  issueFieldChanged,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwIcon } from '../../kit/icons';
 import { GwSearchSelect, SearchOption } from '../../kit/search-select';
 import { ToastService } from '../../kit/toast.service';
+import { keptMarkup } from '../tasks/issue-adf';
+import { GwIssueDescription, IssueEditorDraft, IssueEditorEdit, IssueEditorPicture } from '../tasks/issue-description';
 import { problem } from '../tasks/trackers.data';
 import { fieldValue, instantOf, labelText, labelsOf, localInput, sameValue, shownValue, textual } from './issue-fields';
+import { wikiDoc } from './jira-wiki-doc';
 
 /** How long typing in a person field waits before the tracker is searched. */
 const SEARCH_DELAY_MS = 250;
 
 /**
  * Changes one field of an issue where it is read, as Jira's inline edit does: the field's own control, then Save and
- * Cancel (Enter saves a line, ⌘ or Ctrl+Enter a text, Escape cancels). The core checks the value the person saw against
- * the field as the tracker has it now and refuses one that changed in between: the draft stays, the issue tab reads
- * the field again and the editor shows the newer value, which Save over it then replaces knowingly.
+ * Cancel (Enter saves a line, ⌘ or Ctrl+Enter a text, Escape cancels). A formatted text opens in the visual editor of
+ * New issue: formatting it can't hold stays as Jira wrote it, and the blocks the person leaves alone go back unchanged.
+ * The core checks the value the person saw against the field as the tracker has it now and refuses one that changed in
+ * between: the draft stays, the issue tab reads the field again and the editor shows the newer value, which Save over
+ * it then replaces knowingly.
  */
 @Component({
   selector: 'gw-issue-field-editor',
-  imports: [GwIcon, GwSearchSelect],
+  imports: [GwIcon, GwSearchSelect, GwIssueDescription],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-stack gw-stack--sm', '(keydown.escape)': 'cancel($event)' },
   templateUrl: './issue-field-editor.html',
@@ -33,6 +39,10 @@ export class GwIssueFieldEditor implements OnInit {
   readonly issue = input.required<Issue>();
   /** `Jira`: names the tracker in the hint and in what failed. */
   readonly tracker = input.required<string>();
+  /** The tracker takes pictures pasted into a formatted text. */
+  readonly pictures = input(false);
+  /** The issue's own pictures, by attachment name, for those a formatted text shows. */
+  readonly picture = input<IssueEditorPicture | undefined>(undefined);
   readonly saved = output<IssueFieldEdited>();
   readonly closed = output<void>();
   /** The field changed in the tracker after it was read: the issue tab reads it again. */
@@ -45,6 +55,13 @@ export class GwIssueFieldEditor implements OnInit {
   private readonly time = inject(TimeService);
 
   protected readonly control = computed(() => 'tk-edit-' + this.field().id);
+  private readonly visual = viewChild<GwIssueDescription>('visual');
+  /**
+   * A formatted text as the visual editor opened it: the document, and the markup of each of its top-level blocks,
+   * which a block left alone is written back as. Set once: a later read of the field leaves the draft as typed.
+   */
+  protected rich: { readonly draft: IssueEditorDraft; readonly sources: readonly string[]; readonly kept: boolean } | null
+    = null;
   protected readonly saving = signal(false);
   protected readonly error = signal('');
   /** The draft of a textual field, or of labels as one line. */
@@ -104,6 +121,10 @@ export class GwIssueFieldEditor implements OnInit {
     this.people.set(field.values);
     this.seen.set(fieldValue(field));
     this.opened = { text: this.text(), chosen: this.chosen() };
+    if (field.kind === 'markup') {
+      const { doc, sources } = wikiDoc(field.text ?? '');
+      this.rich = { draft: { document: doc, images: new Map(), text: field.text ?? '' }, sources, kept: keptMarkup(doc) };
+    }
   }
 
   /** The draft as the edit sends it: text or null, or the ids chosen. */
@@ -122,13 +143,6 @@ export class GwIssueFieldEditor implements OnInit {
 
   protected choose(id: string): void {
     this.chosen.set(id ? [id] : []);
-  }
-
-  protected textKey(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
-      event.preventDefault();
-      void this.save();
-    }
   }
 
   /** Searches the tracker's people once typing pauses; the last search wins. */
@@ -156,11 +170,30 @@ export class GwIssueFieldEditor implements OnInit {
     if (this.saving()) return;
     const field = this.field();
     const issue = this.issue();
-    const to = this.value();
-    const untouched = this.text() === this.opened.text && sameValue(field, this.chosen(), this.opened.chosen);
-    if (untouched || sameValue(field, fieldValue(field), to)) {
-      this.closed.emit();
-      return;
+    let change: Pick<IssueFieldEdit, 'to' | 'toDoc' | 'images'>;
+    if (this.rich) {
+      const editor = this.visual();
+      if (!editor) return;
+      let read: IssueEditorEdit;
+      try {
+        read = editor.readEdited(this.rich.sources);
+      } catch (err) {
+        this.error.set(err instanceof Error ? err.message : 'The text can’t be read. Undo the last change and save again.');
+        return;
+      }
+      if (read.unchanged) {
+        this.closed.emit();
+        return;
+      }
+      change = { to: null, toDoc: read.document, ...(read.images.length ? { images: read.images } : {}) };
+    } else {
+      const to = this.value();
+      const untouched = this.text() === this.opened.text && sameValue(field, this.chosen(), this.opened.chosen);
+      if (untouched || sameValue(field, fieldValue(field), to)) {
+        this.closed.emit();
+        return;
+      }
+      change = { to };
     }
     // Save over it: the person has seen the newer value the tracker has now.
     if (this.newer() !== null) this.seen.set(fieldValue(field));
@@ -168,12 +201,16 @@ export class GwIssueFieldEditor implements OnInit {
     this.error.set('');
     try {
       const edited = await this.api.editIssueField({
-        connection: issue.connectionId, key: issue.key, field: field.id, from: this.seen(), to,
+        connection: issue.connectionId, key: issue.key, field: field.id, from: this.seen(), ...change,
       });
       const masked = edited.masked
         ? `GateRook masked ${edited.masked} ${edited.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : undefined;
-      this.toasts.show({ tone: 'success', title: `${field.name} changed in ${issue.key}`, body: masked });
+      const warnings = edited.warnings ?? [];
+      this.toasts.show({
+        tone: warnings.length ? 'warning' : 'success', title: `${field.name} changed in ${issue.key}`,
+        body: [masked, ...warnings].filter(Boolean).join(' ') || undefined,
+      });
       this.saved.emit(edited);
     } catch (err) {
       const failure = problem(err, `${field.name} wasn’t changed`);
@@ -192,10 +229,25 @@ export class GwIssueFieldEditor implements OnInit {
   /** Cancel, and Escape unless it would throw away a changed text: that takes Cancel itself. */
   protected cancel(event?: Event): void {
     if (event?.defaultPrevented) return;
-    const field = this.field();
-    if (event && field.kind === 'markup' && !sameValue(field, fieldValue(field), this.value())) return;
+    if (event && this.rich && !this.untouchedText()) return;
     event?.preventDefault();
     event?.stopPropagation();
     if (!this.saving()) this.closed.emit();
+  }
+
+  /** Escape in a formatted text closes it, unless that would throw away a change: that takes Cancel itself. */
+  protected escaped(): void {
+    if (this.untouchedText() && !this.saving()) this.closed.emit();
+  }
+
+  /** The formatted text is as it opened (or its editor hasn't loaded yet). */
+  private untouchedText(): boolean {
+    const editor = this.visual();
+    if (!editor || !this.rich) return true;
+    try {
+      return editor.readEdited(this.rich.sources).unchanged;
+    } catch {
+      return false;
+    }
   }
 }

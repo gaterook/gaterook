@@ -673,15 +673,7 @@ public class JiraTracker implements IssueTracker {
       List<String> warnings) {
     Set<String> names = new LinkedHashSet<>();
     try {
-      Multipart multipart = Multipart.of(request.images());
-      Reply uploaded = http.require(send(link, "POST", "/rest/api/2/issue/" + key + "/attachments",
-          multipart.body(), multipart.contentType(), true), "attach the pictures");
-      for (JsonNode a : http.tree(uploaded)) {
-        String name = a.path("filename").asString("");
-        if (name.matches("[A-Za-z0-9._-]{1,80}")) {
-          names.add(name);
-        }
-      }
+      names.addAll(upload(link, key, request.images()));
     } catch (TrackerException e) {
       warnings.add("Jira created " + key + " but did not confirm the picture upload. Check its attachments. "
           + e.getMessage());
@@ -719,6 +711,35 @@ public class JiraTracker implements IssueTracker {
           + e.getMessage());
     }
     return unconfirmed;
+  }
+
+  /** Uploads pictures to an issue ({@code X-Atlassian-Token: no-check}) and answers the names Jira confirmed. */
+  private Set<String> upload(Link link, String keyOrId, List<CreateRequest.Image> images) {
+    Multipart multipart = Multipart.of(images);
+    Reply uploaded = http.require(send(link, "POST", "/rest/api/2/issue/" + keyOrId + "/attachments",
+        multipart.body(), multipart.contentType(), true), "attach the pictures");
+    Set<String> names = new LinkedHashSet<>();
+    for (JsonNode a : http.tree(uploaded)) {
+      String name = a.path("filename").asString("");
+      if (name.matches("[A-Za-z0-9._-]{1,80}")) {
+        names.add(name);
+      }
+    }
+    return names;
+  }
+
+  /** Pictures added while a field is changed: attached to the issue's numeric id, each confirmed by its name. */
+  @Override
+  public List<String> attachImages(Link link, StatusTarget target, List<CreateRequest.Image> images) {
+    if (!DIGITS.matcher(target.address()).matches()) {
+      throw invalidField("attachment");
+    }
+    Set<String> names = upload(link, target.address(), images);
+    List<String> confirmed = new ArrayList<>();
+    for (CreateRequest.Image image : images) {
+      confirmed.add(names.contains(image.name()) ? image.name() : null);
+    }
+    return confirmed;
   }
 
   /** Names identify the original pictures even when Jira returns the upload results in another order. */

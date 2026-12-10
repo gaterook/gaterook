@@ -22,6 +22,8 @@ import com.gaterook.core.platform.Taint;
 import com.google.common.util.concurrent.Striped;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -493,7 +495,7 @@ public class Trackers {
    * A field after a change: its value as the tracker has it now ({@code null} when it couldn't be read back, though
    * the change was made) and how many values the masker replaced in the text that was sent.
    */
-  public record FieldEdited(IssueFields.Field field, int masked) {}
+  public record FieldEdited(IssueFields.Field field, int masked, List<String> warnings) {}
 
   /**
    * Sets one field of the issue to {@code to}, as the person chose it from {@code from}, the value they saw. The field
@@ -502,6 +504,15 @@ public class Trackers {
    * (secrets always) before it leaves the computer. Changes of one issue, its status too, are made one at a time.
    */
   public FieldEdited editIssueField(String connectionId, String key, String fieldId, JsonNode from, JsonNode to) {
+    return editIssueField(connectionId, key, fieldId, from, to, null, List.of());
+  }
+
+  /**
+   * As above; {@code toDoc} is the visual editor's document for a formatted text field, written as the tracker's
+   * markup, and {@code images} the pictures pasted into it, attached to the issue.
+   */
+  public FieldEdited editIssueField(String connectionId, String key, String fieldId, JsonNode from, JsonNode to,
+      JsonNode toDoc, List<ImageInput> images) {
     if (key == null || key.isBlank()) throw ProblemException.unprocessable("Missing issue", "Choose a task.", "/key");
     if (fieldId == null || !FIELD_ID.matcher(fieldId).matches()) {
       throw ProblemException.unprocessable("Field", "Choose a field of the issue.", "/field");
@@ -524,22 +535,63 @@ public class Trackers {
         throw ProblemException.typedConflict(FIELD_CHANGED, "The field has changed", field.name() + " changed in "
             + tracker.label() + " after you opened it. Check its new value before you change it.");
       }
-      IssueTracker.FieldValue wanted = IssueFieldValues.wanted(field, to);
-      if ("labels".equals(field.kind()) && wanted.ids().stream().anyMatch(label -> mask(label).outcome().masked())) {
-        // A label can't be partly masked: it is refused, so a secret typed there never leaves the computer.
-        throw ProblemException.unprocessable("Field value", "A label looks like a password or key. Remove it and "
-            + "save again.", "/to");
-      }
+      IssueTracker.FieldValue wanted;
       int masked = 0;
-      if (wanted.text() != null && ("text".equals(field.kind()) || "markup".equals(field.kind()))) {
-        Masker.MaskedText clean = mask(wanted.text());
-        masked = clean.outcome().fields();
-        wanted = IssueFieldValues.text(field, clean.text());
+      boolean attached = false;
+      List<String> warnings = new ArrayList<>();
+      if (toDoc != null && !toDoc.isNull()) {
+        // The visual editor's document: written as the tracker's markup by the same renderer as a new issue's,
+        // masked there, with the pictures added in it attached to the issue first.
+        if (!"markup".equals(field.kind())) {
+          throw ProblemException.unprocessable("Field value", field.name() + " takes no formatted text.", "/toDoc");
+        }
+        if (to != null && !to.isNull()) {
+          throw ProblemException.unprocessable("Field value", "Send the new text as toDoc or as to, not both.", "/to");
+        }
+        List<CreateRequest.Image> pictures = editPictures(images, tracker.capabilities().attachments());
+        IssueDescription.Rendered body = IssueDescription.render("", toDoc, pictures.size(),
+            "jira".equals(tracker.kind()), this::mask);
+        if (body.flattened()) {
+          // A new issue is written as plain masked text then; an issue's own formatting isn't thrown away for it.
+          throw ProblemException.unprocessable("Field value", "A value that looks like a password or key runs across "
+              + "paragraphs. Remove it and save again.", "/toDoc");
+        }
+        masked = body.masked();
+        // Checked with every picture in place before any is attached, so a refused text leaves no attachment.
+        wanted = IssueFieldValues.text(field, withPictures(pictures.stream().map(CreateRequest.Image::name).toList(),
+            body, warnings));
+        if (!pictures.isEmpty()) {
+          wanted = IssueFieldValues.text(field, withPictures(tracker.attachImages(opened.link(), choices.target(),
+              pictures), body, warnings));
+          attached = true;
+        }
+      } else {
+        if (images != null && !images.isEmpty()) {
+          throw ProblemException.unprocessable("Pictures", "Pictures go only into formatted text.", "/images");
+        }
+        wanted = IssueFieldValues.wanted(field, to);
+        if ("labels".equals(field.kind()) && wanted.ids().stream().anyMatch(label -> mask(label).outcome().masked())) {
+          // A label can't be partly masked: it is refused, so a secret typed there never leaves the computer.
+          throw ProblemException.unprocessable("Field value", "A label looks like a password or key. Remove it and "
+              + "save again.", "/to");
+        }
+        if (wanted.text() != null && ("text".equals(field.kind()) || "markup".equals(field.kind()))) {
+          Masker.MaskedText clean = mask(wanted.text());
+          masked = clean.outcome().fields();
+          wanted = IssueFieldValues.text(field, clean.text());
+        }
       }
       if (IssueFieldValues.same(field, now, wanted)) {
-        return new FieldEdited(field, masked);
+        return new FieldEdited(field, masked, warnings);
       }
-      tracker.applyField(opened.link(), choices.target(), field, wanted);
+      try {
+        tracker.applyField(opened.link(), choices.target(), field, wanted);
+      } catch (TrackerException e) {
+        if (!attached) throw e;
+        // The pictures went in first: say so, so a second try doesn't come as a surprise of copies.
+        throw new TrackerException(e.kind(), e.getMessage() + " The pictures you added are attached to the issue "
+            + "already: check its attachments before you try again.");
+      }
       issueCache.issueChanged(connectionId, key);
       events.publish("development.issue-changed", JsonNodeFactory.instance.objectNode()
           .put("connectionId", connectionId).put("key", key).put("field", fieldId));
@@ -550,12 +602,54 @@ public class Trackers {
       } catch (TrackerException e) {
         // The change was made; the renderer reads the issue again.
       }
-      return new FieldEdited(fresh, masked);
+      return new FieldEdited(fresh, masked, warnings);
     } catch (TrackerException e) {
       throw Problems.of(e);
     } finally {
       lock.unlock();
     }
+  }
+
+  /** Pictures added while a field is changed, checked as a new issue's and named apart from those the issue has. */
+  private static List<CreateRequest.Image> editPictures(List<ImageInput> images, boolean accepted) {
+    List<CreateRequest.Image> checked = pictures(images, accepted);
+    String stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC).format(Instant.now());
+    List<CreateRequest.Image> named = new ArrayList<>();
+    for (int i = 0; i < checked.size(); i++) {
+      CreateRequest.Image image = checked.get(i);
+      String extension = image.name().substring(image.name().lastIndexOf('.'));
+      named.add(new CreateRequest.Image("screenshot-" + stamp + "-" + (i + 1) + extension, image.mimeType(),
+          image.data()));
+    }
+    return named;
+  }
+
+  /**
+   * The rendered text with each attached picture where it was placed, or at the end, as a new issue's, when its place
+   * is gone because masking rewrote its paragraph. A picture the tracker didn't confirm ({@code null}) is left out.
+   */
+  private static String withPictures(List<String> names, IssueDescription.Rendered body, List<String> warnings) {
+    StringBuilder text = new StringBuilder();
+    boolean[] placed = new boolean[names.size()];
+    int start = 0;
+    for (CreateRequest.ImageAt at : body.imagePositions()) {
+      text.append(body.text(), start, at.offset());
+      start = at.offset();
+      if (at.index() < names.size() && names.get(at.index()) != null && !placed[at.index()]) {
+        placed[at.index()] = true;
+        text.append('!').append(names.get(at.index())).append("|thumbnail!");
+      }
+    }
+    text.append(body.text(), start, body.text().length());
+    for (int i = 0; i < names.size(); i++) {
+      if (names.get(i) != null && !placed[i]) {
+        text.append(text.isEmpty() ? "" : "\n\n").append('!').append(names.get(i)).append("|thumbnail!");
+      }
+    }
+    if (names.stream().anyMatch(Objects::isNull)) {
+      warnings.add("Not every picture was attached. Check the issue's attachments.");
+    }
+    return text.toString();
   }
 
   /** People the person field {@code field} of the issue can be set to, found by {@code query} (may be blank). */

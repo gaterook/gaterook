@@ -46,6 +46,8 @@ export class GwTaskIssueReader {
   readonly jira = input.required<boolean>();
   /** The tracker lets a person change the issue's fields here. */
   readonly editing = input(false);
+  /** The tracker takes pictures pasted into a formatted text. */
+  readonly pictureUploads = input(false);
   /** A status change of the page is under way. */
   readonly statusBusy = input(false);
   /** A field changed in the tracker: the page reads the issue again. */
@@ -98,6 +100,14 @@ export class GwTaskIssueReader {
       const src = pictureSrc(image);
       return src ? [{ name: image.name, src }] : [];
     });
+  });
+  /** The issue's pictures by attachment name, for the editor to show those a text has. */
+  protected readonly pictureByName = computed(() => {
+    const byName = new Map(this.pictures().map(picture => [picture.name, picture.src]));
+    return (name: string) => {
+      const url = byName.get(name);
+      return url ? { url, alt: name } : undefined;
+    };
   });
   protected readonly failure = computed(() => {
     const error = this.details.error();

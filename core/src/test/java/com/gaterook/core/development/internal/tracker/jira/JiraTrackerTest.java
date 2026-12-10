@@ -932,6 +932,25 @@ class JiraTrackerTest {
   }
 
   @Test
+  void picturesAddedInAnEditAreAttachedToTheIssuesIdAndEachIsConfirmedByName() {
+    server.on("POST", "/rest/api/2/issue/10002/attachments", r -> TrackerServer.json(200,
+        "[{\"filename\":\"screenshot-20261210-090000-1.png\"},{\"filename\":\"renamed.png\"}]"));
+    List<CreateRequest.Image> pictures = List.of(
+        new CreateRequest.Image("screenshot-20261210-090000-1.png", "image/png", PNG),
+        new CreateRequest.Image("screenshot-20261210-090000-2.png", "image/png", PNG));
+
+    List<String> names = jira.attachImages(cloud(EMAIL), new IssueTracker.StatusTarget("10002", "10002"), pictures);
+
+    assertThat(names).containsExactly("screenshot-20261210-090000-1.png", null);
+    assertThat(server.to("POST", "/rest/api/2/issue/10002/attachments")).singleElement().satisfies(r -> {
+      assertThat(r.getHeaders().get("X-Atlassian-Token")).isEqualTo("no-check");
+      assertThat(r.getHeaders().get("Content-Type")).startsWith("multipart/form-data");
+    });
+    assertThatThrownBy(() -> jira.attachImages(cloud(EMAIL), new IssueTracker.StatusTarget("PAY-2", "10002"),
+        pictures)).isInstanceOf(TrackerException.class);
+  }
+
+  @Test
   void theAssigneeIsSetThroughJirasAssignCallByAccountOnCloudAndByNameOnDataCenter() {
     editableIssue();
     server.on("PUT", "/rest/api/2/issue/10002/assignee", r -> TrackerServer.empty(204));

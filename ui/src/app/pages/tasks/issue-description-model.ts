@@ -1,4 +1,5 @@
 import type { NextEditorPlugin } from '@atlaskit/editor-common/types/next-editor-plugin';
+import type { NodeConfig } from '@atlaskit/editor-common/types';
 import { SafePlugin } from '@atlaskit/editor-common/safe-plugin';
 import { usePreset } from '@atlaskit/editor-core/use-preset';
 import { ComposableEditor } from '@atlaskit/editor-core/composable-editor';
@@ -20,13 +21,17 @@ import { createElement, useEffect, useMemo } from 'react';
 import { IntlProvider } from 'react-intl';
 import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
-import type { IssueAdfNode } from './issue-adf';
+import { KEPT_PICTURE, type IssueAdfNode } from './issue-adf';
 
 interface EditorProps {
   readonly nonce: string | null;
   readonly initialText: string;
   readonly savedDocument?: IssueAdfNode;
+  /** The name screen readers give the text box. */
+  readonly label: string;
   readonly image: (id: string) => { readonly url: string; readonly alt: string } | undefined;
+  /** A picture the issue already has, by its attachment name, for a kept `!name!` of its text. */
+  readonly picture?: (name: string) => { readonly url: string; readonly alt: string } | undefined;
   readonly codeBlock: () => void;
   readonly viewChanged: (view: EditorView) => void;
 }
@@ -34,7 +39,7 @@ interface EditorProps {
 function localFiles(props: EditorProps): NextEditorPlugin<'localScreenshots'> {
   return () => ({
     name: 'localScreenshots',
-    nodes: () => [
+    nodes: (): NodeConfig[] => [
       {
         name: 'localScreenshot',
         node: {
@@ -46,6 +51,48 @@ function localFiles(props: EditorProps): NextEditorPlugin<'localScreenshots'> {
           toDOM(node) {
             const image = props.image(node.attrs['id']);
             return image ? ['img', { src: image.url, alt: image.alt }] : ['span', 'Screenshot'];
+          },
+        },
+      },
+      // Jira markup the editor can't show as it is (a link, a picture of the issue, colour), kept unchanged in its
+      // line. Like localScreenshot it has no parseDOM rule: only the text read from Jira makes one.
+      {
+        name: 'jiraRaw',
+        node: {
+          inline: true,
+          group: 'inline',
+          atom: true,
+          attrs: { wiki: {} },
+          leafText: (node) => String(node.attrs['wiki']),
+          toDOM(node) {
+            const wiki = String(node.attrs['wiki']);
+            const name = KEPT_PICTURE.exec(wiki)?.[1];
+            const picture = name ? props.picture?.(name) : undefined;
+            return picture
+              ? ['img', { src: picture.url, alt: picture.alt, title: wiki, 'data-kept': '' }]
+              : ['code', { class: 'gw-code', title: 'Kept as written in Jira', 'data-kept': '' }, wiki];
+          },
+        },
+      },
+      // A whole block the editor can't show (a table, a panel, a macro), kept unchanged: it can be removed, not edited.
+      {
+        name: 'jiraRawBlock',
+        node: {
+          group: 'block',
+          atom: true,
+          attrs: { wiki: {} },
+          leafText: (node) => String(node.attrs['wiki']),
+          toDOM(node) {
+            return [
+              'div',
+              { class: 'gw-stack gw-stack--sm', 'data-kept': '' },
+              ['span', { class: 'gw-text-caption gw-fg-muted' }, 'Kept as written in Jira'],
+              [
+                'div',
+                { class: 'gw-code-block gw-code-block--wrap' },
+                ['div', { class: 'gw-code-block__body' }, ['pre', { class: 'gw-code-block__pre' }, ['code', String(node.attrs['wiki'])]]],
+              ],
+            ];
           },
         },
       },
@@ -139,7 +186,7 @@ export function IssueEditor(props: EditorProps) {
         ),
         contentMode: 'compact',
         errorReporterHandler: localErrors,
-        assistiveLabel: 'Description',
+        assistiveLabel: props.label,
       }),
     ),
   );
