@@ -279,10 +279,12 @@ export class TaskWorkspacePage {
         afterNextRender(() => this.newIssue()?.open(null, where), { injector: this.injector });
       });
     });
-    this.destroy.onDestroy(inject(EventStream).on('development.issue-status', event => {
-      this.listing.refresh(event.connectionId);
-      this.doneListing.refresh(event.connectionId);
-    }));
+    for (const type of ['development.issue-status', 'development.issue-changed'] as const) {
+      this.destroy.onDestroy(inject(EventStream).on(type, event => {
+        this.listing.refresh(event.connectionId);
+        this.doneListing.refresh(event.connectionId);
+      }));
+    }
     // Watch the toggles as well as the row: a count that gains a digit can push one out of it.
     effect(onCleanup => {
       const row = this.viewsRow()?.nativeElement;

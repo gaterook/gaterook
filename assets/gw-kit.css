@@ -3215,6 +3215,15 @@ table {
 .gw-split.gw-split--workspace .work-reader .gw-kv {
   margin-block-end: var(--gw-space-5);
 }
+.gw-split.gw-split--workspace .work-reader > section > header.work-between {
+  margin-block-end: var(--gw-space-3);
+}
+.gw-split.gw-split--workspace .work-reader > section > header.work-between h3 {
+  margin-block-end: 0;
+}
+.gw-split.gw-split--workspace .work-reader .gw-kv__value > .gw-btn--ghost {
+  margin-inline-start: calc(-1 * var(--gw-space-2));
+}
 .gw-split.gw-split--workspace .work-reader .work-reader-criteria li {
   display: flex;
   align-items: baseline;

@@ -46,7 +46,9 @@
     </div>
     @if (readSource() && issue(); as ticket) {
       <gw-task-issue-reader role="tabpanel" id="work-issue-reader" aria-labelledby="work-tab-issue" tabindex="0"
-        [hidden]="!issueTab()" [issue]="ticket" [tracker]="tracker()" [jira]="trackerKind() === 'jira'" />
+        [hidden]="!issueTab()" [issue]="ticket" [tracker]="tracker()" [jira]="trackerKind() === 'jira'"
+        [editing]="issueEditing()" [pictureUploads]="issuePictures()" [statusBusy]="!!statusChange()" (edited)="issueEdited()"
+        (statusChanged)="ticketStatusChanged($event)" />
     } @else {
       <article class="work-reader" id="work-issue-reader" role="tabpanel" aria-labelledby="work-tab-issue" tabindex="0" [hidden]="!issueTab()">
         @if (issueError(); as e) {
@@ -307,12 +309,12 @@
             @if (pl) {
               <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="tk-plan-n" aria-controls="tk-plan"
                 [attr.aria-expanded]="planOpen() ? 'true' : 'false'" (click)="togglePlan()">
-                <span aria-hidden="true" class="gw-mono">{{ progress.done }} / {{ progress.total }}</span>
-                <span class="gw-sr-only">Plan steps, {{ progress.done }} of {{ progress.total }} done</span>
+                <span aria-hidden="true" class="gw-mono">{{ progress.step ?? progress.done }} / {{ progress.total }}</span>
+                <span class="gw-sr-only">@if (progress.step) {Plan, step {{ progress.step }} of {{ progress.total }} in progress} @else {Plan steps, {{ progress.done }} of {{ progress.total }} done}</span>
                 <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
               </button>
             } @else {
-              <span class="gw-text-small gw-mono" id="tk-plan-n">{{ progress.done }} / {{ progress.total }}</span>
+              <span class="gw-text-small gw-mono" id="tk-plan-n">{{ progress.step ?? progress.done }} / {{ progress.total }}</span>
             }
           </header>
         } @else {
@@ -760,11 +762,16 @@
     <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
   @if (diffDlg.isOpen() && changedCount()) {
-    <div class="gw-search gw-search--sm diff-search">
-      <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
-      <input #diffSearch class="gw-search__input" type="search" placeholder="Find a file" aria-label="Filter diffs by file path"
-        aria-controls="tk-diff-results" spellcheck="false" autocomplete="off" [value]="diffQuery()" (input)="diffQuery.set(diffSearch.value)">
-      <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+    <div class="diff-tools">
+      <div class="gw-search gw-search--sm">
+        <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+        <input #diffSearch class="gw-search__input" type="search" placeholder="Find a file" aria-label="Filter diffs by file path"
+          aria-controls="tk-diff-results" spellcheck="false" autocomplete="off" [value]="diffQuery()" (input)="searchDiffs(diffSearch.value)">
+        <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+      </div>
+      @if (visibleDiffs().length) {
+        <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-diff-results" (click)="toggleAllDiffs()">{{ allDiffsExpanded() ? 'Collapse all' : 'Expand all' }}</button>
+      }
     </div>
   }
   <div class="gw-dialog__body gw-stack diff-files" id="tk-diff-results">
@@ -779,7 +786,7 @@
     }
     @if (diffDlg.isOpen()) {
       @for (f of visibleDiffs(); track f.path) {
-        <div gwRunDiff [file]="f"></div>
+        <div gwRunDiff [file]="f" collapsible [expanded]="expandedDiffs().has(f.path)" (expandedChange)="setDiffExpanded(f.path, $event)"></div>
       } @empty {
         @if (diffQuery()) {<p class="gw-text-small gw-fg-muted" role="status">No matching files.</p>}
       }

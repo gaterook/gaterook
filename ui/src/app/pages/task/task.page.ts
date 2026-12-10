@@ -66,7 +66,7 @@ import { appAnchor } from '../clients/clients-view';
 const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 /** How close to its end, in pixels, the page still counts as showing the newest entry. */
 const NEAR_END = 80;
-const DIFFS_PER_BATCH = 20;
+const DIFFS_PER_BATCH = 100;
 
 function actionsAvailable(r: Run): boolean {
   return phaseOf(r) === 'review';
@@ -124,7 +124,8 @@ interface ReplyTarget {
     .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
-    .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    .diff-tools { display: flex; align-items: center; gap: var(--gw-space-2); margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    .diff-tools > .gw-search { flex: 1; }
     /* A diff clips its overflow, so without this the drawer would squeeze each file to fit instead of scrolling. */
     .diff-files > * { flex-shrink: 0; }
     .switch-summary { white-space: pre-wrap; }
@@ -351,6 +352,14 @@ export class TaskPage {
       'jira',
   );
   protected readonly tracker = computed(() => trackerName(this.trackerKind()));
+  /** The issue's tracker lets a person change its fields in the issue tab. */
+  protected readonly issueEditing = computed(
+    () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.editing,
+  );
+  /** The issue's tracker takes pictures pasted into a formatted field. */
+  protected readonly issuePictures = computed(
+    () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.attachments,
+  );
   protected readonly title = computed(
     () => this.issue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
   );
@@ -465,11 +474,18 @@ export class TaskPage {
     const plan = this.planned();
     return plan ? plan.steps.find(step => step.status === 'current')?.text : this.run()?.plan?.current;
   });
+  /** Steps done and in all, and the 1-based number of the step in progress (null between steps). */
   protected readonly progress = computed(() => {
     const steps = this.planned();
     const summary = this.run()?.plan;
-    if (steps?.steps.length) return { done: steps.done, total: steps.steps.length };
-    return summary?.total ? summary : null;
+    if (steps?.steps.length) {
+      const at = steps.steps.findIndex(step => step.status === 'current');
+      return { done: steps.done, total: steps.steps.length, step: at < 0 ? null : at + 1 };
+    }
+    // The summary names the step in progress but not where it is: it follows the ones done.
+    return summary?.total
+      ? { done: summary.done, total: summary.total, step: summary.current ? Math.min(summary.done + 1, summary.total) : null }
+      : null;
   });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => finalReply(this.agentItems()));
@@ -482,6 +498,17 @@ export class TaskPage {
   private readonly diffFileLimit = linkedSignal({ source: this.diffQuery, computation: () => DIFFS_PER_BATCH });
   protected readonly diffMatches = computed(() => matchingFiles(this.files(), this.diffQuery()));
   protected readonly visibleDiffs = computed(() => this.diffMatches().slice(0, this.diffFileLimit()));
+  /** The paths of the whole-run diff's files open in the drawer. */
+  protected readonly expandedDiffs = signal<ReadonlySet<string>>(new Set());
+  protected readonly allDiffsExpanded = computed(() => {
+    const open = this.expandedDiffs();
+    return this.visibleDiffs().every(f => open.has(f.path));
+  });
+  /** The one file the search narrows the whole-run diff to. */
+  private readonly foundDiff = computed(() => {
+    const matches = this.diffMatches();
+    return this.diffQuery() && matches.length === 1 ? matches[0].path : null;
+  });
   protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
   /** "2 files, +34 −6". */
   protected readonly changesText = computed(() => {
@@ -742,6 +769,9 @@ export class TaskPage {
       this.events.on('development.issue-status', e => {
         if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
       }),
+      this.events.on('development.issue-changed', e => {
+        if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
+      }),
       this.events.on('development.run', (e) => {
         if (e.runId !== this.conversationRun()?.id) return;
         void this.pull();
@@ -903,6 +933,11 @@ export class TaskPage {
 
   protected retryIssue(): void {
     this.issueError.set(null);
+    void this.readIssue(this.connection(), this.key());
+  }
+
+  /** A field changed in the issue tab: the title, type, priority and assignee shown elsewhere are read again. */
+  protected issueEdited(): void {
     void this.readIssue(this.connection(), this.key());
   }
 
@@ -1496,6 +1531,7 @@ export class TaskPage {
   protected openDiff(opener: HTMLElement): void {
     this.diffQuery.set('');
     this.diffFileLimit.set(DIFFS_PER_BATCH);
+    this.expandedDiffs.set(new Set());
     const id = this.run()?.id;
     if (id) void this.readDiff(id);
     this.diffDialog().open(opener);
@@ -1530,6 +1566,30 @@ export class TaskPage {
 
   protected showMoreDiffs(): void {
     this.diffFileLimit.update(n => n + DIFFS_PER_BATCH);
+  }
+
+  /** A search that narrows the files to one opens it; typing on leaves that file as the person set it. */
+  protected searchDiffs(query: string): void {
+    const before = this.foundDiff();
+    this.diffQuery.set(query);
+    const found = this.foundDiff();
+    if (found && found !== before) this.setDiffExpanded(found, true);
+  }
+
+  protected setDiffExpanded(path: string, open: boolean): void {
+    this.expandedDiffs.update(paths => {
+      const next = new Set(paths);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+  }
+
+  /** Opens every file shown, or closes them all once every one shown is open. */
+  protected toggleAllDiffs(): void {
+    this.expandedDiffs.set(
+      this.allDiffsExpanded() ? new Set() : new Set([...this.expandedDiffs(), ...this.visibleDiffs().map(f => f.path)]),
+    );
   }
 
   /** The scrolling page, and how far below its edge the conversation's column ends: 0 where the newest entry shows. */

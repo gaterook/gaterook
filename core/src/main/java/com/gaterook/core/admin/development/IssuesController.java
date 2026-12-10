@@ -5,6 +5,7 @@ import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssueDrafts;
+import com.gaterook.core.development.IssueFields;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.IssueSort;
@@ -35,7 +36,8 @@ import tools.jackson.databind.JsonNode;
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
     Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, Trackers.IssueDetails.class,
     IssueContext.Image.class, IssueContext.Comment.class,
-    IssueDrafts.Question.class, IssueDrafts.Proposal.class})
+    IssueDrafts.Question.class, IssueDrafts.Proposal.class, IssueFields.class, IssueFields.Field.class,
+    IssueFields.Option.class, Trackers.FieldEdited.class})
 class IssuesController {
 
   /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
@@ -126,6 +128,48 @@ class IssuesController {
     Trackers.StatusSelection selected = trackers.selectStatus(connection, key, StrictBody.text(request, "id"),
         StrictBody.text(request, "fromStatus"), StrictBody.text(request, "toStatus"));
     return trackers.applySelectedStatus(connection, key, selected);
+  }
+
+  /** What the person may change in the issue and the values it has now, read fresh from its tracker. */
+  @GetMapping("/api/development/issue/fields")
+  ResponseEntity<IssueFields> issueFields(@RequestParam("connection") String connection,
+      @RequestParam("key") String key) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(trackers.issueFields(connection, key));
+  }
+
+  /**
+   * Changes one field: {@code from} is the value the person saw (text or null, or a list of ids), {@code to} the one
+   * they chose, in the same shape. The core checks both against the field as the tracker has it now.
+   */
+  @PostMapping("/api/development/issue/fields")
+  Trackers.FieldEdited editField(@RequestBody JsonNode body) {
+    JsonNode request = StrictBody.object(body, Set.of("connection", "key", "field", "from", "to", "toDoc", "images"));
+    if (!request.has("from") || !request.has("to")) {
+      throw ApiRequestException.unprocessable("Field value", "Send the value you saw as from and the new one as to.",
+          request.has("from") ? "/to" : "/from");
+    }
+    // A formatted text from the visual editor comes as toDoc, with the pictures pasted into it.
+    List<Trackers.ImageInput> images = new ArrayList<>();
+    JsonNode pictures = request.path("images");
+    if (!pictures.isMissingNode()) {
+      if (!pictures.isArray() || pictures.size() > Trackers.MAX_IMAGES) {
+        throw ApiRequestException.unprocessable("Pictures", "Send up to " + Trackers.MAX_IMAGES + " pictures.", "/images");
+      }
+      for (JsonNode item : pictures) {
+        JsonNode picture = StrictBody.object(item, Set.of("mimeType", "data"));
+        images.add(new Trackers.ImageInput(StrictBody.text(picture, "mimeType"), StrictBody.text(picture, "data")));
+      }
+    }
+    return trackers.editIssueField(StrictBody.text(request, "connection"), StrictBody.text(request, "key"),
+        StrictBody.text(request, "field"), request.get("from"), request.get("to"), request.get("toDoc"), images);
+  }
+
+  /** People a person field of the issue can be set to; {@code q} narrows them by name. */
+  @GetMapping("/api/development/issue/users")
+  ResponseEntity<List<IssueFields.Option>> issueUsers(@RequestParam("connection") String connection,
+      @RequestParam("key") String key, @RequestParam("field") String field,
+      @RequestParam(name = "q", required = false) String q) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(trackers.issueUsers(connection, key, field, q));
   }
 
   @GetMapping("/api/development/create-meta")

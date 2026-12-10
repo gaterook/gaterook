@@ -1,30 +1,83 @@
 @let ticket = issue();
+@let editable = list();
 <dl class="gw-kv gw-kv--inline" [attr.aria-label]="tracker() + ' fields'">
   @if (ticket.projectName || ticket.projectKey) {
     <div class="gw-kv__row"><dt class="gw-kv__key">Project</dt><dd class="gw-kv__value">{{ ticket.projectName || ticket.projectKey }}</dd></div>
   }
-  @if (ticket.type) {
+  @if (byId().get('issuetype'); as f) {
+    <div class="gw-kv__row"><dt class="gw-kv__key">Type</dt><dd class="gw-kv__value"><ng-container *ngTemplateOutlet="value; context: { $implicit: f }" /></dd></div>
+  } @else if (ticket.type) {
     <div class="gw-kv__row"><dt class="gw-kv__key">Type</dt><dd class="gw-kv__value">{{ ticket.type }}</dd></div>
   }
-  <div class="gw-kv__row"><dt class="gw-kv__key">{{ tracker() }} status</dt><dd class="gw-kv__value">{{ ticket.status }}</dd></div>
-  <div class="gw-kv__row"><dt class="gw-kv__key">Assignee</dt><dd class="gw-kv__value">{{ ticket.assignee || 'Unassigned' }}</dd></div>
-  @if (ticket.priority) {
+  <div class="gw-kv__row"><dt class="gw-kv__key">{{ tracker() }} status</dt><dd class="gw-kv__value">
+    @if (editable) {
+      <gw-issue-status [issue]="ticket" menuId="tk-reader-status-menu" [disabled]="statusBusy()" (changed)="statusChanged.emit($event)" />
+    } @else {{{ ticket.status }}}
+  </dd></div>
+  @if (byId().get('assignee'); as f) {
+    <div class="gw-kv__row"><dt class="gw-kv__key">Assignee</dt><dd class="gw-kv__value"><ng-container *ngTemplateOutlet="value; context: { $implicit: f }" /></dd></div>
+  } @else {
+    <div class="gw-kv__row"><dt class="gw-kv__key">Assignee</dt><dd class="gw-kv__value">{{ ticket.assignee || 'Unassigned' }}</dd></div>
+  }
+  @if (byId().get('priority'); as f) {
+    <div class="gw-kv__row"><dt class="gw-kv__key">Priority</dt><dd class="gw-kv__value"><ng-container *ngTemplateOutlet="value; context: { $implicit: f }" /></dd></div>
+  } @else if (ticket.priority) {
     <div class="gw-kv__row"><dt class="gw-kv__key">Priority</dt><dd class="gw-kv__value">{{ ticket.priority }}</dd></div>
   }
 </dl>
-<section aria-labelledby="tk-source-description">
-  <h3 id="tk-source-description" class="gw-text-h2">Description</h3>
-  <gw-ticket-description rich [text]="ticket.description" [jira]="jira()" />
-</section>
+@if (fieldsFailure(); as e) {
+  <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
+    <div class="gw-alert__content"><p class="gw-alert__title">{{ e.title }}</p><p class="gw-alert__body">{{ e.detail }}</p>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="fields.reload()">Try again</button>
+    </div>
+  </div>
+}
+@if (summary(); as f) {
+  <section aria-labelledby="tk-source-summary">
+    <ng-container *ngTemplateOutlet="head; context: { $implicit: f, heading: 'tk-source-summary' }" />
+    @if (open() === f.id) {
+      <ng-container *ngTemplateOutlet="editor; context: { $implicit: f }" />
+    } @else {<p class="gw-text-body-read">{{ f.text }}</p>}
+  </section>
+}
+@if (!editable || !byId().has('description')) {
+  <section aria-labelledby="tk-source-description">
+    <h3 id="tk-source-description" class="gw-text-h2">Description</h3>
+    <gw-ticket-description rich [text]="ticket.description" [jira]="jira()" />
+  </section>
+}
+@for (f of texts(); track f.id) {
+  <section [attr.aria-labelledby]="'tk-source-' + f.id">
+    <ng-container *ngTemplateOutlet="head; context: { $implicit: f, heading: 'tk-source-' + f.id }" />
+    @if (open() === f.id) {
+      <ng-container *ngTemplateOutlet="editor; context: { $implicit: f }" />
+    } @else if (f.text) {
+      <gw-ticket-description rich [text]="f.text" [jira]="jira()" />
+    } @else {<p class="gw-text-small gw-fg-muted">{{ f.id === 'description' ? 'No description.' : 'None.' }}</p>}
+  </section>
+}
 @if (details.hasValue()) {
   @let detail = details.value();
-  @if (jira() || detail.acceptanceCriteria) {
+  @if (!criteriaField() && (jira() || detail.acceptanceCriteria)) {
     <section aria-labelledby="tk-source-criteria">
       <h3 id="tk-source-criteria" class="gw-text-h2">Acceptance criteria</h3>
       @if (detail.acceptanceCriteria; as criteria) {<gw-ticket-description rich [text]="criteria" [jira]="jira()" />}
       @else {<p class="gw-text-small gw-fg-muted">No separate acceptance criteria.</p>}
     </section>
   }
+}
+@if (others().length) {
+  <section aria-labelledby="tk-source-details">
+    <h3 id="tk-source-details" class="gw-text-h2">Details</h3>
+    <dl class="gw-kv" aria-labelledby="tk-source-details">
+      @for (f of others(); track f.id) {
+        <div class="gw-kv__row"><dt class="gw-kv__key">{{ f.name }}</dt><dd class="gw-kv__value"><ng-container *ngTemplateOutlet="value; context: { $implicit: f }" /></dd></div>
+      }
+    </dl>
+  </section>
+}
+@if (details.hasValue()) {
+  @let detail = details.value();
   @if (pictures().length || detail.leftOut.length) {
     <section aria-labelledby="tk-source-attachments">
       <h3 id="tk-source-attachments" class="gw-text-h2">Attachments</h3>
@@ -63,3 +116,30 @@
 <section>
   <a class="gw-link" [href]="ticket.url" (click)="openSource($event)">Open {{ ticket.key }} in {{ tracker() }} <svg lucideIcon="external-link" class="gw-icon gw-icon--sm"></svg></a>
 </section>
+
+<!-- A short field: its value is the button that opens its editor in place. -->
+<ng-template #value let-f>
+  @if (open() === f.id) {
+    <ng-container *ngTemplateOutlet="editor; context: { $implicit: f }" />
+  } @else if (f.kind === 'readonly') {
+    {{ shown(f) }}
+  } @else {
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="'tk-field-' + f.id"
+      [attr.aria-label]="shown(f) + ', change ' + f.name" (click)="edit(f)">{{ shown(f) }}<svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg></button>
+  }
+</ng-template>
+
+<!-- A long field: a section whose heading has Edit. -->
+<ng-template #head let-f let-heading="heading">
+  <header class="work-between">
+    <h3 class="gw-text-h2" [id]="heading">{{ f.name }}</h3>
+    @if (f.kind !== 'readonly' && open() !== f.id) {
+      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="'tk-field-' + f.id" (click)="edit(f)"><svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg> Edit<span class="gw-sr-only"> {{ f.name }}</span></button>
+    }
+  </header>
+</ng-template>
+
+<ng-template #editor let-f>
+  <gw-issue-field-editor [field]="f" [issue]="issue()" [tracker]="tracker()" [pictures]="pictureUploads()"
+    [picture]="pictureByName()" (saved)="saved(f, $event)" (closed)="close(f)" (conflicted)="fields.reload()" />
+</ng-template>
