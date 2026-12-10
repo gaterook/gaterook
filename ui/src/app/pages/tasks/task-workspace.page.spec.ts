@@ -325,6 +325,74 @@ it('keeps To do, In progress and In review one click away and puts All and Done 
   await harness.fixture.whenStable();
 });
 
+it('keeps the status views on one line with More views, moving a toggle that does not fit into its menu and back', async () => {
+  let rowWidth = 320;
+  let fit: () => void = () => undefined;
+  const widths: Record<string, number> = { todo: 67, progress: 102, review: 88 };
+  vi.stubGlobal('ResizeObserver', class {
+    readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+    observe(element: Element) {
+      if (element.classList.contains('work-views')) fit = () => this.callback([], this as unknown as ResizeObserver);
+    }
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const width = this.classList.contains('work-views') ? rowWidth : this.classList.contains('gw-menu-host') ? 28 :
+      this.parentElement?.classList.contains('work-views') ? widths[this.dataset['view'] ?? ''] ?? 0 : 0;
+    return { x: 0, y: 0, top: 0, left: 0, bottom: 0, right: width, width, height: 0, toJSON: () => ({}) };
+  });
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  const router = TestBed.inject(Router);
+  const trigger = moreViews(root);
+  root.querySelector<HTMLElement>('.work-views')!.style.columnGap = '6px';
+  const inRow = () => views(root).filter(button => !button.hasAttribute('data-overflow')).map(button => button.dataset['view']);
+  const menuItems = () => [...viewsMenu(root).children].map(item => item.getAttribute('data-view') ?? item.getAttribute('role'));
+  const resize = async (width: number) => {
+    rowWidth = width;
+    fit();
+    await harness.fixture.whenStable();
+  };
+
+  await resize(320);
+  expect(inRow()).toEqual(['todo', 'progress', 'review']);
+  expect(menuItems()).toEqual(['open', 'done']);
+  // The toggles and More views take 285 of 300, but with the gaps between them 303.
+  await resize(300);
+  expect(inRow()).toEqual(['todo', 'progress']);
+  expect(menuItems()).toEqual(['review', 'separator', 'open', 'done']);
+  expect(trigger.getAttribute('aria-label')).toBe('More views, All');
+
+  trigger.click();
+  await harness.fixture.whenStable();
+  const review = viewsMenu(root).querySelector<HTMLButtonElement>('[data-view="review"]')!;
+  expect(review.getAttribute('role')).toBe('menuitemradio');
+  expect(review.querySelector('.gw-menu__label')!.textContent).toBe('In review');
+  expect(review.querySelector('.gw-menu__hint')!.textContent).toBe('0');
+  review.click();
+  await vi.waitFor(() => expect(router.parseUrl(router.url).queryParams['status']).toBe('review'));
+  await harness.fixture.whenStable();
+  expect(viewsMenu(root).hidden).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+  expect(review.getAttribute('aria-checked')).toBe('true');
+  expect(trigger.getAttribute('aria-pressed')).toBe('true');
+  expect(trigger.getAttribute('aria-label')).toBe('More views, In review');
+
+  await resize(180);
+  expect(inRow()).toEqual(['todo']);
+  expect(menuItems()).toEqual(['progress', 'review', 'separator', 'open', 'done']);
+
+  // Widening the list brings the toggles back in order, the shown one pressed in the row.
+  await resize(320);
+  expect(inRow()).toEqual(['todo', 'progress', 'review']);
+  expect(menuItems()).toEqual(['open', 'done']);
+  expect(view(root, 'review').getAttribute('aria-pressed')).toBe('true');
+  expect(trigger.getAttribute('aria-pressed')).toBe('false');
+  expect(trigger.getAttribute('aria-label')).toBe('More views');
+});
+
 it('a done issue leaves All, stays under Done, and its finished work no longer needs you', async () => {
   const review = run({ id: 'run_review', state: 'ready', plan: null });
   api.runs.mockResolvedValue([review]);
