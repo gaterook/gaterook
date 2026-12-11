@@ -137,3 +137,39 @@ export function policyOf(raw: unknown, current: BrowserPolicy): BrowserPolicy | 
   if (!sites || !blocked) return null;
   return { sites: sites.slice(0, 64), any: typeof p['any'] === 'boolean' ? p['any'] : current.any, blocked };
 }
+
+/**
+ * Whether the Local Storage imported for `origin` may be in a page of a run, and its changes kept: an http or https
+ * origin of an imported site (`covers`, by host without brackets) that the run may use, or any in the person's own
+ * tab; as a request carries the site's cookies.
+ */
+export function storageAllowed(policy: BrowserPolicy, origin: string, person: boolean, covers: (host: string) => boolean): boolean {
+  let u: URL;
+  try {
+    u = new URL(origin);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.origin !== origin || !covers(u.hostname.replace(/^\[|\]$/g, ''))) {
+    return false;
+  }
+  const site = siteOf(origin);
+  return policy.any || person || (site !== null && policy.sites.includes(site));
+}
+
+/**
+ * The origin whose imported Local Storage a frame may start with: a tab's main frame whose document runs as the origin
+ * of its address, on a site storageAllowed takes; null for a frame, an inherited origin (about:blank) and an opaque one
+ * (a sandboxed page, a data: address).
+ */
+export function seedOrigin(frame: { readonly url: string; readonly origin: string; readonly main: boolean },
+  policy: BrowserPolicy, person: boolean, covers: (host: string) => boolean): string | null {
+  if (!frame.main) return null;
+  let address: URL;
+  try {
+    address = new URL(frame.url);
+  } catch {
+    return null;
+  }
+  return address.origin === frame.origin && storageAllowed(policy, frame.origin, person, covers) ? frame.origin : null;
+}

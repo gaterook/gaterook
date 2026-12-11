@@ -10,8 +10,8 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
 
 /**
  * Import cookies (docs/coding-agents.md §6.8, "Sign-ins from your browser"): the person picks a profile of one of their
- * browsers, then the sites whose sign-ins the browsers of task runs start with. A site can be put on the list of
- * domains never imported from here too. Main reads the cookies; this page only ever sees sites and counts.
+ * browsers, then the sites whose sign-ins (cookies and Local Storage) the browsers of task runs start with. A site can be
+ * put on the list of domains never imported from here too. Main reads them; this page only ever sees sites and counts.
  */
 @Component({
   selector: 'gw-cookie-import',
@@ -29,7 +29,7 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
       <header class="gw-dialog__header">
         <span class="gw-icon-tile"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
         <h2 class="gw-dialog__title" [id]="uid + '-t'">Import cookies</h2>
-        <p class="gw-dialog__description" [id]="uid + '-d'">Task browsers start signed in to the sites you choose. Agents still ask before they open a site, and send a site's cookies only to sites they may use.</p>
+        <p class="gw-dialog__description" [id]="uid + '-d'">Task browsers start signed in to the sites you choose, with their cookies and Local Storage. Agents still ask before they open a site, and send a site's cookies only to sites they may use.</p>
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body gw-stack">
@@ -82,7 +82,7 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
                       <label class="gw-checkbox">
                         <input class="gw-checkbox__input" type="checkbox" [name]="uid + '-site'" [value]="x.site" [checked]="picked().has(x.site)" [disabled]="x.excluded" (change)="toggle(x.site, $any($event.target).checked)">
                         <span class="gw-checkbox__control" aria-hidden="true"></span>
-                        <span class="gw-checkbox__label"><span class="gw-mono">{{ x.site }}</span> <span class="gw-fg-muted">· {{ cookies(x.cookies) }}@if (x.imported) { · imported}@if (x.excluded) { · never imported}</span></span>
+                        <span class="gw-checkbox__label"><span class="gw-mono">{{ x.site }}</span> <span class="gw-fg-muted">· {{ amounts(x) }}@if (x.imported) { · imported}@if (x.excluded) { · never imported}</span></span>
                       </label>
                       @if (x.excluded) {
                         <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-label]="'Allow importing ' + x.site" [attr.aria-disabled]="busy() ? 'true' : null" (click)="exclude(x.site, false)">Allow</button>
@@ -93,9 +93,9 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
                   }
                 </ul>
               } @else {
-                <p class="gw-text-small gw-fg-muted">@if (all.length) {No site matches the filter.} @else {This profile has no cookies that are still valid.}</p>
+                <p class="gw-text-small gw-fg-muted">@if (all.length) {No site matches the filter.} @else {This profile has no cookies that are still valid and no Local Storage.}</p>
               }
-              <p class="gw-field__hint" [id]="uid + '-sites-hint'">A site covers its subdomains. Importing a site again replaces its cookies. Never import keeps a domain out of every import and removes what was imported of it.</p>
+              <p class="gw-field__hint" [id]="uid + '-sites-hint'">A site covers its subdomains. Importing a site again replaces its cookies and Local Storage. Never import keeps a domain out of every import and removes what was imported of it.</p>
             </fieldset>
           } @else {
             <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Reading the profile’s sites"></span>
@@ -175,8 +175,10 @@ export class GwCookieImport {
     }
   }
 
-  protected cookies(n: number): string {
-    return count(n, 'cookie', 'cookies');
+  /** "12 cookies · 3 Local Storage items", without a kind the site has none of. */
+  protected amounts(x: Pick<ProfileSite, 'cookies' | 'storage'>): string {
+    return [x.cookies || !x.storage ? count(x.cookies, 'cookie', 'cookies') : '',
+      x.storage ? count(x.storage, 'Local Storage item', 'Local Storage items') : ''].filter(Boolean).join(' · ');
   }
 
   protected toggle(site: string, on: boolean): void {
@@ -221,10 +223,13 @@ export class GwCookieImport {
       const r = await this.desktop.importCookies(this.profile(), [...this.picked()]);
       this.changed.emit(r.state);
       this.dialog().element.close('import');
-      const protectedNote = r.unreadable ? ` ${count(r.unreadable, 'cookie is', 'cookies are')} protected by the browser and stayed there.` : '';
-      this.toasts.show({ tone: r.cookies ? 'success' : 'warning', title: r.cookies ? 'Cookies imported' : 'Nothing imported',
-        body: r.cookies ? `${count(r.cookies, 'cookie', 'cookies')} of ${count(r.sites, 'site', 'sites')} from ${from}.${protectedNote}`
-          : `No cookie of the chosen sites could be read.${protectedNote}` });
+      const notes = (r.unreadable ? ` ${count(r.unreadable, 'cookie is', 'cookies are')} protected by the browser and stayed there.` : '')
+        + (r.storageError ? ` ${r.storageError}` : '');
+      const got = [r.cookies ? count(r.cookies, 'cookie', 'cookies') : '',
+        r.storage ? count(r.storage, 'Local Storage item', 'Local Storage items') : ''].filter(Boolean).join(' and ');
+      this.toasts.show({ tone: got && !r.storageError ? 'success' : 'warning', title: got ? 'Sign-ins imported' : 'Nothing imported',
+        body: got ? `${got} of ${count(r.sites, 'site', 'sites')} from ${from}.${notes}`
+          : `No cookie or Local Storage of the chosen sites could be read.${notes}` });
     } catch (e) {
       this.error.set(e instanceof Error ? e.message : String(e));
     } finally {

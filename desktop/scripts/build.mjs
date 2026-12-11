@@ -4,6 +4,7 @@
 //                               stays external), so the installer packs no node_modules at all
 //   dist/preload.cjs            the sandboxed preload: requires `electron` only
 //   dist/transport-preload.cjs  the preload of the hidden transport page of team sessions: requires `electron` only
+//   dist/run-storage-preload.cjs the preload of a task run browser's pages (imported Local Storage): `electron` only
 //   dist/transport.js           that page's script: the browser's WebRTC, no imports at all
 //
 //   node scripts/build.mjs             development build: dev-only switches, variables and the smoke are in
@@ -42,6 +43,7 @@ const common = {
 await build({ ...common, entryPoints: ['src/main/main.ts'], outfile: join(dist, 'main.cjs') });
 await build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: join(dist, 'preload.cjs') });
 await build({ ...common, entryPoints: ['src/preload/transport-preload.ts'], outfile: join(dist, 'transport-preload.cjs') });
+await build({ ...common, entryPoints: ['src/preload/run-storage.ts'], outfile: join(dist, 'run-storage-preload.cjs') });
 // A page script, not Node code: one self-contained file for Electron's own Chromium.
 await build({ ...common, platform: 'browser', format: 'iife', target: 'chrome140', external: [],
   entryPoints: ['src/transport/renderer.ts'], outfile: join(dist, 'transport.js') });
@@ -56,7 +58,8 @@ for (const name of ['gaterook-icon.png', 'gaterook-mark-mono.png', 'gaterook-ico
 }
 
 // The preloads run sandboxed: only `electron` can be required there. The transport page's script requires nothing.
-for (const [name, allowed] of [['preload.cjs', ['electron']], ['transport-preload.cjs', ['electron']], ['transport.js', []]]) {
+for (const [name, allowed] of [['preload.cjs', ['electron']], ['transport-preload.cjs', ['electron']],
+  ['run-storage-preload.cjs', ['electron']], ['transport.js', []]]) {
   const text = readFileSync(join(dist, name), 'utf8');
   const required = [...text.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]);
   if (required.some((r) => !allowed.includes(r))) {

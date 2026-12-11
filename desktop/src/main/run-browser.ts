@@ -19,8 +19,9 @@
 //   the agent goes on in tabs of its own and never waits for the person, and the person's tab may go to any site. The
 //   agent uses no page on a site it may not open: it asks for the site first.
 import {
-  app, BrowserWindow, clipboard, dialog, nativeImage, powerMonitor, session, shell, View, WebContentsView,
-  type BrowserWindowConstructorOptions, type Session, type WebContents, type WebPreferences, type WindowOpenHandlerResponse,
+  app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, powerMonitor, session, shell, View, WebContentsView,
+  type BrowserWindowConstructorOptions, type IpcMainEvent, type Session, type WebContents, type WebPreferences,
+  type WindowOpenHandlerResponse,
 } from 'electron';
 import { request as httpRequest, type ClientRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -28,13 +29,15 @@ import { join } from 'node:path';
 import { copyTabPreferences, UserTabShare, type Preferences } from './run-user-tab.ts';
 import { manageRunWindow } from './run-window.ts';
 import { signRequest } from '@gaterook/broker';
-import type { PaneRect, RunBrowserPick, RunBrowserState } from '../shared/contract.ts';
+import { IPC, type PaneRect, type RunBrowserPick, type RunBrowserState } from '../shared/contract.ts';
+import type { StorageChange } from './browser-storage.ts';
 import { callCore } from './core-client.ts';
 import { developmentRunId } from './development-runs.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { CdpTab, ToolError, type Picture } from './run-browser-cdp.ts';
 import {
-  judge, localAddress, localName, NO_SITES, needsAddress, policyOf, siteOf, typedAddress, usable, type BrowserPolicy,
+  judge, localAddress, localName, NO_SITES, needsAddress, policyOf, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
+  type BrowserPolicy,
 } from './run-browser-policy.ts';
 import { SseParser } from './sse.ts';
 
@@ -52,6 +55,8 @@ export interface RunBrowserOptions {
   readonly askDialog: (type: string, message: string) => Promise<boolean>;
   /** The sign-ins the person imported from their own browsers (browser-sign-ins.ts), or none. */
   readonly signIns?: RunSignIns;
+  /** The preload that gives a page the Local Storage imported for its origin (dist/run-storage-preload.cjs). */
+  readonly storagePreload?: string;
 }
 
 /** What a run's browser needs of the imported sign-ins. */
@@ -62,6 +67,10 @@ export interface RunSignIns {
   detach(session: Session): void;
   /** Whether a request to `host` carries the cookies of an imported site. */
   covers(host: string): boolean;
+  /** The Local Storage a page of `origin` starts with, once per session; null for none. */
+  storageFor(session: Session, origin: string): [string, string][] | null;
+  /** A page of the session changed the Local Storage of `origin`. */
+  storageChange(session: Session, origin: string, change: StorageChange): void;
 }
 
 const COMMANDS = '/internal/development/browser/commands';
@@ -195,6 +204,16 @@ export class RunBrowserHost {
     powerMonitor.on('suspend', this.stopPersonalControl);
     this.idle = setInterval(() => this.closeIdle(), 60_000);
     this.idle.unref();
+    // Every page of a run's browser asks before its own scripts run (dist/run-storage-preload.cjs): always an answer,
+    // or the page waits.
+    ipcMain.on(IPC.runStorageSeed, (event) => {
+      try {
+        event.returnValue = this.storageSeed(event);
+      } catch (e) {
+        this.options.log(`run browser: Local Storage for a page: ${(e as Error).message}`);
+        event.returnValue = null;
+      }
+    });
     app.on('select-client-certificate', (event, contents, _url, _list, callback) => {
       if (!this.owns(contents)) return;
       event.preventDefault();
@@ -572,6 +591,10 @@ export class RunBrowserHost {
       s.on('will-download', (event) => event.preventDefault());
       // Chromium's own user agent: the pages needn't know the app.
       s.setUserAgent(s.getUserAgent().replace(/\s(?:Electron|GateRook[^/]*)\/\S+/g, ''));
+      // A page's main frame asks for the Local Storage imported for its origin before its own scripts run.
+      if (signIns && this.options.storagePreload) {
+        s.registerPreloadScript({ type: 'frame', id: 'gaterook-run-storage', filePath: this.options.storagePreload });
+      }
     }
     // Set again for each new run of the same id: the handlers read this run.
     s.webRequest.onBeforeRequest((details, callback) => {
@@ -620,6 +643,29 @@ export class RunBrowserHost {
     const site = siteOf(url);
     if (run.policy.any || (site !== null && run.policy.sites.includes(site))) return true;
     return this.tabOf(run, contentsId)?.person === true;
+  }
+
+  /**
+   * What the run storage preload of a page gets: the Local Storage imported for the page's origin, for a run tab's own
+   * main frame on a site it may have it (seedOrigin); null for anything else, a page of another session included.
+   */
+  private storageSeed(event: IpcMainEvent): [string, string][] | null {
+    const signIns = this.options.signIns;
+    const at = this.byContents.get(event.sender.id);
+    const run = at ? this.runs.get(at.run) : undefined;
+    const tab = run && at ? run.tabs.get(at.tab) : undefined;
+    const frame = event.senderFrame;
+    if (!signIns || !run || !tab || !frame) return null;
+    const origin = seedOrigin({ url: frame.url, origin: frame.origin, main: frame.parent === null && frame === event.sender.mainFrame },
+      run.policy, tab.person, (host) => signIns.covers(host));
+    return origin ? signIns.storageFor(run.session, origin) : null;
+  }
+
+  /** A page of a tab changed an origin's Local Storage: kept for an imported site the tab may have it of. */
+  private storageChanged(run: Run, tab: Tab, origin: string, change: StorageChange): void {
+    const signIns = this.options.signIns;
+    if (!signIns || this.runs.get(run.id) !== run || !storageAllowed(run.policy, origin, tab.person, (host) => signIns.covers(host))) return;
+    signIns.storageChange(run.session, origin, change);
   }
 
   /** Whether a host name resolves to this computer or a private network: that address, or undefined. */
@@ -753,7 +799,8 @@ export class RunBrowserHost {
       mayUse: (url) => usable(run.policy, url),
       person: () => tab.person,
       pointed: (x, y) => this.pointAt(tab, x, y),
-      picked: (pick) => this.options.picked({ runId: run.id, tabId: id, ...pick }) });
+      picked: (pick) => this.options.picked({ runId: run.id, tabId: id, ...pick }),
+      ...(this.options.signIns ? { storage: (origin: string, change: StorageChange) => this.storageChanged(run, tab, origin, change) } : {}) });
     const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, person, opener: null, notes: [] };
     run.tabs.set(id, tab);
     this.byContents.set(contents.id, { run: run.id, tab: id });
