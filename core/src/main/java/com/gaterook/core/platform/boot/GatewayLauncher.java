@@ -26,10 +26,11 @@ import tools.jackson.databind.node.ObjectNode;
  * channel (everything else printed goes to stderr), the process stops being dumpable, the virtual-thread scheduler
  * gets enough carriers for the SQLite pools (and proves it has them), and the bootstrap line is read from stdin
  * (10 s). Then Spring runs with
- * the bootstrap's port; stdin EOF at any time ends the process.
+ * the bootstrap's port; stdin EOF at any time ends the process, and so does the end of the process that started the
+ * core once stdin can't be read.
  *
- * <p>Exit codes: 0 when Electron went away (stdin EOF), 2 when the start failed (the {@code ready:false} line says
- * why).
+ * <p>Exit codes: 0 when Electron went away (stdin EOF, or its process ended after stdin failed), 2 when the start
+ * failed (the {@code ready:false} line says why).
  *
  * <p>The only type of {@code platform.boot} other code may use: {@code GatewayApplication.main} launches the core,
  * tests take its {@link #contexts application contexts}.
@@ -40,7 +41,7 @@ public final class GatewayLauncher {
   /** How long the core waits for its bootstrap line before it gives up ({@code BOOTSTRAP_TIMEOUT}). */
   static final Duration BOOTSTRAP_TIMEOUT = Duration.ofSeconds(10);
 
-  /** After stdin EOF the shutdown hooks get this long; then the process halts, whatever hangs. */
+  /** Once Electron is gone the shutdown hooks get this long; then the process halts, whatever hangs. */
   static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(20);
 
   static final int EXIT_FAILED = 2;
@@ -136,7 +137,7 @@ public final class GatewayLauncher {
     }
   }
 
-  /** stdin closed: Electron is gone. */
+  /** Electron is gone; after the bootstrap line {@link StdinChannel} has logged how the core knows. */
   private static void parentGone() {
     Thread watchdog = Thread.ofPlatform().name("gateway-exit-watchdog").daemon(true).unstarted(() -> {
       try {

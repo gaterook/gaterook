@@ -105,6 +105,8 @@ class CoreProcessIT {
       core.closeStdin();
       assertThat(core.exited(Duration.ofSeconds(15))).as("exits after stdin EOF").isTrue();
       assertThat(core.process.exitValue()).isZero();
+      assertThat(core.coreLog()).as("says why it stopped").contains("stdin closed: GateRook's desktop app stopped the "
+          + "core or is gone; stopping");
       assertThat(core.stdoutSoFar()).as("stdout carries protocol lines only").allSatisfy(line ->
           assertThat(CoreProcess.JSON.readTree(line).get("v").asInt()).isEqualTo(1));
     }
