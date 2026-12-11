@@ -208,6 +208,18 @@ describe('the core process', () => {
     assert.match(stopped.logTail ?? '', /fake crash/);
   });
 
+  it('a core that exits with code 0 by itself is restarted, and the log says it stopped as if stdin closed', async () => {
+    const { supervisor, logs } = await setup({ crashAfterReadyMs: 50, exitCodeOnCrash: 0 });
+    await supervisor.start();
+    const stopped = await waitFor('stopped', () => {
+      const s = supervisor.state();
+      return s.kind === 'stopped' ? s : null;
+    }, 20_000);
+    assert.equal(stopped.exitCode, 0);
+    assert.deepEqual(logs.filter((l) => / restart \d of 3 /.test(l)), [1, 2, 3].map((i) =>
+      `core #${i} stopped by itself (code 0, as when its stdin closes; core.log says why); restart ${i} of 3 in 30 ms`));
+  });
+
   it('Restart starts a new launch with new secrets; restart resets the crash count', async () => {
     const { supervisor, runs, states } = await setup();
     await supervisor.start();
