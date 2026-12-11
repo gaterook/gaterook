@@ -66,8 +66,12 @@ class ClaudeStreamSessionTest {
     final BlockingQueue<TurnEnd> turns = new LinkedBlockingQueue<>();
     final CountDownLatch steerable = new CountDownLatch(1);
     final CompletableFuture<List<Object>> exit = new CompletableFuture<>();
+    /** The turns' starts and ends and the questions, in the order the run heard them. */
+    final List<String> events = new ArrayList<>();
     volatile Function<PermissionAsk, PermissionDecision> permission = a -> PermissionDecision.allow("allow");
     volatile Function<Question, String> answer = q -> "Yes";
+    /** Whether the run takes a turn the agent begins by itself. */
+    volatile boolean takesTurns = true;
     List<WorktreeGit> git = List.of();
     int gitRequests;
     int reviewedCommands;
@@ -104,13 +108,29 @@ class ClaudeStreamSessionTest {
     public String question(Question question) {
       synchronized (this) {
         questions.add(question);
+        events.add("asked " + question.text());
       }
       return answer.apply(question);
     }
 
     @Override
+    public boolean turnStarted() {
+      synchronized (this) {
+        events.add("started");
+      }
+      return takesTurns;
+    }
+
+    @Override
     public void turnEnded(TurnEnd end) {
+      synchronized (this) {
+        events.add("ended " + end.stopReason());
+      }
       turns.add(end);
+    }
+
+    synchronized List<String> events() {
+      return List.copyOf(events);
     }
 
     @Override
@@ -679,6 +699,60 @@ class ClaudeStreamSessionTest {
     });
     assertThat(sink.asks).isEmpty();
     assertThat(sink.texts().values()).contains("answer: Yes");
+  }
+
+  @Test
+  void aTurnClaudeTakesByItselfIsTheRunsTurnSoItsQuestionWaitsAsInAnyTurn() throws Exception {
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background ask Commit it?\nsay Started the tests", List.of()));
+    assertThat(sink.turn().stopReason()).as("the run's turn").isEqualTo("end_turn");
+
+    // The command Claude left running in the background ends after its turn, and Claude goes on by itself: the run
+    // hears that turn begin before its question, and end after the answer.
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "asked Commit it?", "ended end_turn");
+    assertThat(sink.texts().values()).containsExactly("Started the tests", "answer: Yes");
+    // No turn stays open after it: the run's next message starts one.
+    session.prompt(new Prompt("say after", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("after");
+  }
+
+  @Test
+  void aTurnClaudeTakesByItselfThatTheRunDeclinesLeavesTheRunsMessageFree() throws Exception {
+    // The run declines when it has just started a turn of its own, whose message is on its way to Claude.
+    sink.takesTurns = false;
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background wait\nsay Started the tests", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!sink.texts().containsValue("waiting") && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(sink.texts()).as("Claude went on by itself").containsValue("waiting");
+    assertThat(sink.events()).as("the run was asked and declined").endsWith("started");
+
+    // The session took no turn: the run's message isn't refused as one sent while Claude works on the last.
+    session.prompt(new Prompt("say after", List.of()));
+    session.cancel();
+
+    // Claude's turn ends first, and with it the run's; Claude then answers the message in a turn of its own.
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("after");
+  }
+
+  @Test
+  void aTurnClaudeTakesByItselfAfterAReviewedBranchActionIsNoPartOfIt() throws Exception {
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background bash git status\nsay published", List.of(), "user-1", true));
+    assertThat(sink.turn().stopReason()).as("the reviewed branch action's turn").isEqualTo("end_turn");
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+
+    // The run's mode decides the command of Claude's own turn: no branch review applies to it.
+    assertThat(sink.reviewedCommands).isZero();
+    assertThat(sink.asks).singleElement().satisfies(a -> assertThat(a.command()).isEqualTo("git status"));
+    assertThat(calls()).anySatisfy(c -> assertThat(c.output()).isEqualTo("ran git status"));
   }
 
   @Test

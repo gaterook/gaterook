@@ -458,6 +458,54 @@ class ActiveRunTest {
   }
 
   @Test
+  void aTurnTheAgentTakesByItselfMakesTheRunWorkUntilItEndsAsAnyTurn() {
+    run.state(ActiveRun.IDLE, null);
+
+    assertThat(run.turnStarted()).isTrue();
+
+    // Its requests and questions wait for the person as in any turn, and the person's message waits for its end.
+    assertThat(run.state()).isEqualTo(ActiveRun.WORKING);
+    assertThat(run.allowsPersonalControl()).isTrue();
+    ActiveRun.Queued next = waiting("Then commit it");
+    assertThat(sent).isEmpty();
+    run.turnEnded(end("end_turn"));
+    assertThat(sent).containsExactly(next);
+    run.turnEnded(end("end_turn"));
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
+  void whatAnInterruptTookBackStaysTakenInATurnTheAgentTakesByItself() {
+    run.working(START);
+    long interrupted = run.workerEpoch();
+    run.revokeWorkerGrants();
+    run.turnEnded(end("cancelled"));
+
+    assertThat(run.turnStarted()).isTrue();
+
+    assertThat(run.state()).isEqualTo(ActiveRun.WORKING);
+    assertThat(run.allowsPersonalControl()).isFalse();
+    assertThat(run.acceptsWorkerGrant(run.workerEpoch())).isFalse();
+    run.turnEnded(end("end_turn"));
+    // The person's next message gives them back, never the grants of the interrupted turn.
+    run.working(START.plusSeconds(60));
+    assertThat(run.allowsPersonalControl()).isTrue();
+    assertThat(run.acceptsWorkerGrant(run.workerEpoch())).isTrue();
+    assertThat(run.acceptsWorkerGrant(interrupted)).isFalse();
+  }
+
+  @Test
+  void aRunInATurnOfItsOwnOrEndingDoesntTakeATurnTheAgentBeginsByItself() {
+    run.state(ActiveRun.WORKING, null);
+    assertThat(run.turnStarted()).as("the run's own message is on its way to the agent").isFalse();
+    run.state(ActiveRun.IDLE, null);
+    run.end(ActiveRun.STOPPED);
+
+    assertThat(run.turnStarted()).isFalse();
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
   void aTurnThatEndsOnItsOwnSendsEveryWaitingMessageAsOne() {
     run.state(ActiveRun.WORKING, null);
     ActiveRun.Queued first = waiting("Also add a test");
