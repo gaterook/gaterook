@@ -1303,6 +1303,25 @@ public class RunService {
   }
 
   /**
+   * The authenticated run's conversation as GateRook recorded it for its current agent ({@code read_conversation}): only
+   * the dialogue signed for this agent generation and the summary saved for it, masked again. An agent never reads
+   * what an earlier agent or account of the run said, beyond the summary the person approved when switching to it.
+   */
+  public RunConversation.Page conversation(RunTickets.Access access, String query, Long before) {
+    ActiveRun run = access.activeRun();
+    DevelopmentRunEntity row;
+    long generation;
+    synchronized (run) {
+      row = access.verifiedRun();
+      generation = run.items().generation();
+      requireRecipient(run, row, generation);
+    }
+    RunRows.Memory memory = rows.memory(row);
+    return RunConversation.read((under, limit) -> rows.signedDialogueBefore(row.getId(), generation,
+        RunConversation.KINDS, memory.start(), under, limit), query, before, memory.text(), s -> mask(s).text());
+  }
+
+  /**
    * The person's next message, with pasted screenshots and chosen files and folders ({@code agent-file} and
    * {@code agent-folder} grants). An idle agent takes it at once. A working agent can take it during the turn or
    * after the turn ends; a {@code later} message waits for the end. Up to ten messages wait. Files are copied into
@@ -1751,6 +1770,37 @@ public class RunService {
     return new SwitchContext(text, digest);
   }
 
+  /** Whether the agent opened the conversation it was asked to reopen. */
+  private static boolean sameConversation(String opened, String earlier) {
+    return opened != null && opened.equals(earlier);
+  }
+
+  /**
+   * The first ordinary prompt of a new conversation that takes the place of one its agent couldn't reopen: the task's
+   * context, the summary of the earlier conversation read when it opened, and the person's message. A slash command
+   * goes as it is.
+   */
+  private AgentSession.Prompt newConversation(ActiveRun run, DevelopmentRunEntity row, AgentSession.Prompt prompt) {
+    if (FirstMessage.slashCommand(prompt)) return prompt;
+    if (row.getTurboConcurrency() != null) prompt = new AgentSession.Prompt(TurboCode.GUIDANCE + "\n" + prompt.text(),
+        prompt.attachments(), prompt.itemId(), prompt.reviewedBranchAction());
+    return FirstMessage.newConversation(row.getIssueKey(), repositories(row), run.broker().paths().scratch(),
+        run.conversationSummary(), run.turnCutShort(), prompt);
+  }
+
+  /**
+   * The summary of a run's conversation for a new conversation of the same agent and account: the summary saved for
+   * this agent generation, the dialogue signed for it since, and the skills selected at the start. Unlike the switch
+   * preview it holds nothing unsigned, since it goes to the agent without the person's review.
+   */
+  private String conversationSummary(DevelopmentRunEntity row) {
+    RunRows.Memory memory = rows.memory(row);
+    RunHandoffSummary history = new RunHandoffSummary(s -> mask(s).text());
+    rows.readSignedHistory(row.getId(), row.getAgentGeneration(), RunHandoffSummary.KINDS, memory, history::accept);
+    List<String> selected = row.getAgentGeneration() == 0 ? connectedSelectedSkills(row.getId()) : List.of();
+    return mask(summaryWithSkills(selected, memory.text(), history.text())).text();
+  }
+
   private List<String> connectedSelectedSkills(String id) {
     List<String> selected = rows.initialSkills(id);
     if (selected.isEmpty()) return List.of();
@@ -1994,6 +2044,8 @@ public class RunService {
       }
       ActiveRun run = new ActiveRun(id, itemWriter(id, starting.getLastSeq(), starting.getAgentGeneration()),
           broker, host());
+      // Only GateRook's stop interrupts a run: the same agent hears that its last turn was cut short.
+      if (change == null && ActiveRun.INTERRUPTED.equals(row.getState())) run.noteTurnCutShort();
       if (first != null) {
         // The turn that woke the conversation must be waiting before the reopened process can finish or fail.
         run.enqueue(new ActiveRun.Queued(run.nextId("user"), first.text(), attachments, clock.instant(),
@@ -2931,10 +2983,22 @@ public class RunService {
   private void reopen(ActiveRun run, boolean switched) {
     try {
       String sessionId = run.session().open();
+      // Read before the messages that wait are recorded, so that the summary holds none of them.
+      DevelopmentRunEntity opened = verified(run.id());
+      String summary = opened.needsContext() || sameConversation(sessionId, opened.getSessionId()) ? null
+          : conversationSummary(opened);
       synchronized (run) {
         if (active.get(run.id()) != run || run.ending()) return;
-        var reopened = rows.update(run.id(), r -> r.setSessionId(sessionId));
-        if (!reopened.needsContext()) run.requestReviewReminder();
+        String[] earlier = new String[1];
+        var reopened = rows.update(run.id(), r -> {
+          earlier[0] = r.getSessionId();
+          r.setSessionId(sessionId);
+        });
+        if (!reopened.needsContext()) {
+          // An agent that couldn't reopen its conversation, or never had one, starts without the task's context.
+          if (sameConversation(sessionId, earlier[0])) run.requestReviewReminder();
+          else run.requestConversationContext(summary != null ? summary : conversationSummary(reopened));
+        }
         if (reopened.getTurboConcurrency() != null && turbo.outstanding(run.id(), reopened.getAgentGeneration()))
           turboReturns.add(run);
         // The messages the person sent while the agent started are the ones it would wait for.
@@ -2980,8 +3044,20 @@ public class RunService {
         rows.update(run.id(), r -> {
           if (r.getAgentGeneration() == row.getAgentGeneration()) r.contextSent();
         });
+      } else if (run.takeConversationContext()) {
+        AgentSession.Prompt first = newConversation(run, row, prompt);
+        // A slash command goes alone: the context waits for the next ordinary request.
+        if (first == prompt) run.requestConversationContext();
+        try {
+          run.session().prompt(first);
+        } catch (SessionException e) {
+          run.requestConversationContext();
+          throw e;
+        }
+        if (first != prompt) run.turnCutShortTold();
       } else if (run.takeReviewReminder()) {
-        AgentSession.Prompt reminder = FirstMessage.continuation(prompt, run.broker().paths().scratch());
+        AgentSession.Prompt reminder = FirstMessage.continuation(prompt, run.broker().paths().scratch(),
+            run.turnCutShort());
         // The agent needs its original slash command. Keep the reminder for the next ordinary request.
         if (reminder == prompt) run.requestReviewReminder();
         try {
@@ -2990,6 +3066,7 @@ public class RunService {
           run.requestReviewReminder();
           throw e;
         }
+        if (reminder != prompt) run.turnCutShortTold();
       } else {
         run.session().prompt(prompt);
       }
@@ -3343,11 +3420,16 @@ public class RunService {
           return false;
         }
         AgentSession.Prompt prompt = message.prompt();
-        // A resumed session can still owe its review reminder after a slash command.
-        AgentSession.Prompt input = run.reviewReminderPending()
-            ? FirstMessage.continuation(prompt, run.broker().paths().scratch()) : prompt;
+        // A resumed session can still owe its context or its review reminder after a slash command.
+        boolean context = run.conversationContextPending();
+        AgentSession.Prompt input = context ? newConversation(run, row, prompt) : run.reviewReminderPending()
+            ? FirstMessage.continuation(prompt, run.broker().paths().scratch(), run.turnCutShort()) : prompt;
         boolean accepted = run.session().steer(input);
-        if (accepted && input != prompt) run.takeReviewReminder();
+        if (accepted && input != prompt) {
+          if (context) run.takeConversationContext();
+          else run.takeReviewReminder();
+          run.turnCutShortTold();
+        }
         return accepted;
       }
 

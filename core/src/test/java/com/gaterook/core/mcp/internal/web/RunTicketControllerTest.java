@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.RunConversation;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkills;
@@ -18,6 +20,7 @@ import com.gaterook.core.mcp.internal.JsonRpc;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.SchemaValidator;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.IntStream;
@@ -66,7 +69,10 @@ class RunTicketControllerTest {
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
         .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-            "update_plan", "store_memory", "search_memories");
+            "update_plan", "store_memory", "search_memories", "read_conversation");
+    assertThat(post(rpc("tools/list")).at("/result/tools").valueStream()
+        .filter(t -> "read_conversation".equals(t.path("name").asString())).findFirst().orElseThrow()
+        .at("/annotations/readOnlyHint").asBoolean()).isTrue();
     ObjectNode discover = rpc("server/discover");
     ObjectNode meta = discover.putObject("params").putObject("_meta");
     meta.put(EraResolver.META_VERSION, Era.MODERN_VERSION);
@@ -150,6 +156,49 @@ class RunTicketControllerTest {
         .isEqualTo(JsonRpc.INVALID_PARAMS);
     when(access.skillInstructions(id, ref)).thenThrow(ProblemException.conflict("Ended", "Skill access ended."));
     assertThat(post(call("get_skill", args.put("offset", 8191))).at("/result/isError").asBoolean()).isTrue();
+  }
+
+  @Test
+  void theConversationIsReadThroughTheAuthenticatedRunOnlyAndPagesBackToItsSummary() throws Exception {
+    Instant at = Instant.parse("2026-12-10T05:41:55Z");
+    var page = new RunConversation.Page(List.of(
+        new RunConversation.Entry(7, "person", at, "Round refunds up.", null, List.of("Screenshot.png"), false),
+        new RunConversation.Entry(9, "question", at.plusSeconds(5), "Which base?", "develop", List.of(), true)),
+        7L, null);
+    when(runs.conversation(access, "round", 12L)).thenReturn(page);
+    when(runs.conversation(access, null, 7L)).thenReturn(new RunConversation.Page(List.of(), null, "Saved summary"));
+
+    JsonNode read = post(call("read_conversation", json.createObjectNode().put("query", "round").put("before", 12)))
+        .at("/result/structuredContent");
+    assertThat(read.at("/entries/0/position").asLong()).isEqualTo(7);
+    assertThat(read.at("/entries/0/role").asString()).isEqualTo("person");
+    assertThat(read.at("/entries/0/at").asString()).isEqualTo("2026-12-10T05:41:55Z");
+    assertThat(read.at("/entries/0/attachments/0").asString()).isEqualTo("Screenshot.png");
+    assertThat(read.at("/entries/0").has("answer")).isFalse();
+    assertThat(read.at("/entries/0").has("truncated")).isFalse();
+    assertThat(read.at("/entries/1/answer").asString()).isEqualTo("develop");
+    assertThat(read.at("/entries/1/truncated").asBoolean()).isTrue();
+    assertThat(read.path("earlier").asLong()).isEqualTo(7);
+    assertThat(read.has("summary")).isFalse();
+    JsonNode start = post(call("read_conversation", json.createObjectNode().put("before", 7)))
+        .at("/result/structuredContent");
+    assertThat(start.path("entries")).isEmpty();
+    assertThat(start.path("earlier").isNull()).isTrue();
+    assertThat(start.path("summary").asString()).isEqualTo("Saved summary");
+
+    // The run, its generation and the project come from the token, never from the arguments.
+    for (JsonNode invalid : List.of(json.createObjectNode().put("before", 0),
+        json.createObjectNode().put("before", "7"), json.createObjectNode().put("before", 1.5),
+        json.createObjectNode().put("query", "x".repeat(RunConversation.MAX_QUERY + 1)),
+        json.createObjectNode().put("runId", "dr_other"), json.createObjectNode().put("generation", 0))) {
+      assertThat(post(call("read_conversation", invalid)).at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    verify(runs, times(2)).conversation(any(), any(), any());
+    when(runs.conversation(access, null, null)).thenThrow(ProblemException.conflict("Agent changed",
+        "Review the current agent before sending this request."));
+    JsonNode refused = post(call("read_conversation", json.createObjectNode())).path("result");
+    assertThat(refused.path("isError").asBoolean()).isTrue();
+    assertThat(refused.at("/content/0/text").asString()).isEqualTo("Review the current agent before sending this request.");
   }
 
   @Test
