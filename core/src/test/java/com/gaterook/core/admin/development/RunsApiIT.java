@@ -548,6 +548,101 @@ class RunsApiIT {
   }
 
   @Test
+  void aPreviewForAnotherChoiceTakesTheIssueFromTheOneItReplacesUntilItOrItsConnectionChanges() throws Exception {
+    String previews = "/api/development/runs/preview";
+    jira.json("GET", "/rest/api/2/issue/PAY-313", 200, "{\"id\":\"10013\",\"key\":\"PAY-313\",\"fields\":{\"project\":"
+        + "{\"key\":\"PAY\"},\"summary\":\"Receipts lose the currency\",\"status\":{\"name\":\"Open\"},\"description\":"
+        + "\"Receipts show 12.00 without EUR.\"}}");
+    jira.json("GET", "/rest/api/2/issue/PAY-313/comment", 200, "{\"comments\":[]}");
+    int reads = issueReads();
+    JsonNode first = preview();
+    int perRead = issueReads() - reads;
+    assertThat(perRead).as("the issue and its comments").isPositive();
+
+    // Another choice for the issue on screen: nothing is read from Jira again, and the first message stays.
+    reads = issueReads();
+    JsonNode again = api.expect(200, HttpMethod.POST, previews, replacing(first, "PAY-311"));
+    assertThat(issueReads()).isEqualTo(reads);
+    assertThat(again.get("previewId").asString()).isNotEqualTo(first.get("previewId").asString());
+    assertThat(withoutBranch(again)).isEqualTo(withoutBranch(first));
+    // Its skills come from the recommendation already asked for: the agent is asked once.
+    Path completions = base.resolve("bin/completions.log");
+    int asked = Files.exists(completions) ? Files.readAllLines(completions).size() : 0;
+    JsonNode recommended = api.expect(200, HttpMethod.POST, previews + "/" + first.get("previewId").asString()
+        + "/skills", null);
+    assertThat(api.expect(200, HttpMethod.POST, previews + "/" + again.get("previewId").asString() + "/skills", null))
+        .isEqualTo(recommended);
+    assertThat(Files.readAllLines(completions)).hasSize(asked + 1);
+    // The newer preview starts as one read afresh does.
+    String started = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
+        + again.get("previewId") + ",\"message\":\"say Ready.\"}").at("/run/id").asString();
+    try {
+      awaitRun(started, RunsApiIT::idle, "the first turn to end");
+
+      // A preview GateRook doesn't hold, or one of another issue, lends nothing: the issue is read.
+      reads = issueReads();
+      api.expect(200, HttpMethod.POST, previews, replacing("rp_unknown", "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      JsonNode other = preview("PAY-313");
+      reads = issueReads();
+      JsonNode mixed = api.expect(200, HttpMethod.POST, previews, replacing(other, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      assertThat(mixed.get("title").asString()).isEqualTo("Refunds round the wrong way");
+      assertThat(mixed.get("message").asString()).doesNotContain("Receipts", "PAY-313");
+
+      // GateRook changed the issue since: its status from the task page, or a comment the agent posted.
+      api.expect(200, HttpMethod.POST, "/api/development/issue/transitions", Map.of("connection", connection, "key",
+          "PAY-311", "id", "31", "fromStatus", "Open", "toStatus", "In Review"));
+      reads = issueReads();
+      JsonNode moved = api.expect(200, HttpMethod.POST, previews, replacing(mixed, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      jira.json("POST", "/rest/api/2/issue/10002/comment", 201, "{\"id\":\"10003\"}");
+      assertThat(ticketCall(mcpUrl(started, "gaterook_tickets"), token(started, "gaterook_tickets"), "add_comment",
+          Map.of("key", "PAY-311", "body", "Rounding checked.")).at("/structuredContent/added").asBoolean()).isTrue();
+      reads = issueReads();
+      JsonNode commented = api.expect(200, HttpMethod.POST, previews, replacing(moved, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+
+      // The connection changed since (here its name): it is read again.
+      String route = "/api/development/connections/" + connection;
+      JsonNode before = api.ok("/api/development/connections").valueStream()
+          .filter(c -> connection.equals(c.path("id").asString())).findFirst().orElseThrow();
+      long renamed = api.expect(200, HttpMethod.PATCH, route, "{\"version\":" + before.get("version")
+          + ",\"name\":\"renamed-jira\"}").get("version").asLong();
+      try {
+        reads = issueReads();
+        api.expect(200, HttpMethod.POST, previews, replacing(commented, "PAY-311"));
+        assertThat(issueReads() - reads).isEqualTo(perRead);
+      } finally {
+        api.expect(200, HttpMethod.PATCH, route, "{\"version\":" + renamed + ",\"name\":" + before.get("name") + "}");
+      }
+    } finally {
+      api.send(HttpMethod.POST, "/api/development/runs/" + started + "/stop", null);
+    }
+    // Only a preview's ID names it.
+    api.expect(422, HttpMethod.POST, previews, "{\"connection\":\"" + connection + "\",\"key\":\"PAY-311\",\"from\":42}");
+  }
+
+  /** How often Jira was asked for PAY-311 itself or its comments. */
+  private static int issueReads() {
+    Set<String> paths = Set.of("/rest/api/2/issue/PAY-311", "/rest/api/2/issue/PAY-311/comment");
+    return (int) jira.requests().stream().filter(q -> "GET".equals(q.getMethod())
+        && paths.contains(q.getUrl().encodedPath())).count();
+  }
+
+  /** The preview of {@code key} for another choice, in place of {@code replaced} (a preview or its ID). */
+  private static String replacing(Object replaced, String key) {
+    String id = replaced instanceof JsonNode p ? p.get("previewId").asString() : (String) replaced;
+    return "{\"connection\":\"" + connection + "\",\"key\":\"" + key + "\",\"agent\":\"claude-code\",\"from\":\"" + id
+        + "\"}";
+  }
+
+  /** A preview's first message without its suggested branch, which every preview draws anew. */
+  private static String withoutBranch(JsonNode preview) {
+    return preview.get("message").asString().replace(preview.get("branch").asString(), "<branch>");
+  }
+
+  @Test
   void aRunUsesTheSelectedRepositoryAndRemovedFoldersInvalidateOutstandingPreviews() throws Exception {
     String scopes = "/api/development/connections/" + connection + "/scopes";
     JsonNode previous = pay(scopes);

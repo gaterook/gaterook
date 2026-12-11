@@ -985,8 +985,10 @@ export class TaskPage {
     const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
     const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
     const folders = folderIds?.length ? folderIds : undefined;
+    // Another choice for the issue on screen: the core may take the issue from that preview, not the ticket system.
+    const from = this.preview()?.previewId;
     const load = (selectedAgent?: string, selectedAccount?: string) =>
-      this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases);
+      this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases, from);
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);

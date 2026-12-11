@@ -215,6 +215,7 @@ describe('DevelopmentApi', () => {
   it('previews a run, starts it, and sends Bypass permissions only with its confirmation', async () => {
     await api.previewRun('tc_1', 'PAY-311');
     await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2', ['pf_web', 'pf_docs'], { pf_web: 'release' });
+    await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2', ['pf_web'], undefined, 'pv_1');
     await api.recommendSkills('pv/a');
     await api.startRun({ previewId: 'pv_1', mode: 'edit', branch: 'feature/payments', endpoints: ['default'] });
     await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [], skills: [],
@@ -224,6 +225,10 @@ describe('DevelopmentApi', () => {
       [
         '/api/development/runs/preview',
         { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2', folderIds: ['pf_web', 'pf_docs'], baseBranches: { pf_web: 'release' } },
+      ],
+      [
+        '/api/development/runs/preview',
+        { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2', folderIds: ['pf_web'], from: 'pv_1' },
       ],
       ['/api/development/runs/preview/pv%2Fa/skills'],
       ['/api/development/runs', { previewId: 'pv_1', mode: 'edit', branch: 'feature/payments', endpoints: ['default'] }],

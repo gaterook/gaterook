@@ -1097,7 +1097,11 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/jobs/${id}/cancel`);
   }
 
-  /** What a run of the issue would be: with `agent` and `accountId`, or the project's defaults. */
+  /**
+   * What a run of the issue would be: with `agent` and `accountId`, or the project's defaults. `from` names the preview
+   * on screen that this one replaces after another choice: the core may take the issue from it instead of reading the
+   * ticket system again.
+   */
   previewRun(
     connection: string,
     key: string,
@@ -1105,6 +1109,7 @@ export class DevelopmentApi {
     accountId?: string,
     folderIds?: readonly string[],
     baseBranches?: Readonly<Record<string, string>>,
+    from?: string,
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
       connection,
@@ -1113,6 +1118,7 @@ export class DevelopmentApi {
       ...(accountId ? { accountId } : {}),
       ...(folderIds ? { folderIds } : {}),
       ...(baseBranches ? { baseBranches } : {}),
+      ...(from ? { from } : {}),
     });
   }
 

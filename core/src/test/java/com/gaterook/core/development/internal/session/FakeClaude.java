@@ -106,6 +106,10 @@ public final class FakeClaude {
     }
     if (argv.contains("--safe-mode") && "text".equals(arg(argv, "--output-format"))) {
       JsonNode request = JSON.readTree(System.in);
+      // One line for each completion GateRook asks for, so a test can count them.
+      Files.writeString(Path.of(System.getProperty("fake.claude.home", "."), "completions.log"),
+          request.at("/issue/title").asString("") + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+          StandardOpenOption.APPEND);
       var choice = JSON.createArrayNode();
       if (request.at("/issue/title").asString("").contains("Refunds")) {
         for (JsonNode skill : request.path("skills")) {
