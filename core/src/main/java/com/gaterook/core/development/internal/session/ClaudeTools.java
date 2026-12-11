@@ -41,7 +41,8 @@ final class ClaudeTools {
       case EXIT_PLAN -> ToolKind.SWITCH_MODE;
       case "Glob", "Grep", "LS" -> ToolKind.SEARCH;
       case "WebFetch", "WebSearch" -> ToolKind.FETCH;
-      case "Task", "Agent" -> ToolKind.AGENT;
+      // A workflow runs its own agents in the background: the run sees it as one subagent.
+      case "Task", "Agent", "Workflow", "RunWorkflow" -> ToolKind.AGENT;
       default -> ToolKind.OTHER;
     };
   }
@@ -60,6 +61,8 @@ final class ClaudeTools {
       case "WebFetch" -> "Fetch " + first(text(input, "url"), "a page");
       case "WebSearch" -> "Search the web for " + first(text(input, "query"), "something");
       case "Task", "Agent" -> first(text(input, "description"), text(input, "subagent_type"), "A task");
+      case "Workflow", "RunWorkflow" -> first(text(input, "description"),
+          text(input, "name") == null ? null : "Workflow " + text(input, "name"), "A workflow");
       default -> n.startsWith("mcp__") ? n.substring(5).replace("__", " › ") : n;
     };
   }
