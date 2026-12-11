@@ -289,6 +289,8 @@ public class RunService {
   static final int RUNS_PER_ACCOUNT = 10;
   /** Runs active at once, whatever their account: {@link #RUNS_PER_ACCOUNT} for each AI IDE. */
   static final int MAX_ACTIVE = RUNS_PER_ACCOUNT * AgentCatalog.all().size();
+  /** How long a message waits for a run that closes to make room for another run before reopening it. */
+  private static final Duration ROOM_MADE = Duration.ofSeconds(30);
   static final int MAX_ATTACHMENTS = 10;
   static final long MAX_ATTACHMENT = 10L * 1024 * 1024;
   static final long MAX_ATTACHMENTS_SIZE = 25L * 1024 * 1024;
@@ -1327,9 +1329,13 @@ public class RunService {
     ActiveRun run = active.get(id);
     if (run != null) {
       synchronized (run) {
-        if (active.get(id) == run) return acceptMessage(run, draft, agentGeneration, onlyAfterSwitch);
-        // The process exited between the lookup and taking its monitor.
+        if (active.get(id) == run && !run.madeRoom()) {
+          return acceptMessage(run, draft, agentGeneration, onlyAfterSwitch);
+        }
+        // The process exited between the lookup and taking its monitor, or it ends to make room for another run.
       }
+      // That conversation is ready once its program has closed, and this message reopens it.
+      if (run.madeRoom()) run.awaitReleased(ROOM_MADE);
     }
     DevelopmentRunEntity row = verified(id);
     if (row.getAgentGeneration() != agentGeneration) throw recipientChanged();
@@ -3429,6 +3435,7 @@ public class RunService {
           active.remove(run.id(), run);
           requestedPublications.remove(run.id());
         }
+        run.released();
       }
     }
   }
@@ -3468,7 +3475,8 @@ public class RunService {
 
   /**
    * Holds a place for a run of {@code account} under {@code key}; 409 when GateRook or the account runs as many as
-   * they may at once.
+   * they may at once. A run that waits idle for the person doesn't count: when no place is free, the one idle longest
+   * ends its agent's program and gives up its place, and its conversation goes on with the person's next message.
    */
   void reserve(String key, AgentAccounts.Account account) {
     reserve(key, account, null);
@@ -3477,39 +3485,109 @@ public class RunService {
   /** A replacement reserves its destination before the current agent gives up its place. */
   private void reserve(String key, AgentAccounts.Account account, String replacing) {
     int limit = perAccount();
-    synchronized (slots) {
-      if (slots.containsKey(key)) {
-        throw ProblemException.conflict("Already starting", "This run is already starting.");
+    // Each round ends one idle run's program or finds the one it chose busy again. After MAX_ACTIVE rounds every run
+    // counts, so the next round either reserves or refuses.
+    for (int round = 0; ; round++) {
+      // Found outside the slot lock: a run's end takes the run's monitor before it.
+      List<ActiveRun> idle = round == 0 || round > MAX_ACTIVE ? List.of() : idleRuns();
+      ActiveRun idlest;
+      synchronized (slots) {
+        if (slots.containsKey(key)) {
+          throw ProblemException.conflict("Already starting", "This run is already starting.");
+        }
+        if (occupied(replacing) < MAX_ACTIVE && held(account, replacing) < limit) {
+          slots.put(key, account.id());
+          return;
+        }
+        if (round == 0) continue;
+        String problem = capProblem(account, replacing, limit, idle);
+        if (problem != null) throw ProblemException.conflict("Too many runs", problem);
+        idlest = idlest(account, replacing, limit, idle);
       }
-      int occupied = slots.size() - (replacing != null && slots.containsKey(replacing) ? 1 : 0);
-      if (occupied >= MAX_ACTIVE) {
-        throw ProblemException.conflict("Too many runs", slots.size() + " runs are active, the most GateRook runs "
-            + "at once. Stop one to start another.");
+      if (idlest != null && idlest.makeRoom()) {
+        LOG.info("Development run {}: its idle agent stopped to make room for another run", idlest.id());
+        idlest.notice(RunItem.Notice.Level.INFO, "GateRook closed the agent's program to make room for another run. "
+            + "Your next message continues this conversation.");
+        closeEndedRun(idlest, ActiveRun.READY);
       }
-      long mine = slots.values().stream().filter(account.id()::equals).count();
-      if (replacing != null && account.id().equals(slots.get(replacing))) mine--;
-      if (mine >= limit) {
-        throw ProblemException.conflict("Too many runs", full(mine, account));
-      }
-      slots.put(key, account.id());
     }
   }
 
-  /** Why a run of {@code account} couldn't start now, or {@code null}. */
+  /** Why a run of {@code account} couldn't start now, or {@code null}: runs waiting idle make room at the start. */
   String capProblem(AgentAccounts.Account account) {
     int limit = perAccount();
     synchronized (slots) {
-      if (slots.size() >= MAX_ACTIVE) {
-        return slots.size() + " runs are active, the most GateRook runs at once. Stop one to start another.";
-      }
-      long mine = slots.values().stream().filter(account.id()::equals).count();
-      return mine >= limit ? full(mine, account) : null;
+      if (occupied(null) < MAX_ACTIVE && held(account, null) < limit) return null;
     }
+    List<ActiveRun> idle = idleRuns();
+    synchronized (slots) {
+      return capProblem(account, null, limit, idle);
+    }
+  }
+
+  /**
+   * Why a run of {@code account} gets no place even once the {@code idle} runs gave up theirs, or {@code null}; under
+   * the slot lock. Only runs that start, work or wait for the person's answer count, as the person sees them.
+   */
+  private String capProblem(AgentAccounts.Account account, String replacing, int limit, List<ActiveRun> idle) {
+    int busy = 0;
+    long mine = 0;
+    for (Map.Entry<String, String> place : slots.entrySet()) {
+      if (place.getKey().equals(replacing) || yields(place.getKey(), idle)) continue;
+      busy++;
+      if (account.id().equals(place.getValue())) mine++;
+    }
+    if (busy >= MAX_ACTIVE) {
+      return busy + " runs are active, the most GateRook runs at once. Stop one to start another.";
+    }
+    return mine >= limit ? full(mine, account) : null;
   }
 
   private static String full(long mine, AgentAccounts.Account account) {
     return mine + (mine == 1 ? " run" : " runs") + " of " + account.name() + " " + (mine == 1 ? "is" : "are")
         + " active, the most it runs at once. Stop one to start another.";
+  }
+
+  /** The places taken, without the one {@code replacing} gives up; under the slot lock. */
+  private int occupied(String replacing) {
+    return slots.size() - (replacing != null && slots.containsKey(replacing) ? 1 : 0);
+  }
+
+  /** The places {@code account} holds, without the one {@code replacing} gives up; under the slot lock. */
+  private long held(AgentAccounts.Account account, String replacing) {
+    long mine = slots.values().stream().filter(account.id()::equals).count();
+    return replacing != null && account.id().equals(slots.get(replacing)) ? mine - 1 : mine;
+  }
+
+  /**
+   * The runs that wait idle for the person with nothing in hand, the one idle longest first. Never under the slot
+   * lock: each run's monitor is taken, and TurboCode reads the database.
+   */
+  private List<ActiveRun> idleRuns() {
+    return active.values().stream().filter(ActiveRun::vacant)
+        // A coordinator whose turn ended still waits for its microagents' results.
+        .filter(run -> !turboReturns.contains(run) && !turbo.outstanding(run.id(), run.items().generation()))
+        .sorted(Comparator.comparingLong(ActiveRun::stateSince)).toList();
+  }
+
+  /**
+   * Whether the run holding the place {@code key} is one of the {@code idle} runs and may give it up; under the slot
+   * lock.
+   */
+  private boolean yields(String key, List<ActiveRun> idle) {
+    ActiveRun run = active.get(key);
+    // A run whose agent the person is switching keeps its place for the switch.
+    return run != null && idle.contains(run) && !slots.containsKey("switch:" + key);
+  }
+
+  /**
+   * The run idle longest whose place a run of {@code account} can take, or {@code null}; under the slot lock. When the
+   * account holds all it may, only one of its own runs frees a place for it.
+   */
+  private ActiveRun idlest(AgentAccounts.Account account, String replacing, int limit, List<ActiveRun> idle) {
+    boolean own = held(account, replacing) >= limit;
+    return idle.stream().filter(run -> !run.id().equals(replacing) && yields(run.id(), idle)
+        && (!own || account.id().equals(slots.get(run.id())))).findFirst().orElse(null);
   }
 
   private void release(String key) {

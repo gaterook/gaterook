@@ -188,6 +188,98 @@ class RunServiceTest {
   }
 
   @Test
+  void runsThatWaitIdleForThePersonMakeRoomTheOneIdleLongestFirst() {
+    // GR-47: one run of the account works and two finished their turns; a start must not count those two.
+    RunRows rows = mock(RunRows.class);
+    RunService runs = limited(rows, 3);
+    AgentAccounts.Account usual = account("aa_1", "Usual");
+    ActiveRun idleLater = open(runs, rows, ActiveRun.WORKING);
+    ActiveRun idleLongest = open(runs, rows, ActiveRun.IDLE);
+    idleLater.state(ActiveRun.IDLE, null);
+    ActiveRun working = open(runs, rows, ActiveRun.WORKING);
+
+    assertThat(runs.capProblem(usual)).isNull();
+    runs.reserve("start:first", usual);
+    verify(idleLongest.session()).close();
+    assertThat(idleLongest.state()).isEqualTo(ActiveRun.READY);
+    assertThat(idleLater.ending()).isFalse();
+
+    runs.reserve("start:second", usual);
+    verify(idleLater.session()).close();
+    assertThat(idleLater.state()).isEqualTo(ActiveRun.READY);
+
+    // Every place is busy now: the run that works and the two starts. None of them gives up its place.
+    String full = "3 runs of Usual are active, the most it runs at once. Stop one to start another.";
+    assertThat(runs.capProblem(usual)).isEqualTo(full);
+    assertThatThrownBy(() -> runs.reserve("start:third", usual)).hasMessage(full);
+    verify(working.session(), never()).close();
+    assertThat(working.ending()).isFalse();
+  }
+
+  @Test
+  void anIdleRunKeepsItsPlaceWhileAMessageASubagentOrMicroagentsOfItStillWait() {
+    RunRows rows = mock(RunRows.class);
+    RunService runs = limited(rows, 3);
+    AgentAccounts.Account usual = account("aa_1", "Usual");
+    ActiveRun queued = open(runs, rows, ActiveRun.IDLE);
+    queued.enqueue(new ActiveRun.Queued("user-1", "After the interrupt", List.of(), Instant.EPOCH, 0));
+    ActiveRun delegating = open(runs, rows, ActiveRun.IDLE);
+    when(delegating.items().subagentWorking()).thenReturn(true);
+    ActiveRun coordinator = open(runs, rows, ActiveRun.IDLE);
+    when(rows.workers(coordinator.id(), 0)).thenReturn(List.of(
+        JsonNodeFactory.instance.objectNode().put("status", "running")));
+
+    String full = "3 runs of Usual are active, the most it runs at once. Stop one to start another.";
+    assertThat(runs.capProblem(usual)).isEqualTo(full);
+    assertThatThrownBy(() -> runs.reserve("start:first", usual)).hasMessage(full);
+    for (ActiveRun run : List.of(queued, delegating, coordinator)) {
+      verify(run.session(), never()).close();
+      assertThat(run.ending()).isFalse();
+    }
+  }
+
+  @Test
+  void aMessageForARunThatClosesToMakeRoomReopensItsConversationOnceItHasClosed() throws Exception {
+    RunRows rows = mock(RunRows.class);
+    RunService runs = limited(rows, 1);
+    ActiveRun idle = open(runs, rows, ActiveRun.IDLE);
+    DevelopmentRunEntity row = rows.get(idle.id());
+    when(rows.update(eq(idle.id()), any())).thenAnswer(call -> {
+      call.<Consumer<DevelopmentRunEntity>>getArgument(1).accept(row);
+      return row;
+    });
+    // Another run's start chose it: its program is closing, and the person writes to it meanwhile.
+    assertThat(idle.makeRoom()).isTrue();
+    CompletableFuture<RunService.Sent> sent = CompletableFuture.supplyAsync(() -> runs.message(idle.id(), "Go on",
+        List.of(), 0, false, false, false));
+    Thread.sleep(300);
+    assertThat(sent).as("the message waits for the close instead of being refused").isNotDone();
+
+    idle.state(ActiveRun.READY, null);
+    runs.host().ended(idle);
+    // Closed, the conversation reopens for the message: this service has no Git, so the reopening stops there.
+    assertThatThrownBy(sent::join).hasRootCauseMessage("Git isn't installed on this computer.");
+  }
+
+  @Test
+  void whenGateRookRunsAllItMayTheRunIdleLongestOfAnyAccountMakesRoom() {
+    RunRows rows = mock(RunRows.class);
+    RunService runs = limited(rows, 10);
+    ActiveRun idle = open(runs, rows, ActiveRun.IDLE);
+    for (String ide : List.of("Codex", "Cursor", "GitHub Copilot", "Antigravity")) hold(runs, ide, 10);
+    hold(runs, "Claude Code", 9);
+    AgentAccounts.Account another = account("acct-another", "Another account");
+
+    assertThat(runs.capProblem(another)).isNull();
+    runs.reserve("start:first", another);
+    verify(idle.session()).close();
+    assertThat(idle.state()).isEqualTo(ActiveRun.READY);
+    String overall = "50 runs are active, the most GateRook runs at once. Stop one to start another.";
+    assertThat(runs.capProblem(another)).isEqualTo(overall);
+    assertThatThrownBy(() -> runs.reserve("start:second", another)).hasMessage(overall);
+  }
+
+  @Test
   @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
   void reviewedGitMatchesOnlyTheExactCommandForTheSelectedCheckoutAndLocalTarget() {
     var repos = List.of(new RunRepository("one", "/repos/app", "/task/app", "task-app", "main", "abc"),
@@ -293,6 +385,33 @@ class RunServiceTest {
     return new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, null, null, null, mock(RunTickets.class),
         null, null, null, mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
+  }
+
+  /** A service whose accounts run at most {@code perAccount} runs at once. */
+  private RunService limited(RunRows rows, int perAccount) {
+    SettingStore settings = mock(SettingStore.class);
+    when(settings.find("development")).thenReturn(Optional.of(new SettingStore.Setting("development",
+        JsonNodeFactory.instance.objectNode().put("runsPerAccount", perAccount), 1, Instant.EPOCH)));
+    return new RunService(null, null, null, null, null, SESSIONS, rows, null, null, null, mock(RunTickets.class),
+        null, settings, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null,
+        WINDOW, null, null);
+  }
+
+  /** A run of account {@code aa_1} whose agent's program is open, in {@code state}: it holds a place. */
+  private ActiveRun open(RunService service, RunRows rows, String state) {
+    DevelopmentRunEntity row = row("cursor", "edit");
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.EDIT, new PathPolicy(dir, List.of())), service.host());
+    run.session(mock(AgentSession.class));
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+    if (ActiveRun.WORKING.equals(state)) {
+      run.working(Instant.now());
+    } else {
+      run.state(state, null);
+    }
+    return run;
   }
 
   @Test

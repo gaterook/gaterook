@@ -18,8 +18,11 @@ import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import tools.jackson.databind.node.ArrayNode;
@@ -51,6 +54,8 @@ public final class ActiveRun implements SessionSink {
   public static final String FAILED = "failed";
   public static final String INTERRUPTED = "interrupted";
   public static final List<String> UNFINISHED = List.of(STARTING, WORKING, IDLE);
+  /** Orders the state changes of all runs: the run whose turn ended first is idle longest. */
+  private static final AtomicLong STATE_CHANGES = new AtomicLong();
 
   /** Where an active run reports its state. */
   public interface Host {
@@ -181,6 +186,12 @@ public final class ActiveRun implements SessionSink {
   private TurnEnd deferredEnd;
   private volatile AgentSession session;
   private volatile String state = STARTING;
+  /** When {@link #state} last changed, in {@link #STATE_CHANGES} order. */
+  private volatile long stateSince = STATE_CHANGES.incrementAndGet();
+  /** GateRook ends the program so that another run takes the place. */
+  private volatile boolean madeRoom;
+  /** Completes once the run has given up its place and its tokens, whatever ended it. */
+  private final CompletableFuture<Void> released = new CompletableFuture<>();
   private volatile String error;
   private volatile String endState;
   private volatile boolean exited;
@@ -285,6 +296,54 @@ public final class ActiveRun implements SessionSink {
     return endState != null || exited;
   }
 
+  /** When the state last changed, in the order of all runs' state changes: a smaller value changed earlier. */
+  public long stateSince() {
+    return stateSince;
+  }
+
+  /**
+   * Whether the agent waits idle for the person with nothing in hand: its turn ended, and no message, request,
+   * question or subagent of it waits. Its program then holds a place that a run with work to do can take.
+   */
+  public synchronized boolean vacant() {
+    return !ending() && IDLE.equals(state) && deferredEnd == null && steering == null && sendNow == null
+        && queue.isEmpty() && waiting() == null && !items.subagentWorking();
+  }
+
+  /**
+   * Ends the program of a {@link #vacant()} run so that another run takes its place; the end leaves the conversation
+   * ready for the person's next message. False, changing nothing, when the run has something in hand.
+   */
+  public synchronized boolean makeRoom() {
+    if (!vacant()) return false;
+    madeRoom = true;
+    end(READY);
+    return true;
+  }
+
+  /** Whether the program ends to make room for another run (see {@link #makeRoom()}). */
+  public boolean madeRoom() {
+    return madeRoom;
+  }
+
+  /** The host has taken the run's place and tokens back. */
+  public void released() {
+    released.complete(null);
+  }
+
+  /** Waits up to {@code limit} for the run to give up its place: whether it has. */
+  public boolean awaitReleased(Duration limit) {
+    try {
+      released.get(limit.toMillis(), TimeUnit.MILLISECONDS);
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (ExecutionException | TimeoutException e) {
+      return false;
+    }
+  }
+
   /** A turn begins at {@code at}: the agent hasn't answered in it yet. */
   public synchronized void working(Instant at) {
     workerGrantsRevoked = false;
@@ -296,6 +355,7 @@ public final class ActiveRun implements SessionSink {
 
   /** Moves the run to {@code state} and reports it. */
   public void state(String state, String error) {
+    if (!state.equals(this.state)) stateSince = STATE_CHANGES.incrementAndGet();
     this.state = state;
     this.error = error;
     host.changed(this);
