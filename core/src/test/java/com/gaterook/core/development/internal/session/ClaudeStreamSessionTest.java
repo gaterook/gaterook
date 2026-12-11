@@ -357,6 +357,8 @@ class ClaudeStreamSessionTest {
               wt + "/.claude", wt + "/.mcp.json", wt + "/.cursor", wt + "/.github/skills")
               .hasSize(AgentSession.PROTECTED.size());
           assertThat(strings(box.at("/filesystem/denyRead"))).containsExactly(runs);
+          assertThat(box.at("/network/allowLocalBinding").asBoolean())
+              .as("its commands may use local ports, as test and development servers do").isTrue();
         }
       }
       assertThat(JSON.readTree(Files.readString(runDir.resolve("mcp.json"))).at("/mcpServers/payments/headers"

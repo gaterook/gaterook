@@ -93,8 +93,10 @@ final class ClaudeLaunch {
    *   <li>no tool reads or changes the runs' private folders, where each run's endpoint tokens are;</li>
    *   <li>Edit in its worktree with a sandbox here: ordinary commands run in Claude's sandbox. Linked-worktree Git operations
    *       get individual permission prompts before they can write Git's metadata. The sandbox writes nothing protected and reads no run's folder; it writes in the run's scratchpad
-   *       as in its worktree. Every other mode turns the sandbox off, so no command skips the ask because it is
-   *       sandboxed.</li>
+   *       as in its worktree. Its commands may use local ports ({@code allowLocalBinding}), so that tests and
+   *       development servers run in it: on macOS they can then listen on any address and port and connect to every
+   *       port of this computer, the person's other local services included. Every other mode turns the sandbox off,
+   *       so no command skips the ask because it is sandboxed.</li>
    * </ul>
    * Bypass permissions, chosen explicitly, adds no permission rules. Rule paths start with {@code //} (absolute; a single
    * {@code /} would be relative to this file's folder); sandbox paths are plain absolute paths.
@@ -156,6 +158,8 @@ final class ClaudeLaunch {
         AgentSession.PROTECTED.forEach(p -> denyWrite.add(folder.resolve(p).toString()));
       }
       files.putArray("denyRead").add(spec.runDir().getParent().toString());
+      // Test and development servers listen on local ports, and the commands that use them connect there.
+      box.putObject("network").put("allowLocalBinding", true);
     } else {
       box.put("enabled", false).put("autoAllowBashIfSandboxed", false);
     }
