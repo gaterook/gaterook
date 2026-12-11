@@ -425,7 +425,11 @@ export class CoreSupervisor {
     if (this.crashes < delays.length && !this.shuttingDown && !this.paused) {
       const delay = delays[this.crashes] ?? 1000;
       this.crashes++;
-      this.o.log(`core crashed; restart ${this.crashes} of ${delays.length} in ${delay} ms`);
+      // The core exits with 0 only when it believes main is gone (stdin closed); main didn't stop it here.
+      const how = code === 0
+        ? `core #${run.id} stopped by itself (code 0, as when its stdin closes; core.log says why)`
+        : 'core crashed';
+      this.o.log(`${how}; restart ${this.crashes} of ${delays.length} in ${delay} ms`);
       this.emit({ kind: 'starting', steps: [], port: run.meta.port, publicPort: run.meta.publicPort, version: run.meta.version });
       this.restartTimer = setTimeout(() => {
         this.restartTimer = null;
