@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import type { CookieSource } from '../src/main/browser-cookies.ts';
 import { BrowserSignIns, type CookieJar, type JarCookie, type JarCookieDetails } from '../src/main/browser-sign-ins.ts';
+import { ORIGIN_UNITS } from '../src/main/browser-storage.ts';
 import type { BrowserSignIns as State, CookieImportResult, ProfileSite } from '../src/shared/contract.ts';
+import { chromiumBytes, chromiumKey, writeDatabase } from './leveldb-fixture.ts';
 
 const NOW = 1_800_000_000_000; // milliseconds
 
@@ -46,6 +48,12 @@ class Jar implements CookieJar {
     },
     on: (event: 'changed', listener: (...a: never[]) => void) => this.events.on(event, listener as (...a: unknown[]) => void),
   };
+  /** The origins whose Local Storage the service cleared in this session. */
+  readonly cleared: string[] = [];
+  clearStorageData = async (o: { origin: string; storages: string[] }): Promise<void> => {
+    assert.deepEqual(o.storages, ['localstorage']);
+    this.cleared.push(o.origin);
+  };
   value(name: string): string | undefined {
     return [...this.store.values()].find((c) => c.name === name)?.value;
   }
@@ -62,7 +70,7 @@ function chromeProfile(dir: string): CookieSource {
   for (const [host, name, value] of [['.example.com', 'sid', 'synthetic-a'], ['mail.example.com', 'm', 'synthetic-b'],
     ['.bank.example', 'bank', 'synthetic-c'], ['.other.example', 'o', 'synthetic-d']] as const) insert.run(host, name, value, expires);
   db.close();
-  return { id: 'chrome:Default', kind: 'chrome', browser: 'Google Chrome', profile: 'Person 1', root: dir, cookies: file };
+  return { id: 'chrome:Default', kind: 'chrome', browser: 'Google Chrome', profile: 'Person 1', root: dir, dir, cookies: file };
 }
 
 function setup(t: { after(fn: () => void): void }, available = true) {
@@ -220,4 +228,235 @@ test('a store this computer can\'t open any more starts empty, and says so', asy
   await next.attach(jar);
   assert.equal(jar.store.size, 0);
   assert.ok(logs.some((l) => /couldn't be opened/.test(l)));
+});
+
+/** The profile's Local Storage: example.com's app origin, a site with Local Storage only, and one never asked for. */
+function chromeStorage(dir: string): void {
+  writeDatabase(join(dir, 'Local Storage', 'leveldb'), {
+    tables: [{ file: 5, entries: [
+      { key: chromiumKey('https://app.example.com', 'token'), sequence: 1, value: chromiumBytes('synthetic-ls-token') },
+      { key: chromiumKey('https://app.example.com', 'theme'), sequence: 2, value: chromiumBytes('dark') },
+      { key: chromiumKey('https://only-storage.example', 'jwt'), sequence: 3, value: chromiumBytes('synthetic-ls-jwt') },
+      { key: chromiumKey('https://other.example', 'x'), sequence: 4, value: chromiumBytes('synthetic-ls-other') },
+    ] }],
+    logNumber: 6,
+  });
+}
+
+const entries = (list: [string, string][] | null): Record<string, string> | null => (list ? Object.fromEntries(list) : null);
+
+test('Local Storage comes with the cookies: counts for the page, nothing plain on disk or in the log', async (t) => {
+  const { dir, make, logs } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  const sites = (await s.action('sites', 'chrome:Default')) as ProfileSite[];
+  assert.deepEqual(sites.map((x) => [x.site, x.cookies, x.storage]),
+    [['bank.example', 1, 0], ['example.com', 2, 2], ['only-storage.example', 0, 1], ['other.example', 1, 1]]);
+  const result = (await s.action('import', { profile: 'chrome:Default', sites: ['example.com', 'only-storage.example'] })) as CookieImportResult;
+  assert.deepEqual([result.sites, result.cookies, result.storage, result.storageError], [2, 2, 3, null]);
+  assert.deepEqual(result.state.sites.map((x) => [x.site, x.cookies, x.storage]), [['example.com', 2, 2], ['only-storage.example', 0, 1]]);
+  const bin = readFileSync(join(dir, 'user-data', 'browser-sign-ins-storage.bin'), 'utf8');
+  assert.ok(!bin.includes('synthetic-ls'));
+  assert.ok(!readFileSync(join(dir, 'user-data', 'browser-sign-ins.json'), 'utf8').includes('synthetic'));
+  assert.ok(!JSON.stringify(result).includes('synthetic') && !logs.join('\n').includes('synthetic'));
+});
+
+test('a run\'s page gets its own origin\'s Local Storage, once per run; no other origin and no closed run gets any', async (t) => {
+  const { dir, make } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const jar = new Jar();
+  assert.equal(s.storageFor(jar, 'https://app.example.com'), null, 'a session that isn\'t a run\'s');
+  await s.attach(jar);
+  assert.deepEqual(entries(s.storageFor(jar, 'https://app.example.com')), { token: 'synthetic-ls-token', theme: 'dark' });
+  assert.equal(s.storageFor(jar, 'https://app.example.com'), null, 'once per run: its pages share the storage');
+  assert.deepEqual(s.storageFor(jar, 'https://www.example.com'), [], 'an origin of the site without any starts empty');
+  assert.equal(s.storageFor(jar, 'https://other.example'), null, 'a site not imported');
+  assert.equal(s.storageFor(jar, 'https://app.example.com/'), null);
+  assert.equal(s.storageFor(jar, 'chrome-extension://abc'), null);
+  const other = new Jar();
+  await s.attach(other);
+  assert.equal(s.storageFor(other, 'https://app.example.com')?.length, 2, 'each run has it');
+  s.detach(other);
+  assert.equal(s.storageFor(other, 'https://www.example.com'), null, 'a closed run');
+  await s.action('exclude', 'app.example.com');
+  const third = new Jar();
+  await s.attach(third);
+  assert.equal(s.storageFor(third, 'https://app.example.com'), null, 'an excluded host');
+});
+
+test('what a run\'s pages change in Local Storage lasts to the next run; changes before it had the entries don\'t', async (t) => {
+  const { dir, make } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const jar = new Jar();
+  await s.attach(jar);
+  s.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'token', value: 'before-the-entries' });
+  s.storageFor(jar, 'https://app.example.com');
+  s.storageFor(jar, 'https://www.example.com');
+  s.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'token', value: 'synthetic-renewed' });
+  s.storageChange(jar, 'https://app.example.com', { kind: 'remove', key: 'theme' });
+  s.storageChange(jar, 'https://www.example.com', { kind: 'set', key: 'seen', value: '1' });
+  s.storageChange(jar, 'https://other.example', { kind: 'set', key: 'x', value: 'off the imported sites' });
+  await s.flush();
+  const next = make();
+  const jar2 = new Jar();
+  await next.attach(jar2);
+  assert.deepEqual(entries(next.storageFor(jar2, 'https://app.example.com')), { token: 'synthetic-renewed' });
+  assert.deepEqual(entries(next.storageFor(jar2, 'https://www.example.com')), { seen: '1' });
+  assert.deepEqual((await state(next)).sites.map((x) => [x.site, x.storage]), [['example.com', 2]]);
+  // A sign-out that clears the origin's storage: none of it is kept. A closed run's changes aren't either.
+  next.storageChange(jar2, 'https://app.example.com', { kind: 'clear' });
+  next.detach(jar2);
+  next.storageChange(jar2, 'https://www.example.com', { kind: 'set', key: 'seen', value: 'after the run closed' });
+  await next.flush();
+  const third = make();
+  const jar3 = new Jar();
+  await third.attach(jar3);
+  assert.deepEqual(third.storageFor(jar3, 'https://app.example.com'), []);
+  assert.deepEqual(entries(third.storageFor(jar3, 'https://www.example.com')), { seen: '1' });
+});
+
+test('importing a site again replaces its Local Storage; a run keeps no change to it until a page has the new entries', async (t) => {
+  const { dir, make } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const jar = new Jar();
+  await s.attach(jar);
+  s.storageFor(jar, 'https://app.example.com');
+  writeDatabase(join(dir, 'Local Storage', 'leveldb'), {
+    tables: [{ file: 5, entries: [{ key: chromiumKey('https://app.example.com', 'token'), sequence: 1, value: chromiumBytes('synthetic-second') }] }],
+    logNumber: 6,
+  });
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  s.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'theme', value: 'from a page with the old entries' });
+  assert.deepEqual(entries(s.storageFor(jar, 'https://app.example.com')), { token: 'synthetic-second' });
+  s.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'theme', value: 'light' });
+  await s.flush();
+  const next = make();
+  const jar2 = new Jar();
+  await next.attach(jar2);
+  assert.deepEqual(entries(next.storageFor(jar2, 'https://app.example.com')), { token: 'synthetic-second', theme: 'light' });
+});
+
+test('removing or excluding a site clears its Local Storage from the store and from open runs', async (t) => {
+  const { dir, make } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com', 'other.example'] });
+  const jar = new Jar();
+  await s.attach(jar);
+  for (const origin of ['https://app.example.com', 'https://www.example.com', 'https://other.example']) s.storageFor(jar, origin);
+  await s.action('remove', ['example.com']);
+  assert.deepEqual(jar.cleared.sort(), ['https://app.example.com', 'https://www.example.com']);
+  s.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'token', value: 'after the removal' });
+  assert.equal(s.storageFor(jar, 'https://app.example.com'), null);
+  await s.action('exclude', 'other.example');
+  assert.ok(jar.cleared.includes('https://other.example'));
+  assert.equal(existsSync(join(dir, 'user-data', 'browser-sign-ins-storage.bin')), false, 'nothing left to keep');
+  assert.deepEqual((await state(s)).sites, []);
+});
+
+test('an origin that grows past what GateRook keeps is kept no more, by any open run', async (t) => {
+  const { dir, make, logs } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const a = new Jar();
+  const b = new Jar();
+  await s.attach(a);
+  await s.attach(b);
+  s.storageFor(a, 'https://app.example.com');
+  s.storageFor(b, 'https://app.example.com');
+  s.storageChange(a, 'https://app.example.com', { kind: 'set', key: 'cache', value: 'x'.repeat(ORIGIN_UNITS) });
+  s.storageChange(b, 'https://app.example.com', { kind: 'set', key: 'token', value: 'a part of it' });
+  await s.flush();
+  const next = make();
+  const c = new Jar();
+  await next.attach(c);
+  assert.deepEqual(next.storageFor(c, 'https://app.example.com'), []);
+  assert.ok(logs.some((l) => /grew past what GateRook keeps/.test(l)));
+});
+
+test('Local Storage that can\'t be read doesn\'t stop the cookies, and the result says why', async (t) => {
+  const { dir, make, logs } = setup(t);
+  const ldb = join(dir, 'Local Storage', 'leveldb');
+  mkdirSync(ldb, { recursive: true });
+  writeFileSync(join(ldb, 'CURRENT'), 'MANIFEST-000001\n');
+  writeFileSync(join(ldb, 'MANIFEST-000001'), 'not a manifest');
+  const s = make();
+  await state(s);
+  const sites = (await s.action('sites', 'chrome:Default')) as ProfileSite[];
+  assert.deepEqual(sites.map((x) => [x.site, x.storage]), [['bank.example', 0], ['example.com', 0], ['other.example', 0]]);
+  assert.ok(logs.some((l) => /Local Storage of Google Chrome couldn't be listed/.test(l)));
+  const result = (await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] })) as CookieImportResult;
+  assert.deepEqual([result.cookies, result.storage], [2, 0]);
+  assert.match(result.storageError ?? '', /Local Storage of Google Chrome has a form GateRook doesn't know/);
+});
+
+test('a Local Storage file that can\'t be opened or was tampered with keeps only what is sound', async (t) => {
+  const { dir, make, logs } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const file = join(dir, 'user-data', 'browser-sign-ins-storage.bin');
+  writeFileSync(file, 'damaged');
+  const next = make();
+  const jar = new Jar();
+  await next.attach(jar);
+  assert.equal(jar.value('sid'), 'synthetic-a', 'the cookies stay');
+  assert.deepEqual(next.storageFor(jar, 'https://app.example.com'), []);
+  assert.ok(logs.some((l) => /Local Storage couldn't be opened/.test(l)));
+  next.storageChange(jar, 'https://app.example.com', { kind: 'set', key: 'k', value: 'v' });
+  await next.flush();
+  assert.notEqual(readFileSync(file, 'utf8'), 'damaged');
+
+  const forged = JSON.stringify({ version: 1, origins: [
+    ['https://app.example.com', [['token', 'sound']]],
+    ['javascript:alert(1)', [['k', 'v']]],
+    ['https://www.example.com/', [['k', 'v']]],
+    ['https://mail.example.com', [['k', 1]]],
+  ] });
+  writeFileSync(file, Buffer.from(`enc:${Buffer.from(forged).toString('base64')}`));
+  const third = make();
+  const jar3 = new Jar();
+  await third.attach(jar3);
+  assert.deepEqual(entries(third.storageFor(jar3, 'https://app.example.com')), { token: 'sound' });
+  assert.deepEqual(third.storageFor(jar3, 'https://mail.example.com'), []);
+});
+
+test('a tab that starts listening to an open page keeps what its origin has; an empty one keeps none', async (t) => {
+  const { dir, make } = setup(t);
+  chromeStorage(dir);
+  const s = make();
+  await state(s);
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const jar = new Jar();
+  await s.attach(jar);
+  s.storageChange(jar, 'https://app.example.com', { kind: 'replace', entries: [['before', 'the entries']] });
+  s.storageFor(jar, 'https://app.example.com');
+  s.storageFor(jar, 'https://www.example.com');
+  s.storageChange(jar, 'https://app.example.com', { kind: 'replace', entries: [['token', 'from a new window'], ['n', '1']] });
+  s.storageChange(jar, 'https://www.example.com', { kind: 'replace', entries: [] });
+  await s.flush();
+  const next = make();
+  const jar2 = new Jar();
+  await next.attach(jar2);
+  assert.deepEqual(entries(next.storageFor(jar2, 'https://app.example.com')), { token: 'from a new window', n: '1' });
+  next.storageChange(jar2, 'https://app.example.com', { kind: 'replace', entries: [] });
+  await next.flush();
+  const third = make();
+  const jar3 = new Jar();
+  await third.attach(jar3);
+  assert.deepEqual(third.storageFor(jar3, 'https://app.example.com'), []);
 });

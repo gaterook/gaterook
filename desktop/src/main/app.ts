@@ -397,6 +397,7 @@ export class Desktop {
     this.runBrowser = new RunBrowserHost({
       log: this.log,
       signIns: this.signIns,
+      storagePreload: this.layout.runStoragePreload,
       window: () => this.window?.win ?? null,
       decisionScreen: () => this.window?.decisionScreen() ?? false,
       push: (state) => this.send(IPC.runBrowserStatePush, state),

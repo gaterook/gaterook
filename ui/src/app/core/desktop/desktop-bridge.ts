@@ -198,10 +198,12 @@ export interface BrowserProfile {
   readonly profile: string;
 }
 
-/** A site whose sign-in cookies the browsers of task runs start with. */
+/** A site whose sign-in cookies and Local Storage the browsers of task runs start with. */
 export interface ImportedSite {
   readonly site: string;
   readonly cookies: number;
+  /** Local Storage items of the site's origins. */
+  readonly storage: number;
   readonly from: string;
   readonly importedAt: string;
 }
@@ -214,10 +216,11 @@ export interface BrowserSignIns {
   readonly excluded: readonly string[];
 }
 
-/** A site of a profile's cookies before the import: counts only. */
+/** A site of a profile's cookies or Local Storage before the import: counts only. */
 export interface ProfileSite {
   readonly site: string;
   readonly cookies: number;
+  readonly storage: number;
   readonly imported: boolean;
   readonly excluded: boolean;
 }
@@ -225,6 +228,10 @@ export interface ProfileSite {
 export interface CookieImportResult {
   readonly sites: number;
   readonly cookies: number;
+  /** Local Storage items imported. */
+  readonly storage: number;
+  /** Why the profile's Local Storage wasn't imported, when it wasn't; the cookies are imported all the same. */
+  readonly storageError: string | null;
   readonly unreadable: number;
   readonly state: BrowserSignIns;
 }
@@ -707,7 +714,7 @@ export class DesktopBridge {
     return this.signIns('state');
   }
 
-  /** The sites of a profile's cookies, with how many each has. */
+  /** The sites of a profile's cookies and Local Storage, with how many of each a site has. */
   profileSites(profile: string): Promise<ProfileSite[]> {
     return this.signIns('sites', profile);
   }
