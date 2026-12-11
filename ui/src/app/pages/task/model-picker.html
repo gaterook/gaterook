@@ -1,10 +1,10 @@
 <div class="gw-menu-host">
   <button #trigger type="button" [id]="controlId()" [class]="compact() ? 'gw-btn gw-btn--secondary gw-btn--sm' : 'gw-select'"
     [disabled]="disabled()" aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel() + ', Effort: ' + effortText()"
-    [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="loading() || null"
+    [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="buttonLoading() || null"
     (keydown.arrowdown)="$event.preventDefault(); !menu.open && trigger.click()"
     (keydown.arrowup)="$event.preventDefault(); !menu.open && trigger.click()">
-    @if (loading()) {
+    @if (buttonLoading()) {
       <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
     } @else if (compact()) {
       <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>

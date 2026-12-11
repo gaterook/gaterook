@@ -177,6 +177,19 @@ describe('AgentModelsStore', () => {
     expect(store.entry('ac_cursor')?.list?.models[0].id).toBe('m-ac_cursor');
   });
 
+  it('keeps a loaded catalog when a later refresh fails', async () => {
+    api.accountModels
+      .mockResolvedValueOnce({ models: [{ id: 'sonnet', label: 'Sonnet' }], message: null })
+      .mockRejectedValueOnce(new Error('The CLI is busy'));
+
+    await store.ensure('ac_1');
+    const kept = await store.ensure('ac_1', { force: true });
+    expect(kept.models.map((m) => m.id)).toEqual(['sonnet']);
+    expect(store.entry('ac_1')?.list?.models.map((m) => m.id)).toEqual(['sonnet']);
+    expect(store.entry('ac_1')?.loading).toBe(false);
+    expect(store.isFresh('ac_1')).toBe(true);
+  });
+
   it('updates recent models synchronously and clears everything on reset', async () => {
     api.accountModels.mockResolvedValue({
       models: [

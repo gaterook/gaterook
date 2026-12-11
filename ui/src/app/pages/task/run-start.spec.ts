@@ -570,9 +570,11 @@ describe('Start review', () => {
     const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
     expect(trigger.textContent).toContain('remembered');
     expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint tk-start-keys');
-    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
     trigger.click();
     TestBed.tick();
+    expect(el.querySelector('#tk-model-menu [role="status"]')?.textContent).toContain('Loading models');
     expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
     host.preview.set(preview({ accountId: 'ac_cc_3' }));
     TestBed.tick();
