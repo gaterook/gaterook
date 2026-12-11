@@ -23,6 +23,7 @@ import {
   RunBrowserState,
 } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
+import { GwCookieImport } from '../settings/cookie-import.dialog';
 import { ToastService } from '../../kit/toast.service';
 import { openModal } from '../../kit/top-layer';
 import { problem } from '../tasks/trackers.data';
@@ -57,11 +58,12 @@ export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
  * A run's browser (docs/coding-agents.md §6.8): a column beside the conversation, which View in browser opens. Main
  * shows the run's page over the pane, scaled to fit; while something of this page lies over the pane, the page waits
  * aside. Collapse folds the column into a card and the agent's browser goes on in the background; Close browser ends
- * it, with its sign-ins and sites.
+ * it, with its sign-ins and sites. Import cookies opens `GwCookieImport`: sign-ins from the person's own browser, which
+ * every run's browser starts with.
  */
 @Component({
   selector: 'gw-run-browser',
-  imports: [GwIcon],
+  imports: [GwIcon, GwCookieImport],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './run-browser-panel.html',
   host: { '[class.is-open]': 'open()', '[hidden]': '!open() && !current()' },
@@ -96,6 +98,7 @@ export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
     }
     .browser-footer { justify-content: space-between; }
     .browser-lists { min-inline-size: 0; }
+    .browser-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-2); }
     .browser-servers { display: flex; flex-wrap: wrap; gap: var(--gw-space-1) var(--gw-space-3); margin: 0; padding: 0; list-style: none; }
     .browser-servers li { display: flex; align-items: center; gap: var(--gw-space-2); }
     .browser-sites { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-2); min-inline-size: 0; }
@@ -104,7 +107,8 @@ export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
   `,
 })
 export class GwRunBrowser {
-  private readonly desktop = inject(DesktopBridge);
+  protected readonly desktop = inject(DesktopBridge);
+  protected readonly cookieImport = viewChild(GwCookieImport);
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   private readonly injector = inject(Injector);

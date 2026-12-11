@@ -191,6 +191,44 @@ export interface PaneRect {
   readonly height: number;
 }
 
+/** A profile of a browser on this computer whose sign-ins can be imported (docs/coding-agents.md §6.8). */
+export interface BrowserProfile {
+  readonly id: string;
+  readonly browser: string;
+  readonly profile: string;
+}
+
+/** A site whose sign-in cookies the browsers of task runs start with. */
+export interface ImportedSite {
+  readonly site: string;
+  readonly cookies: number;
+  readonly from: string;
+  readonly importedAt: string;
+}
+
+/** Sign-ins from the person's browsers: profiles, imported sites, and the domains never imported. */
+export interface BrowserSignIns {
+  readonly unavailable: string | null;
+  readonly profiles: readonly BrowserProfile[];
+  readonly sites: readonly ImportedSite[];
+  readonly excluded: readonly string[];
+}
+
+/** A site of a profile's cookies before the import: counts only. */
+export interface ProfileSite {
+  readonly site: string;
+  readonly cookies: number;
+  readonly imported: boolean;
+  readonly excluded: boolean;
+}
+
+export interface CookieImportResult {
+  readonly sites: number;
+  readonly cookies: number;
+  readonly unreadable: number;
+  readonly state: BrowserSignIns;
+}
+
 /** What the person does in a run's browser. */
 export type RunBrowserAction =
   | 'back' | 'forward' | 'reload' | 'navigate' | 'open' | 'select-tab' | 'close-tab' | 'select-element' | 'take-over'
@@ -281,6 +319,7 @@ export interface GwDesktop {
   /** The person's toolbar in a run's browser; `value` is the tab of select-tab and close-tab, the address of navigate. */
   runBrowserAction?(runId: string, action: RunBrowserAction, value?: string): Promise<RunBrowserState | null>;
   onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
+  browserSignIns?(action: string, arg?: unknown): Promise<unknown>;
   /** An element the person picked with Select element. */
   onRunBrowserPick?(cb: (pick: RunBrowserPick) => void): () => void;
   /**
@@ -470,6 +509,8 @@ export class DesktopBridge {
   /** The desktop app shows a task run's browser in its window. */
   readonly runBrowserAvailable = typeof this.desktop?.showRunBrowser === 'function'
     && typeof this.desktop?.runBrowserAction === 'function';
+  /** The desktop app imports sign-ins from the person's browsers. */
+  readonly browserSignInsAvailable = typeof this.desktop?.browserSignIns === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
   readonly aiPromptAvailable = typeof this.desktop?.openAiPrompt === 'function';
   readonly googleSignInAvailable = typeof this.desktop?.signInToGoogle === 'function';
@@ -650,6 +691,39 @@ export class DesktopBridge {
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not do that in the browser. Try again.'));
     }
+  }
+
+  private async signIns<T>(action: string, arg?: unknown): Promise<T> {
+    if (!this.desktop?.browserSignIns) throw new Error('Import sign-ins from the GateRook desktop app.');
+    try {
+      return (await (arg === undefined ? this.desktop.browserSignIns(action) : this.desktop.browserSignIns(action, arg))) as T;
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not do that with your browser’s sign-ins. Try again.'));
+    }
+  }
+
+  /** The browser profiles on this computer, the imported sites, and the domains never imported. */
+  browserSignIns(): Promise<BrowserSignIns> {
+    return this.signIns('state');
+  }
+
+  /** The sites of a profile's cookies, with how many each has. */
+  profileSites(profile: string): Promise<ProfileSite[]> {
+    return this.signIns('sites', profile);
+  }
+
+  /** Imports the sign-ins of `sites` from `profile`; the system may ask the person for the browser's key. */
+  importCookies(profile: string, sites: readonly string[]): Promise<CookieImportResult> {
+    return this.signIns('import', { profile, sites: [...sites] });
+  }
+
+  removeImportedSites(sites: readonly string[]): Promise<BrowserSignIns> {
+    return this.signIns('remove', [...sites]);
+  }
+
+  /** Never imports `domain` and what lies under it again, and removes what was imported of it; or allows it again. */
+  excludeDomain(domain: string, excluded: boolean): Promise<BrowserSignIns> {
+    return this.signIns(excluded ? 'exclude' : 'include', domain);
   }
 
   onRunBrowserState(cb: (state: RunBrowserState) => void): () => void {

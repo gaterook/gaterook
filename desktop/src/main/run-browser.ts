@@ -2,8 +2,10 @@
 // `gaterook_browser`, decides what a call may do and sends main one command per call over a stream of its own
 // (`GET /internal/development/browser/commands`); main answers each (`POST /internal/development/browser/answers`).
 //
-// - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts empty, can receive the
-//   shared site's theme and language with the person's consent, and is cleared when the run's browser closes.
+// - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts with the sign-ins the person
+//   imported from their own browsers (browser-sign-ins.ts) and nothing else, can receive the shared site's theme and
+//   language with the person's consent, and is cleared when the run's browser closes. An imported site's cookies go
+//   only to the sites the run may use.
 // - A tab is a WebContentsView in a hidden window, so it keeps painting. The task page asks for a run's current tab
 //   in its pane, a column beside the conversation (`showRunBrowser`); main then places the view over the pane, scaled
 //   to fit, and takes it back when the column folds, when another screen comes, or when the window shows a decision.
@@ -48,6 +50,18 @@ export interface RunBrowserOptions {
   readonly picked: (pick: RunBrowserPick) => void;
   /** Asks the person about a page's alert, confirm or prompt while they use the page; true for OK. */
   readonly askDialog: (type: string, message: string) => Promise<boolean>;
+  /** The sign-ins the person imported from their own browsers (browser-sign-ins.ts), or none. */
+  readonly signIns?: RunSignIns;
+}
+
+/** What a run's browser needs of the imported sign-ins. */
+export interface RunSignIns {
+  /** The run's session starts with them and keeps what its sites change of them. */
+  attach(session: Session): Promise<void>;
+  /** The run's session closes: nothing of its clearing reaches them. */
+  detach(session: Session): void;
+  /** Whether a request to `host` carries the cookies of an imported site. */
+  covers(host: string): boolean;
 }
 
 const COMMANDS = '/internal/development/browser/commands';
@@ -87,6 +101,8 @@ interface Tab {
 interface Run {
   readonly id: string;
   readonly session: Session;
+  /** The imported sign-ins are in its session: no page loads before. */
+  readonly ready: Promise<void>;
   policy: BrowserPolicy;
   readonly tabs: Map<string, Tab>;
   /** The tab the pane shows. */
@@ -350,6 +366,7 @@ export class RunBrowserHost {
     const run = known ?? this.newRun(runId);
     this.apply(run, c['policy']);
     run.lastUse = Date.now();
+    await run.ready;
     if (op === 'tabs') return this.tabs(run, a);
     if (op === 'navigate') return this.navigate(run, a);
     // describe tells the person what an act in Ask me would do: the same tab and the same check as the act.
@@ -540,7 +557,10 @@ export class RunBrowserHost {
 
   private newRun(id: string): Run {
     const s = session.fromPartition(`gw-run-${id}`);
-    const run: Run = { id, session: s, policy: NO_SITES, tabs: new Map(), current: null, agentTab: null, lastUse: Date.now(),
+    const signIns = this.options.signIns;
+    const ready = signIns ? signIns.attach(s).catch((e: Error) => this.options.log(`run browser: sign-ins for ${id}: ${e.message}`))
+      : Promise.resolve();
+    const run: Run = { id, session: s, ready, policy: NO_SITES, tabs: new Map(), current: null, agentTab: null, lastUse: Date.now(),
       nextTab: 1, addresses: new Map() };
     if (!this.prepared.has(s)) {
       this.prepared.add(s);
@@ -569,10 +589,37 @@ export class RunBrowserHost {
       }
       void this.address(current, new URL(details.url).hostname).then(finish, () => finish());
     });
+    // The cookies of a site the person imported go only to the sites the run may use, and with the person's own pages:
+    // a page on an allowed site can't make the agent's tab send them to another site (an embedded frame, an image).
+    s.webRequest.onBeforeSendHeaders((details, callback) => {
+      const current = this.runs.get(id);
+      const name = Object.keys(details.requestHeaders).find((k) => k.toLowerCase() === 'cookie');
+      if (!current || !signIns || !name || this.mayCarry(current, details.url, details.webContentsId, signIns)) {
+        callback({});
+        return;
+      }
+      const headers = { ...details.requestHeaders };
+      delete headers[name];
+      callback({ requestHeaders: headers });
+    });
     // Electron reports the server's address only for redirects; a tab's responses report theirs over CDP (newTab).
     s.webRequest.onBeforeRedirect((details) => void this.rebound(id, details.url, details.ip, details.webContentsId));
     this.runs.set(id, run);
     return run;
+  }
+
+  /** Whether a request may carry its cookies: not one of an imported site, a site the run may use, or the person's page. */
+  private mayCarry(run: Run, url: string, contentsId: number | undefined, signIns: RunSignIns): boolean {
+    let host: string;
+    try {
+      host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    } catch {
+      return false;
+    }
+    if (!signIns.covers(host)) return true;
+    const site = siteOf(url);
+    if (run.policy.any || (site !== null && run.policy.sites.includes(site))) return true;
+    return this.tabOf(run, contentsId)?.person === true;
   }
 
   /** Whether a host name resolves to this computer or a private network: that address, or undefined. */
@@ -791,6 +838,7 @@ export class RunBrowserHost {
     for (const tabId of [...run.tabs.keys()]) this.closeTab(run, tabId);
     this.runs.delete(id);
     if (this.pane?.run === id) this.hidePane();
+    this.options.signIns?.detach(run.session);
     void Promise.all([run.session.clearStorageData(), run.session.clearCache(), run.session.clearAuthCache(),
       run.session.clearHostResolverCache()]).catch((e: Error) => this.options.log(`run browser: clearing ${id}: ${e.message}`));
     this.changed(id);
@@ -1077,6 +1125,7 @@ export class RunBrowserHost {
     const url = opens ? personAddress(value) : '';
     const run = id ? this.runs.get(id) ?? (opens ? this.newRun(id) : undefined) : undefined;
     if (!run) return null;
+    await run.ready;
     const tab = run.current ? run.tabs.get(run.current) : undefined;
     const contents = tab && !tab.cdp.contents.isDestroyed() ? tab.cdp.contents : null;
     const tabId = value;

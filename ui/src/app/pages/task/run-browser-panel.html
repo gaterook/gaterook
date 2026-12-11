@@ -81,8 +81,16 @@
         }
       </div>
       </div>
-      <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'close' ? 'true' : null" (click)="closeBrowser()">Close browser</button>
+      <div class="browser-actions">
+        @if (desktop.browserSignInsAvailable) {
+          <button #importBtn class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="cookieImport()?.open(importBtn)">Import cookies…</button>
+        }
+        <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'close' ? 'true' : null" (click)="closeBrowser()">Close browser</button>
+      </div>
     </footer>
+    @if (desktop.browserSignInsAvailable) {
+      <gw-cookie-import />
+    }
   </section>
 } @else if (tab) {
   <section class="gw-card" aria-labelledby="tk-browser-peek-t">
