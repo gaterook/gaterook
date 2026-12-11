@@ -68,13 +68,20 @@ class Host {
   expired = false;
 }
 
-let api: { scopeBranches: ReturnType<typeof vi.fn>; startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
+let api: {
+  scopeBranches: ReturnType<typeof vi.fn>;
+  startRun: ReturnType<typeof vi.fn>;
+  rememberRunMode: ReturnType<typeof vi.fn>;
+  accountModels: ReturnType<typeof vi.fn>;
+  recommendSkills: ReturnType<typeof vi.fn>;
+};
 
 beforeEach(() => {
   api = {
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main'], defaultBranch: 'main' }),
     accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }),
     startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
+    rememberRunMode: vi.fn().mockResolvedValue({ mode: 'edit' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
   };
   TestBed.configureTestingModule({
@@ -724,13 +731,40 @@ describe('Start review', () => {
     await fixture.whenStable();
     expect(host.confirm).toHaveBeenCalledTimes(1);
     expect(selected(el, 'tk-mode')).toBe('edit');
+    expect(api.rememberRunMode).not.toHaveBeenCalled();
 
     host.confirm.mockResolvedValue(true);
     await pick(el, 'tk-mode', 'bypass');
     await fixture.whenStable();
     expect(selected(el, 'tk-mode')).toBe('bypass');
+    expect(api.rememberRunMode).toHaveBeenCalledWith('bypass');
     await submit();
     expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
+  });
+
+  it('starts in the mode the last task left selected, and keeps a new choice for the next one', async () => {
+    const remembered = preview({
+      previewId: 'pv_other', connectionId: 'tc_2', key: 'ORD-9', agent: 'codex', accountId: 'ac_other', mode: 'bypass',
+    });
+    const { el, submit } = await render(remembered);
+    expect(selected(el, 'tk-mode')).toBe('bypass');
+    await submit();
+    expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
+
+    const { el: next, fixture } = await render();
+    await pick(next, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    expect(api.rememberRunMode).toHaveBeenCalledWith('ask');
+    expect(selected(next, 'tk-mode')).toBe('ask');
+  });
+
+  it('puts the mode back when GateRook does not keep it', async () => {
+    api.rememberRunMode.mockRejectedValueOnce(new Error('offline'));
+    const { el, fixture } = await render();
+    await pick(el, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('edit');
+    expect(TestBed.inject(ToastService).toasts().at(-1)?.title).toBe('The mode wasn’t kept');
   });
 
   it('sends the pictures you leave in, says the start status, and what wasn’t done', async () => {

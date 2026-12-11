@@ -314,6 +314,17 @@ describe('DevelopmentApi', () => {
     ]);
   });
 
+  it('remembers a permission mode, and confirms Bypass permissions', async () => {
+    await api.rememberRunMode('ask');
+    await api.rememberRunMode('edit');
+    await api.rememberRunMode('bypass');
+    expect(http.put.mock.calls).toEqual([
+      ['/api/development/runs/mode', { mode: 'ask' }],
+      ['/api/development/runs/mode', { mode: 'edit' }],
+      ['/api/development/runs/mode', { mode: 'bypass', confirm: 'bypass-permissions' }],
+    ]);
+  });
+
   it('reads and saves a connection’s settings for runs', async () => {
     await api.runSettings('tc/1');
     await api.runSettings('tc_1', false);
