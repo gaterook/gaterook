@@ -246,12 +246,21 @@ public final class ItemWriter {
   /** End subagent calls from this session when their process is stopped without a final provider update. */
   synchronized void stopSubagents() {
     for (Entry e : entries.values()) {
-      if (!e.done && "tool".equals(e.kind) && "agent".equals(e.raw.path("kind").asString(""))) {
+      if (subagentWorking(e)) {
         e.raw.put("status", "stopped");
         e.done = true;
         changed(e);
       }
     }
+  }
+
+  /** Whether a subagent this session started still works: its call has no outcome yet, even after the turn ended. */
+  public synchronized boolean subagentWorking() {
+    return entries.values().stream().anyMatch(ItemWriter::subagentWorking);
+  }
+
+  private static boolean subagentWorking(Entry e) {
+    return !e.done && "tool".equals(e.kind) && "agent".equals(e.raw.path("kind").asString(""));
   }
 
   /** The id an item is stored under. */

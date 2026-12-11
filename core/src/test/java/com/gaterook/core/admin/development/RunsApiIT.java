@@ -2530,14 +2530,20 @@ class RunsApiIT {
   }
 
   @Test
-  void anAccountRunsAsManyAtOnceAsTheSettingSaysAtStartAndAtResume() throws Exception {
+  void anAccountRunsAsManyAtOnceAsTheSettingSaysAndARunWaitingIdleMakesRoom() throws Exception {
     SettingStore settings = core.bean(SettingStore.class);
     settings.put("development", JSON.readTree("{\"runsPerAccount\":1}"), null);
     try {
+      // GR-47: a run whose turn ended doesn't count. The new start takes its place, and its conversation waits.
       String first = start("say one", "edit", "").at("/run/id").asString();
       awaitRun(first, RunsApiIT::idle, "the first run's turn to end");
-      long worktrees = worktrees();
+      assertThat(preview().get("problems").toString()).doesNotContain("the most it runs at once");
+      String second = start("wait", "edit", "").at("/run/id").asString();
+      assertThat(run(first).get("state").asString()).as("the idle run gave up its place").isEqualTo("ready");
+      awaitItem(second, "text", t -> "waiting".equals(t.at("/payload/text").asString()));
 
+      // A run that works keeps its place: no start, message or resume takes it.
+      long worktrees = worktrees();
       JsonNode p = preview();
       assertThat(p.get("problems").toString()).contains("1 run of ", " is active, the most it runs at once. Stop one "
           + "to start another.");
@@ -2545,17 +2551,22 @@ class RunsApiIT {
           + p.get("previewId").asString() + "\"}");
       assertThat(refused.get("title").asString()).isEqualTo("Too many runs");
       assertThat(worktrees()).as("a refused start makes no worktree").isEqualTo(worktrees);
-
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/stop", null);
-      String second = start("say two", "edit", "").at("/run/id").asString();
-      awaitRun(second, RunsApiIT::idle, "the second run's turn to end");
+      String messages = "/api/development/runs/" + first + "/messages";
+      assertThat(api.expect(409, HttpMethod.POST, messages, "{\"text\":\"say two\",\"agentGeneration\":0}")
+          .toString()).contains("Too many runs", "the most it runs at once");
       assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + first + "/resume", null).toString())
           .contains("Too many runs", "the most it runs at once");
-      assertThat(run(first).get("state").asString()).isEqualTo("stopped");
+      assertThat(run(first).get("state").asString()).isEqualTo("ready");
+      assertThat(run(second).get("state").asString()).isEqualTo("working");
 
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + second + "/stop", null);
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/resume", null);
-      awaitRun(first, RunsApiIT::idle, "the resumed run to wait");
+      // Once that turn ends, the first run's next message reopens its conversation in the second run's place.
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + second + "/interrupt", null);
+      awaitRun(second, RunsApiIT::idle, "the second run's turn to end");
+      api.expect(200, HttpMethod.POST, messages, "{\"text\":\"say two\",\"agentGeneration\":0}");
+      assertThat(run(second).get("state").asString()).as("the idle run gave up its place").isEqualTo("ready");
+      awaitItem(first, "text", t -> "two".equals(t.at("/payload/text").asString()));
+      awaitRun(first, RunsApiIT::idle, "the reopened run's turn to end");
+      assertThat(said(first)).containsExactly("say one", "say two");
     } finally {
       settings.put("development", JSON.readTree("{}"), null);
     }
