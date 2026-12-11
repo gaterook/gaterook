@@ -1109,6 +1109,30 @@ class RunsApiIT {
   }
 
   @Test
+  void aQuestionClaudeAsksInATurnItTookByItselfWaitsForThePersonAtOnce() {
+    // Claude goes on by itself once a command it left running in the background ends.
+    String id = start("background ask Commit it?\nsay Started the tests", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
+
+    JsonNode asking = awaitRun(id, r -> "question".equals(r.path("waiting").asString()), "the question to wait");
+    assertThat(asking.get("state").asString()).as("the run works in the turn Claude took by itself")
+        .isEqualTo("working");
+    assertThat(text(id)).contains("Started the tests");
+    // As in any turn, the person's message waits for its end.
+    assertThat(queue(id, "say after").at("/run/state").asString()).isEqualTo("working");
+
+    api.expect(200, HttpMethod.POST, path + "/answers", Map.of("itemId", question.get("itemId").asString(),
+        "text", "Yes"));
+
+    awaitItem(id, "text", t -> "after".equals(t.at("/payload/text").asString()));
+    assertThat(awaitRun(id, RunsApiIT::idle, "the waiting message's turn to end").get("queue")).isEmpty();
+    assertThat(text(id)).contains("answer: Yes");
+    assertThat(said(id)).last().isEqualTo("say after");
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
   void anAccountWithARunInProgressIsntRemovedAndProjectsThatTookItForgetIt() throws Exception {
     JsonNode work = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
         "{\"name\":\"Work\"}");

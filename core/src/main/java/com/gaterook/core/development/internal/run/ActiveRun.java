@@ -386,9 +386,16 @@ public final class ActiveRun implements SessionSink {
     }
   }
 
-  /** A turn begins at {@code at}: the agent hasn't answered in it yet. */
+  /**
+   * A turn of the run's own begins at {@code at}: the agent hasn't answered in it yet, and it may have TurboCode workers
+   * and personal control again.
+   */
   public synchronized void working(Instant at) {
     workerGrantsRevoked = false;
+    begin(at);
+  }
+
+  private void begin(Instant at) {
     turnInProgress = true;
     turnStart = at;
     answering = false;
@@ -830,6 +837,20 @@ public final class ActiveRun implements SessionSink {
     }
     host.changed(this);
     return null;
+  }
+
+  /**
+   * The agent began a turn by itself while the run waited for the person, as Claude Code goes on when a command it left
+   * running in the background ends: the run works again, so what the agent asks in that turn waits for the person and
+   * the person's messages go to it, as in any turn. What an interrupt, a mode change or a turn that didn't end on its
+   * own took back (TurboCode workers, personal control) stays taken until the person's next message. False, changing
+   * nothing, while the run is in a turn of its own (its message is on its way to the agent) or ending.
+   */
+  @Override
+  public synchronized boolean turnStarted() {
+    if (ending() || !IDLE.equals(state)) return false;
+    begin(Instant.now());
+    return true;
   }
 
   @Override

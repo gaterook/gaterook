@@ -457,6 +457,16 @@ final class ClaudeFrames {
         && !ClaudeTools.EXIT_PLAN.equals(name);
   }
 
+  /**
+   * A new response of the main conversation, streamed ({@code message_start}) or whole: Claude works on a turn. A
+   * subagent's frames name its call as their {@code parent_tool_use_id}, and a subagent may work on after its turn.
+   */
+  static boolean response(JsonNode f) {
+    String type = ClaudeTools.text(f, "type");
+    return main(f) && ("assistant".equals(type)
+        || "stream_event".equals(type) && "message_start".equals(ClaudeTools.text(f.get("event"), "type")));
+  }
+
   /** A frame of the main conversation, not of a subagent. */
   private static boolean main(JsonNode f) {
     JsonNode parent = f.get("parent_tool_use_id");

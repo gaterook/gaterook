@@ -42,7 +42,8 @@ import tools.jackson.databind.node.ObjectNode;
  * A conversation with Claude Code over its stream-json protocol (the Agent SDK's): one JSON object per line on
  * standard input and output. GateRook initializes the program, sends each turn as a {@code user} line, answers its
  * {@code can_use_tool} requests through the sink (on a virtual thread of their own, so the reader keeps reading), and
- * stops a turn with an {@code interrupt} request. Answers allow or refuse once: {@code permission_suggestions} (new
+ * stops a turn with an {@code interrupt} request. A turn Claude takes by itself, when something it left running in the
+ * background ends, is the run's turn as well. Answers allow or refuse once: {@code permission_suggestions} (new
  * rules, more folders) are never applied. {@code AskUserQuestion} reaches the person as questions and returns their
  * answers. Model changes and explicit Ultracode and Fast mode choices use control requests. Changes to the permission
  * mode or effort, or restoring an inherited setting, reopen the same conversation with the new launch settings.
@@ -442,7 +443,7 @@ public final class ClaudeStreamSession implements AgentSession {
           continue;
         }
         if (frame != null && frame.isObject()) {
-          dispatch(frame);
+          dispatch(p, frame);
         }
       }
     } catch (IOException e) {
@@ -454,7 +455,7 @@ public final class ClaudeStreamSession implements AgentSession {
     ended(p);
   }
 
-  private void dispatch(JsonNode f) {
+  private void dispatch(Program p, JsonNode f) {
     switch (Objects.requireNonNullElse(ClaudeTools.text(f, "type"), "")) {
       case "control_response" -> {
         JsonNode r = f.get("response");
@@ -474,7 +475,29 @@ public final class ClaudeStreamSession implements AgentSession {
       case "control_cancel_request" -> withdraw(ClaudeTools.text(f, "request_id"));
       case "command_lifecycle" -> lifecycle(f);
       case "result" -> result(f);
-      default -> frames.frame(f);
+      default -> {
+        ownTurn(p, f);
+        frames.frame(f);
+      }
+    }
+  }
+
+  /**
+   * Claude Code takes a turn by itself, with no message of the run's, when a command, a subagent or a monitor it left
+   * running in the background ends after its turn, or a wake-up it scheduled comes: a new response of the main
+   * conversation while no turn is open begins that turn, if the run takes it, and Claude's result ends it like any
+   * other. While a message of the run's own is on its way, the run declines it: that message opens the turn. Such a
+   * turn is no part of a reviewed branch action that came before it: the run's mode decides its requests.
+   */
+  private void ownTurn(Program p, JsonNode f) {
+    if (turn || closing || p.replaced || p != program || !ClaudeFrames.response(f) || !sink.turnStarted()) {
+      return;
+    }
+    synchronized (turns) {
+      firstUuid = null;
+      interrupted = false;
+      reviewedBranchTurn = false;
+      turn = true;
     }
   }
 

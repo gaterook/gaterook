@@ -37,7 +37,9 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code todo} (two steps, or the steps given as {@code +done|>in progress|pending}), {@code subagent} (text of a
  * subagent), {@code agent <description>} (a subagent that reads a file and finishes), {@code agentwait
  * <description>} (a subagent that works until GateRook stops its task),
- * {@code half <text>} (text that never ends its block),
+ * {@code half <text>} (text that never ends its block), {@code background <commands>} (once this turn ends, takes a
+ * turn by itself that runs the commands, {@code \n} between them, as Claude Code goes on when a command it left running
+ * in the background ends),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
@@ -63,6 +65,8 @@ public final class FakeClaude {
   private static volatile String model;
   /** The task GateRook asked to stop ({@code stop_task}). */
   private static volatile String stopTask;
+  /** The commands of the turn it takes by itself once the current turn ends ({@code background}). */
+  private static String background;
   private static String session;
   private static Path record;
   private static String mcpConfig;
@@ -279,6 +283,7 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
+        case "background" -> background = rest.replace("\\n", "\n");
         case "limit" -> {
           limited();
           return;
@@ -474,7 +479,19 @@ public final class FakeClaude {
     limit.putObject("rate_limit_info").put("status", "allowed").put("rateLimitType", "five_hour")
         .put("utilization", 0.42).put("resetsAt", 1_900_000_000L);
     emit(limit);
-    turnResult(List.of(turn), 0);
+    // A turn Claude took by itself answers no message of GateRook's.
+    turnResult(turn.has("uuid") ? List.of(turn) : List.<JsonNode>of(), 0);
+    if (background != null) {
+      String commands = background;
+      background = null;
+      // The command it left running in the background ends: Claude reads the notice as a turn of its own.
+      emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", id("task_"))
+          .put("tool_use_id", id("toolu_")).put("status", "completed").put("summary", "The command finished"));
+      ObjectNode own = object().put("type", "user");
+      own.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text")
+          .put("text", commands);
+      TURNS.add(own);
+    }
   }
 
   /** The check a separate session makes, by what its first message asks of it. */

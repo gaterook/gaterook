@@ -52,6 +52,15 @@ public interface SessionSink {
   /** The agent asks the person something. Blocks; returns the answer, or {@code null} when the run stopped first. */
   String question(Question question);
 
+  /**
+   * The agent began a turn by itself, with no message of the run, as Claude Code goes on when a command or a subagent it
+   * left running in the background ends after its turn. Whether the run takes it as its turn in progress, which the
+   * session then ends with {@link #turnEnded}: {@code false} when the run is already in a turn of its own or ending.
+   */
+  default boolean turnStarted() {
+    return false;
+  }
+
   /** A turn ended: the agent finished, was cancelled, hit a limit or failed. */
   void turnEnded(TurnEnd end);
 
