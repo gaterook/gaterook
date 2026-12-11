@@ -330,6 +330,12 @@ class RunsApiIT {
     return Files.readAllLines(jsonl).stream().filter(l -> !l.isBlank()).map(JSON::readTree).toList();
   }
 
+  /** The texts GateRook wrote to the fake Claude Code of a run's first agent as the person's messages, in order. */
+  private static List<String> prompts(String id) throws IOException {
+    return lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
+        .map(f -> f.at("/message/content/0/text").asString()).toList();
+  }
+
   private static Path fakeAgent(String binary, Path script, Path transcript) throws IOException {
     Path program = base.resolve("bin").resolve(binary);
     Files.writeString(program, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
@@ -1575,6 +1581,82 @@ class RunsApiIT {
   }
 
   @Test
+  void afterGateRookStopsDuringATurnTheReopenedAgentHearsItOnceAndAnIdleOneDoesNot() throws Exception {
+    String cut = start("say Started the refund fix.\nwait", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitItem(cut, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    String calm = start("say Finished the review.", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitRun(calm, RunsApiIT::idle, "the agent to finish its turn");
+
+    Path home = core.home();
+    core.close();
+    open(home);
+    assertThat(run(cut).get("state").asString()).isEqualTo("interrupted");
+    assertThat(run(calm).get("state").asString()).isEqualTo("ready");
+
+    for (String id : List.of(cut, calm)) {
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+          Map.of("text", "say Picking it up.", "resumeIfNeeded", true, "agentGeneration", 0));
+      awaitItem(id, "text", t -> "Picking it up.".equals(t.at("/payload/text").asString()));
+      awaitRun(id, RunsApiIT::idle, "the reopened agent to answer");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", Map.of("text", "say Next."));
+      awaitItem(id, "text", t -> "Next.".equals(t.at("/payload/text").asString()));
+      awaitRun(id, RunsApiIT::idle, "the next turn");
+    }
+    List<String> interrupted = prompts(cut);
+    assertThat(interrupted.get(interrupted.size() - 2))
+        .contains("GateRook stopped while your previous turn was in progress", "read_conversation")
+        .endsWith("\n\nsay Picking it up.");
+    assertThat(interrupted.getLast()).isEqualTo("say Next.");
+    List<String> ready = prompts(calm);
+    assertThat(ready.get(ready.size() - 2)).contains("read_conversation").doesNotContain("GateRook stopped while")
+        .endsWith("\n\nsay Picking it up.");
+    assertThat(ready.getLast()).isEqualTo("say Next.");
+    // What the agent said before the stop is there to read again.
+    JsonNode before = ticketCall(mcpUrl(cut, "gaterook_tickets"), token(cut, "gaterook_tickets"), "read_conversation",
+        Map.of("query", "refund fix")).required("structuredContent");
+    assertThat(before.path("entries").valueStream().map(e -> e.get("role").asString() + ": " + e.get("text").asString()))
+        .containsExactly("person: say Started the refund fix.\nwait", "agent: Started the refund fix.");
+  }
+
+  @Test
+  void anAgentWithoutItsEarlierConversationStartsANewOneWithTheTaskAndTheSignedSummary() throws Exception {
+    String id = start("say Rounding helper checked.", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the agent to finish its turn");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    RunRows rows = core.bean(RunRows.class);
+    String lost = rows.get(id).getSessionId();
+    // As for an agent that never opened its conversation, or can't open it again.
+    rows.update(id, r -> r.setSessionId(null));
+    // Dialogue GateRook didn't sign may be shown to the person, never sent to the agent without the person's review.
+    core.bean(DevelopmentRunItemRepository.class).save(new DevelopmentRunItemEntity(id, "user-unsigned",
+        rows.maxSeq(id) + 1, "user", "{\"type\":\"user\",\"text\":\"Unsigned words.\",\"done\":true}", true,
+        Instant.now()));
+    assertThat(api.ok("/api/development/runs/" + id + "/switch-context").get("text").asString())
+        .contains("Unsigned words.");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+        Map.of("text", "say Picking it up.", "resumeIfNeeded", true, "agentGeneration", 0));
+    awaitItem(id, "text", t -> "Picking it up.".equals(t.at("/payload/text").asString()));
+    awaitRun(id, RunsApiIT::idle, "the new conversation to answer");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", Map.of("text", "say Next."));
+    awaitItem(id, "text", t -> "Next.".equals(t.at("/payload/text").asString()));
+    awaitRun(id, RunsApiIT::idle, "the next turn");
+
+    List<JsonNode> launches = lines(runDir(id).resolve("launches.jsonl"));
+    assertThat(arg(launches.getLast(), "--resume")).isNull();
+    assertThat(arg(launches.getLast(), "--session-id")).isNotBlank().isNotEqualTo(lost);
+    List<String> sent = prompts(id);
+    assertThat(sent.get(sent.size() - 2)).contains("PAY-311", "couldn't be reopened", "read_conversation",
+            "Original user request\n> say Rounding helper checked.", "Earlier agent reports\n",
+            "> Rounding helper checked.")
+        .doesNotContain("GateRook stopped while", "Unsigned words.", LEAKED)
+        // The summary ends before the message it comes with.
+        .containsOnlyOnce("say Picking it up.")
+        .endsWith("The person's next message follows.\n\nsay Picking it up.");
+    assertThat(sent.getLast()).isEqualTo("say Next.");
+  }
+
+  @Test
   void theNextMessageReopensTheSameChatAfterTheAgentFinishesAndExits() throws Exception {
     String id = start("say First reply\nexit-after-reply", "ask", "").at("/run/id").asString();
     JsonNode ready = awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the agent to exit normally");
@@ -1812,6 +1894,47 @@ class RunsApiIT {
     JsonNode recalled = ticketCall(mcpUrl(reader, server), token(reader, server), "search_memories",
         Map.of("query", note, "issueKey", "PAY-311")).at("/structuredContent/memories");
     assertThat(recalled).singleElement().isEqualTo(stored);
+  }
+
+  @Test
+  void anAgentReadsItsOwnConversationAgainButNotAnotherRunsNorAnItemChangedOutsideGateRook() throws Exception {
+    String id = start("say Rounding helper checked.", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the agent to finish its turn");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+        Map.of("text", "say Kept the key " + LEAKED + " out."));
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().startsWith("Kept the key"));
+    awaitRun(id, RunsApiIT::idle, "the second turn");
+    String server = "gaterook_tickets";
+    String url = mcpUrl(id, server);
+    String bearer = token(id, server);
+
+    JsonNode all = ticketCall(url, bearer, "read_conversation", Map.of()).required("structuredContent");
+    assertThat(all.path("earlier").isNull()).isTrue();
+    // The fake agent answers each line of GateRook's guidance it doesn't know with "unknown" and the line.
+    assertThat(all.path("entries").valueStream().map(e -> e.get("role").asString() + ": " + e.get("text").asString())
+        .filter(said -> !said.startsWith("agent: unknown ")))
+        .containsExactly("person: say Rounding helper checked.", "agent: Rounding helper checked.",
+            "person: say Kept the key ‹masked› out.", "agent: Kept the key ‹masked› out.");
+    assertThat(all.toString()).doesNotContain(LEAKED);
+    assertThat(ticketCall(url, bearer, "read_conversation", Map.of("query", "ROUNDING helper"))
+        .at("/structuredContent/entries")).hasSize(2);
+    assertThat(ticketCall(url, bearer, "read_conversation", Map.of("query", LEAKED.substring(0, 12)))
+        .at("/structuredContent/entries")).isEmpty();
+
+    String other = start("say Another run.", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitRun(other, RunsApiIT::idle, "the other run to finish its turn");
+    assertThat(ticketCall(mcpUrl(other, server), token(other, server), "read_conversation",
+        Map.of("query", "Rounding")).at("/structuredContent/entries")).isEmpty();
+
+    // A reply changed in the database outside GateRook is refused rather than read.
+    core.jdbc().update("update development_run_item set payload = replace(payload, 'checked', 'skipped') "
+        + "where run_id = ? and kind = 'text'", id);
+    JsonNode refused = ticketCall(url, bearer, "read_conversation", Map.of());
+    assertThat(refused.path("isError").asBoolean()).isTrue();
+    assertThat(refused.toString()).doesNotContain("skipped");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    assertThat(initialize(url, bearer)).isEqualTo(401);
   }
 
   @Test
@@ -2477,6 +2600,12 @@ class RunsApiIT {
     change.put("contextDigest", reviewed.get("digest").asString());
     api.expect(200, HttpMethod.POST, url + "/switch-agent", change.toString());
     awaitRun(id, RunsApiIT::idle, "the selected account to start");
+    // The new agent reads none of what the first one said: only the summary the person approved for it.
+    JsonNode shared = ticketCall(mcpUrl(id + "-1", "gaterook_tickets"), token(id + "-1", "gaterook_tickets"),
+        "read_conversation", Map.of()).required("structuredContent");
+    assertThat(shared.path("entries")).isEmpty();
+    assertThat(shared.path("earlier").isNull()).isTrue();
+    assertThat(shared.path("summary").asString()).isEqualTo(summary);
     api.expect(200, HttpMethod.POST, url + "/stop", null);
     api.expect(200, HttpMethod.POST, url + "/resume", null);
     awaitRun(id, RunsApiIT::idle, "the selected account to resume");

@@ -60,6 +60,26 @@ public interface DevelopmentRunItemRepository
   List<HistoryItem> findTop64ByRunIdAndContextGenerationAndContextMacIsNotNullAndSeqGreaterThanOrderBySeqAsc(
       String runId, long generation, long after);
 
+  /** Dialogue signed for one agent generation after {@code position} and changed after {@code after}, in order. */
+  @Query("""
+      select i from DevelopmentRunItemEntity i
+      where i.runId = :id and i.kind in :kinds and i.contextGeneration = :generation and i.contextMac is not null
+        and i.position > :position and i.seq > :after
+      order by i.position
+      """)
+  List<DevelopmentRunItemEntity> signedHistory(String id, Collection<String> kinds, long generation, long position,
+      long after, Pageable page);
+
+  /** Dialogue signed for one agent generation between {@code start} and {@code before}, newest first. */
+  @Query("""
+      select i from DevelopmentRunItemEntity i
+      where i.runId = :id and i.kind in :kinds and i.contextGeneration = :generation and i.contextMac is not null
+        and i.position > :start and i.position < :before
+      order by i.position desc
+      """)
+  List<DevelopmentRunItemEntity> signedBefore(String id, Collection<String> kinds, long generation, long start,
+      long before, Pageable page);
+
   @Query(value = """
       SELECT coalesce(sum(length(cast(payload AS blob)) + 32), 0) FROM development_run_item
       WHERE run_id = :id AND context_generation = :generation AND context_mac IS NOT NULL AND seq > :after

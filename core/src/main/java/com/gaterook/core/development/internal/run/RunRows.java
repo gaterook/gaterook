@@ -174,6 +174,43 @@ public final class RunRows {
     });
   }
 
+  /**
+   * The dialogue GateRook signed for this agent generation that the saved summary doesn't cover yet, in conversation
+   * order: what may go to that agent without the person's review. 409 for an item whose signature doesn't hold.
+   */
+  public void readSignedHistory(String id, long generation, List<String> kinds, Memory memory,
+      BiConsumer<String, String> accept) {
+    readTx.executeWithoutResult(tx -> {
+      long position = memory.start();
+      var limit = PageRequest.of(0, 64);
+      while (true) {
+        var page = items.signedHistory(id, kinds, generation, position, memory.covered(), limit);
+        if (page.isEmpty()) return;
+        for (var i : page) {
+          if (!verifiedContextItem(i)) throw changedOutside();
+          if (eligibleSource(i.getKind(), i.isDone())) accept.accept(i.getKind(), i.getPayload());
+          position = i.getPosition();
+        }
+      }
+    });
+  }
+
+  /**
+   * At most {@code limit} items of the dialogue GateRook signed for this agent generation, newest first, after the
+   * point where the generation joined the run ({@code start}) and before {@code before}. 409 for an item whose
+   * signature doesn't hold.
+   */
+  public List<DevelopmentRunItemEntity> signedDialogueBefore(String id, long generation, List<String> kinds,
+      long start, long before, int limit) {
+    return readTx.execute(tx -> {
+      var page = items.signedBefore(id, kinds, generation, start, before, PageRequest.of(0, limit));
+      for (var i : page) {
+        if (!verifiedContextItem(i)) throw changedOutside();
+      }
+      return page;
+    });
+  }
+
   public record Memory(long start, long covered, String text) {}
 
   /** A missing checkpoint is expected on an original or legacy run. A new switch always writes one with its row. */

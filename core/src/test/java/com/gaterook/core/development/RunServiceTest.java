@@ -58,6 +58,7 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -537,6 +538,75 @@ class RunServiceTest {
     assertThat(run.reviewReminderPending()).isFalse();
     assertThat(service.host().steer(run, ordinary)).isTrue();
     verify(session).steer(ordinary.prompt());
+  }
+
+  @Test
+  void theReminderAfterGateRooksStopSaysOnceThatTheLastTurnWasCutShort() throws Exception {
+    DevelopmentRunEntity row = row("codex", "edit");
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    RunService service = service(rows);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.EDIT, new PathPolicy(dir, List.of())), service.host());
+    AgentSession session = mock(AgentSession.class);
+    run.session(session);
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+    run.requestReviewReminder();
+    run.noteTurnCutShort();
+    var ordinary = new ActiveRun.Queued("user-1", "Continue", List.of(), Instant.EPOCH, 0);
+    var told = FirstMessage.continuation(ordinary.prompt(), null, true);
+    when(session.steer(told)).thenReturn(false, true);
+    when(session.steer(ordinary.prompt())).thenReturn(true);
+
+    assertThat(service.host().steer(run, ordinary)).isFalse();
+    assertThat(run.turnCutShort()).isTrue();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+    assertThat(run.turnCutShort()).isFalse();
+    assertThat(run.reviewReminderPending()).isFalse();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+    verify(session, times(2)).steer(told);
+    verify(session).steer(ordinary.prompt());
+  }
+
+  @Test
+  void aNewConversationGetsTheTaskContextAndTheSummaryOnceAfterASlashCommand() throws Exception {
+    DevelopmentRunEntity row = row("codex", "edit");
+    row.setWorktree("/work/shop/.worktrees/pay-311");
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    RunService service = service(rows);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.EDIT, new PathPolicy(dir, List.of())), service.host());
+    AgentSession session = mock(AgentSession.class);
+    run.session(session);
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+    run.requestConversationContext("Original user request\n> Round refunds up.\n\nEarlier agent reports\n"
+        + "> The helper rounds down.");
+    run.noteTurnCutShort();
+    var slash = new ActiveRun.Queued("user-1", "/status", List.of(), Instant.EPOCH, 0);
+    var ordinary = new ActiveRun.Queued("user-2", "Continue", List.of(), Instant.EPOCH, 0);
+    when(session.steer(any())).thenReturn(true);
+
+    assertThat(service.host().steer(run, slash)).isTrue();
+    assertThat(run.conversationContextPending()).isTrue();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+    assertThat(run.conversationContextPending()).isFalse();
+    assertThat(run.turnCutShort()).isFalse();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+
+    ArgumentCaptor<AgentSession.Prompt> sent = ArgumentCaptor.forClass(AgentSession.Prompt.class);
+    verify(session, times(3)).steer(sent.capture());
+    assertThat(sent.getAllValues().getFirst()).isEqualTo(slash.prompt());
+    assertThat(sent.getAllValues().get(1).text()).contains("PAY-311", "/work/shop/.worktrees/pay-311",
+            "couldn't be reopened", "GateRook stopped while its last turn was in progress",
+            "Original user request\n> Round refunds up.", "> The helper rounds down.")
+        .doesNotContain(FirstMessage.TURN_CUT_SHORT).endsWith("\n\nContinue");
+    assertThat(sent.getAllValues().getLast()).isEqualTo(ordinary.prompt());
+    // The summary was read when the conversation opened: the steer reads nothing more.
+    verify(rows, never()).readSignedHistory(any(), anyLong(), any(), any(), any());
+    verify(rows, never()).readHistory(any(), anyLong(), any(), any(), any());
   }
 
   @Test

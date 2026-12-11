@@ -177,6 +177,9 @@ public final class ActiveRun implements SessionSink {
   private final List<Queued> queue = new ArrayList<>();
   private final AtomicBoolean switchContextClaimed = new AtomicBoolean();
   private final AtomicBoolean reviewReminder = new AtomicBoolean();
+  private final AtomicBoolean conversationContext = new AtomicBoolean();
+  private volatile String conversationSummary;
+  private final AtomicBoolean turnCutShort = new AtomicBoolean();
   /** The message requested for the next turn, even if the current turn was interrupted. */
   private String sendNow;
   /** Claimed while a provider is acknowledging mid-turn input. The queue retains it until the outcome is known. */
@@ -271,6 +274,45 @@ public final class ActiveRun implements SessionSink {
 
   public boolean takeReviewReminder() {
     return reviewReminder.getAndSet(false);
+  }
+
+  /**
+   * The agent couldn't reopen its conversation and started a new one: its first ordinary prompt gives it the task's
+   * context, as a first message does, with {@code summary}, GateRook's summary of the earlier conversation.
+   */
+  public void requestConversationContext(String summary) {
+    conversationSummary = summary;
+    conversationContext.set(true);
+  }
+
+  /** The context is owed again, with the same summary: a slash command went alone, or the delivery failed. */
+  public void requestConversationContext() {
+    conversationContext.set(true);
+  }
+
+  public boolean conversationContextPending() {
+    return conversationContext.get();
+  }
+
+  public String conversationSummary() {
+    return conversationSummary;
+  }
+
+  public boolean takeConversationContext() {
+    return conversationContext.getAndSet(false);
+  }
+
+  /** GateRook stopped during the agent's last turn (the run was interrupted): the reopened agent is told so once. */
+  public void noteTurnCutShort() {
+    turnCutShort.set(true);
+  }
+
+  public boolean turnCutShort() {
+    return turnCutShort.get();
+  }
+
+  public void turnCutShortTold() {
+    turnCutShort.set(false);
   }
 
   public String state() {
