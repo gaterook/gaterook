@@ -146,50 +146,28 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model-menu')!.hasAttribute('hidden')).toBe(false);
   });
 
-  it('starts TurboCode only when selected and allows a limit of 1–25 workers', async () => {
+  it('does not offer TurboCode when starting a run', async () => {
     const { el, fixture, submit } = await render();
-    const toggle = el.querySelector<HTMLInputElement>('#tk-turbo-code')!;
-    expect(toggle.checked).toBe(false);
-    expect(el.querySelector('#tk-turbo-limit')).toBeNull();
-    toggle.click();
-    await fixture.whenStable();
-    const limit = el.querySelector<HTMLInputElement>('#tk-turbo-limit')!;
-    expect(limit.value).toBe('25');
-    const setLimit = async (value: string) => {
-      limit.value = value;
-      limit.dispatchEvent(new Event('input', { bubbles: true }));
-      await fixture.whenStable();
-    };
-    for (const invalid of ['', '0', '26', '1.5']) {
-      await setLimit(invalid);
-      expect(limit.getAttribute('aria-invalid')).toBe('true');
-      await submit();
-      expect(api.startRun).not.toHaveBeenCalled();
-    }
-    await setLimit('1');
-    expect(limit.getAttribute('aria-invalid')).toBeNull();
-    await setLimit('12');
-    fixture.componentInstance.preview.set(preview({ previewId: 'refreshed' }));
-    await fixture.whenStable();
-    expect(limit.value).toBe('12');
-    await submit();
-    expect(api.startRun).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'refreshed', turboCode: true, turboConcurrency: 12 }));
-  });
-
-  it('defaults to a ceiling of 25 workers and retires the selection when switching to an unsupported provider', async () => {
-    const { el, fixture, submit } = await render(preview({ agent: 'codex' }));
-    el.querySelector<HTMLInputElement>('#tk-turbo-code')!.click();
-    await fixture.whenStable();
-    await submit();
-    expect(api.startRun).toHaveBeenCalledWith(expect.objectContaining({ turboCode: true, turboConcurrency: 25 }));
-    fixture.componentInstance.preview.set(preview({ agent: 'cursor', previewId: 'cursor-preview' }));
-    await fixture.whenStable();
-    expect(el.querySelector('#tk-turbo-code')).toBeNull();
+    const offersTurbo = () => el.querySelector('#tk-turbo-code') !== null || el.querySelector('#tk-turbo-limit') !== null
+      || (el.textContent ?? '').includes('TurboCode');
+    expect(offersTurbo()).toBe(false);
     await submit();
     const submitted = api.startRun.mock.lastCall?.[0];
-    expect(submitted?.previewId).toBe('cursor-preview');
+    expect(submitted?.previewId).toBe('pv_1');
     expect(submitted?.turboCode).toBeUndefined();
     expect(submitted?.turboConcurrency).toBeUndefined();
+
+    for (const agent of ['codex', 'cursor'] as const) {
+      api.startRun.mockClear();
+      fixture.componentInstance.preview.set(preview({ agent, previewId: `${agent}-preview` }));
+      await fixture.whenStable();
+      expect(offersTurbo()).toBe(false);
+      await submit();
+      const submitted = api.startRun.mock.lastCall?.[0];
+      expect(submitted?.previewId).toBe(`${agent}-preview`);
+      expect(submitted?.turboCode).toBeUndefined();
+      expect(submitted?.turboConcurrency).toBeUndefined();
+    }
   });
 
   it('carries local files to the matching issue once and keeps them through a failed start', async () => {

@@ -97,6 +97,7 @@
       }
     </div>
   </div>
+  <!-- TurboCode launch is hidden (GR-49). Uncomment to offer the mode again.
   @if (supportsTurbo()) {
     <label class="gw-checkbox turbo-toggle" title="Delegate parallel work to agents in isolated worktrees">
       <input class="gw-checkbox__input" id="tk-turbo-code" type="checkbox" [checked]="turboCode()"
@@ -105,7 +106,9 @@
       <span class="gw-checkbox__label">TurboCode</span>
     </label>
   }
+  -->
 </div>
+<!--
 @if (supportsTurbo() && turboCode()) {
   <div class="gw-field turbo-options">
     <label class="gw-field__label" for="tk-turbo-limit">Maximum parallel workers</label>
@@ -116,6 +119,7 @@
     <p class="gw-field__hint" id="tk-turbo-hint">{{ p.agentName }} chooses how many workers to use. Workers analyze, implement, verify or review individual assignments in separate worktrees.</p>
   </div>
 }
+-->
 @if (missingFolder()) {
   <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select at least one repository to start the agent.</p>
 } @else if (unresolvedBase()) {
