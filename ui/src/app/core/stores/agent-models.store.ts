@@ -165,9 +165,16 @@ export class AgentModelsStore {
         message: problem(err, 'The models didn’t load').detail,
       };
       if ((this.generations.get(accountId) ?? 0) === generation) {
-        this.setEntry(accountId, { list: fallback, loadedAt: null, loading: false });
+        const previous = this.entries().get(accountId);
+        // A running task keeps the last catalog. A failed refresh must not put the selector back into loading.
+        if (previous?.list?.models.length) {
+          this.setEntry(accountId, { ...previous, loading: false });
+        } else {
+          this.setEntry(accountId, { list: fallback, loadedAt: null, loading: false });
+        }
       }
-      return fallback;
+      const kept = this.entries().get(accountId);
+      return kept?.list?.models.length ? kept.list : fallback;
     } finally {
       onDone();
     }
