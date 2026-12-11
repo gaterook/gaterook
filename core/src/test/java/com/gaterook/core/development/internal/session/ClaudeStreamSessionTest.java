@@ -187,9 +187,14 @@ class ClaudeStreamSessionTest {
   }
 
   private Spec spec(Mode mode, String model, String resumeId) {
-    return new Spec("dr_1", AgentCatalog.find("claude-code").orElseThrow(), claude, worktree, runDir,
-        Map.of("CLAUDE_CONFIG_DIR", account.toString()), new Settings(mode, model, null), List.of(), List.of(),
-        resumeId);
+    return spec(mode, model, resumeId, AgentCatalog.launch(AgentCatalog.find("claude-code").orElseThrow(), claude,
+        account, Map.of()).env());
+  }
+
+  /** A run of Claude Code started with {@code env}: a run's own is the agent's variables and the account's folder. */
+  private Spec spec(Mode mode, String model, String resumeId, Map<String, String> env) {
+    return new Spec("dr_1", AgentCatalog.find("claude-code").orElseThrow(), claude, worktree, runDir, env,
+        new Settings(mode, model, null), List.of(), List.of(), resumeId);
   }
 
   private AgentSession open(Mode mode) throws Exception {
@@ -527,6 +532,31 @@ class ClaudeStreamSessionTest {
         .reduce((a, b) -> b).orElseThrow();
   }
 
+  /** Waits until the agent has said {@code text} in a message of its own. */
+  private void awaitText(String text) throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!sink.texts().containsValue(text) && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(sink.texts()).as("the agent said %s", text).containsValue(text);
+  }
+
+  /** Waits until the session has read Claude's result of a turn: its usage item. */
+  private void awaitResult() throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (sink.items().stream().noneMatch(i -> i instanceof RunItem.Usage u && "usage".equals(u.itemId()))
+        && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(sink.items()).as("Claude's result").anyMatch(i -> i instanceof RunItem.Usage u && "usage".equals(u.itemId()));
+  }
+
+  /** The subagent call, as its run item last said it. */
+  private RunItem.ToolCall subagent() {
+    return calls().stream().filter(c -> c.kind() == RunItem.ToolKind.AGENT).map(RunItem.ToolCall::itemId).findFirst()
+        .map(this::last).orElseThrow();
+  }
+
   @Test
   void aTurnStreamsTheAnswerAndEndsWithItsUsage() throws Exception {
     open(Mode.ASK);
@@ -755,6 +785,169 @@ class ClaudeStreamSessionTest {
     assertThat(sink.reviewedCommands).isZero();
     assertThat(sink.asks).singleElement().satisfies(a -> assertThat(a.command()).isEqualTo("git status"));
     assertThat(calls()).anySatisfy(c -> assertThat(c.output()).isEqualTo("ran git status"));
+  }
+
+  @Test
+  void aTurnThatEndsWhileItsSubagentWorksInTheBackgroundGoesOnUntilClaudeHasNothingLeft() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    // Claude's turn ended, but its session runs on with the subagent it waits for: so does the run's turn, and the
+    // person's messages go to Claude as in any turn.
+    assertThat(sink.turns.poll(500, TimeUnit.MILLISECONDS)).as("the turn ended while the subagent worked").isNull();
+    assertThat(session.supportsSteering()).isTrue();
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.PENDING);
+
+    // The subagent ends, and Claude goes on with what it found in a turn of its own: its end is the run's.
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review", "Heard from Review the diff");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.COMPLETED);
+    assertThat(subagent().output()).isEqualTo("Reviewed Review the diff");
+    // Nothing goes on after it: the run's next message starts a turn.
+    session.prompt(new Prompt("say after", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+  }
+
+  @Test
+  void aMessageSentWhileClaudesSubagentWorksReachesClaudeAtOnce() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    // Claude reads it in a turn of its own while the subagent still works, and the run's turn goes on.
+    assertThat(session.steer(new Prompt("say Anything yet?", List.of()))).isTrue();
+    awaitText("Anything yet?");
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("the turn ended while the subagent worked").isNull();
+
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review", "Anything yet?",
+        "Heard from Review the diff");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void anInterruptWhileClaudesSubagentWorksStopsItAndEndsTheTurnAsInterrupted() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    session.cancel();
+
+    // Claude stops what it waited for and has nothing left: the run waits for the person, and nothing follows.
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.STOPPED);
+    Files.delete(hold);
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("a turn after the interrupt").isNull();
+    assertThat(sink.events()).containsExactly("ended cancelled");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review");
+  }
+
+  @Test
+  void aTurnGoesOnUntilTheLastSubagentInTheBackgroundIsDone() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent-B.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg A\nagentbg B\nsay Waiting for both", List.of()));
+
+    // A ends at once, and Claude goes on with what it found in a turn of its own while B works on: so does the run's.
+    awaitText("Heard from A");
+    assertThat(sink.turns.poll(500, TimeUnit.MILLISECONDS)).as("the turn ended while B worked").isNull();
+
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for both", "Heard from A", "Heard from B");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void aMessageClaudeDropsInItsOwnTurnAfterItsSubagentDoesntEndTheRunsTurnTwice() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    // Once the subagent ends, Claude's own turn takes a message and drops it.
+    Files.writeString(dir.resolve("bin/agent.after"), "steer-discard");
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+    Files.delete(hold);
+    awaitText("Ready for input");
+
+    assertThat(session.steer(new Prompt("say more", List.of()))).isTrue();
+
+    // The run's turn ends once, with Claude's own turn: what ended before that turn doesn't end it early.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("a second end").isNull();
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void theResultOfATurnTheRunDeclinedIsntHeldForClaudesWorkInTheBackground() throws Exception {
+    // The run declines Claude's own turns, as it does while a message of its own is on its way.
+    sink.takesTurns = false;
+    Path hold = Files.createFile(dir.resolve("bin/agent-B.hold"));
+    open(Mode.EDIT);
+    // A ends at once and Claude goes on by itself while B works on; the run's turn ended at the usage limit.
+    session.prompt(new Prompt("agentbg A\nagentbg B\nlimit", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("usage_limit");
+
+    // No turn of the run's is open when Claude's own turn ends: its end waits for nothing, where Claude being idle
+    // later would end the run's next turn.
+    TurnEnd own = sink.turns.poll(5, TimeUnit.SECONDS);
+    assertThat(own).as("the end of Claude's own turn").isNotNull();
+    assertThat(own.stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("Heard from A");
+    Files.delete(hold);
+  }
+
+  @Test
+  void aReviewedBranchActionEndsAtClaudesResultWhileASubagentStillWorks() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.ASK);
+    // A turn that ended at the usage limit left its subagent working in the background.
+    session.prompt(new Prompt("agentbg Review the diff\nlimit", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("usage_limit");
+
+    session.prompt(new Prompt("say published", List.of(), "user-2", true));
+
+    // The action's authority ends with its turn: the turn Claude takes after the subagent is no part of it.
+    TurnEnd reviewed = sink.turns.poll(5, TimeUnit.SECONDS);
+    assertThat(reviewed).as("the reviewed branch action's turn ended").isNotNull();
+    assertThat(reviewed.stopReason()).isEqualTo("end_turn");
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended usage_limit", "ended end_turn", "started", "ended end_turn");
+  }
+
+  @Test
+  void aShellCommandClaudeLeftRunningInTheBackgroundDoesntHoldTheTurn() throws Exception {
+    // Claude Code doesn't wait for a shell command, a build or a server: its session is idle, the person's turn.
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background say Tests passed\nsay Started the tests", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+
+    // When the command ends, Claude goes on in a turn of its own, as it does after a subagent.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "ended end_turn");
+    assertThat(sink.texts().values()).containsExactly("Started the tests", "Tests passed");
+  }
+
+  @Test
+  void aClaudeCodeThatDoesntReportItsSessionStateEndsEachTurnAtItsResult() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(Mode.EDIT, null, null,
+        Map.of("CLAUDE_CONFIG_DIR", account.toString())), sink);
+    session.open();
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+
+    // Without its session's state, nothing says Claude waits for its subagent: the turn ends at Claude's result.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "ended end_turn");
   }
 
   @Test
