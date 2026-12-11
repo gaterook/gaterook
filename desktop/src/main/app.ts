@@ -43,6 +43,9 @@ import { Promotions } from './promotions.ts';
 import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { RunBrowserHost } from './run-browser.ts';
+import { BrowserSignIns } from './browser-sign-ins.ts';
+import { browserKeys } from './browser-keys.ts';
+import { CookieReadError } from './browser-cookies.ts';
 import { ShutdownSequence } from './shutdown.ts';
 import { createFullBackup, restoreFullBackup, type FullBackupHost, type RestoreContext } from './full-backup.ts';
 import { EndpointShares, endpointShareInArgv } from './endpoint-shares.ts';
@@ -162,6 +165,8 @@ export class Desktop {
   private openTransportPage: OpenTransportPage | null = null;
   /** The browsers of task runs (docs/coding-agents.md §6.8). */
   private runBrowser: RunBrowserHost | null = null;
+  /** Sign-ins the person imported from their own browsers, for the browsers of task runs. */
+  private signIns: BrowserSignIns | null = null;
   /** What the operating system's firewall says about connections to GateRook, and asking it again. */
   private readonly incoming = new IncomingConnections({
     directIncoming: () => this.peerTransport?.hasDirectIncoming() ?? false,
@@ -384,8 +389,14 @@ export class Desktop {
       this.incoming.invalidate();
       this.send(IPC.incomingChanged, null);
     } });
+    const native = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist'), 'native');
+    this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
+      environment: { platform: process.platform, home: homedir(), env: process.env },
+      keys: (source) => browserKeys(source, { platform: process.platform,
+        helper: process.platform === 'darwin' ? join(native, 'gaterook-browser-key') : null }) });
     this.runBrowser = new RunBrowserHost({
       log: this.log,
+      signIns: this.signIns,
       window: () => this.window?.win ?? null,
       decisionScreen: () => this.window?.decisionScreen() ?? false,
       push: (state) => this.send(IPC.runBrowserStatePush, state),
@@ -971,6 +982,15 @@ export class Desktop {
       }
       return null; // the run's browser didn't change
     });
+    handle(IPC.browserSignIns, (...args) => {
+      if (args.length < 1 || args.length > 2) throw new Error('A sign-in action takes the action and one argument only.');
+      if (!this.signIns) throw new Error('GateRook is still starting.');
+      return this.signIns.action(args[0], args[1]).catch((e: unknown) => {
+        if (e instanceof CookieReadError) throw e;
+        this.log(`browser sign-ins: ${String(args[0])} failed: ${(e as Error).message}`);
+        throw new Error('GateRook couldn\'t do that with your browser\'s sign-ins.');
+      });
+    });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
         async (detail, kind) => {
@@ -1161,6 +1181,7 @@ export class Desktop {
           this.updates?.stop();
           this.events.stop();
           this.runBrowser?.stop();
+          this.signIns?.close();
           this.fileKeyUnlock.close();
           this.googleSignIn.close();
           await this.supervisor.stop();
@@ -1228,6 +1249,7 @@ export class Desktop {
         this.peerTransport?.stop();
       } },
       { name: 'run browser', run: () => this.runBrowser?.stop() },
+      { name: 'browser sign-ins', run: () => this.signIns?.flush() },
       { name: 'unlock', run: () => this.fileKeyUnlock.close() },
       { name: 'native unlock', run: () => this.nativeUnlock.close() },
       { name: 'Google sign-in', run: () => this.googleSignIn.close() },

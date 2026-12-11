@@ -1,0 +1,162 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BrowserSignIns, CookieImportResult, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwBrowserSignIns } from './browser-sign-ins';
+
+const PROFILES = [
+  { id: 'chrome:Default', browser: 'Google Chrome', profile: 'Person 1' },
+  { id: 'firefox:abc.default', browser: 'Firefox', profile: 'default' },
+];
+const SITES: ProfileSite[] = [
+  { site: 'github.com', cookies: 12, imported: false, excluded: false },
+  { site: 'bank.example', cookies: 3, imported: false, excluded: true },
+  { site: 'atlassian.net', cookies: 1, imported: true, excluded: false },
+];
+
+describe('Sign-ins from your browser', () => {
+  let fixture: ComponentFixture<GwBrowserSignIns>;
+  let root: HTMLElement;
+  let state: BrowserSignIns;
+  let desktop: Record<string, ReturnType<typeof vi.fn>>;
+  let toasts: ToastService;
+  const text = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => text(b) === label || b.getAttribute('aria-label') === label)!;
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 3; i++) {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+    fixture.detectChanges();
+  }
+  async function create(): Promise<void> {
+    fixture = TestBed.createComponent(GwBrowserSignIns);
+    root = fixture.nativeElement;
+    document.body.appendChild(root);
+    await settle();
+  }
+  async function openWith(profile: string): Promise<HTMLDialogElement> {
+    button('Import cookies…').click();
+    await settle();
+    const dialog = root.querySelector<HTMLDialogElement>('dialog')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select')!;
+    select.value = profile;
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    return dialog;
+  }
+
+  beforeEach(async () => {
+    state = { unavailable: null, profiles: PROFILES, sites: [{ site: 'atlassian.net', from: 'Google Chrome · Person 1', importedAt: '2026-12-01T10:00:00.000Z', cookies: 1 }], excluded: ['bank.example'] };
+    desktop = {
+      browserSignIns: vi.fn(async () => state),
+      profileSites: vi.fn(async () => SITES),
+      importCookies: vi.fn(async (): Promise<CookieImportResult> => ({ sites: 1, cookies: 12, unreadable: 2, state: { ...state, sites: [...state.sites, { site: 'github.com', from: 'Google Chrome · Person 1', importedAt: '2026-12-11T10:00:00.000Z', cookies: 12 }] } })),
+      removeImportedSites: vi.fn(async () => ({ ...state, sites: [] })),
+      excludeDomain: vi.fn(async (d: string, on: boolean) => ({ ...state, excluded: on ? [...state.excluded, d] : state.excluded.filter((x) => x !== d) })),
+    };
+    TestBed.configureTestingModule({ providers: [provideKitIcons(), { provide: DesktopBridge, useValue: desktop }] });
+    TestBed.inject(AriaDisabledGuard).install();
+    toasts = TestBed.inject(ToastService);
+    vi.spyOn(toasts, 'show');
+    await create();
+  });
+  afterEach(() => {
+    fixture.destroy();
+    document.body.innerHTML = '';
+  });
+
+  it('lists imported sites and domains never imported, and removes them', async () => {
+    expect(text(root.querySelector('[aria-labelledby="st-signins-t"]'))).toContain('atlassian.net');
+    expect(text(root.querySelector('[aria-label="Domains never imported"]'))).toContain('bank.example');
+
+    button('Remove the sign-ins of atlassian.net').click();
+    await settle();
+    expect(desktop['removeImportedSites']).toHaveBeenCalledWith(['atlassian.net']);
+    expect(text(root)).toContain('None imported.');
+
+    button('Allow importing bank.example').click();
+    await settle();
+    expect(desktop['excludeDomain']).toHaveBeenCalledWith('bank.example', false);
+    expect(root.querySelector('[aria-label="Domains never imported"]')).toBeNull();
+  });
+
+  it('adds a domain to the list never imported', async () => {
+    const input = root.querySelector<HTMLInputElement>('#st-signins-never')!;
+    input.value = ' mail.example ';
+    input.dispatchEvent(new Event('input'));
+    await settle();
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(desktop['excludeDomain']).toHaveBeenCalledWith('mail.example', true);
+    expect(input.value).toBe('');
+    expect(text(root.querySelector('[aria-label="Domains never imported"]'))).toContain('mail.example');
+  });
+
+  it('imports the chosen sites of a profile, never the excluded ones', async () => {
+    button('Import cookies…').click();
+    await settle();
+    const dialog = root.querySelector<HTMLDialogElement>('dialog')!;
+    expect(dialog.open).toBe(true);
+    const select = dialog.querySelector<HTMLSelectElement>('select')!;
+    expect([...select.options].map((o) => o.text)).toEqual(['Choose a profile', 'Google Chrome · Person 1', 'Firefox · default']);
+    expect(desktop['profileSites']).not.toHaveBeenCalled();
+
+    select.value = 'chrome:Default';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(desktop['profileSites']).toHaveBeenCalledWith('chrome:Default');
+    const boxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+    // Excluded sites come last and can't be picked.
+    expect(boxes.map((b) => b.value)).toEqual(['github.com', 'atlassian.net', 'bank.example']);
+    expect(boxes[2]!.disabled).toBe(true);
+
+    button('Select all').click();
+    await settle();
+    expect(button('Import 2 sites')).toBeTruthy();
+    boxes[1]!.click();
+    await settle();
+    button('Import 1 site').click();
+    await settle();
+    expect(desktop['importCookies']).toHaveBeenCalledWith('chrome:Default', ['github.com']);
+    expect(dialog.open).toBe(false);
+    expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success', title: 'Cookies imported', body: expect.stringContaining('2 cookies are protected by the browser') }));
+    expect(text(root.querySelector('[aria-labelledby="st-signins-t"]'))).toContain('github.com');
+  });
+
+  it('puts a site on the list never imported from the dialog', async () => {
+    const dialog = await openWith('chrome:Default');
+    button('Never import github.com').click();
+    await settle();
+    expect(desktop['excludeDomain']).toHaveBeenCalledWith('github.com', true);
+    expect(dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.disabled).toBe(true);
+    expect(text(root.querySelector('[aria-label="Domains never imported"]'))).toContain('github.com');
+  });
+
+  it('shows why an import fails and keeps the dialog open', async () => {
+    desktop['importCookies']!.mockRejectedValue(new Error('Google Chrome keeps its cookies locked. Quit Google Chrome, then try again.'));
+    const dialog = await openWith('chrome:Default');
+    dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
+    await settle();
+    button('Import 1 site').click();
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('keeps its cookies locked');
+  });
+
+  it('says why imports are unavailable and refuses to import', async () => {
+    state = { ...state, unavailable: 'GateRook can’t protect imported sign-ins on this computer.' };
+    fixture.destroy();
+    await create();
+    expect(text(root)).toContain('can’t protect imported sign-ins');
+    const dialog = await openWith('chrome:Default');
+    dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
+    await settle();
+    const go = button('Import 1 site');
+    expect(go.getAttribute('aria-disabled')).toBe('true');
+    go.click();
+    await settle();
+    expect(desktop['importCookies']).not.toHaveBeenCalled();
+  });
+});

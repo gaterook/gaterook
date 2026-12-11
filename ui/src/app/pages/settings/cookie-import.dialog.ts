@@ -1,0 +1,234 @@
+import { ChangeDetectionStrategy, Component, computed, inject, output, signal, viewChild } from '@angular/core';
+import { BrowserSignIns, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwIcon } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+
+let nextId = 0;
+
+const count = (n: number, one: string, many: string): string => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/**
+ * Import cookies (docs/coding-agents.md §6.8, "Sign-ins from your browser"): the person picks a profile of one of their
+ * browsers, then the sites whose sign-ins the browsers of task runs start with. A site can be put on the list of
+ * domains never imported from here too. Main reads the cookies; this page only ever sees sites and counts.
+ */
+@Component({
+  selector: 'gw-cookie-import',
+  imports: [GwDialog, GwDialogClose, GwIcon],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    .ci-sites { max-block-size: 18rem; overflow: auto; margin: 0; padding: var(--gw-space-1) 0; list-style: none; }
+    .ci-site { display: flex; align-items: center; justify-content: space-between; gap: var(--gw-space-2); padding: var(--gw-space-1) 0; }
+    .ci-site .gw-checkbox { min-inline-size: 0; }
+    .ci-tools { display: flex; align-items: center; gap: var(--gw-space-2); }
+    .ci-tools > .gw-search { flex: 1 1 auto; }
+  `,
+  template: `
+    <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #dlg="gwDialog" [attr.aria-labelledby]="uid + '-t'" [attr.aria-describedby]="uid + '-d'">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" [id]="uid + '-t'">Import cookies</h2>
+        <p class="gw-dialog__description" [id]="uid + '-d'">Task browsers start signed in to the sites you choose. Agents still ask before they open a site, and send a site's cookies only to sites they may use.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body gw-stack">
+        @if (error()) {
+          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__body">{{ error() }}</p></div>
+          </div>
+        }
+        @if (state()?.unavailable; as reason) {
+          <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+            <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__body">{{ reason }}</p></div>
+          </div>
+        }
+        @if (state(); as s) {
+          @if (s.profiles.length === 0) {
+            <p class="gw-text-small gw-fg-muted">No profile of Chrome, Edge, Brave, Chromium or Firefox was found on this computer.</p>
+          } @else {
+            <div class="gw-field">
+              <label class="gw-field__label" [for]="uid + '-profile'">Browser profile</label>
+              <select class="gw-select" [id]="uid + '-profile'" autofocus [attr.aria-describedby]="uid + '-profile-hint'" (change)="choose($any($event.target).value)">
+                <option value="" [selected]="!profile()">Choose a profile</option>
+                @for (p of s.profiles; track p.id) {
+                  <option [value]="p.id" [selected]="p.id === profile()">{{ p.browser }} · {{ p.profile }}</option>
+                }
+              </select>
+              <p class="gw-field__hint" [id]="uid + '-profile-hint'">Your computer may ask whether GateRook can read the browser’s key: choose Allow. Firefox needs no key.</p>
+            </div>
+          }
+        } @else {
+          <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Looking for browsers"></span>
+        }
+        @if (profile()) {
+          @if (sites(); as all) {
+            <fieldset class="gw-field" [attr.aria-describedby]="uid + '-sites-hint'">
+              <legend class="gw-field__label">Sites</legend>
+              <div class="ci-tools">
+                <div class="gw-search">
+                  <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+                  <input class="gw-search__input" type="search" [id]="uid + '-q'" aria-label="Filter sites" placeholder="Filter sites" autocomplete="off" spellcheck="false" [value]="query()" (input)="query.set($any($event.target).value)">
+                </div>
+                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="selectShown(true)">Select all</button>
+                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="selectShown(false)">Clear</button>
+              </div>
+              @if (shown().length) {
+                <ul class="ci-sites" [attr.aria-label]="'Sites of ' + profileLabel()">
+                  @for (x of shown(); track x.site) {
+                    <li class="ci-site">
+                      <label class="gw-checkbox">
+                        <input class="gw-checkbox__input" type="checkbox" [name]="uid + '-site'" [value]="x.site" [checked]="picked().has(x.site)" [disabled]="x.excluded" (change)="toggle(x.site, $any($event.target).checked)">
+                        <span class="gw-checkbox__control" aria-hidden="true"></span>
+                        <span class="gw-checkbox__label"><span class="gw-mono">{{ x.site }}</span> <span class="gw-fg-muted">· {{ cookies(x.cookies) }}@if (x.imported) { · imported}@if (x.excluded) { · never imported}</span></span>
+                      </label>
+                      @if (x.excluded) {
+                        <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-label]="'Allow importing ' + x.site" [attr.aria-disabled]="busy() ? 'true' : null" (click)="exclude(x.site, false)">Allow</button>
+                      } @else {
+                        <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-label]="'Never import ' + x.site" [attr.aria-disabled]="busy() ? 'true' : null" (click)="exclude(x.site, true)"><svg lucideIcon="ban" class="gw-icon gw-icon--sm"></svg> Never import</button>
+                      }
+                    </li>
+                  }
+                </ul>
+              } @else {
+                <p class="gw-text-small gw-fg-muted">@if (all.length) {No site matches the filter.} @else {This profile has no cookies that are still valid.}</p>
+              }
+              <p class="gw-field__hint" [id]="uid + '-sites-hint'">A site covers its subdomains. Importing a site again replaces its cookies. Never import keeps a domain out of every import and removes what was imported of it.</p>
+            </fieldset>
+          } @else {
+            <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Reading the profile’s sites"></span>
+          }
+        }
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="!canImport() || busy() ? 'true' : null" [attr.aria-busy]="busy() === 'import' ? 'true' : null" (click)="run()">@if (busy() === 'import') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ picked().size ? 'Import ' + count(picked().size, 'site', 'sites') : 'Import' }}</button>
+      </footer>
+    </dialog>
+  `,
+})
+export class GwCookieImport {
+  private readonly desktop = inject(DesktopBridge);
+  private readonly toasts = inject(ToastService);
+  private readonly dialog = viewChild.required<GwDialog>('dlg');
+
+  /** An import or an exclusion changed what is imported. */
+  readonly changed = output<BrowserSignIns>();
+
+  protected readonly uid = `ci-${++nextId}`;
+  protected readonly count = count;
+  protected readonly state = signal<BrowserSignIns | null>(null);
+  protected readonly profile = signal('');
+  protected readonly sites = signal<ProfileSite[] | null>(null);
+  protected readonly picked = signal<ReadonlySet<string>>(new Set());
+  protected readonly query = signal('');
+  protected readonly busy = signal<string | null>(null);
+  protected readonly error = signal<string | null>(null);
+
+  protected readonly shown = computed(() => {
+    const q = this.query().trim().toLowerCase();
+    const all = this.sites() ?? [];
+    return (q ? all.filter((x) => x.site.includes(q)) : all).slice().sort((a, z) => Number(a.excluded) - Number(z.excluded));
+  });
+  protected readonly canImport = computed(() => this.picked().size > 0 && !this.state()?.unavailable);
+  protected readonly profileLabel = computed(() => {
+    const p = this.state()?.profiles.find((x) => x.id === this.profile());
+    return p ? `${p.browser} · ${p.profile}` : '';
+  });
+
+  /** Opens the dialog; focus returns to `opener`. */
+  open(opener?: HTMLElement | null): void {
+    this.error.set(null);
+    this.query.set('');
+    this.picked.set(new Set());
+    this.sites.set(null);
+    this.state.set(null);
+    this.dialog().open(opener);
+    void this.load();
+  }
+
+  private async load(): Promise<void> {
+    try {
+      const s = await this.desktop.browserSignIns();
+      this.state.set(s);
+      const keep = s.profiles.some((p) => p.id === this.profile()) ? this.profile() : s.profiles.length === 1 ? s.profiles[0]!.id : '';
+      if (keep) await this.choose(keep);
+      else this.profile.set('');
+    } catch (e) {
+      this.error.set(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  protected async choose(id: string): Promise<void> {
+    this.profile.set(id);
+    this.sites.set(null);
+    this.picked.set(new Set());
+    this.error.set(null);
+    if (!id) return;
+    try {
+      const sites = await this.desktop.profileSites(id);
+      if (this.profile() === id) this.sites.set(sites);
+    } catch (e) {
+      if (this.profile() === id) this.error.set(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  protected cookies(n: number): string {
+    return count(n, 'cookie', 'cookies');
+  }
+
+  protected toggle(site: string, on: boolean): void {
+    const next = new Set(this.picked());
+    if (on) next.add(site);
+    else next.delete(site);
+    this.picked.set(next);
+  }
+
+  protected selectShown(on: boolean): void {
+    const next = new Set(this.picked());
+    for (const x of this.shown()) {
+      if (on && !x.excluded) next.add(x.site);
+      else if (!on) next.delete(x.site);
+    }
+    this.picked.set(next);
+  }
+
+  protected async exclude(site: string, excluded: boolean): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(`exclude ${site}`);
+    this.error.set(null);
+    try {
+      const s = await this.desktop.excludeDomain(site, excluded);
+      this.state.set(s);
+      this.sites.update((all) => all?.map((x) => (x.site === site ? { ...x, excluded, imported: excluded ? false : x.imported } : x)) ?? null);
+      if (excluded) this.toggle(site, false);
+      this.changed.emit(s);
+    } catch (e) {
+      this.error.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  protected async run(): Promise<void> {
+    if (!this.canImport() || this.busy()) return;
+    this.busy.set('import');
+    this.error.set(null);
+    const from = this.profileLabel();
+    try {
+      const r = await this.desktop.importCookies(this.profile(), [...this.picked()]);
+      this.changed.emit(r.state);
+      this.dialog().element.close('import');
+      const protectedNote = r.unreadable ? ` ${count(r.unreadable, 'cookie is', 'cookies are')} protected by the browser and stayed there.` : '';
+      this.toasts.show({ tone: r.cookies ? 'success' : 'warning', title: r.cookies ? 'Cookies imported' : 'Nothing imported',
+        body: r.cookies ? `${count(r.cookies, 'cookie', 'cookies')} of ${count(r.sites, 'site', 'sites')} from ${from}.${protectedNote}`
+          : `No cookie of the chosen sites could be read.${protectedNote}` });
+    } catch (e) {
+      this.error.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.busy.set(null);
+    }
+  }
+}
