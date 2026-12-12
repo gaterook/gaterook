@@ -10,9 +10,10 @@ const PROFILES = [
   { id: 'firefox:abc.default', browser: 'Firefox', profile: 'default' },
 ];
 const SITES: ProfileSite[] = [
-  { site: 'github.com', cookies: 12, imported: false, excluded: false },
-  { site: 'bank.example', cookies: 3, imported: false, excluded: true },
-  { site: 'atlassian.net', cookies: 1, imported: true, excluded: false },
+  { site: 'github.com', cookies: 12, storage: 3, imported: false, excluded: false },
+  { site: 'bank.example', cookies: 3, storage: 0, imported: false, excluded: true },
+  { site: 'atlassian.net', cookies: 1, storage: 0, imported: true, excluded: false },
+  { site: 'notes.example', cookies: 0, storage: 1, imported: false, excluded: false },
 ];
 
 describe('Sign-ins from your browser', () => {
@@ -48,11 +49,11 @@ describe('Sign-ins from your browser', () => {
   }
 
   beforeEach(async () => {
-    state = { unavailable: null, profiles: PROFILES, sites: [{ site: 'atlassian.net', from: 'Google Chrome · Person 1', importedAt: '2026-12-01T10:00:00.000Z', cookies: 1 }], excluded: ['bank.example'] };
+    state = { unavailable: null, profiles: PROFILES, sites: [{ site: 'atlassian.net', from: 'Google Chrome · Person 1', importedAt: '2026-12-01T10:00:00.000Z', cookies: 1, storage: 0 }], excluded: ['bank.example'] };
     desktop = {
       browserSignIns: vi.fn(async () => state),
       profileSites: vi.fn(async () => SITES),
-      importCookies: vi.fn(async (): Promise<CookieImportResult> => ({ sites: 1, cookies: 12, unreadable: 2, state: { ...state, sites: [...state.sites, { site: 'github.com', from: 'Google Chrome · Person 1', importedAt: '2026-12-11T10:00:00.000Z', cookies: 12 }] } })),
+      importCookies: vi.fn(async (): Promise<CookieImportResult> => ({ sites: 1, cookies: 12, storage: 3, storageError: null, unreadable: 2, state: { ...state, sites: [...state.sites, { site: 'github.com', from: 'Google Chrome · Person 1', importedAt: '2026-12-11T10:00:00.000Z', cookies: 12, storage: 3 }] } })),
       removeImportedSites: vi.fn(async () => ({ ...state, sites: [] })),
       excludeDomain: vi.fn(async (d: string, on: boolean) => ({ ...state, excluded: on ? [...state.excluded, d] : state.excluded.filter((x) => x !== d) })),
     };
@@ -109,19 +110,26 @@ describe('Sign-ins from your browser', () => {
     expect(desktop['profileSites']).toHaveBeenCalledWith('chrome:Default');
     const boxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
     // Excluded sites come last and can't be picked.
-    expect(boxes.map((b) => b.value)).toEqual(['github.com', 'atlassian.net', 'bank.example']);
-    expect(boxes[2]!.disabled).toBe(true);
+    expect(boxes.map((b) => b.value)).toEqual(['github.com', 'atlassian.net', 'notes.example', 'bank.example']);
+    expect(boxes[3]!.disabled).toBe(true);
+    // What each site has, without a kind it has none of.
+    const label = (site: string) => text(dialog.querySelector(`input[value="${site}"]`)!.closest('label'));
+    expect(label('github.com')).toBe('github.com · 12 cookies · 3 Local Storage items');
+    expect(label('atlassian.net')).toBe('atlassian.net · 1 cookie · imported');
+    expect(label('notes.example')).toBe('notes.example · 1 Local Storage item');
 
     button('Select all').click();
     await settle();
-    expect(button('Import 2 sites')).toBeTruthy();
+    expect(button('Import 3 sites')).toBeTruthy();
     boxes[1]!.click();
+    boxes[2]!.click();
     await settle();
     button('Import 1 site').click();
     await settle();
     expect(desktop['importCookies']).toHaveBeenCalledWith('chrome:Default', ['github.com']);
     expect(dialog.open).toBe(false);
-    expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success', title: 'Cookies imported', body: expect.stringContaining('2 cookies are protected by the browser') }));
+    expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success', title: 'Sign-ins imported',
+      body: '12 cookies and 3 Local Storage items of 1 site from Google Chrome · Person 1. 2 cookies are protected by the browser and stayed there.' }));
     expect(text(root.querySelector('[aria-labelledby="st-signins-t"]'))).toContain('github.com');
   });
 
@@ -158,5 +166,29 @@ describe('Sign-ins from your browser', () => {
     go.click();
     await settle();
     expect(desktop['importCookies']).not.toHaveBeenCalled();
+  });
+
+  it('imports the cookies when the profile\'s Local Storage can\'t be read, and says why it wasn\'t', async () => {
+    desktop['importCookies']!.mockResolvedValue({ sites: 1, cookies: 12, storage: 0, unreadable: 0, state,
+      storageError: 'Google Chrome keeps its Local Storage locked. Quit Google Chrome, then try again.' });
+    const dialog = await openWith('chrome:Default');
+    dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
+    await settle();
+    button('Import 1 site').click();
+    await settle();
+    expect(dialog.open).toBe(false);
+    expect(toasts.show).toHaveBeenCalledWith({ tone: 'warning', title: 'Sign-ins imported',
+      body: '12 cookies of 1 site from Google Chrome · Person 1. Google Chrome keeps its Local Storage locked. Quit Google Chrome, then try again.' });
+  });
+
+  it('says nothing was imported when no cookie or Local Storage could be read', async () => {
+    desktop['importCookies']!.mockResolvedValue({ sites: 0, cookies: 0, storage: 0, unreadable: 4, storageError: null, state });
+    const dialog = await openWith('chrome:Default');
+    dialog.querySelector<HTMLInputElement>('input[value="notes.example"]')!.click();
+    await settle();
+    button('Import 1 site').click();
+    await settle();
+    expect(toasts.show).toHaveBeenCalledWith({ tone: 'warning', title: 'Nothing imported',
+      body: 'No cookie or Local Storage of the chosen sites could be read. 4 cookies are protected by the browser and stayed there.' });
   });
 });

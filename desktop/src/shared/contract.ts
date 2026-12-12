@@ -171,6 +171,8 @@ export interface ImportedSite {
   /** Its registrable domain: `google.com` also covers `mail.google.com`. */
   readonly site: string;
   readonly cookies: number;
+  /** Its Local Storage keys, in all its origins. */
+  readonly storage: number;
   /** The browser and profile it came from. */
   readonly from: string;
   readonly importedAt: string;
@@ -185,10 +187,12 @@ export interface BrowserSignIns {
   readonly excluded: readonly string[];
 }
 
-/** A site of a profile's cookies, before the person imports it. Counts only: never a cookie's name or value. */
+/** A site of a profile's cookies or Local Storage, before the person imports it. Counts only: never a name or value. */
 export interface ProfileSite {
   readonly site: string;
   readonly cookies: number;
+  /** Its Local Storage keys, in all its origins. */
+  readonly storage: number;
   readonly imported: boolean;
   /** Under a domain the person never imports. */
   readonly excluded: boolean;
@@ -197,6 +201,10 @@ export interface ProfileSite {
 export interface CookieImportResult {
   readonly sites: number;
   readonly cookies: number;
+  /** Local Storage items. */
+  readonly storage: number;
+  /** Why the profile's Local Storage didn't come, or null; its cookies did. */
+  readonly storageError: string | null;
   /** Cookies the browser protects so that no other program can read them. */
   readonly unreadable: number;
   readonly state: BrowserSignIns;
@@ -271,6 +279,8 @@ export const IPC = {
   showRunBrowser: 'gw:show-run-browser',
   runBrowserAction: 'gw:run-browser-action',
   browserSignIns: 'gw:browser-sign-ins',
+  /** Synchronous, from the preload of a run browser's page only: the Local Storage imported for its origin. */
+  runStorageSeed: 'gw:run-storage-seed',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
   incomingChanged: 'gw:incoming-changed',

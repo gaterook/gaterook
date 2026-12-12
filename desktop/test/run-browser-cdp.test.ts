@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findElements, formatSnapshot, parseKeys, secretField, ToolError, type AXNode, type FrameTrees } from '../src/main/run-browser-cdp.ts';
+import {
+  findElements, formatSnapshot, parseKeys, secretField, storageEvent, ToolError, type AXNode, type FrameTrees,
+} from '../src/main/run-browser-cdp.ts';
 
 const node = (nodeId: string, role: string, name?: string, extra: Partial<AXNode> = {}): AXNode =>
   ({ nodeId, role: { value: role }, ...(name === undefined ? {} : { name: { value: name } }), ...extra });
@@ -176,4 +178,25 @@ test('keys: plus is a key of its own, and a modifier alone presses itself', () =
 
 test('keys it doesn\'t know are refused', () => {
   for (const spec of ['', 'Hyper+A', 'Foo', 'Control+Bar', 'Shift+Hyper+A']) assert.equal(parseKeys(spec), null, spec);
+});
+
+test('Local Storage events: a first-party origin\'s changes only; session storage and partitions are not imported sign-ins', () => {
+  const own = { securityOrigin: 'https://app.example.com', storageKey: 'https://app.example.com/', isLocalStorage: true };
+  assert.deepEqual(storageEvent('DOMStorage.domStorageItemAdded', { storageId: own, key: 'token', newValue: 'v' }),
+    { origin: 'https://app.example.com', change: { kind: 'set', key: 'token', value: 'v' } });
+  assert.deepEqual(storageEvent('DOMStorage.domStorageItemUpdated', { storageId: own, key: 'token', oldValue: 'v', newValue: 'w' }),
+    { origin: 'https://app.example.com', change: { kind: 'set', key: 'token', value: 'w' } });
+  assert.deepEqual(storageEvent('DOMStorage.domStorageItemRemoved', { storageId: own, key: 'token' }),
+    { origin: 'https://app.example.com', change: { kind: 'remove', key: 'token' } });
+  assert.deepEqual(storageEvent('DOMStorage.domStorageItemsCleared', { storageId: own }),
+    { origin: 'https://app.example.com', change: { kind: 'clear' } });
+  assert.equal(storageEvent('DOMStorage.domStorageItemsCleared', { storageId: { ...own, isLocalStorage: false } }), null);
+  assert.equal(storageEvent('DOMStorage.domStorageItemAdded',
+    { storageId: { ...own, storageKey: 'https://app.example.com/^0https://other.example' }, key: 'k', newValue: 'v' }), null);
+  assert.equal(storageEvent('DOMStorage.domStorageItemAdded', { storageId: { securityOrigin: own.securityOrigin, isLocalStorage: true },
+    key: 'k', newValue: 'v' }), null);
+  assert.equal(storageEvent('DOMStorage.domStorageItemAdded', { storageId: own, key: 7, newValue: 'v' }), null);
+  assert.equal(storageEvent('DOMStorage.domStorageItemAdded', { storageId: own, key: 'k' }), null);
+  assert.equal(storageEvent('DOMStorage.somethingElse', { storageId: own, key: 'k', newValue: 'v' }), null);
+  assert.equal(storageEvent('DOMStorage.domStorageItemAdded', { key: 'k', newValue: 'v' }), null);
 });

@@ -43,7 +43,8 @@ import tools.jackson.databind.node.ObjectNode;
  * standard input and output. GateRook initializes the program, sends each turn as a {@code user} line, answers its
  * {@code can_use_tool} requests through the sink (on a virtual thread of their own, so the reader keeps reading), and
  * stops a turn with an {@code interrupt} request. A turn Claude takes by itself, when something it left running in the
- * background ends, is the run's turn as well. Answers allow or refuse once: {@code permission_suggestions} (new
+ * background ends, is the run's turn as well, and a turn that ends while Claude's session runs on for work it waits for
+ * in the background goes on until Claude is idle. Answers allow or refuse once: {@code permission_suggestions} (new
  * rules, more folders) are never applied. {@code AskUserQuestion} reaches the person as questions and returns their
  * answers. Model changes and explicit Ultracode and Fast mode choices use control requests. Changes to the permission
  * mode or effort, or restoring an inherited setting, reopen the same conversation with the new launch settings.
@@ -123,6 +124,19 @@ public final class ClaudeStreamSession implements AgentSession {
   private String firstUuid;
   private volatile boolean steering;
   private TurnEnd deferredEnd;
+  /**
+   * Claude's session state as it said it last ({@code running}, {@code requires_action} or {@code idle}), which
+   * {@code CLAUDE_CODE_SDK_READS_SESSION_STATE} asks it for; {@code null} before it says one, or from a Claude Code that
+   * doesn't. Under {@link #turns}.
+   */
+  private String sessionState;
+  /** Whether Claude's latest list of its work in the background holds work it waits for. Under {@link #turns}. */
+  private boolean backgroundWork;
+  /**
+   * The {@link #deferredEnd} of a turn that ended while Claude's session ran on for work it waits for in the background:
+   * only Claude being idle, Claude responding again or an interrupt it answered releases it. Under {@link #turns}.
+   */
+  private boolean awaitingIdle;
 
   private volatile Program program;
   private volatile boolean turn;
@@ -172,6 +186,9 @@ public final class ClaudeStreamSession implements AgentSession {
       firstUuid = frame.path("uuid").asString();
       steering = false;
       interrupted = false;
+      // A turn of the run's begins with nothing of an earlier one pending.
+      deferredEnd = null;
+      awaitingIdle = false;
       turn = true;
     }
     try {
@@ -268,14 +285,24 @@ public final class ClaudeStreamSession implements AgentSession {
     if (!turn || closing) {
       return;
     }
-    interrupted = true;
+    synchronized (turns) {
+      interrupted = true;
+      // Claude's turn had ended, and the run's waited for Claude to be idle: the interrupt stops Claude's work in the
+      // background, and the turn ends as interrupted once Claude has answered.
+      if (awaitingIdle && deferredEnd != null) {
+        deferredEnd = new TurnEnd("cancelled", null, deferredEnd.usage());
+        awaitingIdle = false;
+      }
+    }
     // The turn ends with Claude's result frame; a program that doesn't answer ends it when it is closed.
     Thread.ofVirtual().name("claude-interrupt-" + spec.runId()).start(() -> {
       try {
         control(object().put("subtype", "interrupt"), CONTROL);
       } catch (SessionException e) {
-        // Nothing to add: the run shows the turn as working until Claude ends it or the run stops.
+        // The run shows the turn as working until Claude ends it or the run stops.
       }
+      // A turn whose end waited only for Claude to be idle ends now.
+      finishDeferred();
     });
   }
 
@@ -373,6 +400,12 @@ public final class ClaudeStreamSession implements AgentSession {
       frames.opened(sessionId, spoken);
       steering = false;
       program = p;
+      synchronized (turns) {
+        // The new program says its own state and its own work in the background; what the old one said is gone.
+        sessionState = null;
+        backgroundWork = false;
+        awaitingIdle = false;
+      }
       p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
     }
     try {
@@ -475,29 +508,93 @@ public final class ClaudeStreamSession implements AgentSession {
       case "control_cancel_request" -> withdraw(ClaudeTools.text(f, "request_id"));
       case "command_lifecycle" -> lifecycle(f);
       case "result" -> result(f);
+      case "system" -> {
+        switch (Objects.requireNonNullElse(ClaudeTools.text(f, "subtype"), "")) {
+          case "session_state_changed" -> sessionState(p, ClaudeTools.text(f, "state"));
+          case "background_tasks_changed" -> backgroundTasks(p, f.get("tasks"));
+          default -> frames.frame(f);
+        }
+      }
       default -> {
-        ownTurn(p, f);
+        if (ClaudeFrames.response(f)) {
+          respondsAgain(p);
+          ownTurn(p);
+        }
         frames.frame(f);
       }
     }
   }
 
   /**
-   * Claude Code takes a turn by itself, with no message of the run's, when a command, a subagent or a monitor it left
-   * running in the background ends after its turn, or a wake-up it scheduled comes: a new response of the main
-   * conversation while no turn is open begins that turn, if the run takes it, and Claude's result ends it like any
-   * other. While a message of the run's own is on its way, the run declines it: that message opens the turn. Such a
-   * turn is no part of a reviewed branch action that came before it: the run's mode decides its requests.
+   * Claude responds again while the run's turn waits for it to be idle: it went on by itself or with a message, and the
+   * result of that turn of Claude's ends the run's turn instead.
    */
-  private void ownTurn(Program p, JsonNode f) {
-    if (turn || closing || p.replaced || p != program || !ClaudeFrames.response(f) || !sink.turnStarted()) {
+  private void respondsAgain(Program p) {
+    synchronized (turns) {
+      if (awaitingIdle && !p.replaced && p == program) {
+        deferredEnd = null;
+        awaitingIdle = false;
+      }
+    }
+  }
+
+  /**
+   * Claude Code takes a turn by itself, with no message of the run's, when a command, a subagent or a monitor it left
+   * running in the background ends after its turn, or a wake-up it scheduled comes: its session's state turning
+   * {@code running}, or a new response of the main conversation, while no turn is open begins that turn, if the run
+   * takes it, and Claude's result ends it like any other. While a message of the run's own is on its way, the run
+   * declines it: that message opens the turn. Such a turn is no part of a reviewed branch action that came before it:
+   * the run's mode decides its requests.
+   */
+  private void ownTurn(Program p) {
+    if (turn || closing || p.replaced || p != program || !sink.turnStarted()) {
       return;
     }
     synchronized (turns) {
       firstUuid = null;
       interrupted = false;
       reviewedBranchTurn = false;
+      deferredEnd = null;
+      awaitingIdle = false;
       turn = true;
+    }
+  }
+
+  /**
+   * Claude's session state: {@code running} from the start of each turn, its own included, and {@code idle} once its
+   * turn is over and nothing it waits for goes on in the background. A shell command in the background doesn't keep it
+   * from being idle: Claude doesn't wait for one, a build or a server, though it goes on when one ends.
+   */
+  private void sessionState(Program p, String state) {
+    if (state == null) {
+      return;
+    }
+    synchronized (turns) {
+      if (p.replaced || p != program) return;
+      sessionState = state;
+      if ("idle".equals(state)) awaitingIdle = false;
+    }
+    if ("running".equals(state)) {
+      ownTurn(p);
+    } else if ("idle".equals(state)) {
+      finishDeferred();
+    }
+  }
+
+  /**
+   * Claude lists its work in the background whenever the list changes: what it waits for is anything but a shell
+   * command. The list changing ends no turn: once its work ends, Claude goes on in a turn of its own or is idle.
+   */
+  private void backgroundTasks(Program p, JsonNode tasks) {
+    boolean waits = false;
+    if (tasks != null && tasks.isArray()) {
+      for (JsonNode task : tasks) {
+        waits |= !"local_bash".equals(ClaudeTools.text(task, "task_type"));
+      }
+    }
+    synchronized (turns) {
+      if (p.replaced || p != program) return;
+      backgroundWork = waits;
     }
   }
 
@@ -518,6 +615,7 @@ public final class ClaudeStreamSession implements AgentSession {
             receipt.complete(true);
             // A prompt that started after a previous result has a new response to wait for.
             deferredEnd = null;
+            awaitingIdle = false;
           }
           case "completed", "refused", "discarded" -> {
             boolean completed = "completed".equals(state);
@@ -545,6 +643,7 @@ public final class ClaudeStreamSession implements AgentSession {
       for (JsonNode id : answered) acknowledgeResult(id.asString(""));
       acknowledgeResult(ClaudeTools.text(frame, "user_message_uuid"));
       deferredEnd = end;
+      awaitingIdle = turn && worksInBackground(end);
     }
     finishDeferred();
   }
@@ -557,13 +656,24 @@ public final class ClaudeStreamSession implements AgentSession {
   private void finishDeferred() {
     TurnEnd end;
     synchronized (turns) {
-      if (deferredEnd == null || !followups.isEmpty()) return;
+      if (deferredEnd == null || !followups.isEmpty() || awaitingIdle) return;
       end = deferredEnd;
       deferredEnd = null;
       turn = false;
       interrupted = false;
     }
     sink.turnEnded(end);
+  }
+
+  /**
+   * Whether Claude's turn ended on its own while its session runs on for work it waits for in the background, such as a
+   * subagent: Claude goes on by itself when that work ends, so the run's turn goes on until Claude is idle, or until a
+   * turn of Claude's ends with nothing left in the background. A reviewed branch action ends at its result: the turns
+   * Claude takes after it are no part of it. Under {@link #turns}.
+   */
+  private boolean worksInBackground(TurnEnd end) {
+    return "end_turn".equals(end.stopReason()) && !reviewedBranchTurn && backgroundWork && sessionState != null
+        && !"idle".equals(sessionState);
   }
 
   private void ended(Program p) {
@@ -588,6 +698,7 @@ public final class ClaudeStreamSession implements AgentSession {
       });
       followups.clear();
       deferredEnd = null;
+      awaitingIdle = false;
     }
     for (String id : unconfirmed) {
       sink.item(new RunItem.Notice("delivery-" + id, RunItem.Notice.Level.WARNING,

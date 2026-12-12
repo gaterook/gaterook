@@ -22,8 +22,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -135,6 +137,11 @@ class ClaudeStreamSessionTest {
     }
 
     synchronized List<String> events() {
+      return events.stream().filter(e -> !e.startsWith("background ")).toList();
+    }
+
+    /** The {@link #events()} with how many tasks Claude ran in the background, each time that changed. */
+    synchronized List<String> timeline() {
       return List.copyOf(events);
     }
 
@@ -192,9 +199,14 @@ class ClaudeStreamSessionTest {
   }
 
   private Spec spec(Mode mode, String model, String resumeId) {
-    return new Spec("dr_1", AgentCatalog.find("claude-code").orElseThrow(), claude, worktree, runDir,
-        Map.of("CLAUDE_CONFIG_DIR", account.toString()), new Settings(mode, model, null), List.of(), List.of(),
-        resumeId);
+    return spec(mode, model, resumeId, AgentCatalog.launch(AgentCatalog.find("claude-code").orElseThrow(), claude,
+        account, Map.of()).env());
+  }
+
+  /** A run of Claude Code started with {@code env}: a run's own is the agent's variables and the account's folder. */
+  private Spec spec(Mode mode, String model, String resumeId, Map<String, String> env) {
+    return new Spec("dr_1", AgentCatalog.find("claude-code").orElseThrow(), claude, worktree, runDir, env,
+        new Settings(mode, model, null), List.of(), List.of(), resumeId);
   }
 
   private AgentSession open(Mode mode) throws Exception {
@@ -521,6 +533,238 @@ class ClaudeStreamSessionTest {
         .singleElement().satisfies(l -> assertThat(l.at("/request/task_id").asString()).startsWith("task_"));
   }
 
+  @Test
+  void aWorkflowIsOneSubagentWhoseAgentsAreItsStepsUntilItsNoticeEndsIt() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("workflow Review the changes", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String workflow = calls().getFirst().itemId();
+    // It works on after its call's launch answer and its turn: its notice ends it.
+    eventually(() -> last(workflow).status() != RunItem.ToolStatus.PENDING);
+
+    List<RunItem.ToolCall> own = calls().stream().filter(c -> workflow.equals(c.itemId())).toList();
+    assertThat(own.getFirst().kind()).isEqualTo(RunItem.ToolKind.AGENT);
+    assertThat(own).extracting(RunItem.ToolCall::kind).filteredOn(Objects::nonNull)
+        .containsOnly(RunItem.ToolKind.AGENT);
+    // Its title is the workflow's description, as Claude named its task.
+    assertThat(own).extracting(RunItem.ToolCall::title).filteredOn(Objects::nonNull).last()
+        .isEqualTo("Review the changes");
+    assertThat(own).extracting(RunItem.ToolCall::status).filteredOn(Objects::nonNull)
+        .containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(last(workflow).output()).isEqualTo("Found 2 issues");
+    assertThat(sink.items()).noneMatch(i -> i.toString().contains("Workflow launched"));
+
+    // Its agents are subagents under it, each written once for each change of theirs.
+    Map<String, List<RunItem.ToolCall>> agents = calls().stream().filter(c -> workflow.equals(c.parent()))
+        .collect(Collectors.groupingBy(RunItem.ToolCall::itemId, LinkedHashMap::new, Collectors.toList()));
+    assertThat(agents.values()).extracting(l -> l.getFirst().title())
+        .containsExactly("Review: API logic", "Review: UI rules", "Copy");
+    assertThat(agents.values()).allSatisfy(l -> assertThat(l.getFirst().kind()).isEqualTo(RunItem.ToolKind.AGENT));
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::status).toList()).containsExactly(
+        List.of(RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.COMPLETED),
+        List.of(RunItem.ToolStatus.COMPLETED),
+        List.of(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED));
+    assertThat(agents.values()).extracting(l -> l.getLast().output())
+        .containsExactly("Two findings", "No findings", "Copy reads well");
+    assertThat(agents.keySet()).doesNotContain(workflow);
+  }
+
+  @Test
+  void aWorkflowStopsAsAWholeAndItsUnfinishedAgentsStopWithIt() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("workflowwait Check the API", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String workflow = calls().getFirst().itemId();
+    eventually(() -> calls().stream().filter(c -> workflow.equals(c.parent())).map(RunItem.ToolCall::itemId)
+        .distinct().count() == 3);
+    String apiLogic = calls().stream().filter(c -> workflow.equals(c.parent()) && "Review: API logic".equals(c.title()))
+        .findFirst().orElseThrow().itemId();
+    // Claude stops a workflow only as a whole: one of its agents is no task of its own.
+    assertThatThrownBy(() -> session.stopSubagent(apiLogic::equals)).isInstanceOf(SessionException.class);
+
+    session.stopSubagent(workflow::equals);
+    eventually(() -> last(workflow).status() == RunItem.ToolStatus.STOPPED);
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "stop_task".equals(l.at("/request/subtype").asString("")))
+        .singleElement().satisfies(l -> assertThat(l.at("/request/task_id").asString()).startsWith("task_"));
+    // The agents that hadn't finished stop with it; a finished one keeps its answer.
+    Map<String, RunItem.ToolCall> agents = calls().stream().filter(c -> workflow.equals(c.parent()))
+        .collect(Collectors.toMap(RunItem.ToolCall::itemId, c -> c, (a, b) -> b, LinkedHashMap::new));
+    assertThat(agents.values()).extracting(RunItem.ToolCall::status).containsExactly(RunItem.ToolStatus.STOPPED,
+        RunItem.ToolStatus.COMPLETED, RunItem.ToolStatus.STOPPED);
+    assertThat(last(agents.keySet().stream().toList().get(1)).output()).isEqualTo("No findings");
+    assertThatThrownBy(() -> session.stopSubagent(workflow::equals)).isInstanceOf(SessionException.class);
+  }
+
+  @Test
+  void aSubagentMovedToTheBackgroundWorksOnAfterItsCallAnswers() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("agentmoved Find the TODOs", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String agent = calls().getFirst().itemId();
+    eventually(() -> "Found it".equals(last(agent).output()));
+
+    // Its call's answer that it went to the background doesn't end it: its notice does.
+    assertThat(calls()).filteredOn(c -> agent.equals(c.itemId())).extracting(RunItem.ToolCall::status)
+        .filteredOn(Objects::nonNull).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(sink.items()).noneMatch(i -> i.toString().contains("Async agent launched"));
+    // What it did after its call answered shows under it too.
+    assertThat(calls()).filteredOn(c -> agent.equals(c.parent())).extracting(RunItem.ToolCall::title)
+        .contains("Read README.md", "Search for TODO");
+  }
+
+  @Test
+  void aWorkflowThatFailsToLaunchEndsAndOnlyCallsOfTheConversationBecomeWorkflows() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[
+          {"type":"tool_use","id":"toolu_w1","name":"Workflow","input":{"script":"export const meta = {"}}]}}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result",
+          "tool_use_id":"toolu_w1","is_error":true,
+          "content":"Workflow script has a syntax error and was not launched: Unexpected end of input"}]},
+         "tool_use_result":{"status":"async_launched","taskId":"w1","taskType":"local_workflow",
+          "error":"Unexpected end of input"}}
+        """));
+    // A task and progress for a call the conversation never made add nothing.
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"w2","tool_use_id":"toolu_other",
+         "task_type":"local_workflow","description":"Elsewhere"}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_progress","task_id":"w2","tool_use_id":"toolu_other","workflow_progress":[
+          {"type":"workflow_agent","index":0,"label":"Ghost","state":"progress"}]}
+        """));
+
+    assertThat(calls()).filteredOn(c -> "toolu_w1".equals(c.itemId())).first()
+        .satisfies(c -> assertThat(c.kind()).isEqualTo(RunItem.ToolKind.AGENT));
+    assertThat(last("toolu_w1").status()).isEqualTo(RunItem.ToolStatus.FAILED);
+    assertThat(calls()).allSatisfy(c -> assertThat(c.itemId()).isEqualTo("toolu_w1"));
+    assertThat(frames.task("toolu_other"::equals)).isNull();
+  }
+
+  @Test
+  void onlyASubagentLaunchedInTheBackgroundHereWorksOnAfterItsCallAnswers() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    // A subagent launched in the background: its structured result alone says so, and its notice ends it.
+    call(frames, "toolu_a1", "Agent", "{\"description\":\"Read the docs\"}");
+    answer(frames, "toolu_a1", "Async agent launched successfully.",
+        "{\"isAsync\":true,\"status\":\"async_launched\",\"agentId\":\"a1\"}");
+    // A cloud agent's notice may never come here: its launch answer ends its call, as before.
+    call(frames, "toolu_c1", "Agent", "{\"description\":\"Work in the cloud\"}");
+    answer(frames, "toolu_c1", "Cloud agent launched.", "{\"status\":\"remote_launched\",\"taskId\":\"r1\"}");
+    // Another tool's structured result may say anything, and a command moved to the background ends as before.
+    call(frames, "toolu_m1", "mcp__docs__search", "{\"query\":\"retry\"}");
+    answer(frames, "toolu_m1", "found", "{\"status\":\"async_launched\"}");
+    call(frames, "toolu_b1", "Bash", "{\"command\":\"npm test\"}");
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_b1","task_type":"local_bash",
+         "is_backgrounded":false}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_updated","task_id":"b1","patch":{"is_backgrounded":true}}
+        """));
+    answer(frames, "toolu_b1", "Command was moved to the background.", null);
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_a1","status":"completed",
+         "summary":"Read them"}
+        """));
+
+    assertThat(statuses("toolu_a1")).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(last("toolu_a1").output()).isEqualTo("Read them");
+    for (String call : List.of("toolu_c1", "toolu_m1", "toolu_b1")) {
+      assertThat(statuses(call)).as(call).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    }
+  }
+
+  @Test
+  void aWorkflowsAgentsFailRetryKeepWhatACompactListLeavesOutAndEndWithItWithinTheirBound() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    call(frames, "toolu_w", "Workflow", "{\"script\":\"export const meta = { name: 'check' }\"}");
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"w1","tool_use_id":"toolu_w","task_type":"local_workflow",
+         "description":"Check the build"}
+        """));
+    progress(frames, """
+        [{"type":"workflow_phase","index":0,"title":"Build"},
+         {"type":"workflow_agent","index":0,"label":"Lint","phaseTitle":"Build","state":"error","error":"Exit code 1"},
+         {"type":"workflow_agent","index":1,"label":"Tests","phaseTitle":"Build","state":"progress","startedAt":1},
+         {"type":"workflow_agent","index":2,"label":"Docs","phaseTitle":"Build","state":"done","resultPreview":"Fine"},
+         {"type":"workflow_agent","index":-1,"label":"Below","state":"progress"},
+         {"type":"workflow_agent","index":500,"label":"Beyond","state":"progress"},
+         {"type":"workflow_agent","index":"3","label":"Named","state":"progress"}]
+        """);
+    // A long list comes compacted, without phases and previews; the failed agent is retried.
+    progress(frames, """
+        [{"type":"workflow_agent","index":0,"label":"Lint","state":"start","startedAt":2,"attempt":2},
+         {"type":"workflow_agent","index":1,"label":"Tests","state":"progress","startedAt":1},
+         {"type":"workflow_agent","index":2,"label":"Docs","state":"done"}]
+        """);
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_notification","task_id":"w1","tool_use_id":"toolu_w","status":"failed",
+         "summary":"Tests failed","workflow_progress":[{"type":"workflow_agent","index":1,"label":"Tests",
+          "phaseTitle":"Build","state":"error","error":"2 failures","endedWithRun":"failed"}]}
+        """));
+
+    Map<String, List<RunItem.ToolCall>> agents = calls().stream().filter(c -> "toolu_w".equals(c.parent()))
+        .collect(Collectors.groupingBy(RunItem.ToolCall::itemId, LinkedHashMap::new, Collectors.toList()));
+    assertThat(agents.keySet()).containsExactly("toolu_w:agent-0", "toolu_w:agent-1", "toolu_w:agent-2");
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::title).distinct().toList())
+        .containsExactly(List.of("Build: Lint"), List.of("Build: Tests"), List.of("Build: Docs"));
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::status).toList()).containsExactly(
+        List.of(RunItem.ToolStatus.FAILED, RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.STOPPED),
+        List.of(RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.FAILED),
+        List.of(RunItem.ToolStatus.COMPLETED));
+    // A retried agent has no answer until it gives one; a compacted one keeps its own.
+    assertThat(agents.get("toolu_w:agent-0")).extracting(RunItem.ToolCall::output)
+        .containsExactly("Exit code 1", "", "");
+    assertThat(agents.get("toolu_w:agent-1").getLast().output()).isEqualTo("2 failures");
+    assertThat(agents.get("toolu_w:agent-2").getLast().output()).isEqualTo("Fine");
+    assertThat(statuses("toolu_w")).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.FAILED);
+    assertThat(last("toolu_w").output()).isEqualTo("Tests failed");
+    assertThat(calls()).filteredOn(c -> "toolu_w".equals(c.itemId())).extracting(RunItem.ToolCall::title)
+        .filteredOn(Objects::nonNull).last().isEqualTo("Check the build");
+    assertThat(frames.task("toolu_w"::equals)).isNull();
+  }
+
+  /** The main conversation calls a tool, its whole input given as JSON. */
+  private static void call(ClaudeFrames frames, String id, String name, String input) {
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_%s","content":[
+          {"type":"tool_use","id":"%s","name":"%s","input":%s}]}}
+        """.formatted(id, id, name, input)));
+  }
+
+  /** A tool's result, with the structured result Claude adds beside it when {@code structured} isn't null. */
+  private static void answer(ClaudeFrames frames, String id, String text, String structured) {
+    frames.frame(JSON.readTree("""
+        {"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+          {"type":"tool_result","tool_use_id":"%s","content":"%s"}]}%s}
+        """.formatted(id, text, structured == null ? "" : ",\"tool_use_result\":" + structured)));
+  }
+
+  /** A workflow's progress with the agents given as JSON, as Claude reports it for {@code toolu_w}. */
+  private static void progress(ClaudeFrames frames, String agents) {
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_progress","task_id":"w1","tool_use_id":"toolu_w","workflow_progress":%s}
+        """.formatted(agents)));
+  }
+
+  /** The statuses a call went through, in order. */
+  private List<RunItem.ToolStatus> statuses(String itemId) {
+    return calls().stream().filter(c -> itemId.equals(c.itemId())).map(RunItem.ToolCall::status)
+        .filter(Objects::nonNull).toList();
+  }
+
+  /** Waits up to 10 seconds for what the session reports after a turn ended. */
+  private static void eventually(java.util.function.BooleanSupplier condition) throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean() && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(condition.getAsBoolean()).as("what the session reported in time").isTrue();
+  }
+
   private List<RunItem.ToolCall> calls() {
     return sink.items().stream().filter(RunItem.ToolCall.class::isInstance).map(RunItem.ToolCall.class::cast)
         .toList();
@@ -530,6 +774,31 @@ class ClaudeStreamSessionTest {
   private RunItem.ToolCall last(String itemId) {
     return calls().stream().filter(c -> itemId.equals(c.itemId()) && c.status() != null)
         .reduce((a, b) -> b).orElseThrow();
+  }
+
+  /** Waits until the agent has said {@code text} in a message of its own. */
+  private void awaitText(String text) throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!sink.texts().containsValue(text) && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(sink.texts()).as("the agent said %s", text).containsValue(text);
+  }
+
+  /** Waits until the session has read Claude's result of a turn: its usage item. */
+  private void awaitResult() throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (sink.items().stream().noneMatch(i -> i instanceof RunItem.Usage u && "usage".equals(u.itemId()))
+        && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(sink.items()).as("Claude's result").anyMatch(i -> i instanceof RunItem.Usage u && "usage".equals(u.itemId()));
+  }
+
+  /** The subagent call, as its run item last said it. */
+  private RunItem.ToolCall subagent() {
+    return calls().stream().filter(c -> c.kind() == RunItem.ToolKind.AGENT).map(RunItem.ToolCall::itemId).findFirst()
+        .map(this::last).orElseThrow();
   }
 
   @Test
@@ -717,8 +986,7 @@ class ClaudeStreamSessionTest {
     // The command Claude left running in the background ends after its turn, and Claude goes on by itself: the run
     // hears that turn begin before its question, and end after the answer.
     assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
-    assertThat(sink.events()).containsExactly("background 1", "ended end_turn", "started", "background 0",
-        "asked Commit it?", "ended end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "asked Commit it?", "ended end_turn");
     assertThat(sink.texts().values()).containsExactly("Started the tests", "answer: Yes");
     // No turn stays open after it: the run's next message starts one.
     session.prompt(new Prompt("say after", List.of()));
@@ -738,8 +1006,7 @@ class ClaudeStreamSessionTest {
       Thread.sleep(20);
     }
     assertThat(sink.texts()).as("Claude went on by itself").containsValue("waiting");
-    assertThat(sink.events()).as("the run was asked and declined").endsWith("started")
-        .containsSubsequence("ended end_turn", "started", "background 0");
+    assertThat(sink.events()).as("the run was asked and declined").endsWith("started");
 
     // The session took no turn: the run's message isn't refused as one sent while Claude works on the last.
     session.prompt(new Prompt("say after", List.of()));
@@ -760,7 +1027,7 @@ class ClaudeStreamSessionTest {
 
     // Its turn ended with the tests still running: the run heard of them, and of no turn since.
     Thread.sleep(300);
-    assertThat(sink.events()).containsExactly("background 1", "ended end_turn");
+    assertThat(sink.timeline()).containsExactly("background 1", "ended end_turn");
     String call = calls().getFirst().itemId();
     assertThat(last(call).status()).as("the command runs on").isEqualTo(RunItem.ToolStatus.PENDING);
 
@@ -768,7 +1035,7 @@ class ClaudeStreamSessionTest {
     // with Claude's first response, once that turn began: no pause that waits for the person comes in between.
     Files.delete(hold);
     assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
-    assertThat(sink.events()).containsExactly("background 1", "ended end_turn", "started", "background 0",
+    assertThat(sink.timeline()).containsExactly("background 1", "ended end_turn", "started", "background 0",
         "ended end_turn");
     assertThat(last(call).status()).isEqualTo(RunItem.ToolStatus.COMPLETED);
     assertThat(last(call).output()).isEqualTo("Background command \"Run the tests\" completed (exit code 0)");
@@ -788,10 +1055,10 @@ class ClaudeStreamSessionTest {
     frames.frame(task("task_notification", "a1", null, false));
     frames.frame(task("task_notification", "b1", null, false));
     // The task that ended wakes Claude: the run hears of it with Claude's next response, in the turn it woke for.
-    assertThat(heard.events()).containsExactly("background 1", "background 2");
+    assertThat(heard.timeline()).containsExactly("background 1", "background 2");
     frames.frame(json("{\"type\": \"stream_event\", \"parent_tool_use_id\": null, \"event\": "
         + "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_1\"}}}"));
-    assertThat(heard.events()).containsExactly("background 1", "background 2", "background 1");
+    assertThat(heard.timeline()).containsExactly("background 1", "background 2", "background 1");
 
     // The list, once a program sends one, is all there is, less what Claude Code runs for itself.
     frames.frame(json("""
@@ -799,22 +1066,22 @@ class ClaudeStreamSessionTest {
           {"task_id": "m1", "task_type": "monitor"}, {"task_id": "d1", "task_type": "dream"},
           {"task_id": "x1", "task_type": "local_bash", "ambient": true}, {"task_id": "b2", "task_type": "local_bash"},
           {"task_type": "local_bash"}, "b3"]}"""));
-    assertThat(heard.events()).endsWith("background 1", "background 2");
+    assertThat(heard.timeline()).endsWith("background 1", "background 2");
     frames.frame(task("task_notification", "m1", null, false));
     frames.frame(task("task_started", "b4", "local_bash", true));
     frames.frame(json("{\"type\": \"system\", \"subtype\": \"background_tasks_changed\", \"tasks\": []}"));
-    assertThat(heard.events()).as("only the next list and Claude's response say they ended").hasSize(4);
+    assertThat(heard.timeline()).as("only the next list and Claude's response say they ended").hasSize(4);
     // A turn that ends, or a notice that ended one without a response, says what still runs.
     frames.result(json("{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, "
         + "\"stop_reason\": \"end_turn\"}"), false);
-    assertThat(heard.events()).hasSize(5).endsWith("background 0");
+    assertThat(heard.timeline()).hasSize(5).endsWith("background 0");
 
     // A new program of the session starts with nothing in the background: the last one's tasks ended with it.
     frames.frame(json("{\"type\": \"system\", \"subtype\": \"background_tasks_changed\", \"tasks\": "
         + "[{\"task_id\": \"b5\", \"task_type\": \"local_bash\"}]}"));
     frames.opened("5b0e4bd6-0f93-4a49-9b30-0c4b1c7e8f15", true);
     frames.frame(task("task_started", "b6", "local_bash", true));
-    assertThat(heard.events()).containsExactly("background 1", "background 2", "background 1", "background 2",
+    assertThat(heard.timeline()).containsExactly("background 1", "background 2", "background 1", "background 2",
         "background 0", "background 1", "background 0", "background 1");
   }
 
@@ -839,6 +1106,169 @@ class ClaudeStreamSessionTest {
     assertThat(sink.reviewedCommands).isZero();
     assertThat(sink.asks).singleElement().satisfies(a -> assertThat(a.command()).isEqualTo("git status"));
     assertThat(calls()).anySatisfy(c -> assertThat(c.output()).isEqualTo("ran git status"));
+  }
+
+  @Test
+  void aTurnThatEndsWhileItsSubagentWorksInTheBackgroundGoesOnUntilClaudeHasNothingLeft() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    // Claude's turn ended, but its session runs on with the subagent it waits for: so does the run's turn, and the
+    // person's messages go to Claude as in any turn.
+    assertThat(sink.turns.poll(500, TimeUnit.MILLISECONDS)).as("the turn ended while the subagent worked").isNull();
+    assertThat(session.supportsSteering()).isTrue();
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.PENDING);
+
+    // The subagent ends, and Claude goes on with what it found in a turn of its own: its end is the run's.
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review", "Heard from Review the diff");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.COMPLETED);
+    assertThat(subagent().output()).isEqualTo("Reviewed Review the diff");
+    // Nothing goes on after it: the run's next message starts a turn.
+    session.prompt(new Prompt("say after", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+  }
+
+  @Test
+  void aMessageSentWhileClaudesSubagentWorksReachesClaudeAtOnce() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    // Claude reads it in a turn of its own while the subagent still works, and the run's turn goes on.
+    assertThat(session.steer(new Prompt("say Anything yet?", List.of()))).isTrue();
+    awaitText("Anything yet?");
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("the turn ended while the subagent worked").isNull();
+
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review", "Anything yet?",
+        "Heard from Review the diff");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void anInterruptWhileClaudesSubagentWorksStopsItAndEndsTheTurnAsInterrupted() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+
+    session.cancel();
+
+    // Claude stops what it waited for and has nothing left: the run waits for the person, and nothing follows.
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    assertThat(subagent().status()).isEqualTo(RunItem.ToolStatus.STOPPED);
+    Files.delete(hold);
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("a turn after the interrupt").isNull();
+    assertThat(sink.events()).containsExactly("ended cancelled");
+    assertThat(sink.texts().values()).containsExactly("Waiting for the review");
+  }
+
+  @Test
+  void aTurnGoesOnUntilTheLastSubagentInTheBackgroundIsDone() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent-B.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg A\nagentbg B\nsay Waiting for both", List.of()));
+
+    // A ends at once, and Claude goes on with what it found in a turn of its own while B works on: so does the run's.
+    awaitText("Heard from A");
+    assertThat(sink.turns.poll(500, TimeUnit.MILLISECONDS)).as("the turn ended while B worked").isNull();
+
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).containsExactly("Waiting for both", "Heard from A", "Heard from B");
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void aMessageClaudeDropsInItsOwnTurnAfterItsSubagentDoesntEndTheRunsTurnTwice() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    // Once the subagent ends, Claude's own turn takes a message and drops it.
+    Files.writeString(dir.resolve("bin/agent.after"), "steer-discard");
+    open(Mode.EDIT);
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+    awaitResult();
+    Files.delete(hold);
+    awaitText("Ready for input");
+
+    assertThat(session.steer(new Prompt("say more", List.of()))).isTrue();
+
+    // The run's turn ends once, with Claude's own turn: what ended before that turn doesn't end it early.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.turns.poll(300, TimeUnit.MILLISECONDS)).as("a second end").isNull();
+    assertThat(sink.events()).containsExactly("ended end_turn");
+  }
+
+  @Test
+  void theResultOfATurnTheRunDeclinedIsntHeldForClaudesWorkInTheBackground() throws Exception {
+    // The run declines Claude's own turns, as it does while a message of its own is on its way.
+    sink.takesTurns = false;
+    Path hold = Files.createFile(dir.resolve("bin/agent-B.hold"));
+    open(Mode.EDIT);
+    // A ends at once and Claude goes on by itself while B works on; the run's turn ended at the usage limit.
+    session.prompt(new Prompt("agentbg A\nagentbg B\nlimit", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("usage_limit");
+
+    // No turn of the run's is open when Claude's own turn ends: its end waits for nothing, where Claude being idle
+    // later would end the run's next turn.
+    TurnEnd own = sink.turns.poll(5, TimeUnit.SECONDS);
+    assertThat(own).as("the end of Claude's own turn").isNotNull();
+    assertThat(own.stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("Heard from A");
+    Files.delete(hold);
+  }
+
+  @Test
+  void aReviewedBranchActionEndsAtClaudesResultWhileASubagentStillWorks() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    open(Mode.ASK);
+    // A turn that ended at the usage limit left its subagent working in the background.
+    session.prompt(new Prompt("agentbg Review the diff\nlimit", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("usage_limit");
+
+    session.prompt(new Prompt("say published", List.of(), "user-2", true));
+
+    // The action's authority ends with its turn: the turn Claude takes after the subagent is no part of it.
+    TurnEnd reviewed = sink.turns.poll(5, TimeUnit.SECONDS);
+    assertThat(reviewed).as("the reviewed branch action's turn ended").isNotNull();
+    assertThat(reviewed.stopReason()).isEqualTo("end_turn");
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended usage_limit", "ended end_turn", "started", "ended end_turn");
+  }
+
+  @Test
+  void aShellCommandClaudeLeftRunningInTheBackgroundDoesntHoldTheTurn() throws Exception {
+    // Claude Code doesn't wait for a shell command, a build or a server: its session is idle, the person's turn.
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background say Tests passed\nsay Started the tests", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+
+    // When the command ends, Claude goes on in a turn of its own, as it does after a subagent.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "ended end_turn");
+    assertThat(sink.texts().values()).containsExactly("Started the tests", "Tests passed");
+  }
+
+  @Test
+  void aClaudeCodeThatDoesntReportItsSessionStateEndsEachTurnAtItsResult() throws Exception {
+    Path hold = Files.createFile(dir.resolve("bin/agent.hold"));
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(Mode.EDIT, null, null,
+        Map.of("CLAUDE_CONFIG_DIR", account.toString())), sink);
+    session.open();
+    session.prompt(new Prompt("agentbg Review the diff\nsay Waiting for the review", List.of()));
+
+    // Without its session's state, nothing says Claude waits for its subagent: the turn ends at Claude's result.
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("ended end_turn", "started", "ended end_turn");
   }
 
   @Test

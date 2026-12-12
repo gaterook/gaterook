@@ -607,6 +607,15 @@ class RunsApiIT {
       assertThat(workspace.resolve("2-web/client.txt")).hasContent("changed");
       assertThat(repo.resolve("server.txt")).doesNotExist();
       assertThat(frontend.resolve("client.txt")).doesNotExist();
+      // GR-53: Claude Code keeps its scheduler lock in its working folder, the workspace root, until it exits.
+      Path lock = Files.writeString(Files.createDirectories(workspace.resolve(".claude"))
+          .resolve("scheduled_tasks.lock"), "{\"sessionId\":\"946e5ca2-b905-4eb6-8287-8eea55c2823e\",\"pid\":4242,"
+          + "\"acquiredAt\":1765483695979}");
+      api.expect(200, HttpMethod.POST, teamPath + "/messages", "{\"text\":\"say Still here.\"}");
+      awaitItem(teamId, "text", t -> t.at("/payload/text").asString().equals("Still here."));
+      awaitRun(teamId, RunsApiIT::idle, "the turn beside Claude Code's scheduler lock to end");
+      assertThat(items(teamId, "notice")).noneSatisfy(n -> assertThat(n.at("/payload/text").asString())
+          .contains("outside its repository folders"));
       Path scratch = Files.createDirectories(workspace.resolve(".claude/.cc-writes"));
       Path note = Files.writeString(scratch.resolve("note.txt"), "Workspace-only note");
       JsonNode diff = api.ok(teamPath + "/diff");
@@ -633,7 +642,6 @@ class RunsApiIT {
       assertThat(note).hasContent("Workspace-only note");
       Files.delete(note);
       Files.delete(scratch);
-      Files.delete(scratch.getParent());
       api.expect(200, HttpMethod.POST, teamPath + "/stop", null);
       String confirm = "{\"confirm\":" + teamRun.get("branch") + "}";
       String signed = core.jdbc().queryForObject("select repositories from development_run where id = ?",
@@ -653,10 +661,14 @@ class RunsApiIT {
       Path loose = Files.writeString(workspace.resolve("unsorted.txt"), "Keep this");
       assertThat(api.ok(pinned).get("diff").asString()).contains("+changed");
       api.expect(409, HttpMethod.GET, teamPath + "/actions", null);
-      api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
+      // The refusal names what to move, and only that: the program's lock is no loose file.
+      assertThat(api.expect(409, HttpMethod.POST, teamPath + "/resume", null).get("detail").asString())
+          .contains("outside its repository folders: unsorted.txt.").doesNotContain("scheduled_tasks.lock");
       api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
       assertThat(loose).hasContent("Keep this");
       Files.delete(loose);
+      // Stopping the fake didn't take the lock away, as when Claude Code is killed before its cleanup.
+      assertThat(lock).exists();
       api.expect(200, HttpMethod.POST, teamPath + "/resume", null);
       awaitRun(teamId, RunsApiIT::idle, "the shared workspace to reopen");
       api.expect(200, HttpMethod.POST, teamPath + "/discard", confirm);
@@ -1192,6 +1204,31 @@ class RunsApiIT {
           .isEqualTo("Background command \"Run the tests\" completed (exit code 0)");
     });
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
+  void aRunWorksOnWhileClaudeWaitsForASubagentItLeftWorkingInTheBackground() throws Exception {
+    // Claude ends its turn while its subagent works in the background, and goes on by itself when the subagent ends.
+    Path hold = Files.createFile(base.resolve("bin/agent.hold"));
+    try {
+      String id = start("agentbg Review the diff\nsay Waiting for the review", "edit", "").at("/run/id").asString();
+      awaitItem(id, "usage", u -> u.at("/payload/costUsd").isNumber());
+
+      // Claude's result came, and the run works on rather than wait for the person's reply.
+      long until = System.nanoTime() + Duration.ofMillis(500).toNanos();
+      while (System.nanoTime() < until) {
+        assertThat(run(id).get("state").asString()).as("the run while its subagent works").isEqualTo("working");
+        sleep(50);
+      }
+
+      Files.delete(hold);
+      awaitItem(id, "text", t -> "Heard from Review the diff".equals(t.at("/payload/text").asString()));
+      awaitRun(id, RunsApiIT::idle, "Claude's own turn to end");
+      assertThat(text(id)).contains("Waiting for the review", "Heard from Review the diff");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    } finally {
+      Files.deleteIfExists(hold);
+    }
   }
 
   @Test

@@ -54,7 +54,7 @@ function chromeDb(file: string, cookies: ChromeRow[], version = 24): void {
 }
 
 function chromeSource(file: string): CookieSource {
-  return { id: 'chrome:Default', kind: 'chrome', browser: 'Google Chrome', profile: 'Person 1', root: join(file, '..'), cookies: file };
+  return { id: 'chrome:Default', kind: 'chrome', browser: 'Google Chrome', profile: 'Person 1', root: join(file, '..'), dir: join(file, '..'), cookies: file };
 }
 
 test('domains are whole labels; a typo never becomes a wider rule', () => {
@@ -156,7 +156,7 @@ test('a Firefox profile: containers and partitions stay; expiry in seconds or mi
   insert.run('^partitionKey=%28https%2Cother.example%29', 'd', 'partitioned', '.example.com', '/', NOW + 60, 1);
   insert.run('', 'e', 'gone', '.example.com', '/', NOW - 60, 1);
   db.close();
-  const source: CookieSource = { id: 'firefox:p', kind: 'firefox', browser: 'Firefox', profile: 'p', root: dir, cookies: file };
+  const source: CookieSource = { id: 'firefox:p', kind: 'firefox', browser: 'Firefox', profile: 'p', root: dir, dir, cookies: file };
   assert.equal(needsKey(source, () => true, NOW), false);
   const { cookies } = readCookies(source, () => true, {}, NOW);
   assert.deepEqual(cookies.map((c) => [c.name, c.value, c.sameSite, c.expires]), [['a', 'one', 'lax', NOW + 60], ['b', 'two', 'strict', NOW + 120]]);
@@ -173,7 +173,7 @@ test('a database GateRook does not know, or one it can\'t read, ends in a messag
 });
 
 test('macOS: the helper is asked for the fixed item of the browser only, and its refusals become actions', async () => {
-  const source: CookieSource = { id: 'brave:Default', kind: 'brave', browser: 'Brave', profile: 'P', root: '/x', cookies: '/x/Cookies' };
+  const source: CookieSource = { id: 'brave:Default', kind: 'brave', browser: 'Brave', profile: 'P', root: '/x', dir: '/x', cookies: '/x/Cookies' };
   const calls: { file: string; args: readonly string[]; input: string }[] = [];
   let answer = JSON.stringify({ ok: true, password: PASSWORD });
   const run = async (file: string, args: readonly string[], input: string) => {
@@ -199,7 +199,7 @@ test('Windows: the protected key goes on standard input, never the command line,
   const root = tempDir(t);
   const blob = randomBytes(64);
   writeFileSync(join(root, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: Buffer.concat([Buffer.from('DPAPI'), blob]).toString('base64') } }));
-  const source: CookieSource = { id: 'edge:Default', kind: 'edge', browser: 'Microsoft Edge', profile: 'P', root, cookies: join(root, 'Cookies') };
+  const source: CookieSource = { id: 'edge:Default', kind: 'edge', browser: 'Microsoft Edge', profile: 'P', root, dir: root, cookies: join(root, 'Cookies') };
   const key = randomBytes(32);
   const seen: { args: readonly string[]; input: string }[] = [];
   let out = key.toString('base64');

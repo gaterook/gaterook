@@ -4,6 +4,7 @@ import com.gaterook.core.development.internal.session.RunItem.AgentText;
 import com.gaterook.core.development.internal.session.RunItem.Notice;
 import com.gaterook.core.development.internal.session.RunItem.Thinking;
 import com.gaterook.core.development.internal.session.RunItem.ToolCall;
+import com.gaterook.core.development.internal.session.RunItem.ToolKind;
 import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
 import com.gaterook.core.development.internal.session.RunItem.Usage;
 import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -28,17 +30,40 @@ import tools.jackson.databind.json.JsonMapper;
  * limits. Text arrives twice (streamed, then whole in an {@code assistant} frame): the whole copy only counts for a
  * message that was not streamed. A subagent ({@code Task} or {@code Agent}) is a call of its own: its tool calls name it
  * as their parent, its text, to-do list and plan stay out of the conversation, and its {@code task_started} and
- * {@code task_notification} frames say which task it is and how it ended (a subagent in the background ends after its
- * call does). Called from the session's reader thread only, but for {@link #task}.
+ * {@code task_notification} frames say which task it is and how it ended. A subagent in the background ends after its
+ * call does: Claude started it there, moved it there, or its call's structured result says it was launched there. A
+ * {@code Workflow} is one subagent in the background whose agents are its own: they come in the
+ * {@code workflow_progress} of its {@code task_progress} and {@code task_notification} frames, each a subagent under
+ * the workflow's call, and Claude stops them only with the workflow. Called from the session's reader thread only, but
+ * for {@link #task}.
  */
 final class ClaudeFrames {
 
   static final int MAX_OUTPUT = 2_000;
+  /** The agents of one workflow that become rows; the workflow's own row says how the rest of it went. */
+  static final int MAX_WORKFLOW_AGENTS = 500;
   private static final int MAX_INPUT = 1 << 20;
   /** The most background tasks counted: past that, the run shows the same, and their ids would only take room. */
   static final int MAX_BACKGROUND = 1_000;
+  private static final String WORKFLOW = "local_workflow";
 
   private record Block(String kind, String itemId, String name, StringBuilder input) {}
+
+  /** A workflow's agent as GateRook last wrote it: its row is written again only when one of these changes. */
+  private record WorkflowAgent(String label, String phase, ToolStatus status, String output) {
+
+    String title() {
+      return phase == null ? label : phase + ": " + label;
+    }
+
+    boolean working() {
+      return status == ToolStatus.PENDING || status == ToolStatus.IN_PROGRESS;
+    }
+
+    WorkflowAgent stopped() {
+      return new WorkflowAgent(label, phase, ToolStatus.STOPPED, output);
+    }
+  }
 
   private final SessionSink sink;
   private final JsonMapper json;
@@ -51,6 +76,8 @@ final class ClaudeFrames {
   private boolean perModel;
   private final Set<String> streamed = new HashSet<>();
   private final Set<String> tools = new HashSet<>();
+  /** The calls among {@link #tools} that start subagents or workflows. */
+  private final Set<String> subagents = new HashSet<>();
   private final Set<String> plans = new HashSet<>();
   private final Map<Integer, Block> blocks = new HashMap<>();
   private final Map<String, Integer> wholeBlocks = new HashMap<>();
@@ -77,6 +104,8 @@ final class ClaudeFrames {
   private boolean falling;
   /** A new program started: the run hears its count, none, with its first frame, on the reader's thread. */
   private boolean restarted;
+  /** The agents of each workflow call that still works, by their index in the workflow. */
+  private final Map<String, Map<Integer, WorkflowAgent>> workflows = new HashMap<>();
   private String message;
   private String assistantError;
   private RunItem.Limit accountLimit;
@@ -136,6 +165,8 @@ final class ClaudeFrames {
           case "compact_boundary" -> sink.item(new Notice("compact-" + Instant.now().toEpochMilli(),
               Notice.Level.INFO, "Claude Code compacted the conversation to make room."));
           case "task_started" -> taskStarted(f);
+          case "task_updated" -> taskUpdated(f);
+          case "task_progress" -> taskProgress(f);
           case "task_notification" -> taskEnded(f);
           case "background_tasks_changed" -> backgroundTasks(f.get("tasks"));
           default -> {
@@ -258,6 +289,38 @@ final class ClaudeFrames {
     if (f.get("is_backgrounded") != null && f.get("is_backgrounded").asBoolean(false)) {
       background.add(call);
     }
+    if (WORKFLOW.equals(ClaudeTools.text(f, "task_type")) && subagents.contains(call)) {
+      // The call answers once the workflow is launched; the workflow works on and its notice ends it. It is named as
+      // Claude named its task: the description in the workflow's script.
+      background.add(call);
+      workflows.putIfAbsent(call, new TreeMap<>());
+      String description = ClaudeTools.text(f, "description");
+      if (description != null && !description.isBlank()) {
+        sink.item(new ToolCall(call, null, cut(description), null, null, null, null));
+      }
+    }
+  }
+
+  /** A subagent sent to the background midway: its call's result won't end it. Other tasks keep their calls' ends. */
+  private void taskUpdated(JsonNode f) {
+    String task = ClaudeTools.text(f, "task_id");
+    JsonNode moved = f.path("patch").get("is_backgrounded");
+    if (task == null || moved == null || !moved.asBoolean(false)) {
+      return;
+    }
+    tasks.forEach((call, id) -> {
+      if (task.equals(id) && subagents.contains(call)) {
+        background.add(call);
+      }
+    });
+  }
+
+  /** How a task goes: for a workflow, its agents. Other tasks report their steps as calls of their own. */
+  private void taskProgress(JsonNode f) {
+    String call = ClaudeTools.text(f, "tool_use_id");
+    if (call != null && workflows.containsKey(call)) {
+      workflowAgents(call, f.get("workflow_progress"), false);
+    }
   }
 
   /** A task ended: completed, failed, or stopped. A subagent's summary is its call's result. */
@@ -282,6 +345,8 @@ final class ClaudeFrames {
     if (ended == ToolStatus.STOPPED) {
       stopped.add(call);
     }
+    // A workflow's agents end before it does: with their last states, and those still working stop with it.
+    workflowAgents(call, f.get("workflow_progress"), true);
     String summary = ClaudeTools.text(f, "summary");
     sink.item(new ToolCall(call, null, null, ended, null, null, summary == null || summary.isBlank() ? null
         : cut(summary)));
@@ -327,6 +392,86 @@ final class ClaudeFrames {
     }
   }
 
+  /**
+   * Writes the rows of a workflow's agents that changed, each a subagent under the workflow's call, named by its phase
+   * and label, with its answer or error. When the workflow {@code ended}, the agents still working stop with it.
+   */
+  private void workflowAgents(String call, JsonNode progress, boolean ended) {
+    Map<Integer, WorkflowAgent> agents = ended ? workflows.remove(call) : workflows.get(call);
+    if (agents == null) {
+      return;
+    }
+    if (progress != null && progress.isArray()) {
+      for (JsonNode p : progress) {
+        JsonNode index = p.get("index");
+        if (!"workflow_agent".equals(ClaudeTools.text(p, "type")) || index == null || !index.isInt()
+            || index.asInt() < 0 || index.asInt() >= MAX_WORKFLOW_AGENTS) {
+          continue;
+        }
+        WorkflowAgent agent = workflowAgent(p, agents.get(index.asInt()));
+        write(call, index.asInt(), agents, ended && agent.working() ? agent.stopped() : agent);
+      }
+    }
+    if (ended) {
+      List<Integer> working = agents.entrySet().stream().filter(e -> e.getValue().working()).map(Map.Entry::getKey)
+          .toList();
+      for (int index : working) {
+        write(call, index, agents, agents.get(index).stopped());
+      }
+    }
+  }
+
+  private void write(String call, int index, Map<Integer, WorkflowAgent> agents, WorkflowAgent agent) {
+    if (agent.equals(agents.put(index, agent))) {
+      return;
+    }
+    sink.item(new ToolCall(call + ":agent-" + index, ToolKind.AGENT, agent.title(), agent.status(), null, null,
+        agent.output(), call));
+  }
+
+  /**
+   * One {@code workflow_agent} of a workflow's progress: {@code start} waits for its turn until it has started,
+   * {@code progress} works, {@code done} and {@code error} ended (a retried agent works again), and how the workflow
+   * ended decides for an agent it ended with. Its answer is its result preview or its error. Claude leaves fields out
+   * to keep a long list short: a label, a phase or a state left out keeps what it was, and so does the answer of an
+   * agent still in the same state; one in another state without an answer has none.
+   */
+  private static WorkflowAgent workflowAgent(JsonNode p, WorkflowAgent before) {
+    String label = ClaudeTools.text(p, "label");
+    String phase = ClaudeTools.text(p, "phaseTitle");
+    label = label != null && !label.isBlank() ? cut(label) : before != null ? before.label() : "An agent";
+    phase = phase != null && !phase.isBlank() ? cut(phase) : before != null ? before.phase() : null;
+    String withRun = ClaudeTools.text(p, "endedWithRun");
+    String state = ClaudeTools.text(p, "state");
+    ToolStatus status = switch (withRun == null ? "" : withRun) {
+      case "completed" -> ToolStatus.COMPLETED;
+      case "failed" -> ToolStatus.FAILED;
+      case "stopped" -> ToolStatus.STOPPED;
+      default -> switch (state == null ? "" : state) {
+        case "done" -> ToolStatus.COMPLETED;
+        case "error" -> ToolStatus.FAILED;
+        case "progress" -> ToolStatus.IN_PROGRESS;
+        case "start" -> p.hasNonNull("startedAt") ? ToolStatus.IN_PROGRESS : ToolStatus.PENDING;
+        default -> before != null ? before.status() : ToolStatus.PENDING;
+      };
+    };
+    String answer = switch (status) {
+      case COMPLETED -> ClaudeTools.text(p, "resultPreview");
+      case FAILED -> ClaudeTools.text(p, "error");
+      default -> null;
+    };
+    String output;
+    if (answer != null && !answer.isBlank()) {
+      output = cut(answer);
+    } else if (before != null && before.status() == status) {
+      output = before.output();
+    } else {
+      // An update leaves a field it doesn't name as it was: an empty answer replaces the last one.
+      output = before == null || before.output() == null ? null : "";
+    }
+    return new WorkflowAgent(label, phase, status, output);
+  }
+
   /** Ends the text and thinking still streaming: their turn ended, was interrupted, or the program ended. */
   void closeOpen() {
     for (Block b : blocks.values()) {
@@ -365,6 +510,9 @@ final class ClaudeFrames {
           blocks.put(i, new Block(type, ClaudeTools.text(b, "id"), name, new StringBuilder()));
           if (shown(name)) {
             tools.add(ClaudeTools.text(b, "id"));
+            if (ClaudeTools.kind(name) == ToolKind.AGENT) {
+              subagents.add(ClaudeTools.text(b, "id"));
+            }
             sink.item(new ToolCall(ClaudeTools.text(b, "id"), ClaudeTools.kind(name), ClaudeTools.title(name, null),
                 ToolStatus.PENDING, null, null, null));
           }
@@ -441,6 +589,15 @@ final class ClaudeFrames {
     if (content == null || !content.isArray()) {
       return;
     }
+    int results = 0;
+    for (JsonNode b : content) {
+      if ("tool_result".equals(ClaudeTools.text(b, "type"))) {
+        results++;
+      }
+    }
+    // The structured result beside a message's only tool result: what a subagent's call started went on in the
+    // background. Only the calls that start subagents count it: another tool's result may say anything.
+    boolean launched = results == 1 && backgroundLaunch(f.get("tool_use_result"));
     for (JsonNode b : content) {
       String id = ClaudeTools.text(b, "tool_use_id");
       if (!"tool_result".equals(ClaudeTools.text(b, "type")) || id == null || !tools.contains(id)
@@ -449,9 +606,21 @@ final class ClaudeFrames {
         continue;
       }
       boolean failed = b.get("is_error") != null && b.get("is_error").asBoolean(false);
+      if (launched && !failed && subagents.contains(id)) {
+        background.add(id);
+        continue;
+      }
       sink.item(new ToolCall(id, null, null, stopped.remove(id) ? null : failed ? ToolStatus.FAILED
           : ToolStatus.COMPLETED, null, null, output(b.get("content"))));
     }
+  }
+
+  /**
+   * Whether a call's structured result says that what it started goes on in the background on this computer, where
+   * Claude ends it with a notice. A launch in the cloud isn't counted: no notice of it may come.
+   */
+  private static boolean backgroundLaunch(JsonNode result) {
+    return "async_launched".equals(ClaudeTools.text(result, "status"));
   }
 
   /**
@@ -472,6 +641,9 @@ final class ClaudeFrames {
       }
     } else if (shown(name)) {
       boolean known = !tools.add(id);
+      if (ClaudeTools.kind(name) == ToolKind.AGENT) {
+        subagents.add(id);
+      }
       sink.item(new ToolCall(id, ClaudeTools.kind(name), ClaudeTools.title(name, input),
           known ? null : ToolStatus.PENDING, ClaudeTools.command(name, input), ClaudeTools.paths(name, input), null,
           parent));
