@@ -93,9 +93,11 @@ class AgentCatalogTest {
     AgentCatalog.Launch claude = AgentCatalog.launch(AgentCatalog.find("claude-code").orElseThrow(), program,
         Path.of("/gw/agents/claude-code/x"), Map.of());
     assertThat(claude.args()).contains("-p", "--output-format", "stream-json", "--input-format");
-    // Whatever the model, Claude Code has TodoWrite to report the run's plan with.
+    // Whatever the model, Claude Code has TodoWrite to report the run's plan with, and it says when its session is
+    // idle, so a run knows whether Claude still works in the background after its turn.
     assertThat(claude.env()).containsEntry("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
-        .containsEntry("CLAUDE_CODE_ENABLE_TASKS", "0").containsEntry("CLAUDE_CONFIG_DIR", "/gw/agents/claude-code/x");
+        .containsEntry("CLAUDE_CODE_ENABLE_TASKS", "0").containsEntry("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1")
+        .containsEntry("CLAUDE_CONFIG_DIR", "/gw/agents/claude-code/x");
   }
 
   @Test
@@ -122,7 +124,8 @@ class AgentCatalogTest {
     AgentCatalog.Launch login = AgentCatalog.login(claude, Path.of("/bin/claude"), Path.of("/gw/agents/claude-code/w"),
         Map.of());
     assertThat(login.args()).containsExactly("auth", "login", "--claudeai");
-    assertThat(login.env()).containsEntry("CLAUDE_CONFIG_DIR", "/gw/agents/claude-code/w");
+    assertThat(login.env()).containsEntry("CLAUDE_CONFIG_DIR", "/gw/agents/claude-code/w")
+        .doesNotContainKey("CLAUDE_CODE_SDK_READS_SESSION_STATE");
     assertThat(List.of("codex", "cursor", "copilot")).allSatisfy(id -> assertThat(
         AgentCatalog.login(AgentCatalog.find(id).orElseThrow(), Path.of("/bin/x"), null, Map.of()).args())
             .isNotEmpty());
