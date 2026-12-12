@@ -71,7 +71,7 @@ class IssueDraftsTest {
         test "$CLAUDE_CONFIG_DIR" = /selected || exit 1
         printf '%s\\n' "$@" > ../args
         cat > ../prompt
-        if grep -q 'questionsRemaining":3' ../prompt; then
+        if grep -qF '"clarifications":[]' ../prompt; then
           echo '{"question":"Quel écran ?"}'
         else
           echo '{"summary":"Corriger les remboursements","description":"Afficher le montant sur la page."}'
@@ -96,6 +96,50 @@ class IssueDraftsTest {
     assertThat(sent.at("/clarifications/0/answer").asString()).isEqualTo(answer.answer());
     assertThat(Files.readString(dir.resolve("args"))).contains("--tools\n\n", "--strict-mcp-config", "--no-session-persistence")
         .doesNotContain(prompt, answer.answer());
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void theAgentIsToldToDraftAtOnceAndToAskOnlyForMissingInformationBeforeTheLastTurn() throws Exception {
+    var program = Files.writeString(dir.resolve("test-agent"), """
+        #!/bin/sh
+        printf '%s\\n' "$@" > ../args
+        cat > ../prompt
+        cat ../response
+        """);
+    assertThat(program.toFile().setExecutable(true)).isTrue();
+    when(runs.draftLaunch("claude-code", "ac_test")).thenReturn(new Launch(program, List.of(), Map.of()));
+    var drafts = service();
+    String request = "Approval question without details";
+    var proposal = new IssueDrafts.Proposal("Show what a permission request asks to allow",
+        "The lower request shows only Allow once and Reject, not the action.");
+    String proposed = JSON.createObjectNode().put("summary", proposal.summary())
+        .put("description", proposal.description()).toString();
+    Files.writeString(dir.resolve("response"), proposed);
+    assertThat(drafts.draft("claude-code", "ac_test", request, List.of(), List.of())).isEqualTo(proposal);
+    var first = JSON.readTree(Files.readString(dir.resolve("prompt")));
+    assertThat(first.path("mayAsk").isBoolean()).isTrue();
+    assertThat(first.path("mayAsk").asBoolean()).isTrue();
+    assertThat(first.has("questionsRemaining")).isFalse();
+    assertThat(Files.readString(dir.resolve("args"))).contains("--system-prompt\n" + IssueDrafts.INSTRUCTIONS + "\n");
+    String rules = IssueDrafts.INSTRUCTIONS.replaceAll("\\s+", " ");
+    assertThat(rules).contains("When they show what the issue is about, draft it at once.",
+        "Never ask the person to confirm what the request, the pictures or an answer already show",
+        "A question whose answer you can predict", "is a confirmation: draft instead",
+        "Ask only when information the issue depends on is missing", "if mayAsk is true",
+        "When mayAsk is false, draft with the available details").doesNotContain("questionsRemaining");
+
+    var answered = Collections.nCopies(IssueDrafts.MAX_CLARIFICATIONS,
+        new IssueDrafts.Clarification("Which permission request?", "The lower one"));
+    Files.writeString(dir.resolve("response"), "{\"question\":\"Which action should it show?\"}");
+    assertThatThrownBy(() -> drafts.draft("claude-code", "ac_test", request, answered, List.of()))
+        .isInstanceOf(ProblemException.class).hasMessageContaining("did not return a usable question or issue");
+    var last = JSON.readTree(Files.readString(dir.resolve("prompt")));
+    assertThat(last.path("mayAsk").isBoolean()).isTrue();
+    assertThat(last.path("mayAsk").asBoolean()).isFalse();
+    assertThat(last.path("clarifications")).hasSize(IssueDrafts.MAX_CLARIFICATIONS);
+    Files.writeString(dir.resolve("response"), proposed);
+    assertThat(drafts.draft("claude-code", "ac_test", request, answered, List.of())).isEqualTo(proposal);
   }
 
   @Test

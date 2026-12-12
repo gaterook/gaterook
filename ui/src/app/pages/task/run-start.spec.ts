@@ -68,13 +68,20 @@ class Host {
   expired = false;
 }
 
-let api: { scopeBranches: ReturnType<typeof vi.fn>; startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
+let api: {
+  scopeBranches: ReturnType<typeof vi.fn>;
+  startRun: ReturnType<typeof vi.fn>;
+  rememberRunMode: ReturnType<typeof vi.fn>;
+  accountModels: ReturnType<typeof vi.fn>;
+  recommendSkills: ReturnType<typeof vi.fn>;
+};
 
 beforeEach(() => {
   api = {
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main'], defaultBranch: 'main' }),
     accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }),
     startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
+    rememberRunMode: vi.fn().mockResolvedValue({ mode: 'edit' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
   };
   TestBed.configureTestingModule({
@@ -146,50 +153,28 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model-menu')!.hasAttribute('hidden')).toBe(false);
   });
 
-  it('starts TurboCode only when selected and allows a limit of 1–25 workers', async () => {
+  it('does not offer TurboCode when starting a run', async () => {
     const { el, fixture, submit } = await render();
-    const toggle = el.querySelector<HTMLInputElement>('#tk-turbo-code')!;
-    expect(toggle.checked).toBe(false);
-    expect(el.querySelector('#tk-turbo-limit')).toBeNull();
-    toggle.click();
-    await fixture.whenStable();
-    const limit = el.querySelector<HTMLInputElement>('#tk-turbo-limit')!;
-    expect(limit.value).toBe('25');
-    const setLimit = async (value: string) => {
-      limit.value = value;
-      limit.dispatchEvent(new Event('input', { bubbles: true }));
-      await fixture.whenStable();
-    };
-    for (const invalid of ['', '0', '26', '1.5']) {
-      await setLimit(invalid);
-      expect(limit.getAttribute('aria-invalid')).toBe('true');
-      await submit();
-      expect(api.startRun).not.toHaveBeenCalled();
-    }
-    await setLimit('1');
-    expect(limit.getAttribute('aria-invalid')).toBeNull();
-    await setLimit('12');
-    fixture.componentInstance.preview.set(preview({ previewId: 'refreshed' }));
-    await fixture.whenStable();
-    expect(limit.value).toBe('12');
-    await submit();
-    expect(api.startRun).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'refreshed', turboCode: true, turboConcurrency: 12 }));
-  });
-
-  it('defaults to a ceiling of 25 workers and retires the selection when switching to an unsupported provider', async () => {
-    const { el, fixture, submit } = await render(preview({ agent: 'codex' }));
-    el.querySelector<HTMLInputElement>('#tk-turbo-code')!.click();
-    await fixture.whenStable();
-    await submit();
-    expect(api.startRun).toHaveBeenCalledWith(expect.objectContaining({ turboCode: true, turboConcurrency: 25 }));
-    fixture.componentInstance.preview.set(preview({ agent: 'cursor', previewId: 'cursor-preview' }));
-    await fixture.whenStable();
-    expect(el.querySelector('#tk-turbo-code')).toBeNull();
+    const offersTurbo = () => el.querySelector('#tk-turbo-code') !== null || el.querySelector('#tk-turbo-limit') !== null
+      || (el.textContent ?? '').includes('TurboCode');
+    expect(offersTurbo()).toBe(false);
     await submit();
     const submitted = api.startRun.mock.lastCall?.[0];
-    expect(submitted?.previewId).toBe('cursor-preview');
+    expect(submitted?.previewId).toBe('pv_1');
     expect(submitted?.turboCode).toBeUndefined();
     expect(submitted?.turboConcurrency).toBeUndefined();
+
+    for (const agent of ['codex', 'cursor'] as const) {
+      api.startRun.mockClear();
+      fixture.componentInstance.preview.set(preview({ agent, previewId: `${agent}-preview` }));
+      await fixture.whenStable();
+      expect(offersTurbo()).toBe(false);
+      await submit();
+      const submitted = api.startRun.mock.lastCall?.[0];
+      expect(submitted?.previewId).toBe(`${agent}-preview`);
+      expect(submitted?.turboCode).toBeUndefined();
+      expect(submitted?.turboConcurrency).toBeUndefined();
+    }
   });
 
   it('carries local files to the matching issue once and keeps them through a failed start', async () => {
@@ -592,9 +577,11 @@ describe('Start review', () => {
     const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
     expect(trigger.textContent).toContain('remembered');
     expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint tk-start-keys');
-    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
     trigger.click();
     TestBed.tick();
+    expect(el.querySelector('#tk-model-menu [role="status"]')?.textContent).toContain('Loading models');
     expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
     host.preview.set(preview({ accountId: 'ac_cc_3' }));
     TestBed.tick();
@@ -744,13 +731,40 @@ describe('Start review', () => {
     await fixture.whenStable();
     expect(host.confirm).toHaveBeenCalledTimes(1);
     expect(selected(el, 'tk-mode')).toBe('edit');
+    expect(api.rememberRunMode).not.toHaveBeenCalled();
 
     host.confirm.mockResolvedValue(true);
     await pick(el, 'tk-mode', 'bypass');
     await fixture.whenStable();
     expect(selected(el, 'tk-mode')).toBe('bypass');
+    expect(api.rememberRunMode).toHaveBeenCalledWith('bypass');
     await submit();
     expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
+  });
+
+  it('starts in the mode the last task left selected, and keeps a new choice for the next one', async () => {
+    const remembered = preview({
+      previewId: 'pv_other', connectionId: 'tc_2', key: 'ORD-9', agent: 'codex', accountId: 'ac_other', mode: 'bypass',
+    });
+    const { el, submit } = await render(remembered);
+    expect(selected(el, 'tk-mode')).toBe('bypass');
+    await submit();
+    expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
+
+    const { el: next, fixture } = await render();
+    await pick(next, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    expect(api.rememberRunMode).toHaveBeenCalledWith('ask');
+    expect(selected(next, 'tk-mode')).toBe('ask');
+  });
+
+  it('puts the mode back when GateRook does not keep it', async () => {
+    api.rememberRunMode.mockRejectedValueOnce(new Error('offline'));
+    const { el, fixture } = await render();
+    await pick(el, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('edit');
+    expect(TestBed.inject(ToastService).toasts().at(-1)?.title).toBe('The mode wasn’t kept');
   });
 
   it('sends the pictures you leave in, says the start status, and what wasn’t done', async () => {

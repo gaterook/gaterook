@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -41,11 +42,14 @@ import tools.jackson.databind.JsonNode;
     RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.DeliveryView.class, RunService.DeliveryRequest.class,
     RunService.SwitchContext.class,
-    RunsController.WorktreePath.class})
+    RunsController.WorktreePath.class, RunsController.RememberedMode.class})
 class RunsController {
 
   /** A run's worktree, for the desktop app's Open in. */
   record WorktreePath(String path) {}
+
+  /** The permission mode new tasks start in. */
+  record RememberedMode(String mode) {}
 
   private final RunService runs;
 
@@ -109,6 +113,13 @@ class RunsController {
   @PostMapping("/api/development/runs/preview/{previewId}/skills")
   RunService.SkillRecommendations recommendedSkills(@PathVariable String previewId) {
     return runs.recommendSkills(previewId);
+  }
+
+  /** The mode the person chose, kept for every new task. */
+  @PutMapping("/api/development/runs/mode")
+  RememberedMode mode(@RequestBody JsonNode body) {
+    JsonNode request = StrictBody.object(body, Set.of("mode", "confirm"));
+    return new RememberedMode(runs.rememberMode(StrictBody.text(request, "mode"), optional(request, "confirm")).id());
   }
 
   private static List<String> skillIds(JsonNode body) {

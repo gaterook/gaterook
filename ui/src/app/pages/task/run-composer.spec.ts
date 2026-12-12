@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi } from '../../core/api/development.api';
+import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { DesktopBridge, GrantedPath, PastedAgentFile } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { DialogStack } from '../../kit/dialog';
@@ -926,6 +927,39 @@ describe('Message box', () => {
     expect(el.querySelector('#tk-reply-model .gw-spinner')).toBeNull();
     await settle();
     expect(api['accountModels']).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a chosen model without a loading indicator while the catalog loads and after a refresh fails', async () => {
+    let finish!: (list: { models: { id: string; label: string }[]; message: null }) => void;
+    api['accountModels']
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error('The CLI is busy'));
+    const fixture = TestBed.createComponent(Host);
+    fixture.componentInstance.run.set(run({ state: 'working', model: 'opus' }));
+    document.body.appendChild(fixture.nativeElement);
+    TestBed.tick();
+    const el = fixture.nativeElement as HTMLElement;
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
+    expect(trigger.textContent).toContain('opus');
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    trigger.click();
+    TestBed.tick();
+    expect(el.querySelector('#tk-reply-model-menu [role="status"]')?.textContent).toContain('Loading models');
+
+    const store = TestBed.inject(AgentModelsStore);
+    const pending = store.ensure('ac_cc_2');
+    finish({ models: [{ id: 'opus', label: 'Opus' }], message: null });
+    await pending;
+    TestBed.tick();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.textContent).toContain('Opus');
+
+    await store.ensure('ac_cc_2', { force: true });
+    TestBed.tick();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.textContent).toContain('Opus');
+    expect(el.querySelector('#tk-reply-model-menu')?.textContent).toContain('Opus');
   });
 
   it('keeps a single send button beside the draft during a turn', async () => {

@@ -148,6 +148,27 @@ const gwDesktop = {
     return value === undefined ? ipcRenderer.invoke(IPC.runBrowserAction, String(runId), String(action))
       : ipcRenderer.invoke(IPC.runBrowserAction, String(runId), String(action), String(value));
   },
+  /**
+   * Sign-ins from the person's browsers (docs/coding-agents.md §6.8): `state`, the `sites` of a profile, `import`
+   * `{profile, sites}`, `remove` sites, `exclude` or `include` a domain. Main never answers with a cookie's value.
+   */
+  browserSignIns(action: string, arg?: unknown): Promise<unknown> {
+    const a = String(action);
+    // An import can bring up the system's keychain question: only right after the person asked for it in this window.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (a === 'import' && activation && !activation.isActive) return Promise.reject(new Error('Start the import from the GateRook window.'));
+    const strings = (v: unknown): string[] => (Array.isArray(v) ? v.slice(0, 5000).map((x) => String(x)) : []);
+    let value: unknown;
+    if (a === 'import') {
+      const o = (typeof arg === 'object' && arg !== null ? arg : {}) as Record<string, unknown>;
+      value = { profile: String(o['profile'] ?? ''), sites: strings(o['sites']) };
+    } else if (a === 'remove') {
+      value = strings(arg);
+    } else if (a === 'sites' || a === 'exclude' || a === 'include') {
+      value = String(arg ?? '');
+    }
+    return value === undefined ? ipcRenderer.invoke(IPC.browserSignIns, a) : ipcRenderer.invoke(IPC.browserSignIns, a, value);
+  },
   onRunBrowserState(cb: (state: RunBrowserState) => void): Off {
     return subscribe(IPC.runBrowserStatePush, cb);
   },

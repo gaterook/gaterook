@@ -1142,6 +1142,17 @@ export class DevelopmentApi {
     return this.api.delete(ApiClient.path`/api/development/skill-sets/${id}`);
   }
 
+  /**
+   * Keeps this permission mode for every new task, whichever project or agent it uses. Bypass permissions goes with
+   * its confirmation, the same one a run needs to start in it.
+   */
+  rememberRunMode(mode: RunMode): Promise<{ readonly mode: RunMode }> {
+    return this.api.put('/api/development/runs/mode', {
+      mode,
+      ...(mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
+    });
+  }
+
   /** Starts the previewed run; Bypass permissions goes with its confirmation. */
   startRun({ attachments = [], ...request }: StartRun): Promise<RunSent> {
     return this.api.post('/api/development/runs', {

@@ -162,14 +162,19 @@ class RunsApiIT {
    */
   @AfterEach
   void endWhatATestLeft() {
-    for (JsonNode r : api.ok("/api/development/runs")) {
-      String state = r.path("state").asString();
-      String route = "/api/development/runs/" + r.path("id").asString();
-      if (UNFINISHED.contains(state)) {
-        api.send(HttpMethod.POST, route + "/stop", null);
-      } else if ("ready".equals(state)) {
-        api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
+    try {
+      for (JsonNode r : api.ok("/api/development/runs")) {
+        String state = r.path("state").asString();
+        String route = "/api/development/runs/" + r.path("id").asString();
+        if (UNFINISHED.contains(state)) {
+          api.send(HttpMethod.POST, route + "/stop", null);
+        } else if ("ready".equals(state)) {
+          api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
+        }
       }
+    } finally {
+      // A test that chose a mode must not leave it for the next preview.
+      api.expect(200, HttpMethod.PUT, "/api/development/runs/mode", Map.of("mode", "edit"));
     }
   }
 
@@ -1145,6 +1150,32 @@ class RunsApiIT {
     assertThat(decided.at("/payload/message").asString()).isEqualTo("Write it under docs/ instead");
     assertThat(items(id, "tool")).anySatisfy(t -> assertThat(t.at("/payload/output").asString())
         .isEqualTo("The person refused this and wrote: Write it under docs/ instead"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
+  void theLastPermissionModeIsWhatEveryNewTaskStartsIn() throws Exception {
+    jira.json("GET", "/rest/api/2/issue/ORD-9", 200, "{\"id\":\"10009\",\"key\":\"ORD-9\",\"fields\":{\"project\":"
+        + "{\"key\":\"ORD\"},\"summary\":\"Other project\",\"status\":{\"name\":\"Open\"},\"updated\":"
+        + "\"2026-11-30T10:00:00.000+0000\",\"description\":\"Something else.\"}}");
+    assertThat(preview().path("mode").asString()).isEqualTo("edit");
+    api.expect(422, HttpMethod.PUT, "/api/development/runs/mode", Map.of("mode", "bypass"));
+    api.expect(422, HttpMethod.PUT, "/api/development/runs/mode", Map.of("mode", "plan"));
+    assertThat(preview().path("mode").asString()).isEqualTo("edit");
+
+    assertThat(api.expect(200, HttpMethod.PUT, "/api/development/runs/mode",
+        Map.of("mode", "bypass", "confirm", "bypass-permissions")).path("mode").asString()).isEqualTo("bypass");
+    assertThat(preview().path("mode").asString()).as("the same project").isEqualTo("bypass");
+    assertThat(preview("ORD-9").path("mode").asString()).as("another project").isEqualTo("bypass");
+    assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
+        + "\",\"key\":\"PAY-311\",\"agent\":\"codex\"}").path("mode").asString()).as("another agent").isEqualTo("bypass");
+
+    String id = start("say ready", "ask", "").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    assertThat(preview("ORD-9").path("mode").asString()).isEqualTo("ask");
+    assertThat(api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, Map.of("mode", "edit")).path("mode")
+        .asString()).isEqualTo("edit");
+    assertThat(preview().path("mode").asString()).isEqualTo("edit");
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
   }
 

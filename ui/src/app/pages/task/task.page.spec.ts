@@ -2768,9 +2768,9 @@ describe('Task: not started', () => {
       await click(repoCheckbox(composer, docs.id));
       // The core may reuse what it read for the preview on screen.
       expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined, 'pv_1');
-      // Nothing waits for it: the repositories, TurboCode, Start agent and the agent menu answer at once.
+      // Nothing waits for it: the repositories, the model, Start agent and the agent menu answer at once.
       expect(repoCheckbox(composer, folder.id).disabled).toBe(false);
-      expect(composer.querySelector<HTMLInputElement>('#tk-turbo-code')!.disabled).toBe(false);
+      expect(composer.querySelector<HTMLButtonElement>('#tk-model')!.disabled).toBe(false);
       expect(composer.querySelector('[aria-label="Who works on it and how"]')!.getAttribute('aria-busy')).toBeNull();
       expect(start.getAttribute('aria-disabled')).toBeNull();
       const picker = composer.querySelector('#tk-agent')!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;

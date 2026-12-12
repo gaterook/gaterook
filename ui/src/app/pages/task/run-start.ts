@@ -235,6 +235,8 @@ export class GwRunStart {
     return p.message.replace(new RegExp(proposal + '(?![\\w/-])', 'g'), () => branch);
   });
   protected readonly starting = signal(false);
+  /** A newer choice wins when two saves overlap. */
+  private modeSave = 0;
   /** Start agent was pressed while the run was prepared for a changed choice: it starts once that is done. */
   private readonly queued = signal(false);
   /** The preview of the latest choices or the account's models are on their way; nothing else waits for them. */
@@ -361,13 +363,29 @@ export class GwRunStart {
     void this.submit(e);
   }
 
-  /** Bypass permissions never asks, outside the worktree too: only on the person's word, else the mode goes back. */
+  /**
+   * Bypass permissions never asks, outside the worktree too: only on the person's word, else the mode goes back.
+   * A choice that stays is the mode every later task starts in.
+   */
   protected async pickMode(id: RunMode): Promise<void> {
     const was = this.mode();
+    if (id === was) return;
+    const save = ++this.modeSave;
     this.mode.set(id);
     // The menu already shows the pick: render it, so putting it back reaches the screen.
     this.cdr.detectChanges();
-    if (id === 'bypass' && !(await this.confirmBypass()()) && this.mode() === id) this.mode.set(was);
+    if (id === 'bypass' && !(await this.confirmBypass()())) {
+      if (save === this.modeSave && this.mode() === id) this.mode.set(was);
+      return;
+    }
+    if (save !== this.modeSave) return;
+    try {
+      await this.api.rememberRunMode(id);
+    } catch (err) {
+      if (save === this.modeSave && this.mode() === id) this.mode.set(was);
+      const refused = problem(err, 'The mode wasn’t kept');
+      this.toasts.show({ tone: 'danger', title: refused.title, body: refused.detail });
+    }
   }
 
   protected toggle(slug: string, on: boolean): void {

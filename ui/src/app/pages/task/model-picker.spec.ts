@@ -335,13 +335,15 @@ describe('Account model picker', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('keeps the saved value visible while loading and offers Default during an error', () => {
+  it('keeps a chosen model visible without a loading indicator and offers Default during an error', () => {
     const { trigger, el, click, fixture, rows, update, picked } = render([], 'saved-model');
+    update('compact', true);
     update('loading', true);
     fixture.detectChanges();
     expect(trigger.textContent).toContain('saved-model');
-    expect(trigger.getAttribute('aria-busy')).toBe('true');
-    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.querySelector('svg[lucideIcon="sparkles"]')).not.toBeNull();
     click(trigger);
     expect(el.querySelector('[role="status"]')?.textContent).toContain('Loading models');
     update('loading', false);
@@ -352,5 +354,17 @@ describe('Account model picker', () => {
     expect(rows()).toEqual(['']);
     click(el.querySelector<HTMLElement>('[data-value=""]')!);
     expect(picked).toHaveBeenCalledWith('');
+  });
+
+  it('shows a loading indicator only before any model or catalog is available', () => {
+    const { trigger, fixture, update } = render([], '');
+    update('loading', true);
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    update('options', [{ id: 'ready', label: 'Ready' }]);
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
   });
 });

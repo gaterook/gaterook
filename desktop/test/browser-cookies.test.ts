@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import {
+  cbcKey, CookieReadError, decryptValue, findSources, firefoxProfiles, listSites, needsKey, normalizeDomain, readCookies,
+  siteOfHost, underDomain, type CookieSource,
+} from '../src/main/browser-cookies.ts';
+import { browserKeys } from '../src/main/browser-keys.ts';
+
+const NOW = 1_800_000_000; // seconds
+const chromeTime = (unix: number): number => (unix + 11_644_473_600) * 1e6;
+const PASSWORD = 'synthetic-safe-storage-password';
+const MAC_KEY = pbkdf2Sync(PASSWORD, 'saltysalt', 1003, 16, 'sha1');
+
+function tempDir(t: { after(fn: () => void): void }): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gw-cookies-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function cbc(value: string, host: string, key = MAC_KEY, hashed = true): Buffer {
+  const c = createCipheriv('aes-128-cbc', key, Buffer.alloc(16, 0x20));
+  const plain = Buffer.concat([hashed ? createHash('sha256').update(host).digest() : Buffer.alloc(0), Buffer.from(value)]);
+  return Buffer.concat([Buffer.from('v10'), c.update(plain), c.final()]);
+}
+
+function gcm(value: string, host: string, key: Buffer): Buffer {
+  const nonce = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, nonce);
+  const body = Buffer.concat([c.update(Buffer.concat([createHash('sha256').update(host).digest(), Buffer.from(value)])), c.final()]);
+  return Buffer.concat([Buffer.from('v10'), nonce, body, c.getAuthTag()]);
+}
+
+interface ChromeRow { host: string; name: string; value?: string; enc?: Buffer; expires?: number | null; partition?: string; secure?: number; samesite?: number }
+
+function chromeDb(file: string, cookies: ChromeRow[], version = 24): void {
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE cookies(creation_utc INTEGER, host_key TEXT, top_frame_site_key TEXT, name TEXT, value TEXT, encrypted_value BLOB,
+      path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, last_access_utc INTEGER, has_expires INTEGER,
+      is_persistent INTEGER, priority INTEGER, samesite INTEGER, source_scheme INTEGER)`);
+  db.prepare('INSERT INTO meta VALUES (?, ?)').run('version', String(version));
+  const insert = db.prepare(`INSERT INTO cookies VALUES (0, ?, ?, ?, ?, ?, '/', ?, ?, 1, 0, ?, ?, 1, ?, 2)`);
+  for (const c of cookies) {
+    const expires = c.expires === undefined ? NOW + 3600 : c.expires;
+    insert.run(c.host, c.partition ?? '', c.name, c.value ?? '', c.enc ?? Buffer.alloc(0), expires === null ? 0 : chromeTime(expires),
+      c.secure ?? 1, expires === null ? 0 : 1, expires === null ? 0 : 1, c.samesite ?? 1);
+  }
+  db.close();
+}
+
+function chromeSource(file: string): CookieSource {
+  return { id: 'chrome:Default', kind: 'chrome', browser: 'Google Chrome', profile: 'Person 1', root: join(file, '..'), cookies: file };
+}
+
+test('domains are whole labels; a typo never becomes a wider rule', () => {
+  assert.equal(normalizeDomain(' Example.COM. '), 'example.com');
+  assert.equal(normalizeDomain('bücher.example'), 'xn--bcher-kva.example');
+  for (const bad of ['', 'https://example.com', '*.example.com', '.example.com', 'example.com/x', 'example.com:443', 'a..b', 'user@example.com']) {
+    assert.throws(() => normalizeDomain(bad), CookieReadError, bad);
+  }
+  assert.equal(underDomain('.mail.google.com', 'google.com'), true);
+  assert.equal(underDomain('google.com', 'google.com'), true);
+  assert.equal(underDomain('notgoogle.com', 'google.com'), false);
+  assert.equal(underDomain('google.com.evil.example', 'google.com'), false);
+  assert.equal(underDomain('127.0.0.1', '127.0.0.1'), true);
+  assert.equal(underDomain('127.0.0.11', '127.0.0.1'), false);
+  assert.equal(siteOfHost('.mail.google.com'), 'google.com');
+  assert.equal(siteOfHost('www.bbc.co.uk'), 'bbc.co.uk');
+  // A private suffix: one person's GitHub Pages site is not another's.
+  assert.equal(siteOfHost('someone.github.io'), 'someone.github.io');
+  assert.equal(siteOfHost('localhost'), 'localhost');
+});
+
+test('profiles come from the browsers\' own folders; a name that is a path is never followed', (t) => {
+  const home = tempDir(t);
+  const chrome = join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+  mkdirSync(join(chrome, 'Default', 'Network'), { recursive: true });
+  mkdirSync(join(chrome, 'Profile 2'), { recursive: true });
+  mkdirSync(join(chrome, 'Profile 3'), { recursive: true });
+  chromeDb(join(chrome, 'Default', 'Network', 'Cookies'), []);
+  chromeDb(join(chrome, 'Profile 2', 'Cookies'), []);
+  writeFileSync(join(chrome, 'Local State'), JSON.stringify({ profile: { info_cache: {
+    Default: { name: 'Person 1', user_name: 'person@example.com' }, 'Profile 2': { name: 'Work\u0007' },
+    'Profile 3': { name: 'No cookies' }, '../../outside': { name: 'Escape' } } } }));
+  const firefox = join(home, 'Library', 'Application Support', 'Firefox');
+  mkdirSync(join(firefox, 'Profiles', 'abc.default-release'), { recursive: true });
+  writeFileSync(join(firefox, 'Profiles', 'abc.default-release', 'cookies.sqlite'), '');
+  writeFileSync(join(firefox, 'profiles.ini'), '[General]\nStartWithLastProfile=1\n\n[Profile0]\nName=default-release\n'
+    + 'IsRelative=1\nPath=Profiles/abc.default-release\n\n[Profile1]\nName=Elsewhere\nIsRelative=0\nPath=/etc\n\n'
+    + '[Profile2]\nName=Climb\nIsRelative=1\nPath=../../x\n');
+  const sources = findSources({ platform: 'darwin', home, env: {} });
+  assert.deepEqual(sources.map((s) => [s.id, s.browser, s.profile]), [
+    ['chrome:Default', 'Google Chrome', 'Person 1 (person@example.com)'],
+    ['chrome:Profile 2', 'Google Chrome', 'Work'],
+    ['firefox:Profiles/abc.default-release', 'Firefox', 'default-release'],
+  ]);
+  assert.deepEqual(firefoxProfiles('[Profile0]\r\nName=A\r\nPath=p\r\n').map((p) => p.path), ['p']);
+});
+
+test('a Chromium profile: values decrypt with the host hash; expired, partitioned and app-bound cookies stay', (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'Cookies');
+  chromeDb(file, [
+    { host: '.example.com', name: 'sid', enc: cbc('synthetic-session', '.example.com') },
+    { host: 'app.example.com', name: 'pref', value: 'plain' },
+    { host: '.example.com', name: 'old', enc: cbc('x', '.example.com'), expires: NOW - 10 },
+    { host: '.example.com', name: 'chips', enc: cbc('x', '.example.com'), partition: 'https://other.example' },
+    { host: '.example.com', name: 'bound', enc: Buffer.concat([Buffer.from('v20'), randomBytes(40)]) },
+    { host: '.example.com', name: 'session', enc: cbc('until-quit', '.example.com'), expires: null, samesite: 0, secure: 0 },
+    { host: '.other.example', name: 'tok', enc: cbc('elsewhere', '.other.example') },
+  ]);
+  const source = chromeSource(file);
+  assert.deepEqual(listSites(source, NOW), [{ site: 'example.com', cookies: 4 }, { site: 'other.example', cookies: 1 }]);
+  const keep = (host: string): boolean => siteOfHost(host) === 'example.com';
+  assert.equal(needsKey(source, keep, NOW), true);
+  assert.equal(needsKey(source, (h) => h === 'app.example.com', NOW), false);
+  const { cookies, unreadable } = readCookies(source, keep, { v10: cbcKey(PASSWORD, 1003) }, NOW);
+  assert.equal(unreadable, 1);
+  assert.deepEqual(cookies.map((c) => [c.host, c.name, c.value, c.sameSite, c.expires]), [
+    ['.example.com', 'sid', 'synthetic-session', 'lax', NOW + 3600],
+    ['app.example.com', 'pref', 'plain', 'lax', NOW + 3600],
+    // SameSite=None without Secure is no valid cookie: it goes in unspecified.
+    ['.example.com', 'session', 'until-quit', 'unspecified', null],
+  ]);
+  // Another key opens nothing.
+  assert.equal(readCookies(source, keep, { v10: cbcKey('wrong', 1003) }, NOW).unreadable, 3);
+});
+
+test('a value whose host hash belongs to another host is refused; old databases carry no hash', () => {
+  const keys = { v10: cbcKey(PASSWORD, 1003) };
+  assert.equal(decryptValue(cbc('moved', '.evil.example'), '.example.com', 24, keys), null);
+  assert.equal(decryptValue(cbc('legacy', '.example.com', MAC_KEY, false), '.example.com', 23, keys), 'legacy');
+  const winKey = randomBytes(32);
+  assert.equal(decryptValue(gcm('windows', '.example.com', winKey), '.example.com', 24, { v10: { alg: 'gcm', key: winKey } }), 'windows');
+  const tampered = gcm('windows', '.example.com', winKey);
+  tampered[20] = (tampered[20] ?? 0) ^ 1;
+  assert.equal(decryptValue(tampered, '.example.com', 24, { v10: { alg: 'gcm', key: winKey } }), null);
+});
+
+test('a Firefox profile: containers and partitions stay; expiry in seconds or milliseconds', (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'cookies.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE moz_cookies(id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL DEFAULT '', name TEXT, value TEXT,
+    host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, creationTime INTEGER, isSecure INTEGER, isHttpOnly INTEGER,
+    inBrowserElement INTEGER DEFAULT 0, sameSite INTEGER DEFAULT 0)`);
+  const insert = db.prepare('INSERT INTO moz_cookies(originAttributes, name, value, host, path, expiry, isSecure, isHttpOnly, sameSite) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)');
+  insert.run('', 'a', 'one', '.example.com', '/', NOW + 60, 1);
+  insert.run('', 'b', 'two', 'example.com', '/', (NOW + 120) * 1000, 2);
+  insert.run('^userContextId=2', 'c', 'container', '.example.com', '/', NOW + 60, 1);
+  insert.run('^partitionKey=%28https%2Cother.example%29', 'd', 'partitioned', '.example.com', '/', NOW + 60, 1);
+  insert.run('', 'e', 'gone', '.example.com', '/', NOW - 60, 1);
+  db.close();
+  const source: CookieSource = { id: 'firefox:p', kind: 'firefox', browser: 'Firefox', profile: 'p', root: dir, cookies: file };
+  assert.equal(needsKey(source, () => true, NOW), false);
+  const { cookies } = readCookies(source, () => true, {}, NOW);
+  assert.deepEqual(cookies.map((c) => [c.name, c.value, c.sameSite, c.expires]), [['a', 'one', 'lax', NOW + 60], ['b', 'two', 'strict', NOW + 120]]);
+});
+
+test('a database GateRook does not know, or one it can\'t read, ends in a message the person can act on', (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'Cookies');
+  const db = new DatabaseSync(file);
+  db.exec('CREATE TABLE cookies(x TEXT)');
+  db.close();
+  assert.throws(() => listSites(chromeSource(file)), /form GateRook doesn't know/);
+  assert.throws(() => listSites(chromeSource(join(dir, 'missing'))), CookieReadError);
+});
+
+test('macOS: the helper is asked for the fixed item of the browser only, and its refusals become actions', async () => {
+  const source: CookieSource = { id: 'brave:Default', kind: 'brave', browser: 'Brave', profile: 'P', root: '/x', cookies: '/x/Cookies' };
+  const calls: { file: string; args: readonly string[]; input: string }[] = [];
+  let answer = JSON.stringify({ ok: true, password: PASSWORD });
+  const run = async (file: string, args: readonly string[], input: string) => {
+    calls.push({ file, args, input });
+    return { code: 0, out: Buffer.from(answer) };
+  };
+  const keys = await browserKeys(source, { platform: 'darwin', helper: '/app/native/gaterook-browser-key', run });
+  assert.deepEqual(keys.v10?.key, MAC_KEY);
+  assert.deepEqual(calls, [{ file: '/app/native/gaterook-browser-key', args: [], input: '{"service":"Brave Safe Storage"}' }]);
+  answer = JSON.stringify({ ok: false, error: 'missing' });
+  await assert.rejects(browserKeys(source, { platform: 'darwin', helper: '/h', run }), /Open Brave once/);
+  answer = JSON.stringify({ ok: false, error: 'cancelled' });
+  await assert.rejects(browserKeys(source, { platform: 'darwin', helper: '/h', run }), /choose Allow/);
+  answer = 'not json';
+  await assert.rejects(browserKeys(source, { platform: 'darwin', helper: '/h', run }), CookieReadError);
+  // Firefox needs no key: no program runs.
+  calls.length = 0;
+  assert.deepEqual(await browserKeys({ ...source, kind: 'firefox' }, { platform: 'darwin', helper: '/h', run }), {});
+  assert.equal(calls.length, 0);
+});
+
+test('Windows: the protected key goes on standard input, never the command line, and a short answer is refused', async (t) => {
+  const root = tempDir(t);
+  const blob = randomBytes(64);
+  writeFileSync(join(root, 'Local State'), JSON.stringify({ os_crypt: { encrypted_key: Buffer.concat([Buffer.from('DPAPI'), blob]).toString('base64') } }));
+  const source: CookieSource = { id: 'edge:Default', kind: 'edge', browser: 'Microsoft Edge', profile: 'P', root, cookies: join(root, 'Cookies') };
+  const key = randomBytes(32);
+  const seen: { args: readonly string[]; input: string }[] = [];
+  let out = key.toString('base64');
+  const run = async (_file: string, args: readonly string[], input: string) => {
+    seen.push({ args, input });
+    return { code: 0, out: Buffer.from(out) };
+  };
+  const keys = await browserKeys(source, { platform: 'win32', helper: null, run });
+  assert.deepEqual(keys.v10, { alg: 'gcm', key });
+  assert.equal(seen[0]?.input, `${blob.toString('base64')}\n`);
+  assert.ok(!seen[0]?.args.join(' ').includes(blob.toString('base64')));
+  out = randomBytes(16).toString('base64');
+  await assert.rejects(browserKeys(source, { platform: 'win32', helper: null, run }), /Windows didn't open/);
+});

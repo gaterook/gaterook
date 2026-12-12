@@ -158,6 +158,52 @@ export interface RunBrowserPick {
   readonly url: string;
 }
 
+/** A profile of a browser on this computer whose sign-ins can be imported (docs/coding-agents.md §6.8). */
+export interface BrowserProfile {
+  /** Main's own name for it: main finds the profile again by it, never by a path from the page. */
+  readonly id: string;
+  readonly browser: string;
+  readonly profile: string;
+}
+
+/** A site whose sign-in cookies the browsers of task runs start with. */
+export interface ImportedSite {
+  /** Its registrable domain: `google.com` also covers `mail.google.com`. */
+  readonly site: string;
+  readonly cookies: number;
+  /** The browser and profile it came from. */
+  readonly from: string;
+  readonly importedAt: string;
+}
+
+/** Sign-ins from the person's browsers: what can be imported, what is, and the domains never imported. */
+export interface BrowserSignIns {
+  /** Why nothing can be imported on this computer, or null. */
+  readonly unavailable: string | null;
+  readonly profiles: readonly BrowserProfile[];
+  readonly sites: readonly ImportedSite[];
+  readonly excluded: readonly string[];
+}
+
+/** A site of a profile's cookies, before the person imports it. Counts only: never a cookie's name or value. */
+export interface ProfileSite {
+  readonly site: string;
+  readonly cookies: number;
+  readonly imported: boolean;
+  /** Under a domain the person never imports. */
+  readonly excluded: boolean;
+}
+
+export interface CookieImportResult {
+  readonly sites: number;
+  readonly cookies: number;
+  /** Cookies the browser protects so that no other program can read them. */
+  readonly unreadable: number;
+  readonly state: BrowserSignIns;
+}
+
+export type BrowserSignInsAction = 'state' | 'sites' | 'import' | 'remove' | 'exclude' | 'include';
+
 /** The pane's place in the window, in CSS pixels of the page. */
 export interface PaneRect {
   readonly x: number;
@@ -224,6 +270,7 @@ export const IPC = {
   openChatLink: 'gw:open-chat-link',
   showRunBrowser: 'gw:show-run-browser',
   runBrowserAction: 'gw:run-browser-action',
+  browserSignIns: 'gw:browser-sign-ins',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
   incomingChanged: 'gw:incoming-changed',

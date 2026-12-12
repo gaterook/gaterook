@@ -425,6 +425,8 @@ public class RunService {
   private final TaskSkillRecommender recommender;
   private final FileGrants grants;
   private final SettingStore settings;
+  /** The mode a new task starts in: the last one the person chose, for every project and agent. */
+  private final RunModePreference runMode;
   private final Masker masker;
   private final RunEvents events;
   private final GatewayPaths paths;
@@ -491,6 +493,7 @@ public class RunService {
     this.browser = browser;
     this.grants = grants;
     this.settings = settings;
+    this.runMode = new RunModePreference(settings);
     this.masker = masker;
     this.events = events;
     this.paths = paths;
@@ -686,9 +689,10 @@ public class RunService {
     String id = Ids.next("rp_");
     String recentModel = accounts.recentModels(account.id()).stream().findFirst().filter(value -> !value.isEmpty())
         .orElse(null);
+    // The last mode the person chose, whichever project or agent this task uses.
     Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
         folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
-        agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), recentModel, null, message.text(),
+        agent.id(), agent.name(), account.id(), account.name(), runMode.get().id(), recentModel, null, message.text(),
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires,
         "github".equals(connection.kind()) && !"Open".equals(issue.status()) ? null : settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
@@ -914,6 +918,7 @@ public class RunService {
           firstAttachments = prepare(draft.getId(), 0, broker, selected);
           draft.setTokenIds(JSON.writeValueAsString(issued.tokenIds()));
           row = rows.insert(draft);
+          runMode.remember(mode);
         } catch (RuntimeException e) {
           tokens.revoke(issued.tokenIds(), "The run could not start.");
           throw e;
@@ -1687,6 +1692,7 @@ public class RunService {
       throw failure;
     }
     if (mode != was) {
+      runMode.remember(mode);
       run.items().put(run.nextId("notice"), "notice", JsonNodeFactory.instance.objectNode().put("level", "info")
           .put("text", "Mode: " + label(mode) + ". GateRook decides the agent's requests this way from now on; "
               + "the agent follows it from its next turn.")
@@ -4461,6 +4467,20 @@ public class RunService {
       case EDIT -> "Edit in its worktree";
       case BYPASS -> "Bypass permissions";
     };
+  }
+
+  /**
+   * Remembers {@code modeId} for every new task. Bypass permissions needs the same confirmation as a run that starts
+   * in it: choosing it here is what later tasks use, including in another project or with another agent.
+   */
+  public Mode rememberMode(String modeId, String confirm) {
+    Mode mode = mode(modeId);
+    if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+      throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
+          + "without asking, outside its worktree too. Confirm it to use it for new tasks.", "/confirm");
+    }
+    runMode.remember(mode);
+    return mode;
   }
 
   private static Mode mode(String id) {

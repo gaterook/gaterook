@@ -93,6 +93,9 @@
         <label class="gw-switch__label" for="st-agent-browser">Browser for task agents</label>
         <p class="gw-switch__hint" id="st-agent-browser-hint">Open the task's own browser with View in browser. Agents ask before opening a new site, except in Bypass permissions. Sharing your own tab or using a macOS window always needs your approval. Turning this off closes task browsers and ends shared access.</p>
       </div>
+      @if (desktop.browserSignInsAvailable) {
+        <gw-browser-sign-ins class="gw-stack" />
+      }
     </div>
   </section>
 
