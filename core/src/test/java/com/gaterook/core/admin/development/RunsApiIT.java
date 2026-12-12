@@ -3171,8 +3171,12 @@ class RunsApiIT {
       api.expect(200, HttpMethod.POST, publish, one);
       awaitRun(id, RunsApiIT::idle, "the local merge request to reach the agent");
       String message = said(id).getLast();
-      assertThat(message).contains("into \"develop\"", branch, firstTree.getFileName().toString())
+      assertThat(message).contains("into \"develop\"", branch, firstTree.getFileName().toString(),
+              "Follow the merge steps in your task instructions")
           .doesNotContain(secondTree.getFileName().toString(), firstDevelop, secondDevelop, "Reviewed HEAD", "Run base");
+      // The steps came with the task instructions, in the run's first message.
+      assertThat(prompts(id).getFirst()).contains("To merge the task branch into another branch",
+          "merge again on its new tip");
     } finally {
       if (id != null && branch != null) api.send(HttpMethod.POST, "/api/development/runs/" + id + "/discard",
           Map.of("confirm", branch));

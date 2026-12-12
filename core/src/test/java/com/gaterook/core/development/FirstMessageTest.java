@@ -50,6 +50,27 @@ class FirstMessageTest {
   }
 
   @Test
+  void everySessionGetsTheMergeStepsOnceWithTheTaskInstructions() {
+    var repositories = List.of(new RunRepository("one", "/repos/shop", "/workspace/shop", "pay-311", "main", "abc"));
+    var next = new AgentSession.Prompt("Merge to develop.", List.of(), "next");
+    for (String prompt : List.of(FirstMessage.instructions("PAY-311", repositories, null),
+        FirstMessage.afterSwitch("PAY-311", repositories, null, null, next).text(),
+        FirstMessage.continuation(next, null).text(),
+        FirstMessage.newConversation("PAY-311", repositories, null, null, false, next).text())) {
+      assertThat(prompt).containsOnlyOnce(FirstMessage.MERGE_STEPS);
+    }
+    // What makes merges work while other agents merge into the same branch, as Claude Desktop's sessions merge.
+    assertThat(FirstMessage.MERGE_STEPS).startsWith("To merge the task branch into another branch")
+        .contains("Other agents may merge into the same branch at any time", "in the foreground",
+            "Leave the task branch as reviewed", "Never stash, reset or switch branches there",
+            "git worktree add --detach <folder> refs/heads/<target>", "merge --no-ff refs/heads/<task branch>",
+            "keeping the intent of both sides", "only when a conflict needs a product decision",
+            "no conflict markers or unmerged files remain", "merge --ff-only <merge>",
+            "git update-ref refs/heads/<target> <merge>", "merge again on its new tip", "Remove the temporary worktree")
+        .containsSubsequence("1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ");
+  }
+
+  @Test
   void aConversationReopenedAfterGateRooksStopHearsOnceThatItsTurnWasCutShort() {
     var message = new AgentSession.Prompt("Continue.", List.of(), "user-4", true);
     var afterStop = FirstMessage.continuation(message, null, true);
