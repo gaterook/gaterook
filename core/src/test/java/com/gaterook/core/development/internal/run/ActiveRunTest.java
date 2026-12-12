@@ -65,6 +65,7 @@ class ActiveRunTest {
 
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
   private final AtomicInteger ended = new AtomicInteger();
+  private final AtomicInteger backgroundChanges = new AtomicInteger();
   private final List<ActiveRun.Queued> sent = new ArrayList<>();
   /** What each turn the run started sent to the agent. */
   private final List<AgentSession.Prompt> turns = new ArrayList<>();
@@ -126,6 +127,11 @@ class ActiveRunTest {
       @Override
       public void queueChanged(ActiveRun r) {
         queueChanges.add(true);
+      }
+
+      @Override
+      public void backgroundChanged(ActiveRun r) {
+        backgroundChanges.incrementAndGet();
       }
     });
   }
@@ -492,6 +498,34 @@ class ActiveRunTest {
     assertThat(run.allowsPersonalControl()).isTrue();
     assertThat(run.acceptsWorkerGrant(run.workerEpoch())).isTrue();
     assertThat(run.acceptsWorkerGrant(interrupted)).isFalse();
+  }
+
+  @Test
+  void anIdleRunWhoseAgentWorksInTheBackgroundKeepsItsProgramUntilThatWorkEnds() {
+    run.state(ActiveRun.IDLE, null);
+    assertThat(run.vacant()).isTrue();
+
+    // The agent's turn ended with a command of its still running: it goes on by itself when the command ends.
+    run.background(1);
+    assertThat(run.background()).isEqualTo(1);
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+    assertThat(run.vacant()).isFalse();
+    assertThat(run.makeRoom()).as("closing it would end the command it waits for").isFalse();
+    assertThat(run.ending()).isFalse();
+    run.background(1);
+    assertThat(backgroundChanges).as("the pages hear of changes only").hasValue(1);
+
+    run.background(0);
+    assertThat(run.vacant()).isTrue();
+    assertThat(backgroundChanges).hasValue(2);
+
+    // Its program's end ends that work too.
+    run.background(2);
+    run.exited(0, List.of());
+    assertThat(run.background()).isZero();
+    run.background(1);
+    assertThat(run.background()).isZero();
+    assertThat(backgroundChanges).hasValue(3);
   }
 
   @Test

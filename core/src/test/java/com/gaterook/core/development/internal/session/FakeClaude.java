@@ -37,9 +37,11 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code todo} (two steps, or the steps given as {@code +done|>in progress|pending}), {@code subagent} (text of a
  * subagent), {@code agent <description>} (a subagent that reads a file and finishes), {@code agentwait
  * <description>} (a subagent that works until GateRook stops its task),
- * {@code half <text>} (text that never ends its block), {@code background <commands>} (once this turn ends, takes a
- * turn by itself that runs the commands, {@code \n} between them, as Claude Code goes on when a command it left running
- * in the background ends),
+ * {@code half <text>} (text that never ends its block), {@code background <commands>} (leaves a command running in the
+ * background, reported as Claude Code 2.1.332 does: its {@code Bash} call, the {@code background_tasks_changed} list
+ * and a backgrounded {@code task_started}; once this turn ended and no {@code background.hold} is next to the program,
+ * the command ends with its {@code task_notification} and an empty list, and Claude takes a turn by itself that runs
+ * the commands, {@code \n} between them),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
@@ -65,8 +67,11 @@ public final class FakeClaude {
   private static volatile String model;
   /** The task GateRook asked to stop ({@code stop_task}). */
   private static volatile String stopTask;
-  /** The commands of the turn it takes by itself once the current turn ends ({@code background}). */
-  private static String background;
+  /** A command left running in the background: its call, its task and the commands of the turn its end begins. */
+  private record Background(String call, String task, String commands) {}
+
+  /** The command this turn leaves running in the background ({@code background}). */
+  private static Background background;
   private static String session;
   private static Path record;
   private static String mcpConfig;
@@ -242,6 +247,9 @@ public final class FakeClaude {
 
   private static void turn(JsonNode turn) throws Exception {
     interrupt = false;
+    if ("background-ended".equals(turn.path("type").asString(""))) {
+      turn = backgroundEnded(turn);
+    }
     JsonNode content = turn.get("message").get("content");
     String text = content.isString() ? content.asString() : content.get(0).get("text").asString();
     emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
@@ -283,7 +291,7 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
-        case "background" -> background = rest.replace("\\n", "\n");
+        case "background" -> background(rest.replace("\\n", "\n"));
         case "limit" -> {
           limited();
           return;
@@ -482,16 +490,59 @@ public final class FakeClaude {
     // A turn Claude took by itself answers no message of GateRook's.
     turnResult(turn.has("uuid") ? List.of(turn) : List.<JsonNode>of(), 0);
     if (background != null) {
-      String commands = background;
+      Background running = background;
       background = null;
-      // The command it left running in the background ends: Claude reads the notice as a turn of its own.
-      emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", id("task_"))
-          .put("tool_use_id", id("toolu_")).put("status", "completed").put("summary", "The command finished"));
-      ObjectNode own = object().put("type", "user");
-      own.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text")
-          .put("text", commands);
-      TURNS.add(own);
+      // The command runs on after the turn while background.hold is there; its end comes as a turn of its own.
+      Path hold = Path.of(System.getProperty("fake.claude.home", ".")).resolve("background.hold");
+      Thread.ofPlatform().daemon().start(() -> {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        try {
+          while (Files.exists(hold) && System.nanoTime() < until) Thread.sleep(20);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        TURNS.add(object().put("type", "background-ended").put("call", running.call()).put("task", running.task())
+            .put("commands", running.commands()));
+      });
     }
+  }
+
+  /** Starts a command in the background as Claude Code does: its call answers at once, and the task runs on. */
+  private static void background(String commands) {
+    String call = id("toolu_");
+    String task = id("b");
+    assistant(id("msg_"), toolUse(call, "Bash", object().put("command", "./run-tests")
+        .put("description", "Run the tests").put("run_in_background", true)), null);
+    emit(backgroundTasks(task));
+    emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task).put("tool_use_id", call)
+        .put("description", "Run the tests").put("is_backgrounded", true).put("task_type", "local_bash"));
+    result(call, "Command running in background with ID: " + task + ".", false);
+    background = new Background(call, task, commands);
+  }
+
+  /** Claude's list of the tasks it runs in the background: the one given, or none. */
+  private static ObjectNode backgroundTasks(String task) {
+    ObjectNode f = object().put("type", "system").put("subtype", "background_tasks_changed");
+    ArrayNode tasks = f.putArray("tasks");
+    if (task != null) {
+      tasks.addObject().put("task_id", task).put("task_type", "local_bash").put("description", "Run the tests");
+    }
+    return f;
+  }
+
+  /** The command left running in the background ended: Claude says so, then reads the notice as a turn of its own. */
+  private static JsonNode backgroundEnded(JsonNode ended) {
+    String task = ended.get("task").asString();
+    emit(object().put("type", "system").put("subtype", "task_updated").put("task_id", task)
+        .set("patch", object().put("status", "completed")));
+    emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+        .put("tool_use_id", ended.get("call").asString()).put("status", "completed")
+        .put("summary", "Background command \"Run the tests\" completed (exit code 0)"));
+    emit(backgroundTasks(null));
+    ObjectNode own = object().put("type", "user");
+    own.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text")
+        .put("text", ended.get("commands").asString());
+    return own;
   }
 
   /** The check a separate session makes, by what its first message asks of it. */

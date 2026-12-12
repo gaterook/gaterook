@@ -129,6 +129,11 @@ class ClaudeStreamSessionTest {
       turns.add(end);
     }
 
+    @Override
+    public synchronized void background(int tasks) {
+      events.add("background " + tasks);
+    }
+
     synchronized List<String> events() {
       return List.copyOf(events);
     }
@@ -712,7 +717,8 @@ class ClaudeStreamSessionTest {
     // The command Claude left running in the background ends after its turn, and Claude goes on by itself: the run
     // hears that turn begin before its question, and end after the answer.
     assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
-    assertThat(sink.events()).containsExactly("ended end_turn", "started", "asked Commit it?", "ended end_turn");
+    assertThat(sink.events()).containsExactly("background 1", "ended end_turn", "started", "background 0",
+        "asked Commit it?", "ended end_turn");
     assertThat(sink.texts().values()).containsExactly("Started the tests", "answer: Yes");
     // No turn stays open after it: the run's next message starts one.
     session.prompt(new Prompt("say after", List.of()));
@@ -732,7 +738,8 @@ class ClaudeStreamSessionTest {
       Thread.sleep(20);
     }
     assertThat(sink.texts()).as("Claude went on by itself").containsValue("waiting");
-    assertThat(sink.events()).as("the run was asked and declined").endsWith("started");
+    assertThat(sink.events()).as("the run was asked and declined").endsWith("started")
+        .containsSubsequence("ended end_turn", "started", "background 0");
 
     // The session took no turn: the run's message isn't refused as one sent while Claude works on the last.
     session.prompt(new Prompt("say after", List.of()));
@@ -742,6 +749,83 @@ class ClaudeStreamSessionTest {
     assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
     assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
     assertThat(sink.texts().values()).contains("after");
+  }
+
+  @Test
+  void workClaudeLeavesRunningInTheBackgroundIsHeardUntilItEndsAndClaudeGoesOn() throws Exception {
+    Path hold = Files.createFile(claude.getParent().resolve("background.hold"));
+    open(Mode.EDIT);
+    session.prompt(new Prompt("background say The tests passed\nsay Started the tests", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+
+    // Its turn ended with the tests still running: the run heard of them, and of no turn since.
+    Thread.sleep(300);
+    assertThat(sink.events()).containsExactly("background 1", "ended end_turn");
+    String call = calls().getFirst().itemId();
+    assertThat(last(call).status()).as("the command runs on").isEqualTo(RunItem.ToolStatus.PENDING);
+
+    // They end: their call says how, and Claude goes on by itself. The run hears that nothing runs in the background
+    // with Claude's first response, once that turn began: no pause that waits for the person comes in between.
+    Files.delete(hold);
+    assertThat(sink.turn().stopReason()).as("Claude's own turn").isEqualTo("end_turn");
+    assertThat(sink.events()).containsExactly("background 1", "ended end_turn", "started", "background 0",
+        "ended end_turn");
+    assertThat(last(call).status()).isEqualTo(RunItem.ToolStatus.COMPLETED);
+    assertThat(last(call).output()).isEqualTo("Background command \"Run the tests\" completed (exit code 0)");
+    assertThat(sink.texts().values()).containsExactly("Started the tests", "The tests passed");
+  }
+
+  @Test
+  void theBackgroundTasksAreClaudesListLessItsOwnOrTheBackgroundedTasksOfAProgramWithoutOne() {
+    Sink heard = new Sink();
+    ClaudeFrames frames = new ClaudeFrames(heard, JSON, List.of());
+    frames.opened("5b0e4bd6-0f93-4a49-9b30-0c4b1c7e8f15", false);
+
+    // A program without the list: a backgrounded task counts from its start to its notification.
+    frames.frame(task("task_started", "b1", "local_bash", true));
+    frames.frame(task("task_started", "a1", "local_agent", false));
+    frames.frame(task("task_started", "a2", "local_agent", true));
+    frames.frame(task("task_notification", "a1", null, false));
+    frames.frame(task("task_notification", "b1", null, false));
+    // The task that ended wakes Claude: the run hears of it with Claude's next response, in the turn it woke for.
+    assertThat(heard.events()).containsExactly("background 1", "background 2");
+    frames.frame(json("{\"type\": \"stream_event\", \"parent_tool_use_id\": null, \"event\": "
+        + "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_1\"}}}"));
+    assertThat(heard.events()).containsExactly("background 1", "background 2", "background 1");
+
+    // The list, once a program sends one, is all there is, less what Claude Code runs for itself.
+    frames.frame(json("""
+        {"type": "system", "subtype": "background_tasks_changed", "tasks": [
+          {"task_id": "m1", "task_type": "monitor"}, {"task_id": "d1", "task_type": "dream"},
+          {"task_id": "x1", "task_type": "local_bash", "ambient": true}, {"task_id": "b2", "task_type": "local_bash"},
+          {"task_type": "local_bash"}, "b3"]}"""));
+    assertThat(heard.events()).endsWith("background 1", "background 2");
+    frames.frame(task("task_notification", "m1", null, false));
+    frames.frame(task("task_started", "b4", "local_bash", true));
+    frames.frame(json("{\"type\": \"system\", \"subtype\": \"background_tasks_changed\", \"tasks\": []}"));
+    assertThat(heard.events()).as("only the next list and Claude's response say they ended").hasSize(4);
+    // A turn that ends, or a notice that ended one without a response, says what still runs.
+    frames.result(json("{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, "
+        + "\"stop_reason\": \"end_turn\"}"), false);
+    assertThat(heard.events()).hasSize(5).endsWith("background 0");
+
+    // A new program of the session starts with nothing in the background: the last one's tasks ended with it.
+    frames.frame(json("{\"type\": \"system\", \"subtype\": \"background_tasks_changed\", \"tasks\": "
+        + "[{\"task_id\": \"b5\", \"task_type\": \"local_bash\"}]}"));
+    frames.opened("5b0e4bd6-0f93-4a49-9b30-0c4b1c7e8f15", true);
+    frames.frame(task("task_started", "b6", "local_bash", true));
+    assertThat(heard.events()).containsExactly("background 1", "background 2", "background 1", "background 2",
+        "background 0", "background 1", "background 0", "background 1");
+  }
+
+  private static JsonNode task(String subtype, String id, String type, boolean backgrounded) {
+    var f = JSON.createObjectNode().put("type", "system").put("subtype", subtype).put("task_id", id)
+        .put("is_backgrounded", backgrounded);
+    return type == null ? f.put("status", "completed") : f.put("task_type", type);
+  }
+
+  private static JsonNode json(String text) {
+    return JSON.readTree(text);
   }
 
   @Test

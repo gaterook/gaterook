@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
+import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, phaseOf, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -132,6 +132,25 @@ describe('a run’s status', () => {
     // A new agent waiting for its first message waits for nothing in particular.
     expect(needsYou(run({ state: 'idle', needsContext: true }))).toBe(false);
     expect(runStatus(run({ state: 'idle', needsContext: true }))).toMatchObject({ label: 'Ready for your message' });
+  });
+
+  it('works in the background while its agent has work running there, and waits for you once it ended', () => {
+    // Claude Code ended its turn with the tests it started in the background still running: it goes on by itself.
+    const plan = { done: 4, total: 5, current: 'Run the core suite' };
+    const background = run({ state: 'idle', background: 1, plan });
+    expect(runStatus(background)).toMatchObject({ label: 'Working in the background', badge: false, fragment: null });
+    expect(needsYou(background)).toBe(false);
+    expect(needsYouOn(background, false)).toBe(false);
+    expect(phaseOf(background)).toBe('work');
+    expect(phaseOf(run({ state: 'idle', background: 1, plan: { done: 5, total: 5, current: null } }))).toBe('work');
+    // A request or a question of its still waits for you.
+    expect(runStatus({ ...background, waiting: 'question' })).toMatchObject({ label: 'Asked a question' });
+    expect(needsYou({ ...background, waiting: 'question' })).toBe(true);
+    expect(needsYou({ ...background, approvals: 1 })).toBe(true);
+    // Once that work ended, or with no program left to do it, the turn it ended waits for you.
+    expect(runStatus({ ...background, background: 0 })).toMatchObject({ label: 'Waiting for your reply', badge: true });
+    expect(needsYou({ ...background, background: 0 })).toBe(true);
+    expect(runStatus({ ...background, state: 'ready' })).toMatchObject({ label: 'Waiting for your reply' });
   });
 
   it('opens an issue on the run that waits for you, else one that works, else the newest; tabs go oldest first', () => {

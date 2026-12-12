@@ -35,6 +35,8 @@ final class ClaudeFrames {
 
   static final int MAX_OUTPUT = 2_000;
   private static final int MAX_INPUT = 1 << 20;
+  /** The most background tasks counted: past that, the run shows the same, and their ids would only take room. */
+  static final int MAX_BACKGROUND = 1_000;
 
   private record Block(String kind, String itemId, String name, StringBuilder input) {}
 
@@ -58,6 +60,23 @@ final class ClaudeFrames {
   private final Set<String> background = new HashSet<>();
   /** Subagent calls that were stopped: their call's result, an error, doesn't make them failed. */
   private final Set<String> stopped = new HashSet<>();
+  /**
+   * The tasks Claude runs in the background, by task id: commands, subagents and monitors whose end wakes it. They are
+   * the list of its last {@code background_tasks_changed}, or, from a program that sends none, the tasks a
+   * backgrounded {@code task_started} began and no {@code task_notification} ended yet.
+   */
+  private final Set<String> running = new HashSet<>();
+  /** Whether this program lists its background tasks itself ({@code background_tasks_changed}). */
+  private boolean listing;
+  /** How many background tasks the run last heard of. */
+  private int reported;
+  /**
+   * Fewer tasks run than the run heard of. The work that ended wakes Claude, so the run hears of it with Claude's next
+   * response or the end of its turn: never as a pause, waiting for the person, just before the turn it wakes for.
+   */
+  private boolean falling;
+  /** A new program started: the run hears its count, none, with its first frame, on the reader's thread. */
+  private boolean restarted;
   private String message;
   private String assistantError;
   private RunItem.Limit accountLimit;
@@ -73,10 +92,23 @@ final class ClaudeFrames {
     this.resumed = resumed;
     processKey = UUID.randomUUID().toString();
     processTotals = false;
+    // The last program's background tasks ended with it.
+    running.clear();
+    listing = false;
+    falling = false;
+    restarted = true;
   }
 
   /** One frame that is not a control message. */
   void frame(JsonNode f) {
+    if (restarted) {
+      restarted = false;
+      tell();
+    }
+    if (falling && response(f)) {
+      // Claude responds: the turn the ended work woke it for began first.
+      tell();
+    }
     switch (ClaudeTools.text(f, "type") == null ? "" : ClaudeTools.text(f, "type")) {
       case "stream_event" -> {
         if (main(f)) {
@@ -105,6 +137,7 @@ final class ClaudeFrames {
               Notice.Level.INFO, "Claude Code compacted the conversation to make room."));
           case "task_started" -> taskStarted(f);
           case "task_notification" -> taskEnded(f);
+          case "background_tasks_changed" -> backgroundTasks(f.get("tasks"));
           default -> {
             // Other system frames change nothing in the conversation.
           }
@@ -122,6 +155,10 @@ final class ClaudeFrames {
    * @param interrupted whether the run asked Claude to stop this turn
    */
   TurnEnd result(JsonNode f, boolean interrupted) {
+    if (falling) {
+      // A turn ends, or a notice ended one without a response: the run waits on what still runs in the background.
+      tell();
+    }
     String finalError = assistantError;
     assistantError = null;
     JsonNode u = f.get("usage");
@@ -209,6 +246,11 @@ final class ClaudeFrames {
   private void taskStarted(JsonNode f) {
     String call = ClaudeTools.text(f, "tool_use_id");
     String task = ClaudeTools.text(f, "task_id");
+    if (!listing && task != null && f.path("is_backgrounded").asBoolean(false) && wakes(f)
+        && running.size() < MAX_BACKGROUND) {
+      running.add(task);
+      report();
+    }
     if (call == null || task == null || !tools.contains(call)) {
       return;
     }
@@ -218,8 +260,13 @@ final class ClaudeFrames {
     }
   }
 
-  /** A subagent ended: completed, failed, or stopped. Its summary is its call's result. */
+  /** A task ended: completed, failed, or stopped. A subagent's summary is its call's result. */
   private void taskEnded(JsonNode f) {
+    String task = ClaudeTools.text(f, "task_id");
+    // A program that lists its background tasks sends the list without the task next.
+    if (!listing && task != null && running.remove(task)) {
+      report();
+    }
     String call = ClaudeTools.text(f, "tool_use_id");
     if (call == null || !tools.contains(call)) {
       return;
@@ -238,6 +285,46 @@ final class ClaudeFrames {
     String summary = ClaudeTools.text(f, "summary");
     sink.item(new ToolCall(call, null, null, ended, null, null, summary == null || summary.isBlank() ? null
         : cut(summary)));
+  }
+
+  /**
+   * Claude's whole list of the tasks it runs in the background, as Claude Code 2.1 sends it each time it changes. Like
+   * Claude Desktop, the run leaves out what Claude Code runs for itself: {@code ambient} tasks and its {@code dream}.
+   */
+  private void backgroundTasks(JsonNode tasks) {
+    listing = true;
+    running.clear();
+    if (tasks != null && tasks.isArray()) {
+      for (JsonNode t : tasks) {
+        String task = ClaudeTools.text(t, "task_id");
+        if (task != null && wakes(t) && running.size() < MAX_BACKGROUND) {
+          running.add(task);
+        }
+      }
+    }
+    report();
+  }
+
+  /** Whether a background task is one whose end wakes Claude to go on: not one Claude Code runs for itself. */
+  private static boolean wakes(JsonNode task) {
+    return !task.path("ambient").asBoolean(false) && !"dream".equals(ClaudeTools.text(task, "task_type"));
+  }
+
+  /** Tells the run how many background tasks run when there are more, and holds a fall back (see {@link #falling}). */
+  private void report() {
+    falling = running.size() < reported;
+    if (!falling) {
+      tell();
+    }
+  }
+
+  /** Tells the run how many background tasks run, when that changed. */
+  private void tell() {
+    falling = false;
+    if (running.size() != reported) {
+      reported = running.size();
+      sink.background(reported);
+    }
   }
 
   /** Ends the text and thinking still streaming: their turn ended, was interrupted, or the program ended. */

@@ -635,6 +635,11 @@ export interface Run {
   readonly modePending?: boolean;
   /** The turn in progress takes the person's messages now: the agent reads them at its next step. */
   readonly takesInput?: boolean;
+  /**
+   * How many tasks the agent left running in the background still run (commands, subagents, monitors). When one ends,
+   * the agent goes on by itself, so an idle run with any works in the background. Older cores omit it.
+   */
+  readonly background?: number;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
