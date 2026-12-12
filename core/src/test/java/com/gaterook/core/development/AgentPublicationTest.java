@@ -18,11 +18,20 @@ class AgentPublicationTest {
         "2".repeat(40), "3".repeat(40), "main", "4".repeat(40), FORK);
     assertThat(AgentPublication.message("WEB-42", List.of(API, web)))
         .startsWith("Create a pull request").contains("Push only the reviewed task branch", "for that exact head and target",
-            "target tip in the named PR base repository", "Origin push destination \"example.test/fork/api\"",
+            "target branch in the named PR base repository", "Origin push destination \"example.test/fork/api\"",
             "PR base repository \"example.test/upstream/api\"", "Verify the pull request URL, head and base", "\"release/next\"", API.targetSha())
         .containsSubsequence("\"/tasks/api\"", "\"task/api\"", API.reviewedHead(), "\"/tasks/web\\nquoted \\\"name\\\"\"",
             "\"task/web\"", web.reviewedHead(), "\"main\"", web.targetSha())
         .doesNotContain("push only the existing target branch");
+  }
+
+  @Test
+  void aPullRequestTargetMayTakeOtherMergesButMustStillHoldTheReviewedTip() {
+    assertThat(AgentPublication.message("WEB-42", List.of(API)))
+        .contains("still contains the commit listed for it", "other merges into a target since the review are expected",
+            "If a target no longer contains its listed commit", "stop and report what changed",
+            "Target branch \"release/next\" at \"" + API.targetSha() + "\"")
+        .doesNotContain("Verify the current target tip");
   }
 
   @Test

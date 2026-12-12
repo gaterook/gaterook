@@ -3130,6 +3130,124 @@ class RunsApiIT {
     }
   }
 
+  /**
+   * Other tasks merge into the target of a merge or pull request chosen in Review while the person reads the choices
+   * and while the agent works, as several agents merging into develop at once do: the action goes on at the target's
+   * new tip. A target that no longer holds the reviewed tip, and work that changed since the review, still stop it.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"merge", "pr"})
+  void aBranchActionGoesOnWhileOtherMergesMoveItsTargetAndStopsWhenTheTargetOrTheWorkChanges(String action)
+      throws Exception {
+    boolean pr = "pr".equals(action);
+    JsonNode run = start("write queued.txt reviewed\nexit-after-reply", "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    String publish = route + "/agent-publication";
+    Path tree = Path.of(run.get("worktree").asString());
+    String target = "release/queue";
+    String ref = (pr ? "refs/remotes/origin/" : "refs/heads/") + target;
+    String command = "git status --short";
+    String refused = "Refresh the branch review before running this command.";
+    Path hold = base.resolve("bin").resolve(action + ".hold");
+    Path bash = Files.writeString(base.resolve("bin").resolve(action + ".bash"), command);
+    try {
+      awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
+      if (pr) origin("https://github.com/acme/shop.git");
+      String reviewed = TestRepos.head(tree);
+      TestRepos.git(repo, "update-ref", ref, reviewed);
+      JsonNode plan = plan(id);
+      JsonNode repository = plan.at("/repositories/0");
+      assertThat(repository.get(pr ? "targetBranches" : "localTargetBranches").get(target).asString())
+          .isEqualTo(reviewed);
+      var request = JSON.createObjectNode().put("action", action)
+          .put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get(pr ? "headSha" : "localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      var choice = request.putObject("targets").putObject(repository.get("id").asString()).put("branch", target)
+          .put("sha", reviewed);
+
+      // Another task merges into the target after the choices loaded: the branch the person chose still takes it.
+      String first = anotherMerge(ref);
+      Files.createFile(hold);
+      int before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      // More merges land before the agent's command and while the person decides on it: the command still runs.
+      anotherMerge(ref);
+      Files.delete(hold);
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      assertThat(ask.at("/payload/command").asString()).isEqualTo(command);
+      String moved = anotherMerge(ref);
+      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(),
+          "{\"optionId\":\"allow\"}");
+      awaitRun(id, RunsApiIT::idle, "the branch action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo("ran " + command);
+      assertThat(awaitItem(id, "permission", i -> ask.path("itemId").equals(i.path("itemId"))).at("/payload/state")
+          .asString()).isEqualTo("allowed");
+      int asked = items(id, "permission").size();
+
+      // The target is rewound to before the reviewed tip: the action's next command is refused, not asked, and a
+      // choice of the tip it no longer holds is stale.
+      choice.put("sha", moved);
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      TestRepos.git(repo, "update-ref", ref, first, moved);
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+      assertThat(items(id, "permission")).hasSize(asked);
+      assertThat(api.expect(409, HttpMethod.POST, publish, request).get("title").asString())
+          .isEqualTo("Target branch unavailable");
+
+      // Work that changed since the review stops the action too.
+      TestRepos.git(repo, "update-ref", ref, moved, first);
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      Files.writeString(tree.resolve("late.txt"), "New since the review\n");
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+      assertThat(items(id, "permission")).hasSize(asked);
+      assertThat(TestRepos.git(repo, "rev-parse", ref)).isEqualTo(moved);
+    } finally {
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(bash);
+      if (pr) noOrigin();
+      TestRepos.GIT.run(repo, "update-ref", "-d", ref);
+      api.send(HttpMethod.POST, route + "/stop", null);
+      api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
+    }
+  }
+
+  /** Another task's merge into {@code ref}, as another agent makes one: a merge commit on its tip, which moves on. */
+  private static String anotherMerge(String ref) throws Exception {
+    String tip = TestRepos.git(repo, "rev-parse", ref);
+    String task = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "Another task");
+    String merge = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-p", task, "-m",
+        "Merge another task");
+    TestRepos.git(repo, "update-ref", ref, merge, tip);
+    return merge;
+  }
+
+  /** Waits until the agent of a run has read more than {@code before} of its messages: GateRook began that turn. */
+  private static void awaitPrompt(String id, int before) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      try {
+        if (prompts(id).size() > before) return;
+      } catch (IOException | RuntimeException e) {
+        // The agent is still writing that line.
+      }
+      sleep(50);
+    }
+    throw new AssertionError("Timed out waiting for the agent of " + id + " to read a message");
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void aCompletedShellCommandUpdatesTheDisplayedBaseWhileItsTurnIsStillWorking(boolean confirmBypass) throws Exception {

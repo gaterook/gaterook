@@ -249,12 +249,16 @@ public final class Changes {
     return r.ok() && SHA.matcher(r.line()).matches() ? r.line() : null;
   }
 
-  /** Whether {@code commit} holds {@code ancestor} (or is it). */
+  /**
+   * Whether {@code commit} holds {@code ancestor} (or is it) in the history its commits record, without grafts or
+   * replace refs.
+   */
   public boolean contains(Path worktree, String commit, String ancestor) throws GitException {
     if (commit == null || !SHA.matcher(commit).matches() || ancestor == null || !SHA.matcher(ancestor).matches()) {
       throw new GitException("git could not compare the commits " + commit + " and " + ancestor + ".");
     }
-    GitRunner.Result r = git.run(worktree, "--no-replace-objects", "merge-base", "--is-ancestor", ancestor, commit);
+    GitRunner.Result r = git.run(worktree, GitRunner.TIMEOUT, Worktrees.REAL_HISTORY, "--no-replace-objects",
+        "merge-base", "--is-ancestor", ancestor, commit);
     if (r.exit() > 1) {
       throw new GitException("git could not compare the commits: " + r.problem());
     }
