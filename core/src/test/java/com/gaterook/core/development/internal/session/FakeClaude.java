@@ -36,7 +36,10 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code \n} for a new line), {@code plan <text>} (ExitPlanMode),
  * {@code todo} (two steps, or the steps given as {@code +done|>in progress|pending}), {@code subagent} (text of a
  * subagent), {@code agent <description>} (a subagent that reads a file and finishes), {@code agentwait
- * <description>} (a subagent that works until GateRook stops its task),
+ * <description>} (a subagent that works until GateRook stops its task), {@code agentmoved <description>} (a
+ * subagent moved to the background: its call answers at once, and it works on after the turn until its notice),
+ * {@code workflow <description>} (a workflow in the background: once the turn ends, it reports its agents and
+ * finishes), {@code workflowwait <description>} (the same, until GateRook stops its task),
  * {@code half <text>} (text that never ends its block), {@code background <commands>} (once this turn ends, takes a
  * turn by itself that runs the commands, {@code \n} between them, as Claude Code goes on when a command it left running
  * in the background ends),
@@ -67,6 +70,10 @@ public final class FakeClaude {
   private static volatile String stopTask;
   /** The commands of the turn it takes by itself once the current turn ends ({@code background}). */
   private static String background;
+  /** The call and task of the subagent that works on once the current turn ends ({@code agentmoved}). */
+  private static String[] moved;
+  /** The call, task and command of the workflow that runs once the current turn ends ({@code workflow}). */
+  private static String[] workflow;
   private static String session;
   private static Path record;
   private static String mcpConfig;
@@ -429,6 +436,43 @@ public final class FakeClaude {
               .put("summary", waits ? "Stopped" : "Found the answer"));
           result(call, waits ? "The task was stopped" : "The answer is 42", waits, null);
         }
+        case "agentmoved" -> {
+          // Claude Code 2.1 moves a foreground subagent to the background (Ctrl+B, or after a while by itself): its
+          // task started in the foreground, and its call answers at once while it works on.
+          String call = id("toolu_");
+          String task = id("task_");
+          assistant(id("msg_"), toolUse(call, "Agent", object().put("description", rest).put("prompt", "Please " + rest)
+              .put("subagent_type", "general-purpose")), null);
+          emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task)
+              .put("tool_use_id", call).put("description", rest).put("task_type", "local_agent")
+              .put("subagent_type", "general-purpose").put("is_backgrounded", false));
+          String read = id("toolu_");
+          assistant(id("msg_"), toolUse(read, "Read", object().put("file_path", "README.md")), call);
+          result(read, "# Read me", false, call);
+          ObjectNode moving = object().put("type", "system").put("subtype", "task_updated").put("task_id", task);
+          moving.putObject("patch").put("is_backgrounded", true);
+          emit(moving);
+          result(call, "Async agent launched successfully.\nagentId: a1 (internal ID - do not mention to user.)", false,
+              null, object().put("isAsync", true).put("status", "async_launched").put("agentId", "a1")
+                  .put("description", rest));
+          moved = new String[] {call, task};
+        }
+        case "workflow", "workflowwait" -> {
+          String call = id("toolu_");
+          String task = id("task_");
+          String script = "export const meta = { name: 'review', description: '" + rest + "' }\n"
+              + "await agent('Review the API')";
+          assistant(id("msg_"), toolUse(call, "Workflow", object().put("script", script)), null);
+          // Claude starts the workflow's task before it answers the call: the workflow runs in the background.
+          emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task)
+              .put("tool_use_id", call).put("description", rest).put("task_type", "local_workflow")
+              .put("workflow_name", "review").put("prompt", script));
+          result(call, "Workflow launched in background. Task ID: " + task + " Summary: " + rest
+              + "  You will be notified when it completes.", false, null, object().put("status", "async_launched")
+              .put("taskId", task).put("taskType", "local_workflow").put("workflowName", "review")
+              .put("runId", "wf_" + task).put("summary", rest));
+          workflow = new String[] {call, task, cmd};
+        }
         case "half" -> {
           String msg = id("msg_");
           stream(msg, object().put("type", "message_start").set("message", object().put("id", msg)));
@@ -481,6 +525,22 @@ public final class FakeClaude {
     emit(limit);
     // A turn Claude took by itself answers no message of GateRook's.
     turnResult(turn.has("uuid") ? List.of(turn) : List.<JsonNode>of(), 0);
+    if (moved != null) {
+      String call = moved[0];
+      String task = moved[1];
+      moved = null;
+      // The subagent works on after the turn and ends with its notice.
+      String grep = id("toolu_");
+      assistant(id("msg_"), toolUse(grep, "Grep", object().put("pattern", "TODO")), call);
+      result(grep, "src/App.java", false, call);
+      emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+          .put("tool_use_id", call).put("status", "completed").put("summary", "Found it"));
+    }
+    if (workflow != null) {
+      String[] run = workflow;
+      workflow = null;
+      workflowRuns(run[0], run[1], "workflowwait".equals(run[2]));
+    }
     if (background != null) {
       String commands = background;
       background = null;
@@ -662,6 +722,11 @@ public final class FakeClaude {
   }
 
   private static void result(String toolUseId, String text, boolean error, String parent) {
+    result(toolUseId, text, error, parent, null);
+  }
+
+  /** A tool's result; {@code toolUseResult} is the structured result Claude Code adds beside the text. */
+  private static void result(String toolUseId, String text, boolean error, String parent, JsonNode toolUseResult) {
     ObjectNode user = object().put("type", "user").put("session_id", session);
     if (parent == null) {
       user.putNull("parent_tool_use_id");
@@ -671,7 +736,50 @@ public final class FakeClaude {
     ObjectNode message = user.putObject("message").put("role", "user");
     message.putArray("content").addObject().put("type", "tool_result").put("tool_use_id", toolUseId)
         .put("content", text).put("is_error", error);
+    if (toolUseResult != null) {
+      user.set("tool_use_result", toolUseResult);
+    }
     emit(user);
+  }
+
+  /**
+   * A workflow's run after its turn, as Claude Code 2.1 reports it: its agents in the {@code workflow_progress} of its
+   * {@code task_progress} frames, the whole list again now and then, and its {@code task_notification} at the end,
+   * with the agents' last states when it completed. {@code waits}: it runs until GateRook stops its task.
+   */
+  private static void workflowRuns(String call, String task, boolean waits) throws InterruptedException {
+    long now = System.currentTimeMillis();
+    ArrayNode working = JSON.createArrayNode();
+    working.addObject().put("type", "workflow_phase").put("index", 0).put("title", "Review");
+    working.addObject().put("type", "workflow_agent").put("index", 0).put("label", "API logic").put("phaseIndex", 0)
+        .put("phaseTitle", "Review").put("state", "progress").put("startedAt", now).put("toolCalls", 3)
+        .put("lastToolName", "Read");
+    working.addObject().put("type", "workflow_agent").put("index", 1).put("label", "UI rules").put("phaseIndex", 0)
+        .put("phaseTitle", "Review").put("state", "done").put("startedAt", now).put("resultPreview", "No findings");
+    working.addObject().put("type", "workflow_agent").put("index", 2).put("label", "Copy").put("state", "start")
+        .put("queuedAt", now);
+    for (boolean resent : List.of(false, true)) {
+      ObjectNode progress = object().put("type", "system").put("subtype", "task_progress").put("task_id", task)
+          .put("tool_use_id", call).put("description", "Review: API logic").put("last_tool_name", "API logic");
+      progress.putObject("usage").put("total_tokens", 1200).put("tool_uses", 3).put("duration_ms", 900);
+      progress.set("workflow_progress", working);
+      if (resent) progress.put("resent", true);
+      emit(progress);
+    }
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (waits && !task.equals(stopTask) && !interrupt && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    ObjectNode end = object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+        .put("tool_use_id", call).put("status", waits ? "stopped" : "completed")
+        .put("summary", waits ? "Dynamic workflow" : "Found 2 issues").put("output_file", "");
+    if (!waits) {
+      ArrayNode last = working.deepCopy();
+      ((ObjectNode) last.get(1)).put("state", "done").put("resultPreview", "Two findings");
+      ((ObjectNode) last.get(3)).put("state", "done").put("startedAt", now).put("resultPreview", "Copy reads well");
+      end.set("workflow_progress", last);
+    }
+    emit(end);
   }
 
   private static void cancelled() {

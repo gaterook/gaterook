@@ -432,6 +432,26 @@ describe('the conversation', () => {
     expect(agents[1].steps).toEqual([]);
   });
 
+  it('shows a Claude Code workflow as one subagent whose agents are its steps', () => {
+    // Claude Code reports a workflow's agents under the workflow's call: stopping the workflow stops them all.
+    const items = [
+      item(1, 'user', { text: 'Review the changes' }),
+      item(2, 'tool', { kind: 'agent', title: 'Review changed files', status: 'pending' }),
+      item(3, 'tool', { kind: 'agent', title: 'Review: API logic', status: 'in_progress', parent: 'it_2' }),
+      item(4, 'tool', { kind: 'agent', title: 'Review: UI rules', status: 'completed', output: 'No findings', parent: 'it_2' }),
+    ];
+    const agents = subagentsOf(items);
+    expect(agents.map((a) => [a.id, a.title, a.status])).toEqual([['it_2', 'Review changed files', 'pending']]);
+    expect(agents[0].steps).toEqual([
+      { text: 'Waiting for its subagent: Review: API logic', code: '' },
+      { text: 'Heard from its subagent: Review: UI rules', code: '' },
+    ]);
+    const entries = conversation(items, 'edit', null);
+    expect(entries.map((e) => e.kind)).toEqual(['start', 'subagent']);
+    expect(entries[1]).toMatchObject({ title: 'Review changed files', status: 'pending', steps: 2 });
+    expect(workingOf(items).agents.map((a) => a.id)).toEqual(['it_2']);
+  });
+
   it('shows fresh activity from an earlier subagent under its task in the new turn', () => {
     const agent = (id: number, title: string) =>
       item(id, 'tool', { kind: 'agent', title, status: 'in_progress' });

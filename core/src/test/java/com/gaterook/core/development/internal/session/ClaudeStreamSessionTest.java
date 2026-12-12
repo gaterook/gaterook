@@ -22,8 +22,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -514,6 +516,238 @@ class ClaudeStreamSessionTest {
     assertThatThrownBy(() -> session.stopSubagent(ended::equals)).isInstanceOf(SessionException.class);
     assertThat(lines("stdin.jsonl")).filteredOn(l -> "stop_task".equals(l.at("/request/subtype").asString("")))
         .singleElement().satisfies(l -> assertThat(l.at("/request/task_id").asString()).startsWith("task_"));
+  }
+
+  @Test
+  void aWorkflowIsOneSubagentWhoseAgentsAreItsStepsUntilItsNoticeEndsIt() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("workflow Review the changes", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String workflow = calls().getFirst().itemId();
+    // It works on after its call's launch answer and its turn: its notice ends it.
+    eventually(() -> last(workflow).status() != RunItem.ToolStatus.PENDING);
+
+    List<RunItem.ToolCall> own = calls().stream().filter(c -> workflow.equals(c.itemId())).toList();
+    assertThat(own.getFirst().kind()).isEqualTo(RunItem.ToolKind.AGENT);
+    assertThat(own).extracting(RunItem.ToolCall::kind).filteredOn(Objects::nonNull)
+        .containsOnly(RunItem.ToolKind.AGENT);
+    // Its title is the workflow's description, as Claude named its task.
+    assertThat(own).extracting(RunItem.ToolCall::title).filteredOn(Objects::nonNull).last()
+        .isEqualTo("Review the changes");
+    assertThat(own).extracting(RunItem.ToolCall::status).filteredOn(Objects::nonNull)
+        .containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(last(workflow).output()).isEqualTo("Found 2 issues");
+    assertThat(sink.items()).noneMatch(i -> i.toString().contains("Workflow launched"));
+
+    // Its agents are subagents under it, each written once for each change of theirs.
+    Map<String, List<RunItem.ToolCall>> agents = calls().stream().filter(c -> workflow.equals(c.parent()))
+        .collect(Collectors.groupingBy(RunItem.ToolCall::itemId, LinkedHashMap::new, Collectors.toList()));
+    assertThat(agents.values()).extracting(l -> l.getFirst().title())
+        .containsExactly("Review: API logic", "Review: UI rules", "Copy");
+    assertThat(agents.values()).allSatisfy(l -> assertThat(l.getFirst().kind()).isEqualTo(RunItem.ToolKind.AGENT));
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::status).toList()).containsExactly(
+        List.of(RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.COMPLETED),
+        List.of(RunItem.ToolStatus.COMPLETED),
+        List.of(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED));
+    assertThat(agents.values()).extracting(l -> l.getLast().output())
+        .containsExactly("Two findings", "No findings", "Copy reads well");
+    assertThat(agents.keySet()).doesNotContain(workflow);
+  }
+
+  @Test
+  void aWorkflowStopsAsAWholeAndItsUnfinishedAgentsStopWithIt() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("workflowwait Check the API", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String workflow = calls().getFirst().itemId();
+    eventually(() -> calls().stream().filter(c -> workflow.equals(c.parent())).map(RunItem.ToolCall::itemId)
+        .distinct().count() == 3);
+    String apiLogic = calls().stream().filter(c -> workflow.equals(c.parent()) && "Review: API logic".equals(c.title()))
+        .findFirst().orElseThrow().itemId();
+    // Claude stops a workflow only as a whole: one of its agents is no task of its own.
+    assertThatThrownBy(() -> session.stopSubagent(apiLogic::equals)).isInstanceOf(SessionException.class);
+
+    session.stopSubagent(workflow::equals);
+    eventually(() -> last(workflow).status() == RunItem.ToolStatus.STOPPED);
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "stop_task".equals(l.at("/request/subtype").asString("")))
+        .singleElement().satisfies(l -> assertThat(l.at("/request/task_id").asString()).startsWith("task_"));
+    // The agents that hadn't finished stop with it; a finished one keeps its answer.
+    Map<String, RunItem.ToolCall> agents = calls().stream().filter(c -> workflow.equals(c.parent()))
+        .collect(Collectors.toMap(RunItem.ToolCall::itemId, c -> c, (a, b) -> b, LinkedHashMap::new));
+    assertThat(agents.values()).extracting(RunItem.ToolCall::status).containsExactly(RunItem.ToolStatus.STOPPED,
+        RunItem.ToolStatus.COMPLETED, RunItem.ToolStatus.STOPPED);
+    assertThat(last(agents.keySet().stream().toList().get(1)).output()).isEqualTo("No findings");
+    assertThatThrownBy(() -> session.stopSubagent(workflow::equals)).isInstanceOf(SessionException.class);
+  }
+
+  @Test
+  void aSubagentMovedToTheBackgroundWorksOnAfterItsCallAnswers() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("agentmoved Find the TODOs", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    String agent = calls().getFirst().itemId();
+    eventually(() -> "Found it".equals(last(agent).output()));
+
+    // Its call's answer that it went to the background doesn't end it: its notice does.
+    assertThat(calls()).filteredOn(c -> agent.equals(c.itemId())).extracting(RunItem.ToolCall::status)
+        .filteredOn(Objects::nonNull).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(sink.items()).noneMatch(i -> i.toString().contains("Async agent launched"));
+    // What it did after its call answered shows under it too.
+    assertThat(calls()).filteredOn(c -> agent.equals(c.parent())).extracting(RunItem.ToolCall::title)
+        .contains("Read README.md", "Search for TODO");
+  }
+
+  @Test
+  void aWorkflowThatFailsToLaunchEndsAndOnlyCallsOfTheConversationBecomeWorkflows() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[
+          {"type":"tool_use","id":"toolu_w1","name":"Workflow","input":{"script":"export const meta = {"}}]}}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result",
+          "tool_use_id":"toolu_w1","is_error":true,
+          "content":"Workflow script has a syntax error and was not launched: Unexpected end of input"}]},
+         "tool_use_result":{"status":"async_launched","taskId":"w1","taskType":"local_workflow",
+          "error":"Unexpected end of input"}}
+        """));
+    // A task and progress for a call the conversation never made add nothing.
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"w2","tool_use_id":"toolu_other",
+         "task_type":"local_workflow","description":"Elsewhere"}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_progress","task_id":"w2","tool_use_id":"toolu_other","workflow_progress":[
+          {"type":"workflow_agent","index":0,"label":"Ghost","state":"progress"}]}
+        """));
+
+    assertThat(calls()).filteredOn(c -> "toolu_w1".equals(c.itemId())).first()
+        .satisfies(c -> assertThat(c.kind()).isEqualTo(RunItem.ToolKind.AGENT));
+    assertThat(last("toolu_w1").status()).isEqualTo(RunItem.ToolStatus.FAILED);
+    assertThat(calls()).allSatisfy(c -> assertThat(c.itemId()).isEqualTo("toolu_w1"));
+    assertThat(frames.task("toolu_other"::equals)).isNull();
+  }
+
+  @Test
+  void onlyASubagentLaunchedInTheBackgroundHereWorksOnAfterItsCallAnswers() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    // A subagent launched in the background: its structured result alone says so, and its notice ends it.
+    call(frames, "toolu_a1", "Agent", "{\"description\":\"Read the docs\"}");
+    answer(frames, "toolu_a1", "Async agent launched successfully.",
+        "{\"isAsync\":true,\"status\":\"async_launched\",\"agentId\":\"a1\"}");
+    // A cloud agent's notice may never come here: its launch answer ends its call, as before.
+    call(frames, "toolu_c1", "Agent", "{\"description\":\"Work in the cloud\"}");
+    answer(frames, "toolu_c1", "Cloud agent launched.", "{\"status\":\"remote_launched\",\"taskId\":\"r1\"}");
+    // Another tool's structured result may say anything, and a command moved to the background ends as before.
+    call(frames, "toolu_m1", "mcp__docs__search", "{\"query\":\"retry\"}");
+    answer(frames, "toolu_m1", "found", "{\"status\":\"async_launched\"}");
+    call(frames, "toolu_b1", "Bash", "{\"command\":\"npm test\"}");
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_b1","task_type":"local_bash",
+         "is_backgrounded":false}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_updated","task_id":"b1","patch":{"is_backgrounded":true}}
+        """));
+    answer(frames, "toolu_b1", "Command was moved to the background.", null);
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_a1","status":"completed",
+         "summary":"Read them"}
+        """));
+
+    assertThat(statuses("toolu_a1")).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    assertThat(last("toolu_a1").output()).isEqualTo("Read them");
+    for (String call : List.of("toolu_c1", "toolu_m1", "toolu_b1")) {
+      assertThat(statuses(call)).as(call).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.COMPLETED);
+    }
+  }
+
+  @Test
+  void aWorkflowsAgentsFailRetryKeepWhatACompactListLeavesOutAndEndWithItWithinTheirBound() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    call(frames, "toolu_w", "Workflow", "{\"script\":\"export const meta = { name: 'check' }\"}");
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_started","task_id":"w1","tool_use_id":"toolu_w","task_type":"local_workflow",
+         "description":"Check the build"}
+        """));
+    progress(frames, """
+        [{"type":"workflow_phase","index":0,"title":"Build"},
+         {"type":"workflow_agent","index":0,"label":"Lint","phaseTitle":"Build","state":"error","error":"Exit code 1"},
+         {"type":"workflow_agent","index":1,"label":"Tests","phaseTitle":"Build","state":"progress","startedAt":1},
+         {"type":"workflow_agent","index":2,"label":"Docs","phaseTitle":"Build","state":"done","resultPreview":"Fine"},
+         {"type":"workflow_agent","index":-1,"label":"Below","state":"progress"},
+         {"type":"workflow_agent","index":500,"label":"Beyond","state":"progress"},
+         {"type":"workflow_agent","index":"3","label":"Named","state":"progress"}]
+        """);
+    // A long list comes compacted, without phases and previews; the failed agent is retried.
+    progress(frames, """
+        [{"type":"workflow_agent","index":0,"label":"Lint","state":"start","startedAt":2,"attempt":2},
+         {"type":"workflow_agent","index":1,"label":"Tests","state":"progress","startedAt":1},
+         {"type":"workflow_agent","index":2,"label":"Docs","state":"done"}]
+        """);
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_notification","task_id":"w1","tool_use_id":"toolu_w","status":"failed",
+         "summary":"Tests failed","workflow_progress":[{"type":"workflow_agent","index":1,"label":"Tests",
+          "phaseTitle":"Build","state":"error","error":"2 failures","endedWithRun":"failed"}]}
+        """));
+
+    Map<String, List<RunItem.ToolCall>> agents = calls().stream().filter(c -> "toolu_w".equals(c.parent()))
+        .collect(Collectors.groupingBy(RunItem.ToolCall::itemId, LinkedHashMap::new, Collectors.toList()));
+    assertThat(agents.keySet()).containsExactly("toolu_w:agent-0", "toolu_w:agent-1", "toolu_w:agent-2");
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::title).distinct().toList())
+        .containsExactly(List.of("Build: Lint"), List.of("Build: Tests"), List.of("Build: Docs"));
+    assertThat(agents.values()).extracting(l -> l.stream().map(RunItem.ToolCall::status).toList()).containsExactly(
+        List.of(RunItem.ToolStatus.FAILED, RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.STOPPED),
+        List.of(RunItem.ToolStatus.IN_PROGRESS, RunItem.ToolStatus.FAILED),
+        List.of(RunItem.ToolStatus.COMPLETED));
+    // A retried agent has no answer until it gives one; a compacted one keeps its own.
+    assertThat(agents.get("toolu_w:agent-0")).extracting(RunItem.ToolCall::output)
+        .containsExactly("Exit code 1", "", "");
+    assertThat(agents.get("toolu_w:agent-1").getLast().output()).isEqualTo("2 failures");
+    assertThat(agents.get("toolu_w:agent-2").getLast().output()).isEqualTo("Fine");
+    assertThat(statuses("toolu_w")).containsExactly(RunItem.ToolStatus.PENDING, RunItem.ToolStatus.FAILED);
+    assertThat(last("toolu_w").output()).isEqualTo("Tests failed");
+    assertThat(calls()).filteredOn(c -> "toolu_w".equals(c.itemId())).extracting(RunItem.ToolCall::title)
+        .filteredOn(Objects::nonNull).last().isEqualTo("Check the build");
+    assertThat(frames.task("toolu_w"::equals)).isNull();
+  }
+
+  /** The main conversation calls a tool, its whole input given as JSON. */
+  private static void call(ClaudeFrames frames, String id, String name, String input) {
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_%s","content":[
+          {"type":"tool_use","id":"%s","name":"%s","input":%s}]}}
+        """.formatted(id, id, name, input)));
+  }
+
+  /** A tool's result, with the structured result Claude adds beside it when {@code structured} isn't null. */
+  private static void answer(ClaudeFrames frames, String id, String text, String structured) {
+    frames.frame(JSON.readTree("""
+        {"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+          {"type":"tool_result","tool_use_id":"%s","content":"%s"}]}%s}
+        """.formatted(id, text, structured == null ? "" : ",\"tool_use_result\":" + structured)));
+  }
+
+  /** A workflow's progress with the agents given as JSON, as Claude reports it for {@code toolu_w}. */
+  private static void progress(ClaudeFrames frames, String agents) {
+    frames.frame(JSON.readTree("""
+        {"type":"system","subtype":"task_progress","task_id":"w1","tool_use_id":"toolu_w","workflow_progress":%s}
+        """.formatted(agents)));
+  }
+
+  /** The statuses a call went through, in order. */
+  private List<RunItem.ToolStatus> statuses(String itemId) {
+    return calls().stream().filter(c -> itemId.equals(c.itemId())).map(RunItem.ToolCall::status)
+        .filter(Objects::nonNull).toList();
+  }
+
+  /** Waits up to 10 seconds for what the session reports after a turn ended. */
+  private static void eventually(java.util.function.BooleanSupplier condition) throws InterruptedException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean() && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    assertThat(condition.getAsBoolean()).as("what the session reported in time").isTrue();
   }
 
   private List<RunItem.ToolCall> calls() {
