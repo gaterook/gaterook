@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import tools.jackson.databind.json.JsonMapper;
 
 /** A single worktree or a private directory containing the signed worktrees of this run. */
@@ -24,6 +25,14 @@ public final class RunWorkspace {
 
   private static final int MAX_NAME_ATTEMPTS = 99;
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  /**
+   * Claude Code's scheduler lock, from the workspace root: Claude Code takes it in its working folder, which in a run
+   * of several repositories is the workspace root, once the agent schedules a wake-up or a task, and deletes it only
+   * when it exits (2.1.332 does). It names the session that runs the schedule and configures nothing.
+   */
+  private static final Path SCHEDULER_LOCK = Path.of(".claude", "scheduled_tasks.lock");
+  /** How many loose files a refusal names. */
+  private static final int NAMED = 3;
 
   public record Created(List<RunRepository> repositories, List<String> warnings) {}
 
@@ -147,28 +156,51 @@ public final class RunWorkspace {
     if (scope == Scope.RECORDED_REPOSITORIES) {
       return;
     }
-    boolean loose;
+    List<Path> loose = new ArrayList<>();
     try (var children = Files.list(workspace)) {
-      loose = children.anyMatch(child -> !known.contains(child) && !noFiles(child));
+      for (Path child : children.filter(c -> !known.contains(c)).sorted().toList()) {
+        try (var all = Files.walk(child)) {
+          all.filter(p -> !kept(workspace, p)).limit(NAMED + 1 - loose.size()).forEach(loose::add);
+        }
+        if (loose.size() > NAMED) {
+          break;
+        }
+      }
     } catch (IOException | UncheckedIOException e) {
       throw new GitException("Could not check the folders of the run workspace.");
     }
-    if (loose) {
-      throw new GitException("The workspace contains files outside its repository folders. Move those files "
-          + "into a repository or out of the workspace before continuing.");
+    if (!loose.isEmpty()) {
+      String named = loose.stream().limit(NAMED).map(p -> readable(workspace.relativize(p).toString()))
+          .collect(Collectors.joining(", "));
+      throw new GitException("The workspace " + workspace + " contains files outside its repository folders: "
+          + named + (loose.size() > NAMED ? " and more" : "") + ". Move those files into a repository or out of the "
+          + "workspace before continuing.");
     }
   }
 
   /**
-   * Folders without a single file or link, however deep, such as the empty {@code .claude/.cc-writes} that Claude
-   * Code (2.1.250 and later) makes in its working directory for its own writes: nothing there is lost or unreviewed.
+   * What may lie beside the repositories, since nothing there is lost or unreviewed: folders without a single file or
+   * link, however deep, such as the empty {@code .claude/.cc-writes} that Claude Code (2.1.250 and later) makes in its
+   * working directory for its own writes, and Claude Code's {@link #SCHEDULER_LOCK} as a plain file.
    */
-  private static boolean noFiles(Path folder) {
-    try (var all = Files.walk(folder)) {
-      return all.allMatch(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS));
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+  private static boolean kept(Path workspace, Path p) {
+    return Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)
+        || workspace.relativize(p).equals(SCHEDULER_LOCK) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS);
+  }
+
+  /**
+   * A name as it is, with what could break or hide it shown as U+FFFD: controls and line or paragraph separators (a
+   * newline), invisible format characters (a direction override), and private, unassigned or lone surrogate code
+   * points.
+   */
+  private static String readable(String name) {
+    StringBuilder out = new StringBuilder(name.length());
+    name.codePoints().forEach(c -> out.appendCodePoint(switch (Character.getType(c)) {
+      case Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR,
+          Character.SURROGATE, Character.PRIVATE_USE, Character.UNASSIGNED -> 0xFFFD;
+      default -> c;
+    }));
+    return out.toString();
   }
 
   public enum Checkout { REGISTERED, RUN_BRANCH }
@@ -211,11 +243,12 @@ public final class RunWorkspace {
       git.discard(project, tree, workspace == null ? project.resolve(Worktrees.FOLDER) : workspace, repo.branch());
     }
     if (workspace != null) {
-      // Only the file-less folders checked above are left; a file found now stops the removal instead.
+      // Only the file-less folders and the scheduler lock checked above are left; another file found now stops the
+      // removal instead.
       try (var left = Files.walk(workspace)) {
         for (Path p : left.sorted(Comparator.reverseOrder()).toList()) {
-          if (!Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException(p + " is not a folder");
+          if (!kept(workspace, p)) {
+            throw new IOException(p + " is neither a folder nor the scheduler lock");
           }
           Files.delete(p);
         }

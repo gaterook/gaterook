@@ -31,6 +31,8 @@ export interface CookieSource {
   readonly profile: string;
   /** The browser's user data folder (Chromium's `Local State` lies there). */
   readonly root: string;
+  /** The profile's own folder (its Local Storage lies there). */
+  readonly dir: string;
   readonly cookies: string;
 }
 
@@ -178,7 +180,7 @@ function chromiumSources(b: ChromiumBrowser, e: Environment): CookieSource[] {
     const name = typeof info.name === 'string' && clean(info.name) ? clean(info.name) : dir;
     const account = typeof info.user_name === 'string' ? clean(info.user_name) : '';
     out.push({ id: `${b.kind}:${dir}`, kind: b.kind, browser: b.name,
-      profile: account && account !== name ? `${name} (${account})` : name, root, cookies });
+      profile: account && account !== name ? `${name} (${account})` : name, root, dir: join(root, dir), cookies });
   }
   return out;
 }
@@ -223,11 +225,12 @@ function firefoxSources(e: Environment): CookieSource[] {
     for (const p of firefoxProfiles(ini)) {
       // A relative folder only: an absolute Path in profiles.ini, or one that climbs out, is never followed.
       if (!p.relative || !/^[\w .-]+(?:[\\/][\w .-]+)*$/.test(p.path) || p.path.split(/[\\/]/).some((s) => /^\.+$/.test(s))) continue;
-      const cookies = join(root, ...p.path.split(/[\\/]/), 'cookies.sqlite');
+      const dir = join(root, ...p.path.split(/[\\/]/));
+      const cookies = join(dir, 'cookies.sqlite');
       if (!isFile(cookies)) continue;
       const id = `firefox:${p.path.replace(/\\/g, '/')}`;
       if (out.some((s) => s.id === id)) continue;
-      out.push({ id, kind: 'firefox', browser: 'Firefox', profile: clean(p.name) || p.path, root, cookies });
+      out.push({ id, kind: 'firefox', browser: 'Firefox', profile: clean(p.name) || p.path, root, dir, cookies });
     }
   }
   return out;
@@ -238,7 +241,7 @@ export function findSources(e: Environment): CookieSource[] {
   return [...CHROMIUM.flatMap((b) => chromiumSources(b, e)), ...firefoxSources(e)];
 }
 
-function isFile(file: string): boolean {
+export function isFile(file: string): boolean {
   try {
     return statSync(file).isFile();
   } catch {
@@ -300,7 +303,7 @@ function withCopy<T>(source: CookieSource, use: (db: DatabaseSync) => T): T {
   }
 }
 
-function columns(db: DatabaseSync, table: string): Set<string> {
+export function columns(db: DatabaseSync, table: string): Set<string> {
   return new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
 }
 

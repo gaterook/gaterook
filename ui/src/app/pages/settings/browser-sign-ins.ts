@@ -8,8 +8,8 @@ const MESSAGE = (e: unknown): string => (e instanceof Error ? e.message : String
 
 /**
  * Settings › General › Task agents, "Sign-ins from your browser" (docs/coding-agents.md §6.8): the sites whose cookies
- * were imported from one of the person's browsers, the domains never imported, and Import cookies. Shown only in the
- * desktop app; main keeps the cookies, this page only sees sites.
+ * and Local Storage were imported from one of the person's browsers, the domains never imported, and Import cookies.
+ * Shown only in the desktop app; main keeps what was imported, this page only sees sites.
  */
 @Component({
   selector: 'gw-browser-sign-ins',
@@ -23,7 +23,7 @@ const MESSAGE = (e: unknown): string => (e instanceof Error ? e.message : String
   template: `
     <div class="gw-field">
       <span class="gw-field__label" id="st-signins-t">Sign-ins from your browser</span>
-      <p class="gw-field__hint" id="st-signins-hint">Task browsers start signed in to these sites with cookies imported from Chrome, Edge, Brave, Chromium or Firefox. A site's cookies go only to sites the agent may use. They stay encrypted on this computer.</p>
+      <p class="gw-field__hint" id="st-signins-hint">Task browsers start signed in to these sites with cookies and Local Storage imported from Chrome, Edge, Brave, Chromium or Firefox. A site's cookies and Local Storage go only to sites the agent may use. They stay encrypted on this computer.</p>
       @if (state()?.unavailable; as reason) {
         <p class="gw-text-small gw-fg-warning">{{ reason }}</p>
       }
@@ -53,7 +53,7 @@ const MESSAGE = (e: unknown): string => (e instanceof Error ? e.message : String
         <input #never class="gw-input gw-input--mono" id="st-signins-never" type="text" placeholder="bank.example" autocomplete="off" spellcheck="false" maxlength="253" aria-describedby="st-signins-never-hint" [value]="domain()" (input)="domain.set($any($event.target).value)">
         <button class="gw-btn gw-btn--sm" type="submit" [attr.aria-disabled]="!domain().trim() || busy() ? 'true' : null" [attr.aria-busy]="busy() === 'add' ? 'true' : null">Add</button>
       </form>
-      <p class="gw-field__hint" id="st-signins-never-hint">No import takes cookies of these domains or their subdomains. Adding one removes what was imported of it.</p>
+      <p class="gw-field__hint" id="st-signins-never-hint">No import takes cookies or Local Storage of these domains or their subdomains. Adding one removes what was imported of it.</p>
     </div>
     <gw-cookie-import #dlg (changed)="state.set($event)" />
   `,

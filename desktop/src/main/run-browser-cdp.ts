@@ -16,6 +16,7 @@
 // - A page's alert, confirm or prompt waits for `handle_dialog`; until then the tools that read the page answer
 //   `dialog_open`.
 import type { WebContents } from 'electron';
+import type { StorageChange } from './browser-storage.ts';
 import { localName } from './run-browser-policy.ts';
 
 export class ToolError extends Error {
@@ -331,6 +332,11 @@ export interface CdpTabOptions {
   readonly pointed?: (x: number, y: number) => void;
   /** The person picked an element with Select element. */
   readonly picked?: (pick: Pick) => void;
+  /**
+   * A page of the tab changed the Local Storage of an origin of its own (never a partition's, under another site), or
+   * the tab started listening: `replace` then brings what its page's origin has. For the imported sign-ins.
+   */
+  readonly storage?: (origin: string, change: StorageChange) => void;
 }
 
 export interface Viewport { readonly width: number; readonly height: number; readonly mobile: boolean }
@@ -354,6 +360,31 @@ const RESULT_BYTES = 64 * 1024;
 const SELECT_MS = 60_000;
 const HIGHLIGHT = { showInfo: true, contentColor: { r: 37, g: 99, b: 235, a: 0.2 }, borderColor: { r: 37, g: 99, b: 235, a: 0.9 } };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** The origin of a DOMStorage event's area when it is Local Storage of a first-party origin; null otherwise. */
+export function storageOrigin(raw: unknown): string | null {
+  const id = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const origin = id['securityOrigin'];
+  // A partitioned area (a frame under another site) has the top site in its key too.
+  return id['isLocalStorage'] === true && typeof origin === 'string' && id['storageKey'] === `${origin}/` ? origin : null;
+}
+
+/** A DOMStorage event as a change of Local Storage, or null. */
+export function storageEvent(method: string, p: Record<string, unknown>): { origin: string; change: StorageChange } | null {
+  const origin = storageOrigin(p['storageId']);
+  if (!origin) return null;
+  const key = p['key'];
+  const value = p['newValue'];
+  switch (method) {
+    case 'DOMStorage.domStorageItemsCleared': return { origin, change: { kind: 'clear' } };
+    case 'DOMStorage.domStorageItemRemoved': return typeof key === 'string' ? { origin, change: { kind: 'remove', key } } : null;
+    case 'DOMStorage.domStorageItemAdded':
+    case 'DOMStorage.domStorageItemUpdated':
+      return typeof key === 'string' && typeof value === 'string' ? { origin, change: { kind: 'set', key, value } } : null;
+    default: return null;
+  }
+}
+
 const originOf = (url: string): string => {
   try {
     return new URL(url).origin;
@@ -461,14 +492,32 @@ export class CdpTab {
     const d = this.contents.debugger;
     d.attach('1.3');
     d.on('message', (_event, method: string, params: Record<string, unknown>, sessionId?: string) => this.event(method, params, sessionId));
-    await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable', 'Network.enable', 'DOM.enable'].map((m) => this.send(m)));
+    const domains = ['Page.enable', 'Runtime.enable', 'Log.enable', 'Network.enable', 'DOM.enable'];
+    if (this.options.storage) domains.push('DOMStorage.enable');
+    await Promise.all(domains.map((m) => this.send(m)));
     const { frameTree } = await this.send<{ frameTree: FrameTree }>('Page.getFrameTree');
     this.mainFrame = frameTree.frame.id;
     this.origin = originOf(frameTree.frame.url);
+    await this.storageNow(this.origin);
     // A frame of another site runs in a process of its own: its address comes through a session of its own.
     await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
     await this.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await this.emulate();
+  }
+
+  /**
+   * A new window's page may have changed its Local Storage before the tab listened: what its origin has now is where
+   * the changes start from.
+   */
+  private async storageNow(origin: string): Promise<void> {
+    const storage = this.options.storage;
+    if (!storage || !/^https?:\/\//.test(origin)) return;
+    const got = await this.send<{ entries?: unknown }>('DOMStorage.getDOMStorageItems',
+      { storageId: { storageKey: `${origin}/`, isLocalStorage: true } }).catch(() => null);
+    if (!Array.isArray(got?.entries)) return;
+    const entries = (got.entries as unknown[]).filter((pair): pair is [string, string] =>
+      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string');
+    if (entries.length === got.entries.length) storage(origin, { kind: 'replace', entries });
   }
 
   /**
@@ -505,6 +554,11 @@ export class CdpTab {
       // A frame of another site: only where its responses come from, for the same check as the page's own.
       const response = method === 'Network.responseReceived' ? p['response'] as { url?: string; remoteIPAddress?: string } | undefined : undefined;
       if (response?.url && response.remoteIPAddress) this.options.responded?.(response.url, response.remoteIPAddress);
+      return;
+    }
+    if (method.startsWith('DOMStorage.')) {
+      const e = this.options.storage ? storageEvent(method, p) : null;
+      if (e) this.options.storage!(e.origin, e.change);
       return;
     }
     switch (method) {

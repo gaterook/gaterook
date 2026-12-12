@@ -212,6 +212,82 @@ class WorktreesTest {
     assertThat(project.resolve(".git")).exists();
   }
 
+  /**
+   * GR-53: Claude Code takes its scheduler lock in its working folder, the workspace root, when the agent schedules a
+   * wake-up or a task, and deletes it only when it exits; until then every message to the run was refused.
+   */
+  @Test
+  void claudeCodesSchedulerLockAtTheWorkspaceRootIsNoLooseFile() throws Exception {
+    Path frontend = init(project.resolveSibling("web"));
+    var members = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
+        new Folder(frontend.toString(), "main")), Worktrees.suggestBranch("PAY-315")).repositories();
+    Path workspace = RunWorkspace.workingDirectory(members);
+    Path claude = Files.createDirectories(workspace.resolve(".claude"));
+    Path lock = Files.writeString(claude.resolve("scheduled_tasks.lock"), "{\"sessionId\":\"946e5ca2-b905-4eb6-8287-"
+        + "8eea55c2823e\",\"pid\":4242,\"acquiredAt\":1765483695979}");
+    Files.createDirectories(claude.resolve(".cc-writes"));
+    RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE);
+
+    // Only that file where Claude Code keeps it: a file beside it, the name elsewhere or a link is loose.
+    Path settings = Files.writeString(claude.resolve("settings.json"), "{}");
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessage("The workspace " + workspace + " contains files outside its repository folders: "
+            + Path.of(".claude", "settings.json") + ". Move those files into a repository or out of the workspace "
+            + "before continuing.");
+    Files.delete(settings);
+    for (Path elsewhere : List.of(workspace.resolve("scheduled_tasks.lock"),
+        claude.resolve(".cc-writes").resolve("scheduled_tasks.lock"))) {
+      Files.writeString(elsewhere, "{}");
+      assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+          .hasMessageContaining("outside its repository folders: " + workspace.relativize(elsewhere) + ".");
+      Files.delete(elsewhere);
+    }
+    Files.delete(lock);
+    Files.createSymbolicLink(lock, project.resolve(".git"));
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders: " + workspace.relativize(lock) + ".");
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, workspace)).isInstanceOf(GitException.class);
+    assertThat(project.resolve(".git")).isDirectory();
+    Files.delete(lock);
+    // A .claude that is a link is no folder of the workspace, whatever it holds, and a discard doesn't follow it.
+    Path outside = Files.createDirectories(dir.resolve("outside"));
+    Path outsideLock = Files.writeString(outside.resolve("scheduled_tasks.lock"), "{}");
+    Files.delete(claude.resolve(".cc-writes"));
+    Files.delete(claude);
+    Files.createSymbolicLink(claude, outside);
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders: .claude.");
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, workspace)).isInstanceOf(GitException.class);
+    assertThat(outsideLock).exists();
+    Files.delete(claude);
+    Files.createDirectory(claude);
+
+    // A lock the stopped program left behind goes with the workspace, as its empty folders do.
+    Files.writeString(lock, "{}");
+    RunWorkspace.remove(worktrees, members, workspace);
+    assertThat(workspace).doesNotExist();
+    assertThat(project.resolve(".git")).exists();
+  }
+
+  @Test
+  void aRefusedWorkspaceNamesItsLooseFilesReadablyAndAtMostThree() throws Exception {
+    Path frontend = init(project.resolveSibling("web"));
+    var members = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
+        new Folder(frontend.toString(), "main")), Worktrees.suggestBranch("PAY-316")).repositories();
+    Path workspace = RunWorkspace.workingDirectory(members);
+    Files.writeString(workspace.resolve("a.txt"), "a");
+    Files.writeString(workspace.resolve("b\u202Etxt\u2028.md"), "b");
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders: a.txt, b\uFFFDtxt\uFFFD.md. Move those files");
+    Files.writeString(Files.createDirectories(workspace.resolve("c")).resolve("c.txt"), "c");
+    Files.writeString(workspace.resolve("d.txt"), "d");
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders: a.txt, b\uFFFDtxt\uFFFD.md, " + Path.of("c", "c.txt")
+            + " and more. Move those files");
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, workspace)).isInstanceOf(GitException.class);
+    assertThat(workspace.resolve("d.txt")).hasContent("d");
+  }
+
   @Test
   void aLocalBaseAheadOfOriginKeepsItsUnpublishedCommitsOutOfTheTaskDiff() throws Exception {
     Path origin = dir.resolve("origin.git");

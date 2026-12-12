@@ -25,6 +25,8 @@ export interface Layout {
   /** The preload and the script of the hidden transport page (docs/teams.md §10). */
   readonly transportPreload: string;
   readonly transportScript: string;
+  /** The preload of a run browser's pages: the Local Storage of imported sign-ins (docs/coding-agents.md §6.8). */
+  readonly runStoragePreload: string;
 }
 
 export interface LayoutInput {
@@ -55,6 +57,7 @@ export function resolveLayout(i: LayoutInput): Layout {
   const preload = join(i.appPath, 'dist', 'preload.cjs');
   const transportPreload = join(i.appPath, 'dist', 'transport-preload.cjs');
   const transportScript = join(i.appPath, 'dist', 'transport.js');
+  const runStoragePreload = join(i.appPath, 'dist', 'run-storage-preload.cjs');
   if (!dev) {
     const resources = i.resourcesPath;
     const coreDir = join(resources, 'core');
@@ -65,7 +68,7 @@ export function resolveLayout(i: LayoutInput): Layout {
       : { kind: 'jar', java: join(resources, 'jre', 'bin', `java${exe}`), jar: join(coreDir, 'app.jar') };
     return {
       dev: false, home: join(i.homedir, '.gaterook'), uiRoot: join(i.appPath, 'ui'), resources, core,
-      bridgeJar: null, pluginHostJar: null, preload, transportPreload, transportScript,
+      bridgeJar: null, pluginHostJar: null, preload, transportPreload, transportScript, runStoragePreload,
     };
   }
   const repo = resolve(i.appPath, '..');
@@ -104,5 +107,6 @@ export function resolveLayout(i: LayoutInput): Layout {
     preload,
     transportPreload,
     transportScript,
+    runStoragePreload,
   };
 }

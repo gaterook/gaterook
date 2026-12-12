@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  judge, localAddress, localName, needsAddress, NO_SITES, policyOf, siteOf, typedAddress, usable, type BrowserPolicy,
+  judge, localAddress, localName, needsAddress, NO_SITES, policyOf, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
+  type BrowserPolicy,
 } from '../src/main/run-browser-policy.ts';
 
 const POLICY: BrowserPolicy = { sites: ['https://example.com', 'http://localhost:5173'], any: false, blocked: [4391, 4392] };
@@ -121,4 +122,45 @@ test('an address the person types: http for this computer, https for others, not
     'user:pw@example.com', 'https://user@example.com/', 'chrome://settings', 'data:text/html,hi', 'x'.repeat(5000)]) {
     assert.equal(typedAddress(input), null, input.slice(0, 40));
   }
+});
+
+test('imported Local Storage goes only to an imported site the run may use, or to the person\'s tab', () => {
+  const imported = new Set(['example.com', 'localhost', '::1']);
+  const covers = (host: string): boolean => imported.has(host);
+  const policy: BrowserPolicy = { ...POLICY, sites: [...POLICY.sites, 'http://[::1]:8080'] };
+  assert.equal(storageAllowed(policy, 'https://example.com', false, covers), true);
+  assert.equal(storageAllowed(policy, 'http://localhost:5173', false, covers), true);
+  assert.equal(storageAllowed(policy, 'http://[::1]:8080', false, covers), true);
+  // A site the run may not use: only in the person's own tab, or when the run may use any site.
+  assert.equal(storageAllowed(policy, 'https://example.com:8443', false, covers), false);
+  assert.equal(storageAllowed(policy, 'https://example.com:8443', true, covers), true);
+  assert.equal(storageAllowed({ ...policy, any: true }, 'https://example.com:8443', false, covers), true);
+  // Never a site that wasn't imported, whoever uses the tab.
+  assert.equal(storageAllowed({ ...policy, any: true, sites: [...policy.sites, 'https://other.example'] }, 'https://other.example', true, covers), false);
+  // Only an http or https origin, as Chromium writes it.
+  for (const origin of ['null', 'file://', 'chrome-extension://abcdefghijklmnop', 'https://example.com/', 'https://example.com/a', 'HTTPS://example.com', 'example.com', '']) {
+    assert.equal(storageAllowed({ ...policy, any: true }, origin, true, () => true), false, origin);
+  }
+});
+
+test('a page starts with the imported Local Storage only in a main frame that runs as the origin of its address', () => {
+  const covers = (host: string): boolean => host === 'example.com';
+  const at = (url: string, origin: string, main = true) => seedOrigin({ url, origin, main }, POLICY, false, covers);
+  assert.equal(at('https://example.com/app?x=1', 'https://example.com'), 'https://example.com');
+  // A document from a blob of the origin runs as the origin.
+  assert.equal(at('blob:https://example.com/0f3c', 'https://example.com'), 'https://example.com');
+  assert.equal(at('https://example.com/', 'https://example.com', false), null);
+  // An inherited origin, an opaque one (a sandboxed page, data:), and an address that isn't one.
+  assert.equal(at('about:blank', 'https://example.com'), null);
+  assert.equal(at('about:blank', 'null'), null);
+  assert.equal(at('https://example.com/sandboxed', 'null'), null);
+  assert.equal(at('data:text/html,hi', 'null'), null);
+  assert.equal(at('not an address', 'https://example.com'), null);
+  // A document whose address and origin differ gets none of either.
+  assert.equal(at('https://example.com/', 'https://other.example'), null);
+  assert.equal(at('https://other.example/', 'https://example.com'), null);
+  // A site the run may not use, unless it is the person's tab.
+  assert.equal(at('https://example.com:8443/', 'https://example.com:8443'), null);
+  assert.equal(seedOrigin({ url: 'https://example.com:8443/', origin: 'https://example.com:8443', main: true }, POLICY, true, covers),
+    'https://example.com:8443');
 });
