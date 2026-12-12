@@ -420,6 +420,24 @@
             <p class="gw-text-small gw-fg-muted" id="tr-ed-rules-hint">None yet. When a task on {{ ed.scope.key }} closes, its retrospective can suggest one; every new run gets the rules you add in its first message.</p>
           }
         </fieldset>
+        <!-- Delivery workflows: what a task's Request staging and Request production send after GateRook's own
+             instruction. A task asks for an empty one before its first request; its settings button changes it too. -->
+        @if (ed.scope.workflows) {
+          <fieldset class="gw-field gw-stack" [disabled]="editBusy()" aria-describedby="tr-ed-workflows-hint">
+            <legend class="gw-field__label">Delivery workflows</legend>
+            <p class="gw-field__hint" id="tr-ed-workflows-hint">Request staging and Request production send them to the agent after GateRook’s own instruction, on every task of {{ ed.scope.key }}. A task asks for an empty one before its first request. Leave out passwords and tokens.</p>
+            <div class="gw-field">
+              <label class="gw-field__label" for="tr-ed-workflow-stage">Staging workflow</label>
+              <textarea class="gw-textarea" id="tr-ed-workflow-stage" rows="3" maxlength="4000" [value]="editStage()"
+                (input)="editStage.set($any($event.target).value)"></textarea>
+            </div>
+            <div class="gw-field">
+              <label class="gw-field__label" for="tr-ed-workflow-prod">Production workflow</label>
+              <textarea class="gw-textarea" id="tr-ed-workflow-prod" rows="3" maxlength="4000" [value]="editProd()"
+                (input)="editProd.set($any($event.target).value)"></textarea>
+            </div>
+          </fieldset>
+        }
         @if (editError(); as err) {
           <div class="gw-alert gw-alert--danger" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>

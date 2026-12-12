@@ -263,7 +263,12 @@ public class RunService {
   public record ApprovalRow(String id, String tool, String endpoint, String env, String connection, String summary,
       Instant createdAt, Instant expiresAt) {}
 
-  public record DeliveryView(List<String> pullRequests, List<DeliveryRequest> requests) {}
+  /**
+   * What a task's Delivery section shows: handoff links, the run's staging and production service requests, and the
+   * delivery workflows of the run's project, {@code null} when the run has no project or its settings don't verify.
+   */
+  public record DeliveryView(List<String> pullRequests, List<DeliveryRequest> requests,
+      Trackers.WorkflowsView workflows) {}
 
   public record DeliveryRequest(String id, String env, String endpoint, String tool, String status, String summary,
       String outcome) {}
@@ -1091,7 +1096,25 @@ public class RunService {
       return new DeliveryRequest(a.id(), a.env().id(), a.endpointSlug(), a.tool(), a.status(),
           summary == null ? null : cut(mask(summary).text(), 160), outcome == null ? null : cut(mask(outcome).text(), 240));
     }).toList();
-    return new DeliveryView(links.stream().map(url -> mask(url).text()).toList(), requests);
+    return new DeliveryView(links.stream().map(url -> mask(url).text()).toList(), requests, deliveryWorkflows(row));
+  }
+
+  /**
+   * The delivery workflows of the run's project, which Request staging and Request production send to the agent:
+   * {@code null} for a run without a project, and for one whose project settings were changed outside GateRook, whose
+   * workflows are never used.
+   */
+  private Trackers.WorkflowsView deliveryWorkflows(DevelopmentRunEntity row) {
+    if (row.getScopeKey() == null) {
+      return null;
+    }
+    try {
+      TrackerScopes.Settings set = scopes.get(row.getConnectionId(), row.getScopeKey());
+      TrackerScopes.Workflows workflows = set == null ? TrackerScopes.Workflows.NONE : set.workflows();
+      return new Trackers.WorkflowsView(workflows.stage(), workflows.prod());
+    } catch (ProblemException changedOutside) {
+      return null;
+    }
   }
 
   /**

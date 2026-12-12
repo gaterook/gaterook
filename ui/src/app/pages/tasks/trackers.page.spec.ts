@@ -825,6 +825,58 @@ describe('Ticket systems', () => {
       });
     });
 
+    describe('Delivery workflows', () => {
+      const withWorkflows = (workflows: { stage: string | null; prod: string | null }) =>
+        api['scopes'].mockImplementation((id: string) => Promise.resolve(
+          id === 'tc_1' ? [{ ...PROJECTS[0], workflows }, PROJECTS[1]] : REPOS));
+      const field = (dialog: HTMLElement, env: 'stage' | 'prod') =>
+        dialog.querySelector<HTMLTextAreaElement>(`#tr-ed-workflow-${env}`);
+
+      it('shows both workflows of a project and saves them when one changed', async () => {
+        withWorkflows({ stage: 'Run make deploy-staging.\nCheck /health.', prod: null });
+        const { el, click, type, button } = await render();
+        await click(button('Edit project ORD'));
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        expect(field(dialog, 'stage')!.value).toBe('Run make deploy-staging.\nCheck /health.');
+        expect(field(dialog, 'prod')!.value).toBe('');
+        expect(field(dialog, 'stage')!.labels![0].textContent!.trim()).toBe('Staging workflow');
+        expect(field(dialog, 'prod')!.labels![0].textContent!.trim()).toBe('Production workflow');
+        expect(field(dialog, 'prod')!.maxLength).toBe(4000);
+        expect(dialog.querySelector('#tr-ed-workflows-hint')!.textContent).toContain(
+          'Request staging and Request production send them to the agent after GateRook’s own instruction, on every task of ORD.');
+        await type('#tr-ed-workflow-prod', 'Open a release request and wait for the release owner.');
+        await click(button('Save project', dialog));
+        expect(api['saveScope'].mock.calls[0][1].workflows).toEqual({
+          stage: 'Run make deploy-staging.\nCheck /health.', prod: 'Open a release request and wait for the release owner.',
+        });
+      });
+
+      it('an unchanged pair isn’t sent, Cancel forgets an edit, and a core that lists none shows no fields', async () => {
+        withWorkflows({ stage: 'Run make deploy-staging.', prod: null });
+        const { el, click, type, button } = await render();
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        await click(button('Edit project ORD'));
+        await type('#tr-ed-workflow-stage', '');
+        await click(button('Cancel', dialog));
+        await click(button('Edit project ORD'));
+        expect(field(dialog, 'stage')!.value).toBe('Run make deploy-staging.');
+        await click(button('Save project', dialog));
+        expect(api['saveScope'].mock.calls[0][1]).not.toHaveProperty('workflows');
+        await click(button('Edit project DATA'));
+        expect(field(dialog, 'stage')).toBeNull();
+      });
+
+      it('clearing a workflow sends it empty, so a task asks for it again', async () => {
+        withWorkflows({ stage: 'Run make deploy-staging.', prod: 'Ask the release owner.' });
+        const { el, click, type, button } = await render();
+        await click(button('Edit project ORD'));
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        await type('#tr-ed-workflow-stage', '');
+        await click(button('Save project', dialog));
+        expect(api['saveScope'].mock.calls[0][1].workflows).toEqual({ stage: '', prod: 'Ask the release owner.' });
+      });
+    });
+
     it('takes a project’s folder from the desktop’s dialog and sends only its grant', async () => {
       api['saveScope'].mockResolvedValue({
         ...PROJECTS[1],

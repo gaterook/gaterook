@@ -135,6 +135,25 @@ export interface TrackerScope {
   readonly version: number | null;
   /** Its rules for agents, in the order they were added; every new run gets them in its first message. */
   readonly rules?: readonly ProjectRule[];
+  /** How agents stage and release its work. Older cores omit it. */
+  readonly workflows?: DeliveryWorkflows;
+}
+
+/**
+ * A project's delivery workflows in the person's words: what Request staging (`stage`) and Request production (`prod`)
+ * send after GateRook's own instruction. Null where none is described yet.
+ */
+export interface DeliveryWorkflows {
+  readonly stage: string | null;
+  readonly prod: string | null;
+}
+
+/** `PUT /connections/{id}/scopes/workflow`: one workflow; a blank text removes it. `previous` is the text the page read. */
+export interface SaveDeliveryWorkflow {
+  readonly scope: string;
+  readonly env: 'stage' | 'prod';
+  readonly text: string;
+  readonly previous: string | null;
 }
 
 export interface ProjectRule {
@@ -154,6 +173,8 @@ export interface SaveScope {
   readonly version: number | null;
   /** The ids of the rules for agents to keep; absent keeps them all. */
   readonly rules?: readonly string[];
+  /** Both delivery workflows as they are to be, a blank one removed; absent keeps them. */
+  readonly workflows?: DeliveryWorkflows;
 }
 
 export interface IssueSprint {
@@ -842,6 +863,11 @@ export interface DeliveryRequest {
 export interface RunDelivery {
   readonly pullRequests: readonly string[];
   readonly requests: readonly DeliveryRequest[];
+  /**
+   * The workflows of the run's project; null for a run without a project or one whose settings were changed outside
+   * GateRook. Older cores omit it.
+   */
+  readonly workflows?: DeliveryWorkflows | null;
 }
 
 /** A part of an issue an agent may get; `placeholder` is where the template puts it, null for pictures. */
@@ -952,6 +978,11 @@ export class DevelopmentApi {
 
   saveScope(id: string, scope: SaveScope): Promise<TrackerScope> {
     return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes`, scope);
+  }
+
+  /** Sets one delivery workflow of a project; returns both as they are now. */
+  saveDeliveryWorkflow(id: string, workflow: SaveDeliveryWorkflow): Promise<DeliveryWorkflows> {
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes/workflow`, workflow);
   }
 
   /** The connection's settings for runs, with its tracker's statuses unless `statuses` is false. */
