@@ -6,6 +6,7 @@ import {
   ElementRef,
   afterRenderEffect,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
@@ -13,6 +14,7 @@ import {
   resource,
   signal,
   TemplateRef,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
@@ -51,8 +53,9 @@ export function worktreeOf(folder: string, branch: string): string {
  * The box that starts a run on a ticket (kit task.html, `#tk-start`): optional instructions, the agent and account,
  * model, effort and mode under it. `aside` is the run as it will start, one line each, with Options for this run (where
  * it works, the endpoints it may use, its skills and first message), exactly as the core previewed them; the page shows
- * it beside the box. Choosing another account asks the core for a new preview; the message the person edited stays as
- * they wrote it.
+ * it beside the box. Choosing another account, repository or base branch asks the core for a new preview; the message
+ * the person edited stays as they wrote it. Nothing waits for that preview: the choices stay open, a later one replaces
+ * it, and Start agent pressed meanwhile starts once it is in.
  */
 @Component({
   selector: 'form[gwRunStart]',
@@ -94,7 +97,7 @@ export class GwRunStart {
   readonly choices = input<readonly StartChoice[]>([]);
   /** The tracker's host, for a clone found by its remote: `github.com`. */
   readonly host = input('');
-  /** A new preview is being read (another account chosen). */
+  /** A new preview of the latest choices is being read (another agent, account, repository or base branch). */
   readonly reading = input(false);
   readonly previewFailed = input(false);
   readonly requestedFolders = input<readonly string[]>();
@@ -234,22 +237,27 @@ export class GwRunStart {
   protected readonly starting = signal(false);
   /** A newer choice wins when two saves overlap. */
   private modeSave = 0;
+  /** Start agent was pressed while the run was prepared for a changed choice: it starts once that is done. */
+  private readonly queued = signal(false);
+  /** The preview of the latest choices or the account's models are on their way; nothing else waits for them. */
+  private readonly preparing = computed(() => this.reading() || this.waitingForModel());
+  /** Start agent can't be pressed: a start is under way, or waiting for the run to be prepared wouldn't help. */
   protected readonly blocked = computed(
     () =>
       this.starting() ||
       this.files.pending() ||
       this.tooManyFiles() ||
-      this.reading() ||
       this.previewFailed() ||
-      this.waitingForModel() ||
       this.missingFolder() ||
       this.unresolvedBase() ||
       this.invalidTurboLimit() ||
-      this.folderIds().length !== this.preview().folderIds.length ||
-      this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
       !!this.branchError() ||
-      this.preview().problems.length > 0 ||
-      !this.message().trim(),
+      // A preview on its way replaces this one's folders, problems and message: they count once it is in.
+      (!this.reading() && (
+        this.folderIds().length !== this.preview().folderIds.length ||
+        this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
+        this.preview().problems.length > 0 ||
+        !this.message().trim())),
   );
   /** The text that says why Start agent waits. */
   protected readonly why = computed(() => {
@@ -287,9 +295,19 @@ export class GwRunStart {
       observer.observe(menu.element);
       onCleanup(() => observer.disconnect());
     });
+    // A start pressed while the run was prepared goes on with the new preview, or stops where that preview can't start.
+    effect(() => {
+      if (!this.queued() || this.preparing()) return;
+      untracked(() => {
+        this.queued.set(false);
+        this.starting.set(false);
+        void this.start();
+      });
+    });
     this.lifetime.onDestroy(() => {
       this.repositoryMenu()?.close(false);
-      if (this.starting()) return;
+      // A start sent hands the files back itself if it fails; one still waiting sent nothing.
+      if (this.starting() && !this.queued()) return;
       const p = this.preview();
       this.handoff.restore(p.connectionId, p.key, this.files.items());
     });
@@ -391,6 +409,17 @@ export class GwRunStart {
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.blocked()) return;
+    if (this.preparing()) {
+      // Held as a start is until the preview of what the person chose, or the account's models, are in.
+      this.starting.set(true);
+      this.queued.set(true);
+      return;
+    }
+    await this.start();
+  }
+
+  private async start(): Promise<void> {
+    if (this.blocked() || this.preparing()) return;
     this.starting.set(true);
     const p = this.preview();
     const modes = this.nativeModes();

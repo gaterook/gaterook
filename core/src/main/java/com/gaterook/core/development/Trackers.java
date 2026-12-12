@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
@@ -113,6 +114,8 @@ public class Trackers {
   private final EventBus events;
   /** One change of an issue at a time: a status or a field. */
   private final Striped<Lock> issueLocks = Striped.lazyWeakLock(64);
+  /** How many changes GateRook made to each issue since the core started, by {@link #issueId}. */
+  private final Map<String, Long> issueChanges = new ConcurrentHashMap<>();
   /** The folder paths are shown from. */
   private final Path userHome;
 
@@ -400,6 +403,23 @@ public class Trackers {
     return call(connectionId, (tracker, link) -> tracker.get(link, key));
   }
 
+  /**
+   * How many changes GateRook made to the issue since the core started: its status, a field, a comment. One made
+   * through the ticket system itself isn't counted. A read of the issue made before a change shows that it is stale.
+   */
+  public long issueChanges(String connectionId, String key) {
+    return issueChanges.getOrDefault(issueId(connectionId, key), 0L);
+  }
+
+  /** Counted once the ticket system answered, or failed to: a read made meanwhile may have seen the change or not. */
+  private void changed(String connectionId, String key) {
+    issueChanges.merge(issueId(connectionId, key), 1L, Long::sum);
+  }
+
+  private static String issueId(String connectionId, String key) {
+    return connectionId + "/" + key.toLowerCase(Locale.ROOT);
+  }
+
   /** Additional tracker fields for the person's issue reader, loaded only when opened. */
   public record IssueDetails(String acceptanceCriteria, List<IssueContext.Comment> comments,
       List<IssueContext.Image> images, List<String> leftOut) {}
@@ -467,7 +487,11 @@ public class Trackers {
       if (!expected.equals(current)) {
         throw ProblemException.conflict("Transition changed", "The issue or its connection changed. Choose a status again.");
       }
-      opened.tracker().applyStatus(opened.link(), current.target(), current.move());
+      try {
+        opened.tracker().applyStatus(opened.link(), current.target(), current.move());
+      } finally {
+        changed(connectionId, key);
+      }
       issueCache.statusChanged(connectionId, key, current.move());
       events.publish("development.issue-status", JsonNodeFactory.instance.objectNode()
           .put("connectionId", connectionId).put("key", key));
@@ -519,6 +543,8 @@ public class Trackers {
     }
     Lock lock = issueLocks.get(connectionId + "/" + key.toLowerCase(Locale.ROOT));
     lock.lock();
+    // Set before the ticket system is asked to change anything: pictures attached, then the field.
+    boolean asked = false;
     try {
       TrackerConnections.Opened opened = connections.open(connectionId);
       IssueTracker tracker = opened.tracker();
@@ -561,6 +587,7 @@ public class Trackers {
         wanted = IssueFieldValues.text(field, withPictures(pictures.stream().map(CreateRequest.Image::name).toList(),
             body, warnings));
         if (!pictures.isEmpty()) {
+          asked = true;
           wanted = IssueFieldValues.text(field, withPictures(tracker.attachImages(opened.link(), choices.target(),
               pictures), body, warnings));
           attached = true;
@@ -584,6 +611,7 @@ public class Trackers {
       if (IssueFieldValues.same(field, now, wanted)) {
         return new FieldEdited(field, masked, warnings);
       }
+      asked = true;
       try {
         tracker.applyField(opened.link(), choices.target(), field, wanted);
       } catch (TrackerException e) {
@@ -606,6 +634,7 @@ public class Trackers {
     } catch (TrackerException e) {
       throw Problems.of(e);
     } finally {
+      if (asked) changed(connectionId, key);
       lock.unlock();
     }
   }
@@ -682,7 +711,12 @@ public class Trackers {
   public int runComment(String connectionId, String scope, String key, String markdown) {
     Masker.MaskedText text = mask(markdown);
     return call(connectionId, (tracker, link) -> {
-      tracker.commentCurrent(link, checkedKey(tracker, scope, key), text.text());
+      String checked = checkedKey(tracker, scope, key);
+      try {
+        tracker.commentCurrent(link, checked, text.text());
+      } finally {
+        changed(connectionId, checked);
+      }
       return text.outcome().fields();
     });
   }
@@ -757,7 +791,11 @@ public class Trackers {
   public int comment(IssueRef ref, String markdown) {
     Masker.MaskedText text = mask(markdown);
     call(ref.connectionId(), (tracker, link) -> {
-      tracker.comment(link, ref.key(), text.text());
+      try {
+        tracker.comment(link, ref.key(), text.text());
+      } finally {
+        changed(ref.connectionId(), ref.key());
+      }
       return null;
     });
     return text.outcome().fields();

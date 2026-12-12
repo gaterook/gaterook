@@ -2227,7 +2227,7 @@ describe('Task: several runs', () => {
     const issueCard = el.querySelector('#tk-issue-desc-t')!.closest('.gw-card')!;
     expect(issueCard.nextElementSibling?.id).toBe('tk-start');
     expect(el.querySelector('form#tk-start')).not.toBeNull();
-    expect(api['previewRun']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311', undefined, undefined, undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311', undefined, undefined, undefined, undefined, undefined);
     expect(kv('tk-setup-t')['On start']).toBe(
       'PAY-311 is already In Progress, so starting changes nothing in Jira. Its other run stays as it is.',
     );
@@ -2335,7 +2335,7 @@ describe('Task: not started', () => {
       description: 'Stock stays reserved.\n\n<script>x</script>',
     });
     const { el, text, button } = await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined, undefined);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     // Reading and keyboard order before a run starts.
     const detail = el.querySelector('.gw-split__detail')!;
@@ -2441,12 +2441,12 @@ describe('Task: not started', () => {
     branch.value = 'feature/payment-retries';
     branch.dispatchEvent(new Event('input'));
     await click(boxes[1]);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined, 'pv_1');
     el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
     expect(api['startRun']).not.toHaveBeenCalled();
     await click(button('Try again'));
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined, 'pv_1');
     expect(boxes.map(b => b.checked)).toEqual([true, false, true]);
     expect(branch.value).toBe('feature/payment-retries');
     await click(button('Start agent'));
@@ -2474,7 +2474,7 @@ describe('Task: not started', () => {
     composer.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api['startRun']).not.toHaveBeenCalled();
     await click(box);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined, 'pv_1');
     expect(start.getAttribute('aria-disabled')).toBeNull();
     expect(box.checked).toBe(true);
     expect(document.activeElement).toBe(box);
@@ -2529,7 +2529,7 @@ describe('Task: not started', () => {
     await click(trigger);
     expect(editor(composer).value).toBe('master');
     expect(api['previewRun']).toHaveBeenCalledTimes(3);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'master' });
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'master' }, 'pv_1');
   });
 
   it('starts with the repositories and base branches chosen from the composer menu, even after a late preview', async () => {
@@ -2581,15 +2581,15 @@ describe('Task: not started', () => {
     await settle();
     expect(document.activeElement).toBe(search);
     await click(composer.querySelector(`#${search.getAttribute('aria-controls')} [data-value="release"]`));
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' });
-    composer.dispatchEvent(new Event('submit', { cancelable: true }));
-    expect(api['startRun']).not.toHaveBeenCalled();
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' }, 'pv_1');
+    // The new base is prepared in the background: Start agent and the selection stay open meanwhile.
+    expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
     const box = repoCheckbox(repositories, folder.id);
     await click(box);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined, 'pv_1');
     expect(branches().map(field => field.value)).toEqual(['master']);
     await click(box);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' });
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' }, 'pv_docs');
     finishOld({ ...edited, previewId: 'pv_late' });
     await settle();
     expect(branches().map(field => field.value)).toEqual(['release', 'master']);
@@ -2619,7 +2619,7 @@ describe('Task: not started', () => {
     expect(search.value).toBe('main');
     await click(search);
     await click(el.querySelector(`#${search.getAttribute('aria-controls')} [role="option"][data-value="release"]`));
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' }, 'pv_1');
     expect(search.value).toBe('release');
     await click(box);
     composer.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -2627,7 +2627,7 @@ describe('Task: not started', () => {
     expect(api['previewRun']).toHaveBeenCalledTimes(2);
     await click(box);
     expect(api['previewRun']).toHaveBeenCalledTimes(3);
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' }, 'pv_1');
     expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
     expect(api['scopeBranches']).not.toHaveBeenCalled();
   });
@@ -2671,7 +2671,7 @@ describe('Task: not started', () => {
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-485');
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-486', TaskPage);
     await settle();
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined, undefined, undefined);
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-486');
   });
 
@@ -2730,7 +2730,7 @@ describe('Task: not started', () => {
 
     expect(squash(trigger.textContent)).toContain('Codex · Work');
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined, 'pv_1');
 
     finish(preview({
       key: 'ORD-485', agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1', accountName: 'Work',
@@ -2740,9 +2740,107 @@ describe('Task: not started', () => {
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
   });
 
+  describe('while the run is prepared again for a changed choice', () => {
+    const folder = preview().folders[0];
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'master' };
+    const both = () => preview({ folders: [folder, docs], folderIds: [folder.id, docs.id], folderId: null });
+    const apiOnly = (more: Partial<ReturnType<typeof preview>>) =>
+      ({ ...both(), folderIds: [folder.id], folderId: folder.id, ...more });
+    /** A preview the core answers only when the test says so. */
+    const later = () => {
+      let answer!: { resolve: (p: ReturnType<typeof preview>) => void; reject: (e: Error) => void };
+      const promise = new Promise<ReturnType<typeof preview>>((resolve, reject) => { answer = { resolve, reject }; });
+      return { promise, ...answer };
+    };
+
+    it('keeps the agent and the other choices usable, and the last choice wins', async () => {
+      api['agents'].mockResolvedValue([
+        AGENTS[0],
+        { ...AGENTS[1], accounts: [{ ...AGENTS[1].accounts[0], signIn: 'signedIn', signedInAs: 'alex@acme.example' }] },
+      ]);
+      const folders = later();
+      const agent = later();
+      api['previewRun'].mockResolvedValueOnce(both()).mockReturnValueOnce(folders.promise).mockReturnValueOnce(agent.promise);
+      const { el, click, settle, squash } = await open();
+      const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+      const start = composer.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      await click(repositoryTrigger(composer));
+      await click(repoCheckbox(composer, docs.id));
+      // The core may reuse what it read for the preview on screen.
+      expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined, 'pv_1');
+      // Nothing waits for it: the repositories, the model, Start agent and the agent menu answer at once.
+      expect(repoCheckbox(composer, folder.id).disabled).toBe(false);
+      expect(composer.querySelector<HTMLButtonElement>('#tk-model')!.disabled).toBe(false);
+      expect(composer.querySelector('[aria-label="Who works on it and how"]')!.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBeNull();
+      const picker = composer.querySelector('#tk-agent')!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
+      await click(picker);
+      const codex = composer.querySelector<HTMLElement>('#tk-agent [data-value="codex:ac_cx_1"]')!;
+      expect(codex.getAttribute('aria-disabled')).toBeNull();
+      await click(codex);
+      expect(squash(picker.textContent)).toContain('Codex · Work');
+      expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'codex', 'ac_cx_1', [folder.id], undefined, 'pv_1');
+      // The answer for the earlier choice comes in late and changes nothing.
+      folders.resolve(apiOnly({ previewId: 'pv_folders' }));
+      await settle();
+      expect(squash(picker.textContent)).toContain('Codex · Work');
+      agent.resolve(apiOnly({ previewId: 'pv_codex', agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1' }));
+      await settle();
+      expect(squash(picker.textContent)).toContain('Codex · Work');
+      expect(repoCheckbox(composer, docs.id).checked).toBe(false);
+      expect(start.getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('starts with the new preview when Start agent is pressed before it arrives', async () => {
+      const next = later();
+      api['previewRun'].mockResolvedValueOnce(both()).mockReturnValueOnce(next.promise);
+      api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+      const { el, click, settle } = await open();
+      const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+      const start = composer.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      await click(repositoryTrigger(composer));
+      const box = repoCheckbox(composer, docs.id);
+      await click(box);
+      await click(start);
+      // It waits for the preview of what the person chose, held as a start is.
+      expect(api['startRun']).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBe('true');
+      expect(box.disabled).toBe(true);
+      next.resolve(apiOnly({ previewId: 'pv_subset' }));
+      await settle();
+      expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previewId: 'pv_subset' }));
+    });
+
+    it('drops that start when the new preview fails or can’t start', async () => {
+      const failing = later();
+      const blocked = later();
+      api['previewRun'].mockResolvedValueOnce(both()).mockReturnValueOnce(failing.promise).mockReturnValueOnce(blocked.promise);
+      const { el, click, settle, button, text } = await open();
+      const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+      const start = composer.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      await click(repositoryTrigger(composer));
+      await click(repoCheckbox(composer, docs.id));
+      await click(start);
+      failing.reject(new Error('Folder unavailable.'));
+      await settle();
+      expect(api['startRun']).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBe('true');
+      await click(button('Try again'));
+      expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined, 'pv_1');
+      await click(start);
+      blocked.resolve(apiOnly({ previewId: 'pv_subset', problems: ['Claude Code isn’t installed on this computer.'] }));
+      await settle();
+      expect(api['startRun']).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBe('true');
+      expect(text('#tk-start-problems')).toContain('Claude Code isn’t installed on this computer.');
+    });
+  });
+
   it('starts with the agent and account Tasks asked for', async () => {
     await open('/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined, undefined);
   });
 
   it('falls back to an available account when the project has no usable default', async () => {
@@ -2754,7 +2852,7 @@ describe('Task: not started', () => {
       } as never),
     );
     await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined, undefined, undefined);
   });
 
   it('says why the run can’t be prepared, and tries again', async () => {
@@ -2830,7 +2928,7 @@ describe('Task workspace', () => {
     resolve([]);
     await settle();
     expect(el.querySelector('#work-chat .gw-empty__title')?.textContent).toContain('Start the first run');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', ISSUE.key, 'codex', 'ac_work', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', ISSUE.key, 'codex', 'ac_work', undefined, undefined, undefined);
     const prompt = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
     prompt.value = 'Check webhook retries first';
     prompt.dispatchEvent(new Event('input', { bubbles: true }));

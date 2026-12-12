@@ -57,11 +57,14 @@ class RunsController {
     this.runs = runs;
   }
 
-  /** An omitted folder selection uses the project defaults. Earlier clients may name one {@code folderId}. */
+  /**
+   * An omitted folder selection uses the project defaults. Earlier clients may name one {@code folderId}. {@code from}
+   * is the preview on screen this one replaces after another choice.
+   */
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
-        "baseBranches"));
+        "baseBranches", "from"));
     String legacyId = optional(b, "folderId");
     List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
     if (legacyId != null) {
@@ -71,7 +74,7 @@ class RunsController {
       ids = List.of(legacyId);
     }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"));
+        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"), optional(b, "from"));
   }
 
   private static Map<String, String> branchChoices(JsonNode body, String field) {

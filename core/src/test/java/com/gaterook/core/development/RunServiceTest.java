@@ -32,6 +32,7 @@ import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
+import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
@@ -46,6 +47,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -134,6 +136,37 @@ class RunServiceTest {
     assertThat(line.substring(omitted)).isEqualTo(" (" + (ids.size() - shown.size()) + " more)");
     assertThat(summary).contains("Original request", "Latest decision").hasSize(RunContextCompressor.MAX_MEMORY_CHARS);
     assertThat(RunService.summaryWithSkills(List.of(), "Earlier request", "")).isEqualTo("Earlier request");
+  }
+
+  @Test
+  void anIssueReadServesAPreviewForAnotherChoiceOnlyWhileNothingItDependsOnChanged() {
+    Instant at = Instant.parse("2026-12-11T10:00:00Z");
+    Issue issue = new Issue("tc_1", "PAY-311", "Refunds round down", "Open", null, null, null, null, "Half a cent.");
+    Set<String> parts = Set.of(RunOptions.COMMENTS);
+    RunService.IssueRead read = new RunService.IssueRead("tc_1", issue, "PAY", IssueContext.NONE, parts, 7, 2, at, true);
+    ConnectionView connection = connection(7, "connected");
+    Instant soon = at.plus(RunService.ISSUE_REUSE).minusSeconds(1);
+
+    assertThat(read.servesAgain("pay-311", connection, 2, parts, soon)).as("the same issue, its key in any case").isTrue();
+    assertThat(read.servesAgain("PAY-311", connection, 2, parts, at.plus(RunService.ISSUE_REUSE))).as("too old").isFalse();
+    assertThat(read.servesAgain("PAY-311", connection, 2, parts, at.minusSeconds(1))).as("a clock set back").isFalse();
+    assertThat(read.servesAgain("PAY-312", connection, 2, parts, soon)).as("another issue").isFalse();
+    assertThat(read.servesAgain("PAY-311", new ConnectionView("tc_2", "jira", "Jira", "other", "https://jira.example",
+        "server", "ada", "Ada", false, Map.of(), null, 7, "token", "connected"), 2, parts, soon)).as("another connection")
+        .isFalse();
+    assertThat(read.servesAgain("PAY-311", connection, 3, parts, soon)).as("GateRook changed the issue").isFalse();
+    assertThat(read.servesAgain("PAY-311", connection(8, "connected"), 2, parts, soon)).as("the connection changed")
+        .isFalse();
+    assertThat(read.servesAgain("PAY-311", connection(7, "disconnected"), 2, parts, soon)).as("disconnected").isFalse();
+    assertThat(read.servesAgain("PAY-311", connection, 2, Set.of(RunOptions.COMMENTS, RunOptions.IMAGES), soon))
+        .as("the run settings want more of the issue").isFalse();
+    assertThat(new RunService.IssueRead("tc_1", issue, "PAY", IssueContext.NONE, parts, 7, 2, at, false)
+        .servesAgain("PAY-311", connection, 2, parts, soon)).as("a read that missed part of the issue").isFalse();
+  }
+
+  private static ConnectionView connection(long version, String state) {
+    return new ConnectionView("tc_1", "jira", "Jira", "work-jira", "https://jira.example", "server", "ada", "Ada", false,
+        Map.of(), null, version, "token", state);
   }
 
   @Test

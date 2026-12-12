@@ -26,7 +26,7 @@ export interface AgentAccountPick {
       @for (choice of choices(); track choice.agent + ':' + choice.accountId) {
         <button class="gw-menu__item" type="button" role="option" tabindex="-1"
           [attr.data-value]="choice.agent + ':' + choice.accountId" [attr.aria-selected]="selected(choice)"
-          [attr.aria-disabled]="choice.unavailable || choicesDisabled() ? 'true' : null" (click)="pick(choice, trigger)">
+          [attr.aria-disabled]="choice.unavailable ? 'true' : null" (click)="pick(choice, trigger)">
           <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><gw-agent-logo [agent]="choice.agent" class="gw-icon--xl" />
           <span class="gw-menu__label">{{ choice.agentName }} · {{ choice.accountName }}@if (choice.note) {<span class="gw-menu__hint">{{ choice.note }}</span>}</span>
         </button>
@@ -42,7 +42,6 @@ export class GwAgentAccountPicker {
   readonly accountName = input.required<string>();
   readonly choices = input.required<readonly StartChoice[]>();
   readonly disabled = input(false);
-  readonly choicesDisabled = input(false);
   readonly note = input('Each account works on its own subscription. Two runs on one account share its limits.');
   readonly picked = output<AgentAccountPick>();
 
@@ -53,7 +52,7 @@ export class GwAgentAccountPicker {
   }
 
   protected pick(choice: StartChoice, opener: HTMLButtonElement): void {
-    if (!this.menu().open || this.disabled() || this.choicesDisabled() || choice.unavailable) return;
+    if (!this.menu().open || this.disabled() || choice.unavailable) return;
     // Close before GwMenu handles the click. The page updates the start picker at once, then confirms via preview.
     this.menu().close();
     if (!this.selected(choice)) this.picked.emit({ choice, opener });
