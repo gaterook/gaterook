@@ -2662,6 +2662,23 @@ public class RunService {
     }
   }
 
+  /**
+   * The target the person chose, at its current tip in {@code tips} when merges into it moved it on since the choices
+   * loaded, as other agents' merges into develop do: the person chose the branch, and the action is bound to the tip it
+   * has now. A target that no longer holds the chosen tip stays as chosen, which the caller finds stale.
+   */
+  private BranchTip movedOn(Reviewed t, BranchTip chosen, Map<String, String> tips) {
+    if (chosen == null) return null;
+    String tip = tips.get(chosen.branch());
+    if (tip == null || tip.equals(chosen.sha())) return chosen;
+    try {
+      return changes.contains(Path.of(t.repo().worktree()), tip, chosen.sha()) ? new BranchTip(chosen.branch(), tip)
+          : chosen;
+    } catch (GitException e) {
+      return chosen;
+    }
+  }
+
   /** Start an ordinary conversation turn with the selected Git action, bound to this review. */
   public Sent publishWithAgent(String id, String action, long generation, String headSha, String treeSha,
       Map<String, BranchTip> targets) {
@@ -2681,12 +2698,12 @@ public class RunService {
       for (Reviewed t : checked) {
         if (!t.hasReviewedDelta()) continue;
         RunRepository repo = t.repo();
-        BranchTip target = targets.get(repo.id());
-        if (local && !needsLocalMerge(t, target == null
-            ? publicationBranches(t, true).get(repo.baseBranch()) : target.sha())) continue;
+        Map<String, String> tips = publicationBranches(t, local);
+        BranchTip target = movedOn(t, targets.get(repo.id()), tips);
+        if (local && !needsLocalMerge(t, target == null ? tips.get(repo.baseBranch()) : target.sha())) continue;
         String problem = branchActionProblem(t);
         if (problem != null) throw ProblemException.conflict("Branch action unavailable", problem);
-        if (target == null || !target.sha().equals(publicationBranches(t, local).get(target.branch()))) {
+        if (target == null || !target.sha().equals(tips.get(target.branch()))) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh the changes and choose a current target for each repository.");
         }
         AgentPublication.PullRequestRemote remote = local ? null : new AgentPublication.PullRequestRemote(
@@ -3362,11 +3379,10 @@ public class RunService {
         Map<String, String> tips = local ? refs.localReviewBranches(tree, repo.branch()) : refs.reviewBranches(tree, repo.branch());
         String tip = tips.get(selection.target());
         if (tip == null) return false;
-        if (!tip.equals(selection.targetSha())) {
-          // A completed local merge in one repository may precede the remaining selections in the same turn.
-          if (!local || review.uncommitted() || !(tip.equals(review.headSha())
-              || parentsMatch(tree, tip, selection.targetSha() + " " + review.headSha()))) return false;
-        }
+        // Merges move the target on while the action waits or runs: other agents' into the same branch, and this
+        // action's own, also in one repository before the next. It goes on while the target still holds the tip it
+        // was bound to; a target that was rewound or rewritten since then stops it.
+        if (!tip.equals(selection.targetSha()) && !changes.contains(tree, tip, selection.targetSha())) return false;
         if (!local) {
           String destination = pushTarget(tree);
           GitRemotes.Remote origin = new GitRemotes(git).origin(tree).orElse(null);

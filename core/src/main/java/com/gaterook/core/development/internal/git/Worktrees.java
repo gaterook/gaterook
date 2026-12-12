@@ -155,7 +155,8 @@ public final class Worktrees {
   }
 
   static final String BASE_REF = "refs/worktree/gaterook-base";
-  private static final Map<String, String> REAL_HISTORY = Map.of("GIT_GRAFT_FILE",
+  /** History as its commits record it: no graft file makes one up. Replace refs need --no-replace-objects too. */
+  static final Map<String, String> REAL_HISTORY = Map.of("GIT_GRAFT_FILE",
       java.io.File.separatorChar == '\\' ? "NUL" : "/dev/null");
   private record Tracking(String name, String head) {}
 
