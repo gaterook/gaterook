@@ -17,6 +17,14 @@ final class AgentPublication {
   private static final String LEAD = "Create a pull request into each selected target branch. I selected this action "
       + "for ";
 
+  /**
+   * What ends a local merge request: the steps themselves come with every task's instructions
+   * ({@link FirstMessage#MERGE_STEPS}), so the request in the chat stays short.
+   */
+  static final String MERGE_REMINDER = "Follow the merge steps in your task instructions: leave the task branch as "
+      + "reviewed, make and test the merge in a temporary worktree, and move the target only by fast-forward to that "
+      + "merge, merging again on its new tip when another agent moved it.";
+
   private AgentPublication() {}
 
   static String message(String issueKey, List<Repository> repositories) {
@@ -60,7 +68,7 @@ final class AgentPublication {
       if (!".".equals(repo.worktree())) text.append("Worktree ").append(quote(repo.worktree())).append('\n');
       text.append("Task branch ").append(quote(repo.branch())).append(" into ").append(quote(repo.target())).append('.');
     }
-    return text.toString();
+    return text.append("\n\n").append(MERGE_REMINDER).toString();
   }
 
   private static String quote(String value) {

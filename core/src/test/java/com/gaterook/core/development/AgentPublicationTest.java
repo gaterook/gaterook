@@ -42,15 +42,23 @@ class AgentPublicationTest {
         "2".repeat(40), "3".repeat(40), "develop", "4".repeat(40), null);
     assertThat(AgentPublication.merge("PAY-311", List.of(shop)))
         .isEqualTo("Merge the reviewed work for \"PAY-311\" locally using Git. Never force, reset, or push.\n\n"
-            + "Worktree \"1-shop\"\nTask branch \"task/shop\" into \"develop\".")
+            + "Worktree \"1-shop\"\nTask branch \"task/shop\" into \"develop\".\n\n" + AgentPublication.MERGE_REMINDER)
         .doesNotContain(shop.baseSha(), shop.reviewedHead(), shop.reviewedTree(), shop.targetSha());
     var alone = new AgentPublication.Repository(".", shop.branch(), shop.baseSha(), shop.reviewedHead(),
         shop.reviewedTree(), shop.target(), shop.targetSha(), null);
     assertThat(AgentPublication.merge("PAY-311", List.of(alone)))
-        .contains("Task branch \"task/shop\" into \"develop\".").doesNotContain("Worktree");
+        .contains("Task branch \"task/shop\" into \"develop\".").doesNotContain("Worktree \"");
     assertThat(AgentPublication.merge("PAY-311", List.of(shop, web)))
         .contains("Worktree \"1-shop\"", "Task branch \"task/shop\" into \"develop\".",
             "Worktree \"2-web\\nquoted \\\"name\\\"\"", "Task branch \"task/web\" into \"develop\".")
+        .containsOnlyOnce(AgentPublication.MERGE_REMINDER).endsWith(AgentPublication.MERGE_REMINDER)
         .doesNotContain("Reviewed HEAD", "Reviewed tree", "Run base", shop.reviewedHead(), web.targetSha());
+  }
+
+  @Test
+  void aLocalMergeRequestPointsTheAgentToTheMergeStepsOfItsTaskInstructions() {
+    assertThat(AgentPublication.MERGE_REMINDER).startsWith("Follow the merge steps in your task instructions")
+        .contains("leave the task branch as reviewed", "temporary worktree", "only by fast-forward",
+            "merging again on its new tip");
   }
 }
