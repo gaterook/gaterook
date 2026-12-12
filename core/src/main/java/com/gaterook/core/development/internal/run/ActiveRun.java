@@ -98,6 +98,9 @@ public final class ActiveRun implements SessionSink {
 
     /** A waiting message's delivery state changed. */
     void queueChanged(ActiveRun run);
+
+    /** How many tasks the agent runs in the background changed ({@link ActiveRun#background()}); the state didn't. */
+    default void backgroundChanged(ActiveRun run) {}
   }
 
   /** The most messages of the person that wait for the agent at once. */
@@ -198,6 +201,8 @@ public final class ActiveRun implements SessionSink {
   private volatile String error;
   private volatile String endState;
   private volatile boolean exited;
+  /** How many tasks the agent left running in the background still run, as its session last said. */
+  private volatile int background;
   /** A session reports an unfinished turn as an error just before reporting the program's exit. */
   private boolean lastTurnFailed;
   /** When the turn in progress began, and whether the agent has said, done or asked anything in it since. */
@@ -344,12 +349,31 @@ public final class ActiveRun implements SessionSink {
   }
 
   /**
+   * How many tasks the agent left running in the background still run: commands, subagents and monitors. When one ends,
+   * the agent goes on by itself, so a run whose turn ended while they run works in the background rather than waiting
+   * for the person. Zero once the agent's program ended, since they ended with it.
+   */
+  public int background() {
+    return exited ? 0 : background;
+  }
+
+  /** Under the run's lock, as its other changes, so that the pages hear them in the order they happened. */
+  @Override
+  public synchronized void background(int tasks) {
+    int now = Math.max(0, tasks);
+    if (exited || background == now) return;
+    background = now;
+    host.backgroundChanged(this);
+  }
+
+  /**
    * Whether the agent waits idle for the person with nothing in hand: its turn ended, and no message, request,
-   * question or subagent of it waits. Its program then holds a place that a run with work to do can take.
+   * question, subagent or other work it left running in the background waits. Its program then holds a place that a
+   * run with work to do can take; closing it would also end that work, whose end the agent waits for.
    */
   public synchronized boolean vacant() {
     return !ending() && IDLE.equals(state) && deferredEnd == null && steering == null && sendNow == null
-        && queue.isEmpty() && waiting() == null && !items.subagentWorking();
+        && queue.isEmpty() && waiting() == null && !items.subagentWorking() && background() == 0;
   }
 
   /**

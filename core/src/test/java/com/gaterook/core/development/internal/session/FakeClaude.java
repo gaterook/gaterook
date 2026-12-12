@@ -40,12 +40,15 @@ import tools.jackson.databind.node.ObjectNode;
  * subagent moved to the background: its call answers at once, and it works on after the turn until its notice),
  * {@code workflow <description>} (a workflow in the background: once the turn ends, it reports its agents and
  * finishes), {@code workflowwait <description>} (the same, until GateRook stops its task),
- * {@code half <text>} (text that never ends its block), {@code background <commands>} (once this turn ends, takes a
- * turn by itself that runs the commands, {@code \n} between them, as Claude Code goes on when a command it left running
- * in the background ends), {@code agentbg <description>} (a subagent in the background that works on after the turn
- * while {@code agent.hold} or {@code agent-<description>.hold} is next to the program, then ends, and Claude takes a
- * turn by itself that runs the commands in {@code agent.after}, else says {@code Heard from <description>}; stopping
- * its task or interrupting Claude stops it, and an interrupt is answered once it has stopped),
+ * {@code half <text>} (text that never ends its block), {@code background <commands>} (leaves a command running in the
+ * background, reported as Claude Code 2.1.332 does: its {@code Bash} call, the {@code background_tasks_changed} list
+ * and a backgrounded {@code task_started}; once this turn ended and no {@code background.hold} is next to the program,
+ * the command ends with its {@code task_notification} and an empty list, and Claude takes a turn by itself that runs
+ * the commands, {@code \n} between them), {@code agentbg <description>} (a subagent in the background that works on
+ * after the turn while {@code agent.hold} or {@code agent-<description>.hold} is next to the program, then ends, and
+ * Claude takes a turn by itself that runs the commands in {@code agent.after}, else says {@code Heard from
+ * <description>}; stopping its task or interrupting Claude stops it, and an interrupt is answered once it has
+ * stopped),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
@@ -75,14 +78,15 @@ public final class FakeClaude {
   private static volatile String model;
   /** The task GateRook asked to stop ({@code stop_task}). */
   private static volatile String stopTask;
-  /** The commands of the turn it takes by itself once the current turn ends ({@code background}). */
-  private static String background;
+  /** A command left running in the background: its call, its task and the commands of the turn its end begins. */
+  private record Background(String call, String task, String commands) {}
+
+  /** The command this turn leaves running in the background ({@code background}). */
+  private static Background background;
   /** The call and task of the subagent that works on once the current turn ends ({@code agentmoved}). */
   private static String[] moved;
   /** The call, task and command of the workflow that runs once the current turn ends ({@code workflow}). */
   private static String[] workflow;
-  /** The task of the shell command that runs in the background until the current turn ends ({@code background}). */
-  private static String backgroundCommand;
   /** Whether it reports its session's state, as Claude Code does for a host that reads it. */
   private static final boolean STATES = "1".equals(System.getenv("CLAUDE_CODE_SDK_READS_SESSION_STATE"));
   /** The session state it reported last. */
@@ -318,11 +322,7 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
-        case "background" -> {
-          background = rest.replace("\\n", "\n");
-          backgroundCommand = id("task_");
-          backgroundStarted(backgroundCommand, "local_bash", "Run the tests");
-        }
+        case "background" -> background(rest.replace("\\n", "\n"));
         case "limit" -> {
           limited();
           return;
@@ -588,20 +588,45 @@ public final class FakeClaude {
       workflowRuns(run[0], run[1], "workflowwait".equals(run[2]));
     }
     if (background != null) {
-      String commands = background;
-      String task = backgroundCommand;
+      Background running = background;
       background = null;
-      backgroundCommand = null;
       // Claude Code doesn't wait for a shell command: its session is idle until the command ends.
       idleUnlessBusy();
-      synchronized (BACKGROUND) {
-        // The command it left running in the background ends: Claude reads the notice as a turn of its own.
-        emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
-            .put("tool_use_id", id("toolu_")).put("status", "completed").put("summary", "The command finished"));
-        TURNS.add(ownTurn(commands));
-        backgroundEnded(task);
-      }
+      // The command runs on after the turn while background.hold is there; its end comes as a turn of its own.
+      Path hold = Path.of(System.getProperty("fake.claude.home", ".")).resolve("background.hold");
+      Thread.ofPlatform().daemon().start(() -> {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        try {
+          while (Files.exists(hold) && System.nanoTime() < until) Thread.sleep(20);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+        synchronized (BACKGROUND) {
+          // The command it left running in the background ends: Claude reads the notice as a turn of its own.
+          emit(object().put("type", "system").put("subtype", "task_updated").put("task_id", running.task())
+              .set("patch", object().put("status", "completed")));
+          emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", running.task())
+              .put("tool_use_id", running.call()).put("status", "completed")
+              .put("summary", "Background command \"Run the tests\" completed (exit code 0)"));
+          TURNS.add(ownTurn(running.commands()));
+          backgroundEnded(running.task());
+        }
+      });
     }
+  }
+
+  /** Starts a command in the background as Claude Code does: its call answers at once, and the task runs on. */
+  private static void background(String commands) {
+    String call = id("toolu_");
+    String task = id("b");
+    assistant(id("msg_"), toolUse(call, "Bash", object().put("command", "./run-tests")
+        .put("description", "Run the tests").put("run_in_background", true)), null);
+    backgroundStarted(task, "local_bash", "Run the tests");
+    emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task).put("tool_use_id", call)
+        .put("description", "Run the tests").put("is_backgrounded", true).put("task_type", "local_bash"));
+    result(call, "Command running in background with ID: " + task + ".", false);
+    background = new Background(call, task, commands);
   }
 
   /** A turn Claude takes by itself: the notice it reads, here the commands it then runs. */

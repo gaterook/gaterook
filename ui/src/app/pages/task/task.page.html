@@ -338,6 +338,8 @@
           }
           @if (turnOpen()) {
             <p class="gw-text-caption gw-fg-muted" id="tk-plan-waiting">{{ agentName() }} is waiting for your reply in the conversation.</p>
+          } @else if (backgroundWork()) {
+            <p class="gw-text-caption gw-fg-muted" id="tk-plan-background">{{ agentName() }} is working in the background and goes on by itself.</p>
           }
           @if (pl) {
             <div id="tk-plan" [hidden]="(workspace() || ph === 'review') && !planOpen()">
@@ -353,6 +355,8 @@
                       <svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>
                     } @else if (turnOpen()) {
                       <svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your reply</span>
+                    } @else if (backgroundWork()) {
+                      <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>&ngsp;<strong>{{ st.text }}</strong><span class="gw-sr-only">, working in the background</span>
                     } @else {
                       @if (working()?.starting === false) {
                         <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>

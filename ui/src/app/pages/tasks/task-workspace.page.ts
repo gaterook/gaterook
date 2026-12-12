@@ -10,7 +10,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
 import { TaskWorkspaceResize } from '../task/task-workspace-resize';
-import { needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
+import { inBackground, needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
 import { TaskPage } from '../task/task.page';
 import { STATUS_VIEWS, StatusView, inTaskList, statusGroup, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
@@ -168,7 +168,8 @@ export class TaskWorkspacePage {
       const group = issue.status === 'Unavailable' ? 'progress' : statusGroup(issue);
       // The status is never a reason by itself: a done issue's finished work waits for nothing.
       const attention = opening && needsYouOn(opening, group === 'done') ? state : null;
-      const working = !attention && (opening?.state === 'working' || opening?.state === 'starting');
+      const working = !attention && !!opening && (opening.state === 'working' || opening.state === 'starting'
+        || inBackground(opening));
       const activityLabel = opening && state ? `${clientName(opening.agent)} · ${state.label}` : '';
       const run = (id === selected && this.run() ? runs.find(r => r.id === this.run()) : null) ?? opening;
       const plan = run?.plan?.total ? run.plan : null;

@@ -164,7 +164,8 @@ public class RunService {
       String worktree, String worktreeDisplay, List<String> endpoints, String error,
       long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
-      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput, boolean turboCode, int turboConcurrency) {}
+      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput, int background,
+      boolean turboCode, int turboConcurrency) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -3519,6 +3520,11 @@ public class RunService {
       public void queueChanged(ActiveRun run) {
         if (active.get(run.id()) == run) announce(run);
       }
+
+      @Override
+      public void backgroundChanged(ActiveRun run) {
+        if (active.get(run.id()) == run) announce(run);
+      }
     };
   }
 
@@ -4051,7 +4057,8 @@ public class RunService {
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
-        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), verified && r.getTurboConcurrency() != null,
+        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), run == null ? 0 : run.background(),
+        verified && r.getTurboConcurrency() != null,
         verified && r.getTurboConcurrency() != null ? r.getTurboConcurrency() : 25);
   }
 

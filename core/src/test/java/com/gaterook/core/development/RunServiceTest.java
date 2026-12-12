@@ -251,9 +251,9 @@ class RunServiceTest {
   }
 
   @Test
-  void anIdleRunKeepsItsPlaceWhileAMessageASubagentOrMicroagentsOfItStillWait() {
+  void anIdleRunKeepsItsPlaceWhileAMessageASubagentMicroagentsOrBackgroundWorkOfItStillWait() {
     RunRows rows = mock(RunRows.class);
-    RunService runs = limited(rows, 3);
+    RunService runs = limited(rows, 4);
     AgentAccounts.Account usual = account("aa_1", "Usual");
     ActiveRun queued = open(runs, rows, ActiveRun.IDLE);
     queued.enqueue(new ActiveRun.Queued("user-1", "After the interrupt", List.of(), Instant.EPOCH, 0));
@@ -262,14 +262,24 @@ class RunServiceTest {
     ActiveRun coordinator = open(runs, rows, ActiveRun.IDLE);
     when(rows.workers(coordinator.id(), 0)).thenReturn(List.of(
         JsonNodeFactory.instance.objectNode().put("status", "running")));
+    // Its agent's tests run in the background: closing its program would end them, and the agent waits for them.
+    ActiveRun testing = open(runs, rows, ActiveRun.IDLE);
+    testing.background(1);
 
-    String full = "3 runs of Usual are active, the most it runs at once. Stop one to start another.";
+    String full = "4 runs of Usual are active, the most it runs at once. Stop one to start another.";
     assertThat(runs.capProblem(usual)).isEqualTo(full);
     assertThatThrownBy(() -> runs.reserve("start:first", usual)).hasMessage(full);
-    for (ActiveRun run : List.of(queued, delegating, coordinator)) {
+    for (ActiveRun run : List.of(queued, delegating, coordinator, testing)) {
       verify(run.session(), never()).close();
       assertThat(run.ending()).isFalse();
     }
+
+    // Once the tests ended, that run waits for the person with nothing in hand and gives its place up.
+    testing.background(0);
+    assertThat(runs.capProblem(usual)).isNull();
+    runs.reserve("start:first", usual);
+    verify(testing.session()).close();
+    assertThat(testing.state()).isEqualTo(ActiveRun.READY);
   }
 
   @Test

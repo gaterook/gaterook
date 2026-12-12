@@ -59,7 +59,7 @@ import { GwTaskDelivery } from './task-delivery';
 import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
-import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, inBackground, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -396,16 +396,24 @@ export class TaskPage {
   protected readonly turnOpen = computed(() => {
     const r = this.run();
     return !!r && r.id === this.conversationRun()?.id && (r.state === 'idle' || r.state === 'ready')
-      && !r.waiting && !this.awaitingMessage() && this.phase() === 'work';
+      && !r.waiting && !this.awaitingMessage() && !inBackground(r) && this.phase() === 'work';
+  });
+  /** The agent's turn ended while work it left running in the background goes on: it goes on by itself after it. */
+  protected readonly backgroundWork = computed(() => {
+    const r = this.run();
+    return !!r && r.id === this.conversationRun()?.id && inBackground(r) && !r.waiting && !this.awaitingMessage();
   });
   protected readonly entries = computed(() => {
     const r = this.conversationRun();
     if (!r) return [];
-    // A finished turn appears at the end of its conversation during review, and so does one that waits for a reply.
+    // A finished turn appears at the end of its conversation during review, and so does one that waits for a reply
+    // or for the work its agent left running in the background.
     const open = this.turnOpen() ? this.currentPlanStep() ?? '' : undefined;
-    const finished = this.phase() === 'review' || open !== undefined ? (r.endedAt ?? r.updatedAt) : null;
+    const background = this.backgroundWork();
+    const finished = this.phase() === 'review' || open !== undefined || background ? (r.endedAt ?? r.updatedAt) : null;
     const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review()?.itemId ?? null : null;
-    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId, open);
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId,
+      open, background);
   });
   private readonly selectedReply = signal<string | null>(null);
   private readonly replyTargets = computed(() => {

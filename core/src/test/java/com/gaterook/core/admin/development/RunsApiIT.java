@@ -1271,6 +1271,37 @@ class RunsApiIT {
   }
 
   @Test
+  void aRunWhoseAgentLeftACommandRunningInTheBackgroundWorksThereUntilTheAgentGoesOnByItself() throws Exception {
+    // Claude ends its turn while the tests it started in the background still run: it goes on when they end.
+    Path hold = Files.createFile(claude.getParent().resolve("background.hold"));
+    String id;
+    try {
+      id = start("background say The tests passed\nsay Started the tests", "edit", "").at("/run/id").asString();
+      JsonNode between = awaitRun(id, RunsApiIT::idle, "the run's turn to end");
+      assertThat(between.path("background").asInt(0)).as("the command Claude left running").isEqualTo(1);
+      assertThat(between.get("waiting").isNull()).isTrue();
+      assertThat(text(id)).contains("Started the tests").doesNotContain("The tests passed");
+      assertThat(items(id, "tool")).singleElement().satisfies(call -> {
+        assertThat(call.at("/payload/command").asString()).isEqualTo("./run-tests");
+        assertThat(call.at("/payload/status").asString()).as("the command still runs").isEqualTo("pending");
+      });
+    } finally {
+      Files.deleteIfExists(hold);
+    }
+
+    // The command ends: its call shows how, and Claude goes on by itself with nothing left in the background.
+    awaitItem(id, "text", t -> "The tests passed".equals(t.at("/payload/text").asString()));
+    JsonNode after = awaitRun(id, r -> idle(r) && r.path("background").asInt(-1) == 0, "the background work to end");
+    assertThat(after.get("queue")).isEmpty();
+    assertThat(items(id, "tool")).singleElement().satisfies(call -> {
+      assertThat(call.at("/payload/status").asString()).isEqualTo("completed");
+      assertThat(call.at("/payload/output").asString())
+          .isEqualTo("Background command \"Run the tests\" completed (exit code 0)");
+    });
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
   void aRunWorksOnWhileClaudeWaitsForASubagentItLeftWorkingInTheBackground() throws Exception {
     // Claude ends its turn while its subagent works in the background, and goes on by itself when the subagent ends.
     Path hold = Files.createFile(base.resolve("bin/agent.hold"));

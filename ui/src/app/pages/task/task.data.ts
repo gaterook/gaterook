@@ -130,7 +130,16 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan' | 'background'> & { readonly approvals?: number };
+
+/**
+ * Whether the agent's turn ended while work it left running in the background goes on: its program goes on by itself
+ * when that work ends, so the run waits for the work, not for the person. A ready run's program has ended, and that
+ * work with it.
+ */
+export function inBackground(run: Pick<Run, 'state' | 'background'>): boolean {
+  return run.state === 'idle' && (run.background ?? 0) > 0;
+}
 
 /**
  * Whether one step of the person's is pending on this run: an answer, an approval, or finished work to hand off.
@@ -145,6 +154,8 @@ export function needsYou(run: RunState): boolean {
 /** {@link needsYou} for a run whose issue's status is known: done or not. */
 export function needsYouOn(run: RunState, issueDone: boolean): boolean {
   if (active(run) && (run.waiting !== null || !!run.approvals)) return true;
+  // An agent with work running in the background goes on by itself when it ends.
+  if (inBackground(run)) return false;
   return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !issueDone;
 }
 
@@ -188,6 +199,8 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  if (inBackground(run))
+    return { label: 'Working in the background', tone: 'success', icon: null, badge: false, fragment: null, rank: 3 };
   if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
     return {
       label: 'Ready for your message',
@@ -371,10 +384,10 @@ export const pullNumber = (url: string | null | undefined): string | null =>
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
 
-export function phaseOf(run: Pick<Run, 'state' | 'needsContext' | 'plan'> | null,
+export function phaseOf(run: Pick<Run, 'state' | 'needsContext' | 'plan' | 'background'> | null,
   progress: Pick<RunPlan, 'done' | 'total'> | null | undefined = run?.plan): Phase {
   if (!run) return 'start';
-  if (run.state === 'starting' || run.state === 'working') return 'work';
+  if (run.state === 'starting' || run.state === 'working' || inBackground(run)) return 'work';
   if (run.state !== 'idle' && run.state !== 'ready') return 'ended';
   return run.needsContext || (progress && progress.done < progress.total) ? 'work' : 'review';
 }
@@ -664,6 +677,8 @@ export type Entry =
       readonly summary?: string;
       /** The turn ended with its plan unfinished, at this step ('' when none is current): it waits for a reply. */
       readonly open?: string;
+      /** The turn ended while work the agent left running in the background goes on: it goes on by itself. */
+      readonly background?: true;
     });
 
 export function isStep(e: Entry): boolean {
@@ -924,6 +939,7 @@ export function conversation(
   acceptsAnswers = true,
   summaryItemId: string | null = null,
   open?: string,
+  background = false,
 ): readonly Entry[] {
   const out: Entry[] = [];
   let summary: string | undefined;
@@ -1107,7 +1123,8 @@ export function conversation(
       // plan, thinking and usage: not part of the conversation.
     }
   }
-  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished', summary, ...(open !== undefined && { open }) });
+  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished', summary, ...(open !== undefined && { open }),
+    ...(background && { background: true as const }) });
   return out;
 }
 

@@ -1740,6 +1740,24 @@ describe('Task: completed agent turn', () => {
       expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
     });
 
+    it('says the agent goes on by itself while work it left running in the background goes on', async () => {
+      api['runs'].mockResolvedValue([idle({ background: 1, plan: { done: 4, total: 5, current: gate } })]);
+      const { el, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const summary = el.querySelector('#tk-summary')!;
+      expect(summary.getAttribute('aria-current')).toBe('step');
+      expect(text('#tk-summary h3')).toBe('Claude Code is working in the background');
+      expect(text('#tk-summary')).toContain('It goes on by itself when the work it left running in the background ends. You can still send a message.');
+      expect(text('#tk-summary')).toContain('Its last message, unverified');
+      expect(text('#tk-summary gw-chat-markdown')).toContain('Proposed commit: fix(retry): cap retries at 3.');
+      expect(text('[aria-current="step"] .gw-sr-only', el.querySelector('#tk-plan')!)).toBe(', working in the background');
+      expect(text('#tk-plan-background')).toBe('Claude Code is working in the background and goes on by itself.');
+      expect(el.querySelector('#tk-plan-waiting')).toBeNull();
+      expect(el.textContent).toContain('Working in the background');
+      expect(el.textContent?.toLowerCase()).not.toContain('waiting for your reply');
+      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
+    });
+
     it('says so when the turn ended without a message or changes', async () => {
       api['runs'].mockResolvedValue([idle({ plan: { done: 4, total: 5, current: null } })]);
       api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 3, more: false, items: [

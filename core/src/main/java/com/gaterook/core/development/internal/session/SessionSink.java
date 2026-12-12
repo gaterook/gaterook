@@ -61,6 +61,14 @@ public interface SessionSink {
     return false;
   }
 
+  /**
+   * How many tasks the agent left running in the background still run: commands, subagents and monitors whose end
+   * wakes it, so that it goes on by itself ({@link #turnStarted}) after a turn that ended while they ran. Called when
+   * the number changes, and with zero once a new program of the session starts, since the last one's tasks ended with
+   * it.
+   */
+  default void background(int tasks) {}
+
   /** A turn ended: the agent finished, was cancelled, hit a limit or failed. */
   void turnEnded(TurnEnd end);
 
