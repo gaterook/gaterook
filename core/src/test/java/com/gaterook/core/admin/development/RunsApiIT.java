@@ -553,6 +553,101 @@ class RunsApiIT {
   }
 
   @Test
+  void aPreviewForAnotherChoiceTakesTheIssueFromTheOneItReplacesUntilItOrItsConnectionChanges() throws Exception {
+    String previews = "/api/development/runs/preview";
+    jira.json("GET", "/rest/api/2/issue/PAY-313", 200, "{\"id\":\"10013\",\"key\":\"PAY-313\",\"fields\":{\"project\":"
+        + "{\"key\":\"PAY\"},\"summary\":\"Receipts lose the currency\",\"status\":{\"name\":\"Open\"},\"description\":"
+        + "\"Receipts show 12.00 without EUR.\"}}");
+    jira.json("GET", "/rest/api/2/issue/PAY-313/comment", 200, "{\"comments\":[]}");
+    int reads = issueReads();
+    JsonNode first = preview();
+    int perRead = issueReads() - reads;
+    assertThat(perRead).as("the issue and its comments").isPositive();
+
+    // Another choice for the issue on screen: nothing is read from Jira again, and the first message stays.
+    reads = issueReads();
+    JsonNode again = api.expect(200, HttpMethod.POST, previews, replacing(first, "PAY-311"));
+    assertThat(issueReads()).isEqualTo(reads);
+    assertThat(again.get("previewId").asString()).isNotEqualTo(first.get("previewId").asString());
+    assertThat(withoutBranch(again)).isEqualTo(withoutBranch(first));
+    // Its skills come from the recommendation already asked for: the agent is asked once.
+    Path completions = base.resolve("bin/completions.log");
+    int asked = Files.exists(completions) ? Files.readAllLines(completions).size() : 0;
+    JsonNode recommended = api.expect(200, HttpMethod.POST, previews + "/" + first.get("previewId").asString()
+        + "/skills", null);
+    assertThat(api.expect(200, HttpMethod.POST, previews + "/" + again.get("previewId").asString() + "/skills", null))
+        .isEqualTo(recommended);
+    assertThat(Files.readAllLines(completions)).hasSize(asked + 1);
+    // The newer preview starts as one read afresh does.
+    String started = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
+        + again.get("previewId") + ",\"message\":\"say Ready.\"}").at("/run/id").asString();
+    try {
+      awaitRun(started, RunsApiIT::idle, "the first turn to end");
+
+      // A preview GateRook doesn't hold, or one of another issue, lends nothing: the issue is read.
+      reads = issueReads();
+      api.expect(200, HttpMethod.POST, previews, replacing("rp_unknown", "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      JsonNode other = preview("PAY-313");
+      reads = issueReads();
+      JsonNode mixed = api.expect(200, HttpMethod.POST, previews, replacing(other, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      assertThat(mixed.get("title").asString()).isEqualTo("Refunds round the wrong way");
+      assertThat(mixed.get("message").asString()).doesNotContain("Receipts", "PAY-313");
+
+      // GateRook changed the issue since: its status from the task page, or a comment the agent posted.
+      api.expect(200, HttpMethod.POST, "/api/development/issue/transitions", Map.of("connection", connection, "key",
+          "PAY-311", "id", "31", "fromStatus", "Open", "toStatus", "In Review"));
+      reads = issueReads();
+      JsonNode moved = api.expect(200, HttpMethod.POST, previews, replacing(mixed, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+      jira.json("POST", "/rest/api/2/issue/10002/comment", 201, "{\"id\":\"10003\"}");
+      assertThat(ticketCall(mcpUrl(started, "gaterook_tickets"), token(started, "gaterook_tickets"), "add_comment",
+          Map.of("key", "PAY-311", "body", "Rounding checked.")).at("/structuredContent/added").asBoolean()).isTrue();
+      reads = issueReads();
+      JsonNode commented = api.expect(200, HttpMethod.POST, previews, replacing(moved, "PAY-311"));
+      assertThat(issueReads() - reads).isEqualTo(perRead);
+
+      // The connection changed since (here its name): it is read again.
+      String route = "/api/development/connections/" + connection;
+      JsonNode before = api.ok("/api/development/connections").valueStream()
+          .filter(c -> connection.equals(c.path("id").asString())).findFirst().orElseThrow();
+      long renamed = api.expect(200, HttpMethod.PATCH, route, "{\"version\":" + before.get("version")
+          + ",\"name\":\"renamed-jira\"}").get("version").asLong();
+      try {
+        reads = issueReads();
+        api.expect(200, HttpMethod.POST, previews, replacing(commented, "PAY-311"));
+        assertThat(issueReads() - reads).isEqualTo(perRead);
+      } finally {
+        api.expect(200, HttpMethod.PATCH, route, "{\"version\":" + renamed + ",\"name\":" + before.get("name") + "}");
+      }
+    } finally {
+      api.send(HttpMethod.POST, "/api/development/runs/" + started + "/stop", null);
+    }
+    // Only a preview's ID names it.
+    api.expect(422, HttpMethod.POST, previews, "{\"connection\":\"" + connection + "\",\"key\":\"PAY-311\",\"from\":42}");
+  }
+
+  /** How often Jira was asked for PAY-311 itself or its comments. */
+  private static int issueReads() {
+    Set<String> paths = Set.of("/rest/api/2/issue/PAY-311", "/rest/api/2/issue/PAY-311/comment");
+    return (int) jira.requests().stream().filter(q -> "GET".equals(q.getMethod())
+        && paths.contains(q.getUrl().encodedPath())).count();
+  }
+
+  /** The preview of {@code key} for another choice, in place of {@code replaced} (a preview or its ID). */
+  private static String replacing(Object replaced, String key) {
+    String id = replaced instanceof JsonNode p ? p.get("previewId").asString() : (String) replaced;
+    return "{\"connection\":\"" + connection + "\",\"key\":\"" + key + "\",\"agent\":\"claude-code\",\"from\":\"" + id
+        + "\"}";
+  }
+
+  /** A preview's first message without its suggested branch, which every preview draws anew. */
+  private static String withoutBranch(JsonNode preview) {
+    return preview.get("message").asString().replace(preview.get("branch").asString(), "<branch>");
+  }
+
+  @Test
   void aRunUsesTheSelectedRepositoryAndRemovedFoldersInvalidateOutstandingPreviews() throws Exception {
     String scopes = "/api/development/connections/" + connection + "/scopes";
     JsonNode previous = pay(scopes);
@@ -3196,6 +3291,124 @@ class RunsApiIT {
         api.expect(200, HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
       }
     }
+  }
+
+  /**
+   * Other tasks merge into the target of a merge or pull request chosen in Review while the person reads the choices
+   * and while the agent works, as several agents merging into develop at once do: the action goes on at the target's
+   * new tip. A target that no longer holds the reviewed tip, and work that changed since the review, still stop it.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"merge", "pr"})
+  void aBranchActionGoesOnWhileOtherMergesMoveItsTargetAndStopsWhenTheTargetOrTheWorkChanges(String action)
+      throws Exception {
+    boolean pr = "pr".equals(action);
+    JsonNode run = start("write queued.txt reviewed\nexit-after-reply", "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    String publish = route + "/agent-publication";
+    Path tree = Path.of(run.get("worktree").asString());
+    String target = "release/queue";
+    String ref = (pr ? "refs/remotes/origin/" : "refs/heads/") + target;
+    String command = "git status --short";
+    String refused = "Refresh the branch review before running this command.";
+    Path hold = base.resolve("bin").resolve(action + ".hold");
+    Path bash = Files.writeString(base.resolve("bin").resolve(action + ".bash"), command);
+    try {
+      awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
+      if (pr) origin("https://github.com/acme/shop.git");
+      String reviewed = TestRepos.head(tree);
+      TestRepos.git(repo, "update-ref", ref, reviewed);
+      JsonNode plan = plan(id);
+      JsonNode repository = plan.at("/repositories/0");
+      assertThat(repository.get(pr ? "targetBranches" : "localTargetBranches").get(target).asString())
+          .isEqualTo(reviewed);
+      var request = JSON.createObjectNode().put("action", action)
+          .put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get(pr ? "headSha" : "localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      var choice = request.putObject("targets").putObject(repository.get("id").asString()).put("branch", target)
+          .put("sha", reviewed);
+
+      // Another task merges into the target after the choices loaded: the branch the person chose still takes it.
+      String first = anotherMerge(ref);
+      Files.createFile(hold);
+      int before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      // More merges land before the agent's command and while the person decides on it: the command still runs.
+      anotherMerge(ref);
+      Files.delete(hold);
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      assertThat(ask.at("/payload/command").asString()).isEqualTo(command);
+      String moved = anotherMerge(ref);
+      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(),
+          "{\"optionId\":\"allow\"}");
+      awaitRun(id, RunsApiIT::idle, "the branch action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo("ran " + command);
+      assertThat(awaitItem(id, "permission", i -> ask.path("itemId").equals(i.path("itemId"))).at("/payload/state")
+          .asString()).isEqualTo("allowed");
+      int asked = items(id, "permission").size();
+
+      // The target is rewound to before the reviewed tip: the action's next command is refused, not asked, and a
+      // choice of the tip it no longer holds is stale.
+      choice.put("sha", moved);
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      TestRepos.git(repo, "update-ref", ref, first, moved);
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+      assertThat(items(id, "permission")).hasSize(asked);
+      assertThat(api.expect(409, HttpMethod.POST, publish, request).get("title").asString())
+          .isEqualTo("Target branch unavailable");
+
+      // Work that changed since the review stops the action too.
+      TestRepos.git(repo, "update-ref", ref, moved, first);
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      Files.writeString(tree.resolve("late.txt"), "New since the review\n");
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+      assertThat(items(id, "permission")).hasSize(asked);
+      assertThat(TestRepos.git(repo, "rev-parse", ref)).isEqualTo(moved);
+    } finally {
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(bash);
+      if (pr) noOrigin();
+      TestRepos.GIT.run(repo, "update-ref", "-d", ref);
+      api.send(HttpMethod.POST, route + "/stop", null);
+      api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
+    }
+  }
+
+  /** Another task's merge into {@code ref}, as another agent makes one: a merge commit on its tip, which moves on. */
+  private static String anotherMerge(String ref) throws Exception {
+    String tip = TestRepos.git(repo, "rev-parse", ref);
+    String task = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "Another task");
+    String merge = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-p", task, "-m",
+        "Merge another task");
+    TestRepos.git(repo, "update-ref", ref, merge, tip);
+    return merge;
+  }
+
+  /** Waits until the agent of a run has read more than {@code before} of its messages: GateRook began that turn. */
+  private static void awaitPrompt(String id, int before) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      try {
+        if (prompts(id).size() > before) return;
+      } catch (IOException | RuntimeException e) {
+        // The agent is still writing that line.
+      }
+      sleep(50);
+    }
+    throw new AssertionError("Timed out waiting for the agent of " + id + " to read a message");
   }
 
   @ParameterizedTest

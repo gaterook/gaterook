@@ -32,7 +32,7 @@
       [attr.aria-describedby]="why() ? why() + ' tk-start-keys' : 'tk-start-keys'">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
   </div>
 </div>
-<div class="gw-composer__options" role="group" aria-label="Who works on it and how" [attr.aria-busy]="reading() ? 'true' : null">
+<div class="gw-composer__options" role="group" aria-label="Who works on it and how">
   @if (repositories().length) {
     <div class="gw-menu-host repository-picker">
       <button id="tk-repositories-button" class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog"
@@ -80,7 +80,7 @@
     </div>
   }
   <gw-agent-account-picker controlId="tk-agent" [agent]="p.agent" [agentName]="p.agentName" [accountId]="p.accountId"
-    [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" [choicesDisabled]="reading()" (picked)="choose.emit($event.choice)" />
+    [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" (picked)="choose.emit($event.choice)" />
   <gw-model-picker controlId="tk-model" [compact]="true" [defaultLabel]="compact() ? 'Default model' : 'Default'" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
     [contextId]="issueKey()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [disabled]="starting()" [loading]="catalog.loading()"
     [note]="catalog.message() || 'The agent\'s models on this account'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="effort.set($event)"

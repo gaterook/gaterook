@@ -281,6 +281,8 @@ public class RunService {
   public static final String DISCARDED = "discarded";
 
   static final Duration PREVIEW_TTL = Duration.ofMinutes(15);
+  /** How long after reading an issue a preview for another choice may take that read from the preview it replaces. */
+  static final Duration ISSUE_REUSE = Duration.ofMinutes(5);
   static final int MAX_MESSAGE = 100_000;
   static final int MAX_ANSWER = 10_000;
   static final int MAX_ENDPOINTS = 20;
@@ -305,9 +307,42 @@ public class RunService {
       + "folder, so the browser's pictures aren't kept and pictures for the chat go in the worktree.";
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
+  /**
+   * A preview kept for its start. {@code read} is the issue it was made of, {@code found} its check of the agent and
+   * {@code template} the first message's template it used: a preview for another choice may take them over.
+   */
   private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
       List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
-      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations) {}
+      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations, IssueRead read,
+      AgentDetector.Detection found, String template) {}
+
+  /**
+   * An issue as a preview read it from its ticket system: its scope and the parts the connection's settings for runs
+   * wanted. A preview of the same issue for another choice (repository, base branch, agent or account) takes it
+   * instead of reading the ticket system again, while {@link #servesAgain} allows.
+   *
+   * @param version the connection's version when it was read
+   * @param changes {@link Trackers#issueChanges} counted before it was read
+   * @param whole false when part of the issue couldn't be read: such a read is never taken again
+   */
+  record IssueRead(String connectionId, Issue issue, String scope, IssueContext context, Set<String> parts,
+      long version, long changes, Instant at, boolean whole) {
+
+    IssueRead {
+      parts = Set.copyOf(parts);
+    }
+
+    /**
+     * Whether a preview of {@code key} through {@code connection} may take this read at {@code now}: the same issue of
+     * the same connection, still connected and unchanged, no change by GateRook to the issue since, the same parts
+     * wanted, and read less than {@link #ISSUE_REUSE} ago.
+     */
+    boolean servesAgain(String key, ConnectionView connection, long changes, Set<String> parts, Instant now) {
+      return whole && connectionId.equals(connection.id()) && issue.key().equalsIgnoreCase(key)
+          && "connected".equals(connection.state()) && connection.version() == version && this.changes == changes
+          && this.parts.equals(parts) && !now.isBefore(at) && now.isBefore(at.plus(ISSUE_REUSE));
+    }
+  }
 
   /** A file choice or a clipboard screenshot supplied with a message. */
   public sealed interface MessageAttachment {
@@ -523,13 +558,28 @@ public class RunService {
 
   // ── Preview and start ───────────────────────────────────────────────────────────────────────────────────────
 
-  /** What a run of the issue would be, with the account and agent the person chose or the defaults. */
+  /**
+   * What a run of the issue would be, with the account and agent the person chose or the defaults. {@code replaces}
+   * names the preview on screen this one takes the place of after another choice: its read of the issue serves again
+   * while {@link IssueRead#servesAgain} allows, and with it its check of the same agent and its skill recommendation.
+   */
   public Preview preview(String connectionId, String key, String agentId, String accountId, List<String> folderIds,
-      Map<String, String> baseBranches) {
-    previews.values().removeIf(p -> p.expiresAt().isBefore(clock.instant()));
+      Map<String, String> baseBranches, String replaces) {
+    Instant now = clock.instant();
+    previews.values().removeIf(p -> p.expiresAt().isBefore(now));
     ConnectionView connection = trackers.connection(connectionId);
-    Issue issue = trackers.issue(connectionId, key);
-    String scope = trackers.scopeOf(connectionId, issue.key());
+    // The connection's settings for runs: the parts of the issue its first message is made of.
+    RunSettings settings = trackers.runSettings(connectionId, false);
+    Set<String> wanted = new HashSet<>();
+    settings.parts().stream().filter(part -> part.on() && (part.placeholder() == null
+        || settings.template().contains("{" + part.placeholder() + "}"))).forEach(part -> wanted.add(part.id()));
+    // Counted before the issue is read, so a change made meanwhile keeps this read from serving again.
+    long changes = trackers.issueChanges(connectionId, key);
+    Pending candidate = replaces == null ? null : previews.get(replaces);
+    Pending earlier = candidate != null && candidate.read().servesAgain(key, connection, changes, wanted, now)
+        ? candidate : null;
+    Issue issue = earlier != null ? earlier.read().issue() : trackers.issue(connectionId, key);
+    String scope = earlier != null ? earlier.read().scope() : trackers.scopeOf(connectionId, issue.key());
     TrackerScopes.Settings set = scope == null ? null : scopes.get(connectionId, scope);
     AgentSpec agent = AgentCatalog.find(agentId != null ? agentId : set == null ? null : set.defaultAgent())
         .orElseThrow(() -> ProblemException.unprocessable("Agent", "Choose one of the agents GateRook knows.",
@@ -595,7 +645,9 @@ public class RunService {
     }
     folder = targets.isEmpty() ? null : Path.of(targets.getFirst().path());
     String base = targets.isEmpty() ? null : targets.getFirst().baseBranch();
-    AgentDetector.Detection found = programs.find(agent);
+    // The same agent, found ready for the preview this one replaces, is taken as found: the start checks it again.
+    AgentDetector.Detection found = earlier != null && earlier.agent().id().equals(agent.id())
+        && runnable(earlier.found()) ? earlier.found() : programs.find(agent);
     if (found.state() == AgentDetector.State.MISSING || found.program() == null) {
       problems.add(agent.name() + " isn't installed on this computer.");
     } else if (found.state() == AgentDetector.State.TOO_OLD) {
@@ -606,18 +658,21 @@ public class RunService {
       problems.add(full);
     }
     // The connection's first message: the template filled from the issue and the run, then masked as a whole.
-    RunSettings settings = trackers.runSettings(connectionId, false);
-    Set<String> wanted = new HashSet<>();
-    settings.parts().stream().filter(part -> part.on() && (part.placeholder() == null
-        || settings.template().contains("{" + part.placeholder() + "}"))).forEach(part -> wanted.add(part.id()));
     List<String> warnings = new ArrayList<>();
-    IssueContext context = IssueContext.NONE;
-    try {
-      context = trackers.context(connectionId, issue.key(), wanted);
-    } catch (ProblemException e) {
-      warnings.add("GateRook could not read more of " + issue.key() + " than its title and description: "
-          + e.getMessage());
+    IssueRead read = earlier != null ? earlier.read() : null;
+    if (read == null) {
+      IssueContext got = IssueContext.NONE;
+      boolean whole = true;
+      try {
+        got = trackers.context(connectionId, issue.key(), wanted);
+      } catch (ProblemException e) {
+        whole = false;
+        warnings.add("GateRook could not read more of " + issue.key() + " than its title and description: "
+            + e.getMessage());
+      }
+      read = new IssueRead(connectionId, issue, scope, got, wanted, connection.version(), changes, now, whole);
     }
+    IssueContext context = read.context();
     if (!context.leftOut().isEmpty()) {
       warnings.add(leftOutPictures(issue.key(), context.leftOut()));
     }
@@ -652,8 +707,13 @@ public class RunService {
         previews.remove(holding.get(i).getKey());
       }
     }
+    // The skills recommended for the preview this one replaces, when it asked about the same issue the same way.
+    Supplier<List<String>> recommended = earlier != null && earlier.view().agent().equals(view.agent())
+        && earlier.view().accountId().equals(view.accountId()) && earlier.view().skills().equals(view.skills())
+        && earlier.template().equals(settings.template())
+        ? earlier.recommendations() : recommendations(view, issue, settings.template(), found);
     previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
-        set == null ? null : set.baseBranch(), folderIds == null, recommendations(view, issue, settings.template(), found)));
+        set == null ? null : set.baseBranch(), folderIds == null, recommended, read, found, settings.template()));
     return view;
   }
 
@@ -2603,6 +2663,23 @@ public class RunService {
     }
   }
 
+  /**
+   * The target the person chose, at its current tip in {@code tips} when merges into it moved it on since the choices
+   * loaded, as other agents' merges into develop do: the person chose the branch, and the action is bound to the tip it
+   * has now. A target that no longer holds the chosen tip stays as chosen, which the caller finds stale.
+   */
+  private BranchTip movedOn(Reviewed t, BranchTip chosen, Map<String, String> tips) {
+    if (chosen == null) return null;
+    String tip = tips.get(chosen.branch());
+    if (tip == null || tip.equals(chosen.sha())) return chosen;
+    try {
+      return changes.contains(Path.of(t.repo().worktree()), tip, chosen.sha()) ? new BranchTip(chosen.branch(), tip)
+          : chosen;
+    } catch (GitException e) {
+      return chosen;
+    }
+  }
+
   /** Start an ordinary conversation turn with the selected Git action, bound to this review. */
   public Sent publishWithAgent(String id, String action, long generation, String headSha, String treeSha,
       Map<String, BranchTip> targets) {
@@ -2622,12 +2699,12 @@ public class RunService {
       for (Reviewed t : checked) {
         if (!t.hasReviewedDelta()) continue;
         RunRepository repo = t.repo();
-        BranchTip target = targets.get(repo.id());
-        if (local && !needsLocalMerge(t, target == null
-            ? publicationBranches(t, true).get(repo.baseBranch()) : target.sha())) continue;
+        Map<String, String> tips = publicationBranches(t, local);
+        BranchTip target = movedOn(t, targets.get(repo.id()), tips);
+        if (local && !needsLocalMerge(t, target == null ? tips.get(repo.baseBranch()) : target.sha())) continue;
         String problem = branchActionProblem(t);
         if (problem != null) throw ProblemException.conflict("Branch action unavailable", problem);
-        if (target == null || !target.sha().equals(publicationBranches(t, local).get(target.branch()))) {
+        if (target == null || !target.sha().equals(tips.get(target.branch()))) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh the changes and choose a current target for each repository.");
         }
         AgentPublication.PullRequestRemote remote = local ? null : new AgentPublication.PullRequestRemote(
@@ -3303,11 +3380,10 @@ public class RunService {
         Map<String, String> tips = local ? refs.localReviewBranches(tree, repo.branch()) : refs.reviewBranches(tree, repo.branch());
         String tip = tips.get(selection.target());
         if (tip == null) return false;
-        if (!tip.equals(selection.targetSha())) {
-          // A completed local merge in one repository may precede the remaining selections in the same turn.
-          if (!local || review.uncommitted() || !(tip.equals(review.headSha())
-              || parentsMatch(tree, tip, selection.targetSha() + " " + review.headSha()))) return false;
-        }
+        // Merges move the target on while the action waits or runs: other agents' into the same branch, and this
+        // action's own, also in one repository before the next. It goes on while the target still holds the tip it
+        // was bound to; a target that was rewound or rewritten since then stops it.
+        if (!tip.equals(selection.targetSha()) && !changes.contains(tree, tip, selection.targetSha())) return false;
         if (!local) {
           String destination = pushTarget(tree);
           GitRemotes.Remote origin = new GitRemotes(git).origin(tree).orElse(null);

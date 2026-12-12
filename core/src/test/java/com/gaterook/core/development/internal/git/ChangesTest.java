@@ -66,6 +66,23 @@ class ChangesTest {
   }
 
   @Test
+  void aCommitContainsAnotherOnlyInItsRealHistory() throws Exception {
+    String bound = TestRepos.head(project);
+    String merged = git(project, "commit-tree", bound + "^{tree}", "-p", bound, "-m", "Merged meanwhile");
+    String rewritten = git(project, "commit-tree", bound + "^{tree}", "-m", "Rewritten");
+    assertThat(changes.contains(worktree, merged, bound)).isTrue();
+    assertThat(changes.contains(worktree, bound, bound)).isTrue();
+    assertThat(changes.contains(worktree, rewritten, bound)).isFalse();
+    // Whoever can write the repository can add a graft or a replace ref; neither makes up a history.
+    Path grafts = project.resolve(".git/info/grafts");
+    Files.writeString(grafts, rewritten + " " + bound + "\n");
+    assertThat(changes.contains(worktree, rewritten, bound)).as("a graft").isFalse();
+    Files.delete(grafts);
+    git(project, "replace", "--graft", rewritten, bound);
+    assertThat(changes.contains(worktree, rewritten, bound)).as("a replace ref").isFalse();
+  }
+
+  @Test
   void aReviewListsTheChangesAsACommitWouldWithoutStagingAnything() throws Exception {
     Files.writeString(worktree.resolve("app.js"), "one\n2\nthree\n");
     Files.writeString(worktree.resolve("new.md"), "new notes\n");

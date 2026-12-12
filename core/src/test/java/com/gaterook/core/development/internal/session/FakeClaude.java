@@ -54,10 +54,11 @@ import tools.jackson.databind.node.ObjectNode;
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
  * account's usage limit), {@code report <tool> <json>} (calls that tool of GateRook's ticket server, as its MCP
  * configuration gives it, and says the answer). The first message of a stage's session, a plan review, a test plan or
- * one of the checks of the work ({@code tests}, {@code code-review}, {@code security}), and GateRook's requests of
- * Close to the run's own session ({@code environment}, {@code retro}), go by files named after the stage next to the
- * program: {@code <stage>.hold} holds the turn while it is there, {@code <stage>.limit} ends it at
- * the usage limit, {@code <stage>.write} names a file it tries to write first, and {@code <stage>.json} is the report
+ * one of the checks of the work ({@code tests}, {@code code-review}, {@code security}), GateRook's requests of
+ * Close to the run's own session ({@code environment}, {@code retro}), and the branch actions chosen in Review
+ * ({@code merge}, {@code pr}), go by files named after the stage next to the program: {@code <stage>.hold} holds the
+ * turn while it is there, {@code <stage>.limit} ends it at the usage limit, {@code <stage>.write} names a file it tries
+ * to write first, {@code <stage>.bash} a command it then asks to run with Bash, and {@code <stage>.json} is the report
  * it sends ({@code report_check} for a check); without one it says {@code no report}. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file. Started with {@code CLAUDE_CODE_SDK_READS_SESSION_STATE=1}, it reports its session's
@@ -131,6 +132,10 @@ public final class FakeClaude {
     }
     if (argv.contains("--safe-mode") && "text".equals(arg(argv, "--output-format"))) {
       JsonNode request = JSON.readTree(System.in);
+      // One line for each completion GateRook asks for, so a test can count them.
+      Files.writeString(Path.of(System.getProperty("fake.claude.home", "."), "completions.log"),
+          request.at("/issue/title").asString("") + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+          StandardOpenOption.APPEND);
       var choice = JSON.createArrayNode();
       if (request.at("/issue/title").asString("").contains("Refunds")) {
         for (JsonNode skill : request.path("skills")) {
@@ -282,7 +287,10 @@ public final class FakeClaude {
         : text.startsWith("You check the work on") ? check(text)
         // Close's requests to the run's own session go by the files of their part too.
         : text.contains("asked you to check it on the test environment") ? "environment"
-        : text.contains("is merged and checked. Look back at this task") ? "retro" : null;
+        : text.contains("is merged and checked. Look back at this task") ? "retro"
+        // A branch action chosen in Review, which a reopened conversation gets after GateRook's task context.
+        : text.contains("Merge the reviewed work for \"") ? "merge"
+        : text.contains("Create a pull request into each selected target branch.") ? "pr" : null;
     if (stage != null) {
       stageTurn(turn, stage);
       return;
@@ -757,6 +765,18 @@ public final class FakeClaude {
       }
       boolean allowed = "allow".equals(answer.get("behavior").asString());
       result(last(), allowed ? "File created" : answer.get("message").asString(), !allowed);
+    }
+    Path bash = home.resolve(stage + ".bash");
+    if (Files.exists(bash)) {
+      // A command of the session, such as a branch action's look at the target: GateRook decides it as it asks.
+      String command = Files.readString(bash).strip();
+      JsonNode answer = tool("Bash", object().put("command", command).put("description", "Run " + command), null);
+      if (answer == null) {
+        cancelled();
+        return;
+      }
+      boolean allowed = "allow".equals(answer.get("behavior").asString());
+      result(last(), allowed ? "ran " + command : answer.get("message").asString(), !allowed);
     }
     Path report = home.resolve(stage + ".json");
     boolean check = List.of("tests", "code-review", "security").contains(stage);
