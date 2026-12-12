@@ -1176,6 +1176,31 @@ class RunsApiIT {
   }
 
   @Test
+  void aRunWorksOnWhileClaudeWaitsForASubagentItLeftWorkingInTheBackground() throws Exception {
+    // Claude ends its turn while its subagent works in the background, and goes on by itself when the subagent ends.
+    Path hold = Files.createFile(base.resolve("bin/agent.hold"));
+    try {
+      String id = start("agentbg Review the diff\nsay Waiting for the review", "edit", "").at("/run/id").asString();
+      awaitItem(id, "usage", u -> u.at("/payload/costUsd").isNumber());
+
+      // Claude's result came, and the run works on rather than wait for the person's reply.
+      long until = System.nanoTime() + Duration.ofMillis(500).toNanos();
+      while (System.nanoTime() < until) {
+        assertThat(run(id).get("state").asString()).as("the run while its subagent works").isEqualTo("working");
+        sleep(50);
+      }
+
+      Files.delete(hold);
+      awaitItem(id, "text", t -> "Heard from Review the diff".equals(t.at("/payload/text").asString()));
+      awaitRun(id, RunsApiIT::idle, "Claude's own turn to end");
+      assertThat(text(id)).contains("Waiting for the review", "Heard from Review the diff");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    } finally {
+      Files.deleteIfExists(hold);
+    }
+  }
+
+  @Test
   void anAccountWithARunInProgressIsntRemovedAndProjectsThatTookItForgetIt() throws Exception {
     JsonNode work = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
         "{\"name\":\"Work\"}");

@@ -42,7 +42,10 @@ import tools.jackson.databind.node.ObjectNode;
  * finishes), {@code workflowwait <description>} (the same, until GateRook stops its task),
  * {@code half <text>} (text that never ends its block), {@code background <commands>} (once this turn ends, takes a
  * turn by itself that runs the commands, {@code \n} between them, as Claude Code goes on when a command it left running
- * in the background ends),
+ * in the background ends), {@code agentbg <description>} (a subagent in the background that works on after the turn
+ * while {@code agent.hold} or {@code agent-<description>.hold} is next to the program, then ends, and Claude takes a
+ * turn by itself that runs the commands in {@code agent.after}, else says {@code Heard from <description>}; stopping
+ * its task or interrupting Claude stops it, and an interrupt is answered once it has stopped),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
@@ -54,7 +57,10 @@ import tools.jackson.databind.node.ObjectNode;
  * the usage limit, {@code <stage>.write} names a file it tries to write first, and {@code <stage>.json} is the report
  * it sends ({@code report_check} for a check); without one it says {@code no report}. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
- * {@code --settings} file.
+ * {@code --settings} file. Started with {@code CLAUDE_CODE_SDK_READS_SESSION_STATE=1}, it reports its session's
+ * state as Claude Code does: {@code running} from the start of a turn, and {@code idle} once no turn waits and no work
+ * of its own goes on in the background but shell commands. Its work in the background is listed in
+ * {@code background_tasks_changed} frames.
  */
 public final class FakeClaude {
 
@@ -74,6 +80,14 @@ public final class FakeClaude {
   private static String[] moved;
   /** The call, task and command of the workflow that runs once the current turn ends ({@code workflow}). */
   private static String[] workflow;
+  /** The task of the shell command that runs in the background until the current turn ends ({@code background}). */
+  private static String backgroundCommand;
+  /** Whether it reports its session's state, as Claude Code does for a host that reads it. */
+  private static final boolean STATES = "1".equals(System.getenv("CLAUDE_CODE_SDK_READS_SESSION_STATE"));
+  /** The session state it reported last. */
+  private static String state;
+  /** Its work in the background by task id, as {@code background_tasks_changed} lists it. Guards {@link #TURNS}' waits. */
+  private static final Map<String, ObjectNode> BACKGROUND = new java.util.LinkedHashMap<>();
   private static String session;
   private static Path record;
   private static String mcpConfig;
@@ -141,7 +155,9 @@ public final class FakeClaude {
       if (turn.isNull()) {
         break;
       }
+      state("running");
       turn(turn);
+      idleUnlessBusy();
     }
     System.exit(0);
   }
@@ -217,7 +233,11 @@ public final class FakeClaude {
     String error = null;
     switch (request.get("subtype").asString()) {
       case "initialize" -> body.putArray("commands");
-      case "interrupt" -> interrupt = true;
+      case "interrupt" -> {
+        interrupt = true;
+        // Claude Code stops its subagents in the background before it answers.
+        awaitBackgroundStopped();
+      }
       case "stop_task" -> stopTask = request.get("task_id").asString();
       case "set_permission_mode" -> mode = request.get("mode").asString();
       case "apply_flag_settings" -> {
@@ -290,7 +310,11 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
-        case "background" -> background = rest.replace("\\n", "\n");
+        case "background" -> {
+          background = rest.replace("\\n", "\n");
+          backgroundCommand = id("task_");
+          backgroundStarted(backgroundCommand, "local_bash", "Run the tests");
+        }
         case "limit" -> {
           limited();
           return;
@@ -412,6 +436,20 @@ public final class FakeClaude {
         }
         case "subagent" -> assistant(id("msg_"), object().put("type", "text").put("text",
             "subagent text"), "toolu_parent");
+        case "agentbg" -> {
+          // Claude Code acknowledges the message it works on; a host can then offer it more.
+          lifecycle(turn, "started");
+          String call = id("toolu_");
+          String task = id("task_");
+          assistant(id("msg_"), toolUse(call, "Agent", object().put("description", rest).put("prompt", "Please " + rest)
+              .put("subagent_type", "general-purpose").put("run_in_background", true)), null);
+          backgroundStarted(task, "local_agent", rest);
+          emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task)
+              .put("tool_use_id", call).put("description", rest).put("task_type", "local_agent")
+              .put("is_backgrounded", true));
+          result(call, "Async agent launched successfully.", false);
+          Thread.ofPlatform().daemon().start(() -> backgroundAgent(call, task, rest));
+        }
         case "agent", "agentwait" -> {
           String call = id("toolu_");
           String task = id("task_");
@@ -543,15 +581,123 @@ public final class FakeClaude {
     }
     if (background != null) {
       String commands = background;
+      String task = backgroundCommand;
       background = null;
-      // The command it left running in the background ends: Claude reads the notice as a turn of its own.
-      emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", id("task_"))
-          .put("tool_use_id", id("toolu_")).put("status", "completed").put("summary", "The command finished"));
-      ObjectNode own = object().put("type", "user");
-      own.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text")
-          .put("text", commands);
-      TURNS.add(own);
+      backgroundCommand = null;
+      // Claude Code doesn't wait for a shell command: its session is idle until the command ends.
+      idleUnlessBusy();
+      synchronized (BACKGROUND) {
+        // The command it left running in the background ends: Claude reads the notice as a turn of its own.
+        emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+            .put("tool_use_id", id("toolu_")).put("status", "completed").put("summary", "The command finished"));
+        TURNS.add(ownTurn(commands));
+        backgroundEnded(task);
+      }
     }
+  }
+
+  /** A turn Claude takes by itself: the notice it reads, here the commands it then runs. */
+  private static ObjectNode ownTurn(String commands) {
+    ObjectNode own = object().put("type", "user");
+    own.putObject("message").put("role", "user").putArray("content").addObject().put("type", "text")
+        .put("text", commands);
+    return own;
+  }
+
+  /**
+   * A subagent in the background ({@code agentbg}): it works while {@code agent.hold} is next to the program, then
+   * reads a file and ends, and Claude takes a turn by itself to read what it found. Stopping its task or an interrupt
+   * stops it instead, and Claude takes no turn for that.
+   */
+  private static void backgroundAgent(String call, String task, String description) {
+    Path home = Path.of(System.getProperty("fake.claude.home", "."));
+    Path hold = home.resolve("agent.hold");
+    Path own = home.resolve("agent-" + description + ".hold");
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    String after;
+    try {
+      while ((Files.exists(hold) || Files.exists(own)) && !task.equals(stopTask) && !interrupt
+          && System.nanoTime() < until) {
+        Thread.sleep(20);
+      }
+      Path commands = home.resolve("agent.after");
+      after = Files.exists(commands) ? Files.readString(commands).strip() : "say Heard from " + description;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return;
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+    boolean stopped = task.equals(stopTask) || interrupt;
+    if (!stopped) {
+      String read = id("toolu_");
+      assistant(id("msg_"), toolUse(read, "Read", object().put("file_path", "README.md")), call);
+      result(read, "# Read me", false, call);
+    }
+    synchronized (BACKGROUND) {
+      emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+          .put("tool_use_id", call).put("status", stopped ? "stopped" : "completed")
+          .put("summary", stopped ? "Stopped" : "Reviewed " + description));
+      if (!stopped) TURNS.add(ownTurn(after));
+      backgroundEnded(task);
+    }
+    if (stopped) idleUnlessBusy();
+  }
+
+  /** Waits, up to two seconds, for its subagents in the background to stop after an interrupt. */
+  private static void awaitBackgroundStopped() {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+    while (System.nanoTime() < until) {
+      synchronized (BACKGROUND) {
+        if (BACKGROUND.values().stream().allMatch(t -> "local_bash".equals(t.path("task_type").asString()))) return;
+      }
+      try {
+        Thread.sleep(10);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  /** Reports the session's state when it changes, if the host reads it. */
+  private static synchronized void state(String next) {
+    if (!STATES || next.equals(state)) return;
+    state = next;
+    emit(object().put("type", "system").put("subtype", "session_state_changed").put("state", next)
+        .put("sdk_host_only", true).put("session_id", session));
+  }
+
+  /**
+   * Idle once no turn waits and no work of its own goes on in the background, as Claude Code reports it: a shell
+   * command in the background doesn't keep the session running.
+   */
+  private static void idleUnlessBusy() {
+    synchronized (BACKGROUND) {
+      boolean working = BACKGROUND.values().stream().anyMatch(t -> !"local_bash".equals(t.path("task_type").asString()));
+      if (!working && TURNS.isEmpty()) state("idle");
+    }
+  }
+
+  private static void backgroundStarted(String task, String type, String description) {
+    synchronized (BACKGROUND) {
+      BACKGROUND.put(task, object().put("task_id", task).put("task_type", type).put("description", description));
+      backgroundChanged();
+    }
+  }
+
+  private static void backgroundEnded(String task) {
+    synchronized (BACKGROUND) {
+      if (BACKGROUND.remove(task) != null) backgroundChanged();
+    }
+  }
+
+  /** What runs in the background now. Under {@link #BACKGROUND}. */
+  private static void backgroundChanged() {
+    ObjectNode f = object().put("type", "system").put("subtype", "background_tasks_changed").put("session_id", session);
+    ArrayNode tasks = f.putArray("tasks");
+    BACKGROUND.values().forEach(tasks::add);
+    emit(f);
   }
 
   /** The check a separate session makes, by what its first message asks of it. */

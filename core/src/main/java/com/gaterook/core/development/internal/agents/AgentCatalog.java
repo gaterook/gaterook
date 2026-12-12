@@ -18,8 +18,10 @@ public final class AgentCatalog {
           List.of("-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
               "--include-partial-messages", "--setting-sources=user,project,local", "--replay-user-messages"),
           // The run's plan: Claude Code 2.1 offers newer models a to-do tool only when asked, and TodoWrite (rather
-          // than its task tools) reports the whole list in each call.
-          Map.of("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1", "CLAUDE_CODE_ENABLE_TASKS", "0"), Set.of(), 0),
+          // than its task tools) reports the whole list in each call. Its session's state, which the Agent SDK reads
+          // too, says whether Claude still works in the background after a turn: the run's turn ends when it is idle.
+          Map.of("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1", "CLAUDE_CODE_ENABLE_TASKS", "0",
+              "CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"), Set.of(), 0),
       new AgentSpec("codex", "Codex", List.of("codex"), "codex-app-server", "CODEX_HOME", List.of("login"), "0.136.0",
           ".codex", "CODEX_HOME", List.of("app-server"), Map.of(), Set.of(), 0),
       new AgentSpec("cursor", "Cursor", List.of("cursor-agent", "agent"), "acp", "CURSOR_CONFIG_DIR",
