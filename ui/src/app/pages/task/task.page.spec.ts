@@ -3353,6 +3353,42 @@ describe('Task workspace', () => {
     expect(api['startRun']).not.toHaveBeenCalled();
   });
 
+  it('shows an issue read before at once when it opens again, reads it again, and forgets it when a read fails', async () => {
+    const { el, harness, settle, text } = await open(page + 'PAY-311&tab=issue');
+    const status = () => text('.work-status-line gw-issue-status');
+    expect(status()).toContain(ISSUE.status);
+    let answer!: (value: typeof ISSUE) => void;
+    api['issue'].mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await harness.navigateByUrl(page + 'ORD-470&tab=issue', TaskPage);
+    await settle();
+    // Nothing is known of this one yet.
+    expect(el.querySelector('.work-status-line gw-issue-status')).toBeNull();
+    expect(text('#work-issue-reader')).toContain('Reading ORD-470');
+    await harness.navigateByUrl(page + 'PAY-311&tab=issue', TaskPage);
+    await settle();
+    expect(status()).toContain(ISSUE.status);
+    expect(text('#work-title')).toBe(ISSUE.title);
+    expect(text('#work-issue-reader')).toContain(ISSUE.description?.split('\n')[0]);
+    expect(api['issue']).toHaveBeenLastCalledWith('tc_1', 'PAY-311');
+    answer({ ...ISSUE, status: 'In Review' });
+    await settle();
+    expect(status()).toContain('In Review');
+
+    api['issue'].mockRejectedValue(new Error('Tracker offline'));
+    await harness.navigateByUrl(page + 'ORD-470&tab=issue', TaskPage);
+    await settle();
+    await harness.navigateByUrl(page + 'PAY-311&tab=issue', TaskPage);
+    await settle();
+    // The earlier read is shown until this one fails. Then the failure is, and a later opening shows nothing of it.
+    expect(text('[role="alert"]', el.querySelector('#work-issue-reader')!)).toContain('The issue didn’t load');
+    expect(el.querySelector('.work-status-line gw-issue-status')).toBeNull();
+    await harness.navigateByUrl(page + 'ORD-470&tab=issue', TaskPage);
+    await settle();
+    await harness.navigateByUrl(page + 'PAY-311&tab=issue', TaskPage);
+    await settle();
+    expect(el.querySelector('.work-status-line gw-issue-status')).toBeNull();
+  });
+
   it('offers another read of an unavailable source while keeping the run and its inspector available', async () => {
     api['issue'].mockRejectedValueOnce(new Error('Tracker offline'));
     const { el, text, button, click } = await open(page + 'PAY-311&tab=issue');

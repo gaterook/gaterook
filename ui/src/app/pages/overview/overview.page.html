@@ -72,7 +72,7 @@
             }
           </div>
         </div>
-        @if (choices().length) {
+        @if (choices().length && !agentPending()) {
           <div class="gw-menu-host">
             <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="busy() ? 'true' : null">
               <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span class="gw-truncate">@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose a drafting account}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>

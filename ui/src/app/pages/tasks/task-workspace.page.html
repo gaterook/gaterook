@@ -129,14 +129,14 @@
           }
         </div>
         <footer class="work-list-footer gw-text-caption gw-fg-muted">
-          <span>@if (errors().length) { Sync incomplete } @else if (synced(); as at) { Synced at {{ time.clock(at) }} }</span>
+          <span>@if (errors().length) { Sync incomplete } @else if (shownListing().refreshing()) { Syncing… } @else if (synced(); as at) { Synced at {{ time.clock(at) }} }</span>
           <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Issue catalog</a>
         </footer>
       </section>
       <div gwTaskWorkspaceResize="list" class="work-list-resize" aria-label="Resize task list" aria-controls="work-issue-list"></div>
       @if (selected(); as task) {
         <gw-task-page [connection]="task.connectionId" [key]="task.key" [run]="run()" [agent]="agent()" [account]="account()"
-          [workspace]="true" [pane]="pane()" (paneChange)="showPane($event)" (issueLoaded)="rememberIssue($event)" />
+          [workspace]="true" [listedIssue]="listedIssue()" [pane]="pane()" (paneChange)="showPane($event)" (issueLoaded)="rememberIssue($event)" />
       } @else {
         <section class="gw-split__detail" aria-label="Selected task"><div class="gw-empty gw-empty--compact">
           <p class="gw-empty__title">{{ pending() ? 'Loading tasks…' : 'Select a task' }}</p>
