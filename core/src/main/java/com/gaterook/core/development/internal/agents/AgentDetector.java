@@ -1,6 +1,7 @@
 package com.gaterook.core.development.internal.agents;
 
 import com.gaterook.connectors.support.LocalPrograms;
+import com.gaterook.core.development.internal.install.InstallCatalog.Os;
 import com.gaterook.core.development.internal.process.AgentProcess;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import java.io.BufferedReader;
@@ -9,19 +10,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
- * Finds an agent's program the way a terminal would ({@link LocalPrograms}) and asks it {@code --version}, 5 s at most,
- * in the same environment a run gets. The answer is one of four states: ready, too old for what GateRook runs, missing,
- * or unknown (found, but it didn't answer with a version).
+ * Finds an agent with {@link LocalPrograms} and checks its version in the same environment a run gets.
+ * On macOS, Codex desktop apps can ship a newer CLI with a different account model catalog.
  */
 public final class AgentDetector {
 
@@ -43,6 +48,11 @@ public final class AgentDetector {
   /** The result for one agent; {@code program} and {@code version} are {@code null} when not known. */
   public record Detection(AgentSpec agent, State state, Path program, String version) {}
 
+  // An unversioned wrapper can still run tasks. A CLI known to be below the minimum cannot.
+  private static final Comparator<Detection> CODEX_PREFERENCE = Comparator
+      .comparing((Detection found) -> found.state() != State.TOO_OLD)
+      .thenComparing(Detection::version, Comparator.nullsFirst(AgentDetector::compare));
+
   /** Finds a program by name; tests look in a folder of their own. */
   @FunctionalInterface
   public interface Finder {
@@ -58,18 +68,29 @@ public final class AgentDetector {
   private final AgentProcessLauncher launcher;
   private final Path workDir;
   private final Duration timeout;
+  private final List<Path> bundledCodex;
 
   public AgentDetector(Finder finder, AgentProcessLauncher launcher, Path workDir, Duration timeout) {
+    this(finder, launcher, workDir, timeout, List.of());
+  }
+
+  AgentDetector(Finder finder, AgentProcessLauncher launcher, Path workDir, Duration timeout, List<Path> applicationDirs) {
     this.finder = finder;
     this.launcher = launcher;
     this.workDir = workDir;
     this.timeout = timeout;
+    this.bundledCodex = applicationDirs.stream().flatMap(dir -> Stream.of(
+        dir.resolve("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+        dir.resolve("Codex.app/Contents/Resources/codex"))).toList();
   }
 
-  /** The detector of this computer: the core's {@code PATH}, the folders installers use, then the login shell's. */
+  /** Only the production detector considers local app bundles when choosing Codex. */
   public static AgentDetector forThisComputer(AgentProcessLauncher launcher, Path workDir) {
-    List<Path> usual = usualDirs(windows(), System.getenv(), Path.of(System.getProperty("user.home")));
-    return new AgentDetector(name -> LocalPrograms.find(name, usual), launcher, workDir, TIMEOUT);
+    Path home = Path.of(System.getProperty("user.home"));
+    Os os = Os.current();
+    List<Path> usual = usualDirs(os == Os.WINDOWS, System.getenv(), home);
+    List<Path> applicationDirs = os == Os.MAC ? List.of(Path.of("/Applications"), home.resolve("Applications")) : List.of();
+    return new AgentDetector(name -> LocalPrograms.find(name, usual), launcher, workDir, TIMEOUT, applicationDirs);
   }
 
   /** A detector that looks only in {@code folder}: the fake agents of a development core's tests. */
@@ -79,13 +100,30 @@ public final class AgentDetector {
   }
 
   public Detection detect(AgentSpec agent) {
+    var candidates = new LinkedHashSet<Path>();
     for (String name : agent.programs()) {
       Optional<Path> program = finder.find(name);
       if (program.isPresent()) {
-        return probe(agent, program.get());
+        candidates.add(program.get());
+        break;
       }
     }
-    return new Detection(agent, State.MISSING, null, null);
+    if ("codex".equals(agent.id())) {
+      bundledCodex.stream().filter(Files::isRegularFile).filter(Files::isExecutable).forEach(candidates::add);
+    }
+    if (candidates.isEmpty()) return new Detection(agent, State.MISSING, null, null);
+    if (candidates.size() == 1) return probe(agent, candidates.getFirst());
+
+    // Check the installations together so a slow wrapper does not delay starting the other version probes.
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      List<Callable<Detection>> checks = candidates.stream()
+          .<Callable<Detection>>map(candidate -> () -> probe(agent, candidate)).toList();
+      return executor.invokeAll(checks).stream().map(Future::resultNow)
+          .reduce((first, next) -> CODEX_PREFERENCE.compare(first, next) >= 0 ? first : next).orElseThrow();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return new Detection(agent, State.UNKNOWN, candidates.getFirst(), null);
+    }
   }
 
   private Detection probe(AgentSpec agent, Path program) {
@@ -229,9 +267,5 @@ public final class AgentDetector {
       dirs.add(Path.of("/usr/local/bin"));
     }
     return List.copyOf(dirs);
-  }
-
-  private static boolean windows() {
-    return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("windows");
   }
 }

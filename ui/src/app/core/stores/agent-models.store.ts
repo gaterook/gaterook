@@ -1,13 +1,18 @@
 import { Injectable, inject, signal } from '@angular/core';
+import { isApiError } from '../api/api-error';
 import { AgentModelList, DevelopmentAgent, DevelopmentApi } from '../api/development.api';
 import { problem } from '../../pages/tasks/trackers.data';
 
 /** How long a discovered model list stays valid in memory before refreshing (or until restart). */
 export const MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const PICKER_REFRESH_INTERVAL_MS = 60_000;
 
 export interface AccountModelsEntry {
   readonly list: AgentModelList | null;
   readonly loadedAt: number | null;
+  /** When the CLI was last asked for models, including an unsuccessful refresh. */
+  readonly checkedAt?: number;
+  readonly refreshMessage?: string;
   readonly loading: boolean;
 }
 
@@ -58,17 +63,31 @@ export class AgentModelsStore {
     if (!silent) {
       const keep = current?.list?.models.length ? current.list : null;
       this.setEntry(accountId, {
+        ...current,
         list: keep,
         loadedAt: keep ? current!.loadedAt : null,
         loading: !keep,
       });
     }
-    let request!: Promise<AgentModelList>;
-    request = this.fetch(accountId, force, generation, () => {
+    const request = this.fetch(accountId, force, generation, force && silent).finally(() => {
       if (this.inFlight.get(accountId) === request) this.inFlight.delete(accountId);
     });
     this.inFlight.set(accountId, request);
     return request;
+  }
+
+  /** Opening the Codex picker rechecks the provider in the background after a minute. */
+  async refreshOnOpen(accountId: string): Promise<void> {
+    const pending = this.inFlight.get(accountId);
+    if (pending) {
+      // A preload can return an older catalog from the core's cache. Check its timestamp once it arrives.
+      const generation = this.generations.get(accountId);
+      await pending;
+      if (this.generations.get(accountId) !== generation || this.inFlight.has(accountId)) return;
+    }
+    const checkedAt = this.entry(accountId)?.checkedAt;
+    if (checkedAt !== undefined && Date.now() < checkedAt + PICKER_REFRESH_INTERVAL_MS) return;
+    await this.ensure(accountId, { force: true, silent: true });
   }
 
   /**
@@ -149,35 +168,29 @@ export class AgentModelsStore {
     accountId: string,
     force: boolean,
     generation: number,
-    onDone: () => void,
+    silentRefresh: boolean,
   ): Promise<AgentModelList> {
+    let list: AgentModelList;
+    let keepOnError = silentRefresh;
     try {
-      const list = await this.api.accountModels(accountId, force);
-      if ((this.generations.get(accountId) ?? 0) === generation) {
-        const now = Date.now();
-        const loadedAt = list.models.length ? resolvedLoadedAt(list.loadedAt, now) : null;
-        this.setEntry(accountId, { list, loadedAt, loading: false });
-      }
-      return list;
+      list = await this.api.accountModels(accountId, force);
     } catch (err) {
-      const fallback: AgentModelList = {
-        models: [],
-        message: problem(err, 'The models didn’t load').detail,
-      };
-      if ((this.generations.get(accountId) ?? 0) === generation) {
-        const previous = this.entries().get(accountId);
-        // A running task keeps the last catalog. A failed refresh must not put the selector back into loading.
-        if (previous?.list?.models.length) {
-          this.setEntry(accountId, { ...previous, loading: false });
-        } else {
-          this.setEntry(accountId, { list: fallback, loadedAt: null, loading: false });
-        }
-      }
-      const kept = this.entries().get(accountId);
-      return kept?.list?.models.length ? kept.list : fallback;
-    } finally {
-      onDone();
+      list = { models: [], message: problem(err, 'The models didn’t load').detail };
+      const temporary = !isApiError(err) || err.kind === 'network' || err.kind === 'server' || [408, 429].includes(err.status);
+      keepOnError = !silentRefresh || temporary;
     }
+    if ((this.generations.get(accountId) ?? 0) !== generation) return list;
+    const now = Date.now();
+    const previous = this.entry(accountId);
+    // A temporary CLI failure can be a successful HTTP response containing only a message.
+    if (keepOnError && !list.models.length && list.message && previous?.list?.models.length) {
+      const refreshMessage = silentRefresh ? 'Showing the last loaded models. ' + list.message : previous.refreshMessage;
+      this.setEntry(accountId, { ...previous, checkedAt: now, loading: false, refreshMessage });
+      return previous.list;
+    }
+    const loadedAt = list.models.length ? resolvedLoadedAt(list.loadedAt, now) : null;
+    this.setEntry(accountId, { list, loadedAt, checkedAt: force ? now : loadedAt ?? now, loading: false });
+    return list;
   }
 
   private entryFresh(entry: AccountModelsEntry | undefined, now = Date.now()): boolean {

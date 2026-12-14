@@ -282,21 +282,14 @@ public class DevelopmentAgents implements AutoCloseable {
     }
     AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
     Path folder = accounts.folderFor(accountId);
-    AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
-    if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
-      invalidateModels(accountId);
-      return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
-    }
     String key = cacheKey(accountId, model);
-    if (refresh) {
-      invalidateModel(key);
-    } else {
+    if (!refresh) {
       CachedModels cached = modelCache.get(key);
       if (cached != null && cached.fresh(clock.instant())) {
         return withRecent(account.id(), cached.catalog(), cached.loadedAt());
       }
     }
-    ModelList loaded = loadOrJoinModels(spec, account, program, folder, model, false);
+    ModelList loaded = loadOrJoinModels(spec, account, folder, model, false);
     return withRecent(account.id(), loaded, loaded.loadedAt());
   }
 
@@ -483,8 +476,8 @@ public class DevelopmentAgents implements AutoCloseable {
         AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
         Path folder = accounts.folderFor(accountId);
         AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
-        if (program.program() == null || program.state() != AgentDetector.State.READY) return;
-        loadOrJoinModels(spec, account, program, folder, null, true);
+        if (program.state() != AgentDetector.State.READY) return;
+        loadOrJoinModels(spec, account, folder, null, true);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
       } catch (RuntimeException e) {
@@ -510,8 +503,8 @@ public class DevelopmentAgents implements AutoCloseable {
     });
   }
 
-  private ModelList loadOrJoinModels(AgentSpec spec, AgentAccounts.Account account, AgentDetector.Detection program,
-      Path folder, String model, boolean background) {
+  private ModelList loadOrJoinModels(AgentSpec spec, AgentAccounts.Account account, Path folder, String model,
+      boolean background) {
     String accountId = account.id();
     String key = cacheKey(accountId, model);
     long gen = generation(accountId).get();
@@ -521,7 +514,7 @@ public class DevelopmentAgents implements AutoCloseable {
       return existing.join();
     }
     try {
-      ModelList fetched = fetchModels(spec, account, program, folder, model);
+      ModelList fetched = fetchModels(spec, account, folder, model);
       if (!fetched.models().isEmpty()) {
         Instant loadedAt = clock.instant();
         ModelList result = copy(fetched, List.of(), loadedAt);
@@ -543,8 +536,13 @@ public class DevelopmentAgents implements AutoCloseable {
     }
   }
 
-  private ModelList fetchModels(AgentSpec spec, AgentAccounts.Account account, AgentDetector.Detection program,
-      Path folder, String model) {
+  private ModelList fetchModels(AgentSpec spec, AgentAccounts.Account account, Path folder, String model) {
+    // A desktop update can change which Codex a new run will use since the last AI apps scan.
+    AgentDetector.Detection program = "codex".equals(spec.id()) ? detector.detect(spec)
+        : detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
+    if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
+      return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
+    }
     Map<String, String> env = coreEnv.get();
     AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
     Supplier<AccountStatus.Result> signIn = () -> status.check(spec, launch.program(), launch.env());
@@ -579,13 +577,6 @@ public class DevelopmentAgents implements AutoCloseable {
     generation(accountId).incrementAndGet();
     modelCache.keySet().removeIf(key -> key.equals(accountId) || key.startsWith(accountId + '\0'));
     inFlightModels.keySet().removeIf(key -> key.equals(accountId) || key.startsWith(accountId + '\0'));
-  }
-
-  private void invalidateModel(String key) {
-    int split = key.indexOf('\0');
-    generation(split < 0 ? key : key.substring(0, split)).incrementAndGet();
-    modelCache.remove(key);
-    inFlightModels.remove(key);
   }
 
   private AtomicLong generation(String accountId) {

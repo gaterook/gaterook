@@ -929,6 +929,27 @@ describe('Message box', () => {
     expect(api['accountModels']).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the reply model when Codex is temporarily busy and throttles repeated menu opens', async () => {
+    const current = { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' };
+    const message = 'Other model lists are loading. Try again in a moment.';
+    api['accountModels']
+      .mockResolvedValueOnce({ models: [current], loadedAt: new Date(Date.now() - 120_000).toISOString(), message: null })
+      .mockResolvedValueOnce({ models: [], message });
+    const { el, click } = await render(host => host.run.set(run({
+      state: 'working', agent: 'codex', accountId: 'ac_codex', model: current.id,
+    })));
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
+    await click(trigger);
+    expect(api['accountModels'].mock.calls).toEqual([['ac_codex', false], ['ac_codex', true]]);
+    expect(el.querySelector('#tk-reply-model-menu [role="status"]')?.textContent).toContain('Showing the last loaded models. ' + message);
+    expect(el.querySelector('#tk-reply-model-menu [aria-selected="true"]')?.textContent).toContain(current.label);
+    expect(trigger.textContent).toContain(current.label);
+    await click(trigger);
+    await click(trigger);
+    expect(api['accountModels']).toHaveBeenCalledTimes(2);
+    expect(api['configureRun']).not.toHaveBeenCalled();
+  });
+
   it('keeps a chosen model without a loading indicator while the catalog loads and after a refresh fails', async () => {
     let finish!: (list: { models: { id: string; label: string }[]; message: null }) => void;
     api['accountModels']

@@ -84,7 +84,7 @@
   <gw-model-picker controlId="tk-model" [compact]="true" [defaultLabel]="compact() ? 'Default model' : 'Default'" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
     [contextId]="issueKey()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [disabled]="starting()" [loading]="catalog.loading()"
     [note]="catalog.message() || 'The agent\'s models on this account'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="effort.set($event)"
-    (ultraPicked)="ultraChoice.set($event)" (fastPicked)="fastChoice.set($event)" (picked)="modelChoice.set($event)" />
+    (ultraPicked)="ultraChoice.set($event)" (fastPicked)="fastChoice.set($event)" (opened)="catalog.refreshOnOpen()" (picked)="modelChoice.set($event)" />
   @if (catalog.canRetry()) {
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="catalog.retry()">Refresh models</button>
   }
