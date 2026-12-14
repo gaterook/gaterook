@@ -3389,6 +3389,40 @@ describe('Task workspace', () => {
     expect(el.querySelector('.work-status-line gw-issue-status')).toBeNull();
   });
 
+  it('shows a run’s changes read before at once when it opens again, reads them again, and forgets them after a failed read', async () => {
+    api['runs'].mockResolvedValue([run(), run({ id: 'run_2', key: 'ORD-470', title: 'Release order updates' })]);
+    const { harness, settle, text } = await open(page + 'PAY-311');
+    const changes = () => text('[aria-labelledby="tk-changes-t"]');
+    const visit = async (key: string) => {
+      await harness.navigateByUrl(page + key, TaskPage);
+      await settle();
+    };
+    expect(changes()).toContain('1 file, +12 −2');
+    let answer!: (diff: RunDiff) => void;
+    api['runDiff'].mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await visit('ORD-470');
+    // Nothing was read for this run yet.
+    expect(changes()).toContain('Reading changes…');
+    await visit('PAY-311');
+    expect(changes()).toContain('1 file, +12 −2');
+    expect(changes()).not.toContain('Reading changes…');
+    expect(api['runDiff']).toHaveBeenLastCalledWith('run_1');
+    answer(DIFF);
+    await settle();
+    expect(changes()).toContain('2 files, +14 −3');
+
+    api['runDiff'].mockRejectedValue(new Error('Worktree unavailable'));
+    await visit('ORD-470');
+    await visit('PAY-311');
+    // The changes kept from the last visit are shown until this read fails. Then the failure is.
+    expect(changes()).toContain('The changes didn’t load');
+    expect(changes()).not.toContain('+14 −3');
+    api['runDiff'].mockImplementation(() => new Promise(() => undefined));
+    await visit('ORD-470');
+    await visit('PAY-311');
+    expect(changes()).toContain('Reading changes…');
+  });
+
   it('offers another read of an unavailable source while keeping the run and its inspector available', async () => {
     api['issue'].mockRejectedValueOnce(new Error('Tracker offline'));
     const { el, text, button, click } = await open(page + 'PAY-311&tab=issue');
