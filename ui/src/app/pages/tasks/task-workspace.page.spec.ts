@@ -74,6 +74,8 @@ const view = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonEle
 const moreViews = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('#work-more-views')!;
 const viewsMenu = (root: HTMLElement) => root.querySelector<HTMLElement>('#work-views-menu')!;
 const text = (element: Element) => element.textContent!.replace(/\s+/g, ' ').trim();
+const loadMore = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.work-queue button')]
+  .find(button => text(button) === 'Load more tasks');
 
 /** Shows a view as a person does: a toggle, or an item of More views after opening it. */
 function showView(root: HTMLElement, id: string) {
@@ -165,11 +167,31 @@ it('shows activity from any run, gives human decisions priority and keeps the se
   expect(rows().every(button => !button.querySelector('[data-working-icon], [data-attention-icon]'))).toBe(true);
 });
 
-it('searches later pages until a match and leaves further pages for Load more', async () => {
+it('hides Load more when the remaining tasks belong to other status views', async () => {
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
+    q.cursor ? page([stock]) : page([ISSUE], 'backlog'));
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=progress');
+  await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([ISSUE.title]));
+  await harness.fixture.whenStable();
+  expect(loadMore(root)).toBeUndefined();
+  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'backlog' });
+  expect(text(view(root, 'progress'))).toBe('In progress 1');
+
+  showView(root, 'todo');
+  await vi.waitFor(() => expect(loadMore(root)).toBeDefined());
+  expect(rows().map(button => button.title)).toEqual([second.title]);
+  loadMore(root)!.click();
+  await vi.waitFor(() => expect(rows().map(button => button.title).sort()).toEqual([second.title, stock.title].sort()));
+  expect(loadMore(root)).toBeUndefined();
+});
+
+it('finds the first search match and offers Load more for another distinct match', async () => {
+  const laterStock = { ...stock, key: 'ORD-486', title: 'Check stock levels' };
   api.issues.mockImplementation(async q => {
     if (q.connection === other.id) return page([second]);
-    if (q.cursor === 'next-page') return page([stock]);
-    return q.cursor ? page([ISSUE, stock], 'next-page') : page([ISSUE], 'sealed-jira-cursor');
+    if (q.cursor === 'sealed-jira-cursor') return page([ISSUE, stock], 'duplicate-page');
+    if (q.cursor === 'duplicate-page') return page([stock], 'next-page');
+    return q.cursor === 'next-page' ? page([laterStock]) : page([ISSUE], 'sealed-jira-cursor');
   });
   const { get, root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
@@ -177,14 +199,17 @@ it('searches later pages until a match and leaves further pages for Load more', 
   search.value = 'stock';
   search.dispatchEvent(new Event('input'));
   await vi.waitFor(() => expect(rows().map(button => button.title)).toEqual([stock.title]));
-  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'sealed-jira-cursor' });
-  expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(['sealed-jira-cursor']);
-  [...root.querySelectorAll('button')].find(button => button.textContent.trim() === 'Load more tasks')!.click();
-  await vi.waitFor(() => expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'next-page' }));
+  await vi.waitFor(() => expect(loadMore(root)).toBeDefined());
+  const cursors = ['sealed-jira-cursor', 'duplicate-page', 'next-page'];
+  expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(cursors);
+  loadMore(root)!.click();
+  await vi.waitFor(() => expect(rows().map(button => button.title)).toEqual([stock.title, laterStock.title]));
+  expect(loadMore(root)).toBeUndefined();
+  expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(cursors);
   search.value = '';
   search.dispatchEvent(new Event('input'));
   await harness.fixture.whenStable();
-  expect(rows()).toHaveLength(3);
+  expect(rows()).toHaveLength(4);
 });
 
 it('ends an empty filtered search when the tracker returns a cursor already read', async () => {
@@ -197,10 +222,10 @@ it('ends an empty filtered search when the tracker returns a cursor already read
   await vi.waitFor(() => expect(root.querySelector('.work-queue')?.textContent).toContain('No matching tasks'));
   await harness.fixture.whenStable();
   expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(['unchanged']);
-  expect(root.querySelector('.work-queue')?.textContent).not.toContain('Load more tasks');
+  expect(loadMore(root)).toBeUndefined();
 });
 
-it('stops automatic paging when the search is cleared during a pending page', async () => {
+it('keeps a pending page buffered when the search is cleared and the page now matches', async () => {
   let release!: (value: IssuePage) => void;
   const delayed = new Promise<IssuePage>(resolve => { release = resolve; });
   api.issues.mockImplementation(async q => q.connection === other.id ? page([]) :
@@ -212,11 +237,29 @@ it('stops automatic paging when the search is cleared during a pending page', as
   search.dispatchEvent(new Event('input'));
   await vi.waitFor(() => expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'first' }));
   get<HTMLButtonElement>('.gw-search__clear').click();
-  release(page([], 'still-more'));
-  await harness.fixture.whenStable();
-  expect(rows()).toHaveLength(1);
-  expect(root.querySelector('.work-queue')?.textContent).toContain('Load more tasks');
+  expect(loadMore(root)).toBeUndefined();
+  release(page([stock], 'still-more'));
+  await vi.waitFor(() => expect(loadMore(root)).toBeDefined());
+  expect(rows().map(button => button.title)).toEqual([ISSUE.title]);
   expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.cursor)).toEqual(['first']);
+});
+
+it('reveals additional Done tasks without paging the open list', async () => {
+  const done = { ...ISSUE, key: 'PAY-305', title: 'A done task', status: 'Done', statusCategory: 'done' as const };
+  const laterDone = { ...done, key: 'PAY-306', title: 'Another done task' };
+  api.issues.mockImplementation(async q => {
+    if (q.connection === other.id) return page([]);
+    if (q.scope === 'done') return q.cursor ? page([laterDone]) : page([done], 'next-done');
+    return page([ISSUE]);
+  });
+  const { root, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=done');
+  await vi.waitFor(() => expect(loadMore(root)).toBeDefined());
+  expect(rows().map(button => button.title)).toEqual([done.title]);
+  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'done', cursor: 'next-done' });
+  loadMore(root)!.click();
+  await vi.waitFor(() => expect(rows().map(button => button.title)).toEqual([done.title, laterDone.title]));
+  expect(loadMore(root)).toBeUndefined();
+  expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.scope)).toEqual(['done']);
 });
 
 it('filters by attention, status view and type while the selected conversation stays open', async () => {

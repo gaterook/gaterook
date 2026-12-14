@@ -72,7 +72,7 @@ export class TaskWorkspacePage {
   protected readonly menuView = computed(() => this.menuViews().find(view => view.id === this.statusView()) ?? null);
   private readonly viewsRow = viewChild<ElementRef<HTMLElement>>('statusViews');
   /** The list whose pages and sync the footer and Load more speak of: the done issues under Done. */
-  private readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
+  protected readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
   private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
   private readonly requested = new Set<string>();
   protected readonly catalog = computed(() => this.view() === 'catalog' ||
@@ -103,21 +103,17 @@ export class TaskWorkspacePage {
   protected readonly connectionError = computed(() => this.store.connections() === null && this.store.trackersError()
     ? problem(this.store.trackersError(), 'Ticket systems did not load').detail : null);
   protected readonly sourcesReady = computed(() => this.sources().length > 0 &&
-    this.sources().every(c => this.listing.sites().has(c.id) && !this.listing.sites().get(c.id)!.pending));
+    this.sources().every(c => this.listing.sites().has(c.id) && this.listing.sites().get(c.id)!.pending !== 'sync'));
   protected readonly pending = computed(() => this.store.connections() === null && !this.connectionError() ||
     [...this.shownListing().sites().values()].some(site => site.pending));
   protected readonly errors = computed(() => [...this.shownListing().sites().values()].flatMap(site => site.error ? [site.error] : []));
-  protected readonly more = computed(() => [...this.shownListing().sites().values()].some(site => site.next));
-  private readonly openMore = computed(() => [...this.listing.sites().values()].some(site => site.next));
   protected readonly synced = computed(() => [...this.shownListing().sites().values()].map(site => site.syncedAt)
     .filter((at): at is string => !!at).sort()[0]);
-  private readonly siteIssues = computed(() => [...this.listing.sites().values()].flatMap(site =>
-    site.items.filter(issue => inTaskList(issue, 'mine'))));
+  private readonly siteIssues = computed(() => this.listing.shownIssues().filter(issue => inTaskList(issue, 'mine')));
   /** Read once Done is shown; until then the done issues known are those with runs. */
-  private readonly doneIssues = computed(() => [...this.doneListing.sites().values()].flatMap(site =>
-    site.items.filter(issue => statusGroup(issue) === 'done')));
+  private readonly doneIssues = computed(() => this.doneListing.shownIssues().filter(issue => statusGroup(issue) === 'done'));
   private readonly doneRead = computed(() => this.doneListing.sites().size > 0 &&
-    [...this.doneListing.sites().values()].every(site => !site.pending && !site.error));
+    [...this.doneListing.sites().values()].every(site => site.pending !== 'sync' && !site.error));
   private readonly runsByIssue = computed(() => {
     const groups = new Map<string, Run[]>();
     for (const run of this.store.runs() ?? []) {
@@ -188,22 +184,49 @@ export class TaskWorkspacePage {
     }).sort((a, b) => Number(!!b.attention) - Number(!!a.attention));
   });
   protected readonly types = computed(() => [...new Set(this.rows().map(row => row.type))].sort());
-  private readonly inView = (row: { readonly group: string }, view: StatusView): boolean =>
-    view === 'open' ? row.group !== 'done' : row.group === view;
-  /** Each view's count; Done's once its list is read, and a + while more of a list's pages remain. */
-  protected readonly viewCounts = computed(() => new Map(STATUS_VIEWS.map(view => {
-    if (view.id === 'done' && !this.doneRead()) return [view.id, ''];
-    const count = this.rows().filter(row => this.inView(row, view.id)).length;
-    const more = view.id === 'done' ? [...this.doneListing.sites().values()].some(site => site.next) : this.openMore();
-    return [view.id, `${count}${more ? '+' : ''}`];
-  })));
-  protected readonly inThisView = computed(() => this.rows().filter(row => this.inView(row, this.statusView())));
-  protected readonly filtered = computed(() => {
+  private inView(group: StatusView, view: StatusView): boolean {
+    return view === 'open' ? group !== 'done' : group === view;
+  }
+  private bufferedInView(view: StatusView): readonly Issue[] {
+    const listing = view === 'done' ? this.doneListing : this.listing;
+    return listing.bufferedIssues().filter(issue =>
+      (view === 'done' || inTaskList(issue, 'mine')) && this.inView(statusGroup(issue), view));
+  }
+  /** Each view's count; Done's once read, and a + while its list may still add tasks to the view. */
+  protected readonly viewCounts = computed(() => {
+    const rows = this.rows();
+    const shown = new Set(rows.map(row => row.id));
+    return new Map(STATUS_VIEWS.map(view => {
+      if (view.id === 'done' && !this.doneRead()) return [view.id, ''];
+      const count = rows.filter(row => this.inView(row.group, view.id)).length;
+      const listing = view.id === 'done' ? this.doneListing : this.listing;
+      const more = listing.hasCursor() || this.bufferedInView(view.id).some(issue => !shown.has(issueId(issue)));
+      return [view.id, `${count}${more ? '+' : ''}`];
+    }));
+  });
+  protected readonly inThisView = computed(() => this.rows().filter(row => this.inView(row.group, this.statusView())));
+  private readonly matchesFilters = computed(() => {
     const text = this.query().trim().toLowerCase();
-    return this.inThisView().filter(({issue, type, attention}) =>
-      (!this.attentionOnly() || attention) && (!this.siteFilter() || issue.connectionId === this.siteFilter()) &&
-      (!this.typeFilter() || this.typeFilter() === type) &&
-      (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text)));
+    const attentionOnly = this.attentionOnly();
+    const site = this.siteFilter();
+    const type = this.typeFilter();
+    return (issue: Issue, attention: boolean) => (!attentionOnly || attention) && (!site || issue.connectionId === site) &&
+      (!type || (issue.type || 'Issue') === type) && (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text));
+  });
+  protected readonly filtered = computed(() => {
+    const matches = this.matchesFilters();
+    return this.inThisView().filter(row => matches(row.issue, !!row.attention));
+  });
+  protected readonly more = computed(() => {
+    const view = this.statusView();
+    const shown = new Set(this.rows().map(row => row.id));
+    const matches = this.matchesFilters();
+    return this.bufferedInView(view).some(issue => {
+      const id = issueId(issue);
+      if (shown.has(id)) return false;
+      const run = openingRun(this.runsByIssue().get(id) ?? []);
+      return matches(issue, !!run && needsYouOn(run, view === 'done'));
+    });
   });
   protected readonly filters = computed(() => [this.attentionOnly() ? 'Needs you' : '',
     this.siteFilter() ? this.sources()[0]?.name : '', this.typeFilter()].filter(Boolean).join(' · '));
@@ -239,12 +262,16 @@ export class TaskWorkspacePage {
       const sources = this.catalog() || this.statusView() !== 'done' ? [] : this.sources();
       untracked(() => this.doneListing.connect(sources));
     });
-    // The tracker applies its saved "mine" filter, but can't search within it.
-    // Walk its cursors only while the current search or status view still needs a first match.
+    // A tracker cursor can lead to pages with no matches for the current view and filters.
+    // Read ahead until a match is buffered, and reveal it automatically if the view is empty.
     effect(() => {
-      if (this.catalog() || !(this.narrowing() || this.statusView() !== 'open') || !this.sourcesReady() ||
-          this.errors().length || !this.more() || this.filtered().length) return;
-      untracked(() => this.shownListing().more());
+      const listing = this.shownListing();
+      if (this.catalog() || this.pending() || this.sources().some(site => !listing.sites().has(site.id))) return;
+      if (this.more()) {
+        if (!this.filtered().length) untracked(() => listing.reveal());
+      } else if (listing.hasCursor()) {
+        untracked(() => listing.readAhead());
+      }
     });
     effect(() => {
       if (!this.sourcesReady()) return;

@@ -69,7 +69,7 @@
             <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert"><div class="gw-alert__content">
               <p class="gw-alert__title">Some tasks could not be refreshed</p>
               @for (error of errors(); track $index) { <p class="gw-alert__body">{{ error }}</p> }
-              <button type="button" class="gw-btn gw-btn--sm" (click)="listing.refresh()">Retry sync</button>
+              <button type="button" class="gw-btn gw-btn--sm" (click)="shownListing().refresh()">Retry sync</button>
               <!-- A token the ticket system refused is replaced, or a sign-in takes its place, in Ticket systems. -->
               <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks/trackers">Open Ticket systems</a>
             </div></div>
@@ -123,9 +123,9 @@
               }
             </div>
           }
-          @if (pending()) { <p class="gw-empty gw-empty--compact gw-text-small" role="status">{{ narrowing() && more() && !filtered().length ? 'Searching more tasks…' : 'Loading tasks…' }}</p> }
+          @if (pending()) { <p class="gw-empty gw-empty--compact gw-text-small" role="status">{{ shownListing().hasCursor() && !filtered().length ? 'Searching more tasks…' : 'Loading tasks…' }}</p> }
           @if (more()) {
-            <div class="gw-empty gw-empty--compact"><button type="button" class="gw-btn gw-btn--sm" (click)="listing.more()" [disabled]="pending()">Load more tasks</button></div>
+            <div class="gw-empty gw-empty--compact"><button type="button" class="gw-btn gw-btn--sm" (click)="shownListing().reveal()" [disabled]="pending()">Load more tasks</button></div>
           }
         </div>
         <footer class="work-list-footer gw-text-caption gw-fg-muted">
