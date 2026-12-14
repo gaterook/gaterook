@@ -266,6 +266,9 @@ export class TrackersPage {
   protected readonly editAgent = signal('');
   /** The rules for agents the save keeps: Remove takes one out, and Cancel leaves them as they were. */
   protected readonly editRules = signal<readonly ProjectRule[]>([]);
+  /** The delivery workflows as edited; an empty one makes a task ask for it again before its next request. */
+  protected readonly editStage = signal('');
+  protected readonly editProd = signal('');
   private readonly saveButton = viewChild<ElementRef<HTMLButtonElement>>('saveScope');
   protected readonly folderPicker = this.desktop.projectFolderPickerAvailable;
   /** Where the person picks the folder, in the addon's name. */
@@ -584,6 +587,8 @@ export class TrackersPage {
       scope.defaultAgent ? `${scope.defaultAgent} ${scope.defaultAccountId ?? ''}`.trim() : '',
     );
     this.editRules.set(scope.rules ?? []);
+    this.editStage.set(scope.workflows?.stage ?? '');
+    this.editProd.set(scope.workflows?.prod ?? '');
     this.editError.set(null);
     this.editDialog().openAfterRender(opener as HTMLElement | null);
   }
@@ -598,6 +603,11 @@ export class TrackersPage {
 
   protected rulesCount(count: number): string {
     return count === 1 ? '1 rule for agents' : `${count} rules for agents`;
+  }
+
+  private workflowsChanged(scope: TrackerScope): boolean {
+    const saved = scope.workflows;
+    return !!saved && (this.editStage() !== (saved.stage ?? '') || this.editProd() !== (saved.prod ?? ''));
   }
 
   private folderDraft(ref: ProjectFolderRef, display: string, baseBranch: string | null): FolderDraft {
@@ -679,6 +689,8 @@ export class TrackersPage {
         version: target.scope.version,
         // A core that lists no rules keeps them all.
         ...(target.scope.rules ? { rules: this.editRules().map(rule => rule.id) } : {}),
+        // Both workflows go together, and only when one changed; a core that lists none keeps them.
+        ...(this.workflowsChanged(target.scope) ? { workflows: { stage: this.editStage(), prod: this.editProd() } } : {}),
       });
       const id = target.row.c.id;
       this.scopes.update((s) => {

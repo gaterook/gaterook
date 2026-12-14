@@ -425,6 +425,7 @@ class EntityRoundTripTest {
     tx(() -> {
       DevelopmentScopeEntity scope = new DevelopmentScopeEntity(tracker.getId(), "PAY");
       scope.set("main", "claude", "work");
+      scope.setDeliveryWorkflows("{\"stage\":\"Run make deploy-staging.\\nCheck /health.\"}");
       return developmentScopes.saveAndFlush(scope);
     });
     SecretEntity trackerToken = tx(() -> secrets.save(new SecretEntity("tracker/acme-jira/token", SecretKind.LOCAL,
@@ -436,6 +437,8 @@ class EntityRoundTripTest {
     assertThat(trackerBack.getConnectedAt()).isEqualTo(now);
     assertThat(readOnly(() -> developmentScopes.findById(new DevelopmentScopeEntity.Key("tk_roundtrip001", "PAY"))
         .orElseThrow().getBaseBranch())).isEqualTo("main");
+    assertThat(readOnly(() -> developmentScopes.findById(new DevelopmentScopeEntity.Key("tk_roundtrip001", "PAY"))
+        .orElseThrow().getDeliveryWorkflows())).isEqualTo("{\"stage\":\"Run make deploy-staging.\\nCheck /health.\"}");
     assertThat(readOnly(() -> secrets.findByOwnerKindAndOwnerIdAndField(SecretOwnerKind.TRACKER, tracker.getId(),
         "token").orElseThrow().getId())).isEqualTo(trackerToken.getId());
     assertThat(jdbc.queryForObject("select owner_kind from secret where id = ?", String.class, trackerToken.getId()))

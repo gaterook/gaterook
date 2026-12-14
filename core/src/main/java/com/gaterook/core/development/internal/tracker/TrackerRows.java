@@ -103,6 +103,10 @@ public class TrackerRows {
     if (row.getRules() != null) {
       f.put("rules", row.getRules());
     }
+    // Delivery workflows go to an agent with each staging or production request; the same holds for a row without them.
+    if (row.getDeliveryWorkflows() != null) {
+      f.put("deliveryWorkflows", row.getDeliveryWorkflows());
+    }
     return f;
   }
 }

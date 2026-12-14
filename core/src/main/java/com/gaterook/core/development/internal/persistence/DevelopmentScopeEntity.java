@@ -12,8 +12,8 @@ import org.hibernate.annotations.OptimisticLock;
 
 /**
  * What a person set for one project or repository ({@code scope_key}) of a tracker connection: the folder of its code
- * on this computer (its real path), the branch work starts from, and the agent and account that take its issues by
- * default. Under a row MAC.
+ * on this computer (its real path), the branch work starts from, the agent and account that take its issues by default,
+ * its rules for agents and its delivery workflows. Under a row MAC.
  */
 @Entity
 @Table(name = "development_scope")
@@ -48,6 +48,10 @@ public class DevelopmentScopeEntity {
   /** The rules for agents, a JSON list of {@code {text, from, at}} in the order they were added, or {@code null}. */
   @Column(name = "rules", columnDefinition = "TEXT")
   private String rules;
+
+  /** The delivery workflows, a JSON object of {@code stage} and {@code prod} texts, or {@code null} without any. */
+  @Column(name = "delivery_workflows", columnDefinition = "TEXT")
+  private String deliveryWorkflows;
 
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
@@ -106,6 +110,14 @@ public class DevelopmentScopeEntity {
 
   public void setRules(String rules) {
     this.rules = rules;
+  }
+
+  public String getDeliveryWorkflows() {
+    return deliveryWorkflows;
+  }
+
+  public void setDeliveryWorkflows(String deliveryWorkflows) {
+    this.deliveryWorkflows = deliveryWorkflows;
   }
 
   public void set(String baseBranch, String defaultAgent, String defaultAccountId) {

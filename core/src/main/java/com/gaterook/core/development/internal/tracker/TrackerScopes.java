@@ -8,7 +8,10 @@ import com.gaterook.core.development.internal.persistence.DevelopmentScopeReposi
 import com.gaterook.core.development.internal.run.InvisibleText;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.FileGrants;
+import com.gaterook.core.platform.MaskPolicy;
+import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.Taint;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,20 +23,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * What a person set for a project or repository of a connection: the folder of its code, the branch work starts from
- * and the agent and account that take its issues by default. Plain strings, validated here; the folder arrives only as
- * a grant token of the folder the person picked in the desktop app's dialog, and its real path is stored. A row that
- * doesn't verify is not used and can't be saved over.
+ * What a person set for a project or repository of a connection: the folder of its code, the branch work starts from,
+ * the agent and account that take its issues by default, and how an agent stages and releases its work. Plain strings,
+ * validated here; the folder arrives only as a grant token of the folder the person picked in the desktop app's dialog,
+ * and its real path is stored. A row that doesn't verify is not used and can't be saved over.
  */
 @Service
 public class TrackerScopes {
@@ -56,18 +61,45 @@ public class TrackerScopes {
     }
   }
 
+  /**
+   * How an agent delivers a reviewed revision of a project, in the person's own words: {@code stage} is the staging
+   * workflow that Request staging sends, {@code prod} the production workflow that Request production sends. Either is
+   * {@code null} until the person describes it.
+   */
+  public record Workflows(String stage, String prod) {
+    public static final Workflows NONE = new Workflows(null, null);
+
+    /** The workflow of {@code env}: {@link #STAGE} or {@link #PROD}. */
+    public String of(String env) {
+      return STAGE.equals(env) ? stage : prod;
+    }
+
+    Workflows with(String env, String text) {
+      return STAGE.equals(env) ? new Workflows(text, prod) : new Workflows(stage, text);
+    }
+  }
+
   public record Settings(String scopeKey, List<Folder> folders, String baseBranch, String defaultAgent,
-      String defaultAccountId, long version, List<Rule> rules) {}
+      String defaultAccountId, long version, List<Rule> rules, Workflows workflows) {}
 
   /** The most rules for agents a project keeps: every new run's first message carries all of them. */
   public static final int MAX_RULES = 30;
   /** The longest rule, as long as a retrospective may suggest. */
   static final int MAX_RULE = 400;
+  /** The longest delivery workflow: the agent gets the whole of it with each staging or production request. */
+  public static final int MAX_WORKFLOW = 4_000;
+  /** The environments a project describes a workflow for, by their ids. */
+  public static final String STAGE = "stage";
+  public static final String PROD = "prod";
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int MAX_FOLDERS = 64;
   /** White space and control characters of any script, line and paragraph separators among them. */
   private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
+  /** The line breaks a workflow may arrive with; it keeps each as a line feed. */
+  private static final Pattern LINE_BREAK = Pattern.compile("\\r\\n?|[\\u0085\\u2028\\u2029]");
+  /** Control characters other than a line feed and a tab: a workflow keeps its lines and their indentation. */
+  private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}&&[^\\n\\t]]");
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
   private static final Pattern AGENT = Pattern.compile("[a-z][a-z0-9-]{0,31}");
   /** An agent account's id ({@code aa_…}). */
@@ -76,15 +108,17 @@ public class TrackerScopes {
   private final DevelopmentScopeRepository scopes;
   private final TrackerRows rows;
   private final FileGrants grants;
+  private final Masker masker;
   private final Worktrees worktrees;
   private final TransactionTemplate readTx;
   private final TransactionTemplate writeTx;
 
-  public TrackerScopes(DevelopmentScopeRepository scopes, TrackerRows rows, FileGrants grants,
+  public TrackerScopes(DevelopmentScopeRepository scopes, TrackerRows rows, FileGrants grants, Masker masker,
       PlatformTransactionManager transactions) {
     this.scopes = scopes;
     this.rows = rows;
     this.grants = grants;
+    this.masker = masker;
     this.worktrees = GitRunner.forThisComputer().map(Worktrees::new).orElse(null);
     this.readTx = new TransactionTemplate(transactions);
     this.readTx.setReadOnly(true);
@@ -124,9 +158,11 @@ public class TrackerScopes {
    * @param version     the version the page read, or {@code null} for the first save of a scope
    * @param keepRules   the ids of the rules for agents to keep, or {@code null} to keep them all: a save removes
    *                    rules, and only a retrospective adds one ({@link #addRule})
+   * @param workflows   both delivery workflows as they are to be, a blank one removed, or {@code null} to keep them
    */
   public Settings save(String connectionId, String scopeKey, String folderToken, String baseBranch,
-      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> choices, List<String> keepRules) {
+      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> choices, List<String> keepRules,
+      Workflows workflows) {
     String key = scopeKey(scopeKey);
     String branch = checkedBranch(baseBranch);
     if (choices != null && (choices.size() > MAX_FOLDERS || folderToken != null)) {
@@ -194,6 +230,12 @@ public class TrackerScopes {
       if (keepRules != null) {
         row.setRules(json(kept(rules(row), keepRules)));
       }
+      if (workflows != null) {
+        Workflows current = workflows(row);
+        row.setDeliveryWorkflows(json(new Workflows(
+            checkedWorkflow(current.stage(), workflows.stage(), "/workflows/stage"),
+            checkedWorkflow(current.prod(), workflows.prod(), "/workflows/prod"))));
+      }
       Settings saved = settings(rows.saveSigned(row));
       tokens.forEach((token, path) -> {
         if (!path.equals(grantedFolder(token, true))) {
@@ -202,6 +244,95 @@ public class TrackerScopes {
       });
       return saved;
     });
+  }
+
+  /**
+   * Sets one delivery workflow of a scope, as the person wrote it in a task's Delivery section; a blank text removes
+   * it, so the next request asks for it again. Only the person's own page calls this: a workflow goes to an agent with
+   * each request, so no agent and no ticket can set one.
+   *
+   * @param env      {@link #STAGE} or {@link #PROD}
+   * @param previous the workflow the page read, or {@code null} when it read none: one changed in the meantime is not
+   *                 overwritten
+   * @return the scope's workflows after the change
+   */
+  public Workflows saveWorkflow(String connectionId, String scopeKey, String env, String text, String previous) {
+    String key = scopeKey(scopeKey);
+    String stage = workflowEnv(env);
+    String next = workflowText(text, "/text");
+    String read = previous == null || previous.isEmpty() ? null : previous;
+    return writeTx.execute(s -> {
+      DevelopmentScopeEntity row = scopes.findById(new DevelopmentScopeEntity.Key(connectionId, key)).orElse(null);
+      if (row == null) {
+        row = new DevelopmentScopeEntity(connectionId, key);
+      } else {
+        requireVerified(row);
+      }
+      Workflows current = workflows(row);
+      if (!Objects.equals(current.of(stage), read)) {
+        throw ProblemException.conflict("Changed meanwhile", "This workflow was changed in the meantime. Reload it and "
+            + "try again.");
+      }
+      if (Objects.equals(current.of(stage), next)) {
+        return current;
+      }
+      row.setDeliveryWorkflows(json(current.with(stage, next)));
+      return workflows(rows.saveSigned(row));
+    });
+  }
+
+  /**
+   * A workflow the project's own save sends: one sent back as it is stored stays as it is, so a check that changed
+   * since it was saved, such as a secret the masker came to know, never blocks a save that leaves it alone.
+   */
+  private String checkedWorkflow(String stored, String sent, String pointer) {
+    return sent != null && sent.equals(stored) ? stored : workflowText(sent, pointer);
+  }
+
+  private static String workflowEnv(String env) {
+    if (!STAGE.equals(env) && !PROD.equals(env)) {
+      throw ProblemException.unprocessable("Delivery stage", "A workflow is for stage or prod.", "/env");
+    }
+    return env;
+  }
+
+  /**
+   * A delivery workflow as it is kept: its lines and their indentation, without invisible characters, other control
+   * characters, trailing spaces or blank lines at either end; {@code null} when nothing is left. A workflow longer than
+   * {@link #MAX_WORKFLOW} characters is refused, and so is one with a value that looks like a secret: an agent gets
+   * the person's messages masked, so the workflow would reach it broken, and a project's settings keep no secret.
+   */
+  private String workflowText(String text, String pointer) {
+    if (text == null) {
+      return null;
+    }
+    String plain = CONTROL.matcher(InvisibleText.strip(LINE_BREAK.matcher(text).replaceAll("\n"))).replaceAll("");
+    // A lone surrogate isn't a character: kept, it would change on its way into the database and the row's MAC with it.
+    plain = plain.codePoints().filter(c -> Character.getType(c) != Character.SURROGATE)
+        .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+    List<String> lines = plain.lines().map(String::stripTrailing).toList();
+    int start = 0;
+    int end = lines.size();
+    while (start < end && lines.get(start).isEmpty()) {
+      start++;
+    }
+    while (end > start && lines.get(end - 1).isEmpty()) {
+      end--;
+    }
+    String kept = String.join("\n", lines.subList(start, end));
+    if (kept.isEmpty()) {
+      return null;
+    }
+    if (kept.length() > MAX_WORKFLOW) {
+      throw ProblemException.unprocessable("Workflow too long", "Describe the workflow in at most "
+          + String.format(Locale.ROOT, "%,d", MAX_WORKFLOW) + " characters.", pointer);
+    }
+    if (masker.text(kept, new Taint(), MaskPolicy.SECRETS_ONLY).outcome().masked()) {
+      throw ProblemException.unprocessable("Remove the secret", "The workflow holds a value that looks like a "
+          + "password, token or key. Agents would get it masked: say where the agent finds the credential instead.",
+          pointer);
+    }
+    return kept;
   }
 
   /** Inspect only a current folder of this scope or a live native project-folder grant. */
@@ -353,6 +484,28 @@ public class TrackerScopes {
     return list.toString();
   }
 
+  private static Workflows workflows(DevelopmentScopeEntity row) {
+    if (row.getDeliveryWorkflows() == null) {
+      return Workflows.NONE;
+    }
+    JsonNode stored = JSON.readTree(row.getDeliveryWorkflows());
+    return new Workflows(stored.path(STAGE).asString(null), stored.path(PROD).asString(null));
+  }
+
+  private static String json(Workflows workflows) {
+    if (workflows.stage() == null && workflows.prod() == null) {
+      return null;
+    }
+    ObjectNode stored = JSON.createObjectNode();
+    if (workflows.stage() != null) {
+      stored.put(STAGE, workflows.stage());
+    }
+    if (workflows.prod() != null) {
+      stored.put(PROD, workflows.prod());
+    }
+    return stored.toString();
+  }
+
   /** The projects that took {@code accountId} by default forget it: their runs take the agent's default again. */
   public void forgetAccount(String accountId) {
     writeTx.executeWithoutResult(s -> scopes.findByDefaultAccountId(accountId).stream().filter(rows::verify)
@@ -398,7 +551,7 @@ public class TrackerScopes {
 
   private static Settings settings(DevelopmentScopeEntity row) {
     return new Settings(row.getScopeKey(), folders(row), row.getBaseBranch(), row.getDefaultAgent(),
-        row.getDefaultAccountId(), row.getVersion(), rules(row));
+        row.getDefaultAccountId(), row.getVersion(), rules(row), workflows(row));
   }
 
   private static String blank(String text) {

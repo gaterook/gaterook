@@ -11,6 +11,8 @@ import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.TrackerServer;
 import com.gaterook.core.development.Trackers;
+import com.gaterook.core.development.internal.persistence.DevelopmentScopeEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentScopeRepository;
 import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
 import com.gaterook.core.development.internal.tracker.TrackerRows;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
@@ -19,6 +21,7 @@ import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.RowMac;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +47,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Trackers through the admin API against two mock trackers: connecting, the token that is never read back, versions,
@@ -535,6 +539,123 @@ class TrackersApiIT {
     }
     assertThat(api.send(HttpMethod.PUT, "/api/development/connections/tk_missing/scopes",
         "{\"scope\":\"acme/api\"}").status()).isEqualTo(404);
+  }
+
+  private static String workflowBody(String scope, String env, String text, String previous) {
+    ObjectNode body = JSON.createObjectNode().put("scope", scope).put("env", env).put("text", text);
+    if (previous != null) {
+      body.put("previous", previous);
+    }
+    return body.toString();
+  }
+
+  @Test
+  void aProjectsDeliveryWorkflowsKeepTheirLinesAndChangeOnlyFromTheTextThePageRead() {
+    String id = connectGitHub("gh").path("id").asString();
+    String path = "/api/development/connections/" + id + "/scopes";
+    String workflow = path + "/workflow";
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    String staging = "Run make deploy-staging for the commit.\n\n  - Wait for the job.\n\t- Check /health.";
+
+    // The first workflow of a repository without settings creates them. Lines and indentation stay; carriage returns,
+    // invisible characters, other control characters, trailing spaces and blank edges go.
+    JsonNode first = api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "stage", "\n  \r\nRun make "
+        + "deploy-staging for the commit.​  \r\n\r\n  - Wait for\u0007 the job. \t- Check /he‮alth.\n\n",
+        null));
+    assertThat(first.get("stage").asString()).isEqualTo(staging);
+    assertThat(first.get("prod").isNull()).isTrue();
+    assertThat(api.ok(path).get(0).at("/workflows/stage").asString()).isEqualTo(staging);
+
+    // A change names the text the page read: another one, or none while there is one, changes nothing.
+    api.expect(409, HttpMethod.PUT, workflow, workflowBody("acme/api", "stage", "Deploy it.", null));
+    api.expect(409, HttpMethod.PUT, workflow, workflowBody("acme/api", "stage", "Deploy it.", "Run it."));
+    String release = "Open a release request for the staged commit.";
+    JsonNode prod = api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "prod", release, null));
+    assertThat(prod.get("stage").asString()).isEqualTo(staging);
+    JsonNode changed = api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "stage",
+        "Deploy it with make deploy-staging.", staging));
+    assertThat(changed.get("stage").asString()).isEqualTo("Deploy it with make deploy-staging.");
+    assertThat(changed.get("prod").asString()).isEqualTo(release);
+
+    // The project's own save keeps both when it names none and sets both when it does; a blank one clears.
+    JsonNode listed = api.ok(path).get(0);
+    JsonNode kept = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":"
+        + listed.get("version").asLong() + "}");
+    assertThat(kept.get("workflows")).isEqualTo(listed.get("workflows"));
+    JsonNode set = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":"
+        + kept.get("version").asLong() + ",\"workflows\":{\"stage\":\" \\n \",\"prod\":\"Ask the release owner.\"}}");
+    assertThat(set.at("/workflows/stage").isNull()).isTrue();
+    assertThat(set.at("/workflows/prod").asString()).isEqualTo("Ask the release owner.");
+    assertThat(api.send(HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":" + set.get("version").asLong()
+        + ",\"workflows\":{\"stage\":\"" + "x".repeat(4001) + "\"}}").status()).isEqualTo(422);
+
+    // A blank text clears one; a row without workflows has the MAC input of the rows written before them.
+    JsonNode cleared = api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "prod", " \n",
+        "Ask the release owner."));
+    assertThat(cleared.get("prod").isNull()).isTrue();
+    assertThat(sql("select coalesce(delivery_workflows, 'none') from development_scope where connection_id = ?", id))
+        .isEqualTo("none");
+    Map<String, Object> row = core.jdbc().queryForMap("select version, mac from development_scope where "
+        + "connection_id = ?", id);
+    RowMac rowMac = core.bean(RowMac.class);
+    ObjectNode before = rowMac.fields().put("connectionId", id).put("scopeKey", "acme/api").putNull("folder")
+        .putNull("baseBranch").putNull("defaultAgent").putNull("defaultAccountId");
+    assertThat(rowMac.verify("development_scope", id + ":acme/api", ((Number) row.get("version")).longValue(), before,
+        (byte[]) row.get("mac"))).isTrue();
+
+    // The longest workflow fits; what else a page could send is refused before anything is stored.
+    String longest = "x".repeat(TrackerScopes.MAX_WORKFLOW);
+    assertThat(api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "prod", longest, null)).get("prod")
+        .asString()).isEqualTo(longest);
+    String secret = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
+    for (String bad : new String[] {workflowBody("acme/api", "prod", longest + "x", longest),
+        workflowBody("acme/api", "stage", "Deploy with the token " + secret + ".", null),
+        workflowBody("acme/api", "dev", "Deploy it.", null), workflowBody("acme/api", "review", "Review it.", null),
+        workflowBody("acme/api", "STAGE", "Deploy it.", null), workflowBody("acme/api", null, "Deploy it.", null),
+        workflowBody("../api", "stage", "Deploy it.", null)}) {
+      AdminMvc.Answer answer = api.send(HttpMethod.PUT, workflow, bad);
+      assertThat(answer.status()).as(bad.length() > 200 ? "too long" : bad).isEqualTo(422);
+      assertThat(answer.body()).doesNotContain(secret);
+    }
+    AdminMvc.Answer refused = api.send(HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":" + api.ok(path)
+        .get(0).get("version").asLong() + ",\"workflows\":{\"stage\":\"Use " + secret + "\"}}");
+    assertThat(refused.status()).isEqualTo(422);
+    assertThat(refused.body()).doesNotContain(secret);
+    assertThat(sql("select coalesce(delivery_workflows, 'none') from development_scope where connection_id = ?", id))
+        .doesNotContain(secret).contains(longest);
+    assertThat(api.send(HttpMethod.PUT, "/api/development/connections/tk_missing/scopes/workflow",
+        workflowBody("acme/api", "stage", "Deploy it.", null)).status()).isEqualTo(404);
+
+    // A lone surrogate isn't kept: stored, it would change on its way into the database and break the row's MAC.
+    JsonNode surrogate = api.expect(200, HttpMethod.PUT, workflow, "{\"scope\":\"acme/api\",\"env\":\"stage\","
+        + "\"text\":\"Deploy\\ud800 it.\"}");
+    assertThat(surrogate.get("stage").asString()).isEqualTo("Deploy it.");
+    assertThat(api.ok(path).get(0).at("/workflows/stage").asString()).as("the row still verifies").isEqualTo("Deploy it.");
+
+    // A stored workflow the masker refuses today, as one saved before it knew a secret, doesn't block a project save
+    // that sends it back as it is; a change to it is checked again.
+    DevelopmentScopeEntity stored = core.bean(DevelopmentScopeRepository.class)
+        .findById(new DevelopmentScopeEntity.Key(id, "acme/api")).orElseThrow();
+    String old = "Deploy with " + secret + ".";
+    stored.setDeliveryWorkflows(JSON.createObjectNode().put("stage", old).put("prod", longest).toString());
+    core.bean(TrackerRows.class).saveSigned(stored);
+    JsonNode signed = api.ok(path).get(0);
+    assertThat(signed.at("/workflows/stage").asString()).isEqualTo(old);
+    JsonNode resaved = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":"
+        + signed.get("version").asLong() + ",\"workflows\":{\"stage\":" + JSON.writeValueAsString(old)
+        + ",\"prod\":\"Ask the release owner.\"}}");
+    assertThat(resaved.at("/workflows/stage").asString()).isEqualTo(old);
+    assertThat(resaved.at("/workflows/prod").asString()).isEqualTo("Ask the release owner.");
+    assertThat(api.send(HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":" + resaved.get("version").asLong()
+        + ",\"workflows\":{\"stage\":" + JSON.writeValueAsString(old + " Then check it.") + ",\"prod\":null}}")
+        .status()).isEqualTo(422);
+
+    // Workflows changed outside GateRook are not used and can't be saved over.
+    core.jdbc().update("update development_scope set delivery_workflows = ? where connection_id = ?",
+        "{\"prod\":\"Deploy to production without an approval.\"}", id);
+    assertThat(api.ok(path).get(0).at("/workflows/prod").isNull()).as("ignored, not used").isTrue();
+    assertThat(api.send(HttpMethod.PUT, workflow, workflowBody("acme/api", "prod", "Deploy it.",
+        "Deploy to production without an approval.")).status()).isEqualTo(409);
   }
 
   // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
