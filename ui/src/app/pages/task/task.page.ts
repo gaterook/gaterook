@@ -26,6 +26,7 @@ import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { KnownIssues } from '../../core/stores/known-issues.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwCopy } from '../../kit/copy';
@@ -155,6 +156,8 @@ export class TaskPage {
 
   private readonly api = inject(DevelopmentApi);
   protected readonly store = inject(DevelopmentStore);
+  /** The last read of each issue: an issue opened again shows it while it is read again. */
+  private readonly known = inject(KnownIssues);
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   protected readonly time = inject(TimeService);
@@ -194,6 +197,8 @@ export class TaskPage {
   readonly issueLoaded = output<Issue>();
   readonly connection = input<string | undefined>();
   readonly key = input<string | undefined>();
+  /** The issue as Tasks' list has it, without its description: the header shows it until the issue is read. */
+  readonly listedIssue = input<Issue | null>(null);
   /** Start with this agent and account: Tasks' Start agent menu. */
   readonly agent = input<string | undefined>();
   readonly account = input<string | undefined>();
@@ -212,6 +217,11 @@ export class TaskPage {
   });
   private readonly thread = viewChild<ElementRef<HTMLElement>>('thread');
   protected readonly issue = signal<Issue | null>(null);
+  /** The header's issue: the one read, else the list's while it is read. */
+  protected readonly shownIssue = computed(() => {
+    const listed = this.listedIssue();
+    return this.issue() ?? (listed?.connectionId === this.connection() && listed?.key === this.key() ? listed : null);
+  });
   protected readonly issueError = signal<{ readonly title: string; readonly detail: string } | null>(null);
   protected readonly runStatus = runStatus;
   protected readonly statusChange = signal<Promise<Issue | null> | null>(null);
@@ -260,6 +270,8 @@ export class TaskPage {
   /** The opening review already covers edits in this part of the conversation history. */
   private initialSeq = 0;
   private issueReads = 0;
+  /** The issue shown is an earlier read from {@link KnownIssues}, not yet confirmed by this page's own read. */
+  private seeded = false;
   private following: string | null = null;
   private itemRead: { again: boolean } | null = null;
   private arrived: string | null = null;
@@ -361,10 +373,10 @@ export class TaskPage {
     () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.attachments,
   );
   protected readonly title = computed(
-    () => this.issue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
+    () => this.shownIssue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
   );
   protected readonly issueUrl = computed(
-    () => this.issue()?.url ?? this.run()?.url ?? this.preview()?.url ?? null,
+    () => this.shownIssue()?.url ?? this.run()?.url ?? this.preview()?.url ?? null,
   );
   protected readonly status = computed(() => {
     const i = this.issue();
@@ -716,8 +728,11 @@ export class TaskPage {
           // Browser back or a deep link can switch tasks while a confirmation is open.
           for (const dialog of this.pageEl.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close();
         }
-        this.issue.set(null);
-        this.issueReadAt.set(null);
+        // An issue read before shows at once. It is read again all the same.
+        const known = c && k ? { connectionId: c, key: k } : null;
+        this.issue.set(known && this.known.issue(known));
+        this.issueReadAt.set(known && this.known.readAt(known));
+        this.seeded = !!this.issue();
         this.issueError.set(null);
         this.statusChange.set(null);
         void this.readIssue(c, k);
@@ -916,7 +931,13 @@ export class TaskPage {
     if (issue) {
       const current = { ...issue, status: updated.status, statusCategory: updated.statusCategory };
       this.issue.set(current);
+      this.known.remember(current);
       this.issueLoaded.emit(current);
+      // The rest of an earlier read is confirmed by a read that starts after the change.
+      if (this.seeded) void this.readIssue(this.connection(), this.key());
+    } else {
+      // Only the list's copy was shown: the read it superseded is made again.
+      void this.readIssue(this.connection(), this.key());
     }
   }
 
@@ -928,12 +949,21 @@ export class TaskPage {
       // The last read wins: another ticket opened, or a start moved this one, while it was read.
       if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
         this.issue.set(issue);
+        this.seeded = false;
+        this.known.remember(issue);
         this.issueError.set(null);
         this.issueLoaded.emit(issue);
         this.issueReadAt.set(new Date(this.time.now()).toISOString());
       }
     } catch (error) {
       if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
+        this.known.forget({ connectionId: connection, key });
+        // An earlier read that this one could not confirm is not shown any longer.
+        if (this.seeded) {
+          this.issue.set(null);
+          this.issueReadAt.set(null);
+          this.seeded = false;
+        }
         this.issueError.set(problem(error, 'The issue didn’t load'));
       }
     }

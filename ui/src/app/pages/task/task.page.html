@@ -9,7 +9,7 @@
         <div class="work-identity gw-text-small gw-fg-muted">
           <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" data-pane-target="list" (click)="paneChange.emit('list')"><svg lucideIcon="list-todo" class="gw-icon gw-icon--sm"></svg> Tasks</button>
           <span class="gw-mono">{{ k }}</span>
-          @if (issue(); as ticket) {
+          @if (shownIssue(); as ticket) {
             @if (ticket.projectName || ticket.projectKey) {<span class="work-source work-project"><span aria-hidden="true">/</span> {{ ticket.projectName || ticket.projectKey }}</span>}
             @if (ticket.type) {<span class="gw-text-caption">{{ ticket.type }}</span>}
           }
@@ -18,7 +18,7 @@
       </div>
       <h2 class="gw-text-h1" id="work-title" tabindex="-1">{{ title() }}</h2>
       <div class="work-status-line">
-        @if (issue(); as ticket) {
+        @if (shownIssue(); as ticket) {
           <gw-issue-status [issue]="ticket" menuId="tk-status-menu" [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
           <span class="gw-divider gw-divider--vertical" aria-hidden="true"></span>
         }

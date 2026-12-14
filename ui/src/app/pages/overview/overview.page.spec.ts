@@ -92,7 +92,7 @@ describe('taskLists', () => {
 });
 
 describe('Overview', () => {
-  let api: Record<'scopes' | 'cachedIssues' | 'issues' | 'createMeta' | 'createIssue', ReturnType<typeof vi.fn>>;
+  let api: Record<'scopes' | 'cachedIssues' | 'issues' | 'issue' | 'createMeta' | 'createIssue', ReturnType<typeof vi.fn>>;
 
   beforeAll(() => import('../tasks/issue-description'), 60_000);
   beforeEach(() => localStorage.clear());
@@ -118,6 +118,8 @@ describe('Overview', () => {
       runsError?: Error;
       issues?: readonly Issue[];
       readIssues?: DevelopmentApi['issues'];
+      /** One issue read on its own. By default the read fails, and a run alone decides where its task goes. */
+      readIssue?: DevelopmentApi['issue'];
       cachedIssues?: readonly Issue[];
       pending?: number;
       connections?: ConnectionRow[] | null;
@@ -131,6 +133,7 @@ describe('Overview', () => {
           : world.issues ?? [issue('ORD-485', 'Cancelled orders still reserve stock')],
         next: null, failed: [],
       }))),
+      issue: vi.fn(world.readIssue ?? (async () => { throw new ApiError('server', 503, { detail: 'Not read in this test.' }); })),
       createMeta: vi.fn(async () => ({ scope: 'PAY', types: [{ id: '10001', name: 'Task', fields: [] }], assignees: [], sprints: [] })),
       createIssue: vi.fn(async () => ({ ref: { connectionId: 'tc_1', key: 'PAY-319' }, url: '', masked: 0, warnings: [] })),
     };
@@ -179,7 +182,8 @@ describe('Overview', () => {
         { provide: EndpointsStore, useValue: { list: endpoints, load: async () => undefined } },
         {
           provide: TimeService,
-          useValue: { iso: (s: string) => s, absolute: (s: string) => s, relative: () => '6 min ago', clock: () => '16:00', minute: () => 0 },
+          useValue: { iso: (s: string) => s, absolute: (s: string) => s, relative: () => '6 min ago', clock: () => '16:00', minute: () => 0,
+            now: () => Date.now() },
         },
         { provide: ToastService, useValue: { show: vi.fn() } },
       ],
@@ -333,6 +337,62 @@ describe('Overview', () => {
     expect(counts()).toEqual(['0', '1', '0', '1']);
     expect(rows('done')).toEqual([closed.key]);
     expect(rows('todo')).toEqual([assigned.key]);
+  });
+
+  it('reads the issue of work that neither list has before it shows the first lists', async () => {
+    const finished = run({ key: 'GR-24', title: 'Fix the login', state: 'ready', endedAt: '2026-10-22T10:00:00Z' });
+    let answer!: (value: Issue) => void;
+    const { el, fixture, rows, counts } = await render({ runs: [finished], readIssue: () => new Promise(resolve => { answer = resolve; }) });
+    expect(api.issue).toHaveBeenCalledExactlyOnceWith('tc_1', 'GR-24');
+    expect(el.querySelector('.gw-status--checking')).not.toBeNull();
+    expect(counts()).toEqual([]);
+    answer(issue('GR-24', 'Fix the login', { status: 'Done', statusCategory: 'done' }));
+    await settle(fixture);
+    // A done issue's finished work waits for nobody, as Tasks says.
+    expect(rows('you')).toEqual([]);
+    expect(rows('done')).toEqual(['GR-24']);
+    expect(counts()).toEqual(['0', '1', '0', '1']);
+  });
+
+  it('shows the last task lists and projects at once when Overview opens again and refreshes them in the background', async () => {
+    const { fixture } = await render();
+    expect(api.issues).toHaveBeenCalledTimes(2);
+    expect(api.scopes).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    api.issues.mockImplementation(async ({ scope }: { scope: string }) => {
+      await gate;
+      return { items: scope === 'all' ? [] : [issue('ORD-485', 'Cancelled orders still reserve stock'), issue('ORD-486', 'Recount the stock')],
+        next: null, failed: [] };
+    });
+    const later = Date.now() + 60_000;
+    (TestBed.inject(TimeService) as unknown as { now: () => number }).now = () => later;
+    const again = TestBed.createComponent(OverviewPage);
+    const el = again.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    await settle(again);
+    const counts = () => [...el.querySelectorAll('.gw-tabs__count')].map((c) => c.firstChild!.textContent!.trim());
+    expect(el.querySelector('.gw-status--checking')).toBeNull();
+    expect(counts()).toEqual(['1', '2', '1', '1']);
+    expect(el.querySelector('#ov-project-label')?.textContent?.trim()).toBe('PAY · Payments');
+    expect(api.scopes).toHaveBeenCalledTimes(1);
+    expect(api.issues).toHaveBeenCalledTimes(4);
+    open();
+    await settle(again);
+    // ORD-470 left the recent issues: its stopped run alone leaves it to do.
+    expect(counts()).toEqual(['1', '4', '1', '0']);
+  });
+
+  it('guesses no drafting account while the projects that name the default are read', async () => {
+    let finish!: (projects: readonly TrackerScope[]) => void;
+    const { el, text, fixture } = await render({ scopes: () => new Promise(resolve => { finish = resolve; }) });
+    expect(text('#ov-project-label')).toBe('Reading projects…');
+    expect(el.querySelector('[aria-controls="ov-new-agent"]')).toBeNull();
+    expect(text('#ov-new')).not.toContain('Connect a Codex or Claude Code account');
+    finish([PAY, ORD]);
+    await settle(fixture);
+    expect(text('#ov-new .gw-composer__options')).toContain('Claude Code · Personal');
   });
 
   it('keeps tasks from reachable trackers and offers a retry for an incomplete first response', async () => {

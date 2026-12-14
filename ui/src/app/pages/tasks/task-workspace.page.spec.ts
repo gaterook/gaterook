@@ -6,12 +6,13 @@ import { taskWorkspaceMatcher } from '../../app.routes';
 import { DevelopmentApi, Issue, IssuePage, IssueQuery, Run } from '../../core/api/development.api';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
 import { GwNewIssue } from './new-issue';
 import { TaskWorkspacePage } from './task-workspace.page';
-import { WorkspaceIssues } from './workspace-issues';
+import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
 
 @Component({ selector: 'gw-task-page', template: '<h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>' })
 class SelectedTask {
@@ -21,10 +22,14 @@ class SelectedTask {
   readonly agent = input<string>();
   readonly account = input<string>();
   readonly workspace = input(false);
+  readonly listedIssue = input<Issue | null>(null);
   readonly pane = input<string>();
   readonly paneChange = output<'chat' | 'list' | 'details'>();
   readonly issueLoaded = output<Issue>();
 }
+
+@Component({ selector: 'gw-elsewhere', template: '<p>Elsewhere</p>' })
+class Elsewhere {}
 
 const other = { ...JIRA, id: 'tc_2', name: 'other', baseUrl: 'https://other.atlassian.net' };
 const github = { ...JIRA, id: 'tc_3', name: 'github', baseUrl: 'https://github.com', kind: 'github', label: 'GitHub' };
@@ -47,7 +52,8 @@ beforeEach(() => {
   };
   TestBed.configureTestingModule({
     providers: [
-      provideRouter([{ matcher: taskWorkspaceMatcher, component: TaskWorkspacePage }], withComponentInputBinding()),
+      provideRouter([{ matcher: taskWorkspaceMatcher, component: TaskWorkspacePage }, { path: 'elsewhere', component: Elsewhere }],
+        withComponentInputBinding()),
       provideKitIcons(),
       { provide: EventStream, useValue: { on: () => () => undefined } },
       { provide: DevelopmentApi, useValue: { ...api,
@@ -124,6 +130,58 @@ it('groups by tracker and issue, shows tracker status beside the opening run’s
   expect(rows()).toHaveLength(2);
   expect(api.issues).toHaveBeenCalledTimes(2);
   expect(api.issue).not.toHaveBeenCalled();
+  // The task page's header shows the list's copy of the issue until it reads its own.
+  expect(pane()?.listedIssue()).toEqual(second);
+});
+
+it('shows the last lists at once when Tasks opens again and swaps in the synced ones when they are complete', async () => {
+  const { harness, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  await harness.navigateByUrl('/elsewhere');
+  let release!: (value: IssuePage) => void;
+  api.issues.mockImplementation(q => q.connection === other.id ? Promise.resolve(page([second])) :
+    q.cursor ? Promise.resolve(page([])) : new Promise(resolve => { release = resolve; }));
+  const time = TestBed.inject(TimeService);
+  const later = time.now() + LIST_FRESH_MS + 1000;
+  vi.spyOn(time, 'now').mockReturnValue(later);
+  await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311', TaskWorkspacePage);
+  const root = harness.routeNativeElement!;
+  const titles = () => [...root.querySelectorAll<HTMLButtonElement>('.work-issue')].map(row => row.title).sort();
+  const footer = () => text(root.querySelector('.work-list-footer')!);
+  expect(titles()).toEqual([ISSUE.title, second.title, stock.title].sort());
+  expect(root.querySelector('.work-queue')?.textContent).not.toContain('Loading tasks');
+  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 0']);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  expect(footer()).toContain('Syncing…');
+  release(page([ISSUE]));
+  await vi.waitFor(() => expect(titles()).toEqual([ISSUE.title, second.title].sort()));
+  expect(footer()).toContain('Synced at');
+  expect(views(root).map(text)).toEqual(['To do 1', 'In progress 1', 'In review 0']);
+});
+
+it('leaves active work out of the counts until its issue is read, then counts it under its status', async () => {
+  const offList = { ...stock, key: 'OPS-12', title: 'Rebuild jobs', status: 'Done', statusCategory: 'done' as const };
+  api.runs.mockResolvedValue([run(), run({ id: 'ops', key: offList.key, title: offList.title, state: 'ready', plan: null })]);
+  let answer!: (issue: Issue) => void;
+  api.issue.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  const { root, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(api.issue).toHaveBeenCalledWith(JIRA.id, offList.key));
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  // Not a guess: no In progress row with an unknown status, only a sign that more may come.
+  expect(rows().map(row => row.title)).not.toContain(offList.title);
+  expect(views(root).map(text)).toEqual(['To do 2+', 'In progress 1+', 'In review 0+']);
+  answer(offList);
+  await vi.waitFor(() => expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 0']));
+  expect(rows().map(row => row.title)).not.toContain(offList.title);
+});
+
+it('keeps a running task reachable when its issue cannot be read', async () => {
+  api.runs.mockResolvedValue([run(), run({ id: 'ops', key: 'OPS-12', title: 'Rebuild jobs', state: 'working', plan: null })]);
+  api.issue.mockRejectedValue(new Error('Jira is offline'));
+  const { root, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows().map(row => row.title)).toContain('Rebuild jobs'));
+  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 2', 'In review 0']);
+  expect(api.issue).toHaveBeenCalledTimes(1);
 });
 
 it('shows activity from any run, gives human decisions priority and keeps the selected run’s plan', async () => {

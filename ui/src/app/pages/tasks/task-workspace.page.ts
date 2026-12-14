@@ -1,8 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { DevelopmentApi, Issue, Run, trackerHost } from '../../core/api/development.api';
-import { EventStream } from '../../core/events/event-stream';
+import { Issue, Run, trackerHost } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { KnownIssues } from '../../core/stores/known-issues.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { clientName } from '../../kit/elements/shared/client-mark';
@@ -20,12 +20,10 @@ import { DoneWorkspaceIssues, WorkspaceIssues, issueId } from './workspace-issue
 
 type Pane = 'list' | 'chat' | 'details';
 type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
-type ReadIssue = { readonly issue: Issue; readonly sourceVersion: number };
 
 @Component({
   selector: 'gw-task-workspace-page',
   imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
-  providers: [WorkspaceIssues, DoneWorkspaceIssues],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { style: 'display: contents' },
   templateUrl: './task-workspace.page.html',
@@ -45,10 +43,11 @@ export class TaskWorkspacePage {
   protected readonly store = inject(DevelopmentStore);
   protected readonly listing = inject(WorkspaceIssues);
   protected readonly doneListing = inject(DoneWorkspaceIssues);
+  /** Issues of active work that the lists leave out, read one by one, and the one opened. */
+  private readonly known = inject(KnownIssues);
   protected readonly time = inject(TimeService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
-  private readonly api = inject(DevelopmentApi);
   private readonly injector = inject(Injector);
   private readonly destroy = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -73,8 +72,6 @@ export class TaskWorkspacePage {
   private readonly viewsRow = viewChild<ElementRef<HTMLElement>>('statusViews');
   /** The list whose pages and sync the footer and Load more speak of: the done issues under Done. */
   protected readonly shownListing = computed(() => this.statusView() === 'done' ? this.doneListing : this.listing);
-  private readonly details = signal<ReadonlyMap<string, ReadIssue>>(new Map());
-  private readonly requested = new Set<string>();
   protected readonly catalog = computed(() => this.view() === 'catalog' ||
     (this.store.connections()?.length === 0 && !this.key()));
   protected readonly connections = computed(() => this.store.connections() ?? []);
@@ -137,17 +134,20 @@ export class TaskWorkspacePage {
       const id = issueId(issue);
       if (!issues.has(id)) issues.set(id, issue);
     }
-    const active = new Set(this.active().map(issueId));
-    const selected = this.connection() && this.key() ? issueId({ connectionId: this.connection()!, key: this.key()! }) : '';
-    for (const [id, {issue, sourceVersion}] of this.details()) {
-      const source = this.connections().find(c => c.id === issue.connectionId);
-      if (source?.state === 'connected' && source.version === sourceVersion &&
-          !issues.has(id) && (active.has(id) || id === selected)) issues.set(id, issue);
+    const opened: IssueRef | null = this.connection() && this.key() ? { connectionId: this.connection()!, key: this.key()! } : null;
+    const selected = opened ? issueId(opened) : '';
+    for (const ref of opened ? [...this.active(), opened] : this.active()) {
+      const id = issueId(ref);
+      const issue = issues.has(id) ? null : this.known.issue(ref);
+      if (issue) issues.set(id, issue);
     }
-    // A locally known running task stays reachable while its remote Jira fields are unavailable.
+    // A locally known running task stays reachable while its remote Jira fields are unavailable. Until its read
+    // answers, its row would only guess at the status: the counts say that more may come instead.
     for (const run of this.active()) {
       const id = issueId(run);
-      if (!issues.has(id)) issues.set(id, { connectionId: run.connectionId, key: run.key, title: run.title,
+      const source = this.connections().find(c => c.id === run.connectionId);
+      if (issues.has(id) || (source?.state === 'connected' && !this.known.failed(run))) continue;
+      issues.set(id, { connectionId: run.connectionId, key: run.key, title: run.title,
         type: 'Unknown', status: 'Unavailable', priority: null, assignee: null, url: run.url ?? '', updatedAt: run.updatedAt });
     }
     const duplicateKeys = new Set<string>();
@@ -192,6 +192,11 @@ export class TaskWorkspacePage {
     return listing.bufferedIssues().filter(issue =>
       (view === 'done' || inTaskList(issue, 'mine')) && this.inView(statusGroup(issue), view));
   }
+  /** Active work whose issue is still being read: it has no row yet, and any view may get it. */
+  private readonly unread = computed(() => {
+    const shown = new Set(this.rows().map(row => row.id));
+    return this.active().some(run => !shown.has(issueId(run)));
+  });
   /** Each view's count; Done's once read, and a + while its list may still add tasks to the view. */
   protected readonly viewCounts = computed(() => {
     const rows = this.rows();
@@ -200,7 +205,7 @@ export class TaskWorkspacePage {
       if (view.id === 'done' && !this.doneRead()) return [view.id, ''];
       const count = rows.filter(row => this.inView(row.group, view.id)).length;
       const listing = view.id === 'done' ? this.doneListing : this.listing;
-      const more = listing.hasCursor() || this.bufferedInView(view.id).some(issue => !shown.has(issueId(issue)));
+      const more = listing.hasCursor() || this.unread() || this.bufferedInView(view.id).some(issue => !shown.has(issueId(issue)));
       return [view.id, `${count}${more ? '+' : ''}`];
     }));
   });
@@ -232,6 +237,12 @@ export class TaskWorkspacePage {
     this.siteFilter() ? this.sources()[0]?.name : '', this.typeFilter()].filter(Boolean).join(' · '));
   protected readonly narrowing = computed(() => !!(this.query().trim() || this.filters()));
   protected readonly emptyView = computed(() => STATUS_VIEWS.find(view => view.id === this.statusView())!.empty);
+  /** The opened issue as the list has it: the task page's header shows it until the issue is read. */
+  protected readonly listedIssue = computed(() => {
+    const [connection, key] = [this.connection(), this.key()];
+    const row = connection && key ? this.rows().find(row => row.issue.connectionId === connection && row.issue.key === key) : null;
+    return row && row.issue.status !== 'Unavailable' ? row.issue : null;
+  });
   protected readonly selected = computed<IssueRef | null>(() => {
     const key = this.key();
     const connection = this.connection();
@@ -253,6 +264,9 @@ export class TaskWorkspacePage {
   constructor() {
     void this.store.load();
     void this.store.loadRuns();
+    // The lists outlive the page. While it is open, an issue changed through GateRook syncs them at once.
+    this.destroy.onDestroy(this.listing.attach());
+    this.destroy.onDestroy(this.doneListing.attach());
     effect(() => {
       const sources = this.catalog() ? [] : this.sources();
       untracked(() => this.listing.connect(sources));
@@ -273,22 +287,16 @@ export class TaskWorkspacePage {
         untracked(() => listing.readAhead());
       }
     });
+    // Read each active issue the lists leave out, unless a current read is known. Pages share these reads.
     effect(() => {
       if (!this.sourcesReady()) return;
-      const known = new Set(this.siteIssues().map(issueId));
+      const listed = new Set(this.siteIssues().map(issueId));
       const selected = this.selected();
-      if (selected) known.add(issueId(selected)); // The detail pane already reads it.
+      if (selected) listed.add(issueId(selected)); // The detail pane already reads it.
       for (const run of this.active()) {
-        const id = issueId(run);
         const source = this.sources().find(c => c.id === run.connectionId);
-        if (!source || source.state !== 'connected') continue;
-        const read = JSON.stringify([id, source.version]);
-        if (known.has(id) || this.details().get(id)?.sourceVersion === source.version || this.requested.has(read)) continue;
-        this.requested.add(read);
-        void this.api.issue(run.connectionId, run.key).then(issue => {
-          const current = this.connections().find(c => c.id === source.id);
-          if (!this.destroy.destroyed && current?.state === 'connected' && current.version === source.version) this.rememberIssue(issue);
-        }, () => undefined).finally(() => this.requested.delete(read));
+        if (source?.state !== 'connected' || listed.has(issueId(run))) continue;
+        untracked(() => void this.known.read(run).catch(() => undefined));
       }
     });
     effect(() => {
@@ -307,12 +315,6 @@ export class TaskWorkspacePage {
         afterNextRender(() => this.newIssue()?.open(null, where), { injector: this.injector });
       });
     });
-    for (const type of ['development.issue-status', 'development.issue-changed'] as const) {
-      this.destroy.onDestroy(inject(EventStream).on(type, event => {
-        this.listing.refresh(event.connectionId);
-        this.doneListing.refresh(event.connectionId);
-      }));
-    }
     // Watch the toggles as well as the row: a count that gains a digit can push one out of it.
     effect(onCleanup => {
       const row = this.viewsRow()?.nativeElement;
@@ -339,10 +341,11 @@ export class TaskWorkspacePage {
     this.fitting.set(fitting);
   }
 
+  /** The task page read its issue: its row shows the same fields, and an off-list issue gets one. */
   protected rememberIssue(issue: Issue): void {
     const source = this.connections().find(c => c.id === issue.connectionId);
     if (!source || source.state !== 'connected') return;
-    this.details.update(rows => new Map(rows).set(issueId(issue), { issue, sourceVersion: source.version }));
+    this.known.remember(issue);
     this.listing.updateIssue(issue);
     this.doneListing.updateIssue(issue);
   }
