@@ -305,6 +305,42 @@ class ClaudeStreamSessionTest {
         .map(args -> args.get(args.indexOf("--permission-mode") + 1))).containsExactly("acceptEdits", "manual", "acceptEdits");
   }
 
+  /**
+   * The commands of the merge steps every task's instructions give (FirstMessage.MERGE_STEPS) are never taken for a Git
+   * command registered for the task worktree, nor refused as one chained to another. In a merge the person asks for in
+   * a message, each is decided as any command; in a merge chosen in Review, by GateRook's check of the reviewed action.
+   */
+  @Test
+  void theMergeStepsCommandsAreDecidedOneByOneAsAMessageAndAReviewedMergeTakeThem() throws Exception {
+    Path tree = worktree.resolve("shop");
+    sink.git = WorktreeGit.commands(tree, List.of("develop"));
+    open(Mode.EDIT);
+    String folder = worktree.getParent().resolve("scratch/merge").toString();
+    List<String> steps = List.of(
+        "git -C " + tree + " for-each-ref --format='%(worktreepath)' refs/heads/develop",
+        "git -C " + tree + " worktree add --detach " + folder + " refs/heads/develop",
+        "git -C " + folder + " merge --no-ff refs/heads/pay-311 -m \"Merge branch 'pay-311' into develop (PAY-311)\"",
+        "git -C " + folder + " commit -m \"Merge branch 'pay-311' into develop (PAY-311)\" -m \"Conflicts resolved in: "
+            + "app.js\"",
+        "git -C " + folder + " checkout --detach refs/heads/develop",
+        "git -C /repos/shop merge --ff-only 0123456789abcdef0123456789abcdef01234567",
+        "git -C " + tree + " worktree remove --force " + folder);
+    String script = String.join("\n", steps.stream().map(step -> "bash " + step).toList());
+
+    session.prompt(new Prompt(script, List.of(), "message"));
+    sink.turn();
+    assertThat(sink.asks).extracting(PermissionAsk::command).containsExactlyElementsOf(steps);
+    assertThat(sink.gitRequests).isZero();
+    assertThat(sink.reviewedCommands).isZero();
+
+    session.prompt(new Prompt(script, List.of(), "merge", true));
+    sink.turn();
+    assertThat(sink.reviewedCommands).isEqualTo(steps.size());
+    assertThat(sink.gitRequests).isZero();
+    assertThat(lines("stdin.jsonl").stream().map(i -> i.at("/response/response/behavior").asString("")))
+        .doesNotContain("deny");
+  }
+
   @Test
   void eachModeLaunchesWithItsOwnPermissionModeSandboxAndPrivateFiles() throws Exception {
     Spec base = spec(Mode.EDIT, "haiku", null);

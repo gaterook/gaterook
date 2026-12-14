@@ -66,8 +66,24 @@ class FirstMessageTest {
             "git worktree add --detach <folder> refs/heads/<target>", "merge --no-ff refs/heads/<task branch>",
             "keeping the intent of both sides", "only when a conflict needs a product decision",
             "no conflict markers or unmerged files remain", "merge --ff-only <merge>",
-            "git update-ref refs/heads/<target> <merge>", "merge again on its new tip", "Remove the temporary worktree")
+            "git update-ref refs/heads/<target> <merge>", "Remove the temporary worktree")
         .containsSubsequence("1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ");
+    // Each step says how, so that an agent neither stalls nor improvises in the race or after a conflict.
+    assertThat(FirstMessage.MERGE_STEPS).contains(
+        // Conflicts are never resolved in the task branch; a newly selected base is another request.
+        "even to resolve a conflict", "Bringing a newly selected base into the task branch is a separate request",
+        // Without a scratchpad the temporary worktree still goes outside every repository.
+        "in a new folder outside every repository, such as in your scratchpad",
+        // A resolved conflict is committed without an editor, naming the files.
+        "git -C <folder> commit -m", "Conflicts resolved in: <files>", "never a command that opens an editor",
+        "keep the worktree while you wait",
+        // A target that moved: the new tip in the same worktree, then the merge and the checks again.
+        "git -C <folder> checkout --detach refs/heads/<target>", "merge again there as in step 3, repeat steps 4 and 5",
+        "If it refuses because of uncommitted changes in the target's checkout, stop and tell the person",
+        // Its own temporary worktree, also after a merge given up.
+        "git worktree remove --force <folder> once the merge landed or you gave it up",
+        // A sandbox that refuses one of these Git writes gets a request, not a workaround.
+        "if the sandbox refuses one, ask for approval or one-time escalation of that exact command");
   }
 
   @Test

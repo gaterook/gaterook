@@ -3204,7 +3204,7 @@ class RunsApiIT {
           .doesNotContain(secondTree.getFileName().toString(), firstDevelop, secondDevelop, "Reviewed HEAD", "Run base");
       // The steps came with the task instructions, in the run's first message.
       assertThat(prompts(id).getFirst()).contains("To merge the task branch into another branch",
-          "merge again on its new tip");
+          "merge again there as in step 3");
     } finally {
       if (id != null && branch != null) api.send(HttpMethod.POST, "/api/development/runs/" + id + "/discard",
           Map.of("confirm", branch));
@@ -3397,8 +3397,26 @@ class RunsApiIT {
       assertThat(api.expect(409, HttpMethod.POST, publish, request).get("title").asString())
           .isEqualTo("Target branch unavailable");
 
-      // Work that changed since the review stops the action too.
+      // A chosen commit that is no commit at all is stale too, rather than an error.
+      choice.put("sha", "not-a-commit");
+      assertThat(api.expect(409, HttpMethod.POST, publish, request).get("title").asString())
+          .isEqualTo("Target branch unavailable");
+      choice.put("sha", moved);
+
+      // A target deleted while the action runs stops it as well.
       TestRepos.git(repo, "update-ref", ref, moved, first);
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, publish, request);
+      awaitPrompt(id, before);
+      TestRepos.git(repo, "update-ref", "-d", ref, moved);
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused action's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+      assertThat(items(id, "permission")).hasSize(asked);
+
+      // Work that changed since the review stops the action too.
+      TestRepos.git(repo, "update-ref", ref, moved);
       Files.createFile(hold);
       before = prompts(id).size();
       api.expect(200, HttpMethod.POST, publish, request);
@@ -3419,13 +3437,160 @@ class RunsApiIT {
     }
   }
 
+  /** A merge into a target that other merges moved on to hold the task's work already has nothing left to merge. */
+  @Test
+  void aLocalMergeIntoATargetThatAlreadyHoldsTheWorkIsStale() throws Exception {
+    JsonNode run = start("write held.txt reviewed\nexit-after-reply", "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    Path tree = Path.of(run.get("worktree").asString());
+    String target = "release/held";
+    String ref = "refs/heads/" + target;
+    try {
+      awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
+      String tip = TestRepos.head(tree);
+      TestRepos.git(tree, "add", "held.txt");
+      TestRepos.git(tree, "commit", "-q", "-m", "Held work");
+      String head = TestRepos.head(tree);
+      TestRepos.git(repo, "update-ref", ref, tip);
+      JsonNode plan = plan(id);
+      assertThat(plan.at("/repositories/0/localMergeChanged").asBoolean()).isTrue();
+      var request = JSON.createObjectNode().put("action", "merge")
+          .put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      request.putObject("targets").putObject(plan.at("/repositories/0/id").asString()).put("branch", target)
+          .put("sha", tip);
+      // Another agent merged this task's branch into the target after the choices loaded.
+      String merged = TestRepos.git(repo, "commit-tree", head + "^{tree}", "-p", tip, "-p", head, "-m",
+          "Merge the task elsewhere");
+      TestRepos.git(repo, "update-ref", ref, merged, tip);
+
+      assertThat(api.expect(409, HttpMethod.POST, route + "/agent-publication", request).get("title").asString())
+          .isEqualTo("Branch selection changed");
+      assertThat(said(id)).hasSize(1);
+    } finally {
+      TestRepos.GIT.run(repo, "update-ref", "-d", ref);
+      api.send(HttpMethod.POST, route + "/stop", null);
+      api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
+    }
+  }
+
+  /**
+   * A merge of two repositories chosen in Review checks each target before every command. A second target rewound since
+   * the click stops the command even though the first only moved on. This action's own merge landing in the first
+   * repository before the command, and another task's merge in the second, don't.
+   */
+  @Test
+  void aMergeOfTwoRepositoriesTakesItsOwnMergeInOneAndStopsWhenTheOtherTargetIsRewound() throws Exception {
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode previous = pay(scopes);
+    String primary = previous.at("/folders/0/id").asString();
+    String keep = "{\"id\":\"" + primary + "\",\"baseBranch\":\"main\"}";
+    Path ledger = TestRepos.init(userHome.resolve("code/ledger"));
+    TestRepos.git(repo, "branch", "develop", "main");
+    TestRepos.git(ledger, "branch", "develop", "main");
+    String token = core.bean(FileGrants.class).grant(ledger, FileGrants.Purpose.PROJECT_FOLDER);
+    api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[{\"id\":\"" + primary
+        + "\",\"baseBranch\":\"develop\"},{\"folderToken\":\"" + token + "\",\"baseBranch\":\"develop\"}],\"version\":"
+        + previous.get("version") + "}");
+    String develop = "refs/heads/develop";
+    String command = "git status --short";
+    Path hold = base.resolve("bin").resolve("merge.hold");
+    Path bash = Files.writeString(base.resolve("bin").resolve("merge.bash"), command);
+    String id = null;
+    String branch = null;
+    try {
+      JsonNode started = start("say Ready.", "edit", "").get("run");
+      id = started.get("id").asString();
+      branch = started.get("branch").asString();
+      String route = "/api/development/runs/" + id;
+      awaitRun(id, RunsApiIT::idle, "the workspace turn to end");
+      JsonNode repos = run(id).get("repositories");
+      Path firstTree = Path.of(repos.get(0).get("worktree").asString());
+      Path secondTree = Path.of(repos.get(1).get("worktree").asString());
+      TestRepos.commit(firstTree, "first.txt", "first change\n", "First change");
+      Files.writeString(secondTree.resolve("second.txt"), "second change\n");
+      String secondBase = TestRepos.git(ledger, "rev-parse", develop);
+      String secondTip = anotherMerge(ledger, develop);
+      var request = JSON.createObjectNode().put("action", "merge")
+          .put("agentGeneration", started.get("agentGeneration").asLong());
+
+      // The second target is rewound after the click: its check stops the command, although the first passes.
+      chooseBoth(request, plan(id));
+      Files.createFile(hold);
+      int before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, route + "/agent-publication", request);
+      awaitPrompt(id, before);
+      anotherMerge(repo, develop);
+      TestRepos.git(ledger, "update-ref", develop, secondBase, secondTip);
+      Files.delete(hold);
+      awaitRun(id, RunsApiIT::idle, "the refused merge's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString())
+          .isEqualTo("Refresh the branch review before running this command.");
+      assertThat(items(id, "permission")).isEmpty();
+
+      // This action's own merge lands in the first repository before the command, and another task's in the second.
+      TestRepos.git(ledger, "update-ref", develop, secondTip, secondBase);
+      chooseBoth(request, plan(id));
+      Files.createFile(hold);
+      before = prompts(id).size();
+      api.expect(200, HttpMethod.POST, route + "/agent-publication", request);
+      awaitPrompt(id, before);
+      String firstTip = TestRepos.git(repo, "rev-parse", develop);
+      String firstHead = TestRepos.head(firstTree);
+      String own = TestRepos.git(repo, "commit-tree", firstHead + "^{tree}", "-p", firstTip, "-p", firstHead, "-m",
+          "Merge branch '" + branch + "' into develop (PAY-311)");
+      TestRepos.git(repo, "update-ref", develop, own, firstTip);
+      anotherMerge(ledger, develop);
+      Files.delete(hold);
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(),
+          "{\"optionId\":\"allow\"}");
+      awaitRun(id, RunsApiIT::idle, "the merge's turn to end");
+      assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo("ran " + command);
+    } finally {
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(bash);
+      if (id != null && branch != null) {
+        api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+        api.send(HttpMethod.POST, "/api/development/runs/" + id + "/discard", Map.of("confirm", branch));
+      }
+      JsonNode now = pay(scopes);
+      if (now.get("folders").size() > 1 || !"main".equals(now.at("/folders/0/baseBranch").asString())) {
+        api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep + "],\"version\":"
+            + now.get("version") + "}");
+      }
+      if (!TestRepos.git(repo, "branch", "--list", "develop").isBlank()) TestRepos.git(repo, "branch", "-D", "develop");
+      if (!TestRepos.git(ledger, "branch", "--list", "develop").isBlank()) {
+        TestRepos.git(ledger, "branch", "-D", "develop");
+      }
+    }
+  }
+
+  /** Chooses develop at the tip the choices show for both repositories of a run, with the review they belong to. */
+  private static void chooseBoth(tools.jackson.databind.node.ObjectNode request, JsonNode plan) {
+    assertThat(plan.at("/repositories/0/localMergeChanged").asBoolean()).isTrue();
+    assertThat(plan.at("/repositories/1/localMergeChanged").asBoolean()).isTrue();
+    request.put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
+    var targets = request.putObject("targets");
+    for (int i = 0; i < 2; i++) {
+      targets.putObject(plan.at("/repositories/" + i + "/id").asString()).put("branch", "develop")
+          .put("sha", plan.at("/repositories/" + i + "/localTargetBranches/develop").asString());
+    }
+  }
+
   /** Another task's merge into {@code ref}, as another agent makes one: a merge commit on its tip, which moves on. */
   private static String anotherMerge(String ref) throws Exception {
-    String tip = TestRepos.git(repo, "rev-parse", ref);
-    String task = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "Another task");
-    String merge = TestRepos.git(repo, "commit-tree", tip + "^{tree}", "-p", tip, "-p", task, "-m",
+    return anotherMerge(repo, ref);
+  }
+
+  /** Another task's merge into {@code ref} of {@code repository}. */
+  private static String anotherMerge(Path repository, String ref) throws Exception {
+    String tip = TestRepos.git(repository, "rev-parse", ref);
+    String task = TestRepos.git(repository, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "Another task");
+    String merge = TestRepos.git(repository, "commit-tree", tip + "^{tree}", "-p", tip, "-p", task, "-m",
         "Merge another task");
-    TestRepos.git(repo, "update-ref", ref, merge, tip);
+    TestRepos.git(repository, "update-ref", ref, merge, tip);
     return merge;
   }
 
