@@ -4517,17 +4517,18 @@ public class RunService {
   }
 
   /**
-   * Remembers {@code modeId} for every new task. Bypass permissions needs the same confirmation as a run that starts
-   * in it: choosing it here is what later tasks use, including in another project or with another agent.
+   * Remembers {@code modeId} for every new task and returns the id kept. Bypass permissions needs the same confirmation
+   * as a run that starts in it: choosing it here is what later tasks use, including in another project or with another
+   * agent.
    */
-  public Mode rememberMode(String modeId, String confirm) {
+  public String rememberMode(String modeId, String confirm) {
     Mode mode = mode(modeId);
     if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
       throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
           + "without asking, outside its worktree too. Confirm it to use it for new tasks.", "/confirm");
     }
     runMode.remember(mode);
-    return mode;
+    return mode.id();
   }
 
   private static Mode mode(String id) {
