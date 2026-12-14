@@ -391,7 +391,8 @@ export class Desktop {
     } });
     const native = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist'), 'native');
     this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
-      environment: { platform: process.platform, home: homedir(), env: process.env },
+      // A development run reads with the permissions of the app that started it, which macOS names instead.
+      environment: { platform: process.platform, home: homedir(), env: process.env, app: app.isPackaged ? app.getName() : undefined },
       keys: (source) => browserKeys(source, { platform: process.platform,
         helper: process.platform === 'darwin' ? join(native, 'gaterook-browser-key') : null }) });
     this.runBrowser = new RunBrowserHost({
@@ -987,7 +988,13 @@ export class Desktop {
       if (args.length < 1 || args.length > 2) throw new Error('A sign-in action takes the action and one argument only.');
       if (!this.signIns) throw new Error('GateRook is still starting.');
       return this.signIns.action(args[0], args[1]).catch((e: unknown) => {
-        if (e instanceof CookieReadError) throw e;
+        if (e instanceof CookieReadError) {
+          // What stopped a read of the browser's files, for a report: a system error code or the reader's reason only.
+          const cause = e.cause as { code?: unknown; reason?: unknown } | undefined;
+          const why = typeof cause?.code === 'string' ? cause.code : typeof cause?.reason === 'string' ? cause.reason : null;
+          if (why) this.log(`browser sign-ins: reading the browser's files failed: ${why}`);
+          throw e;
+        }
         this.log(`browser sign-ins: ${String(args[0])} failed: ${(e as Error).message}`);
         throw new Error('GateRook couldn\'t do that with your browser\'s sign-ins.');
       });
