@@ -119,7 +119,7 @@ class RunsController {
   @PutMapping("/api/development/runs/mode")
   RememberedMode mode(@RequestBody JsonNode body) {
     JsonNode request = StrictBody.object(body, Set.of("mode", "confirm"));
-    return new RememberedMode(runs.rememberMode(StrictBody.text(request, "mode"), optional(request, "confirm")).id());
+    return new RememberedMode(runs.rememberMode(StrictBody.text(request, "mode"), optional(request, "confirm")));
   }
 
   private static List<String> skillIds(JsonNode body) {
