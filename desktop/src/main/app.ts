@@ -43,7 +43,7 @@ import { Promotions } from './promotions.ts';
 import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { RunBrowserHost } from './run-browser.ts';
-import { BrowserSignIns } from './browser-sign-ins.ts';
+import { BrowserSignIns, MAC_FILES_AND_FOLDERS, refusalAnswer } from './browser-sign-ins.ts';
 import { browserKeys } from './browser-keys.ts';
 import { CookieReadError } from './browser-cookies.ts';
 import { ShutdownSequence } from './shutdown.ts';
@@ -394,7 +394,8 @@ export class Desktop {
       // A development run reads with the permissions of the app that started it, which macOS names instead.
       environment: { platform: process.platform, home: homedir(), env: process.env, app: app.isPackaged ? app.getName() : undefined },
       keys: (source) => browserKeys(source, { platform: process.platform,
-        helper: process.platform === 'darwin' ? join(native, 'gaterook-browser-key') : null }) });
+        helper: process.platform === 'darwin' ? join(native, 'gaterook-browser-key') : null }),
+      openSettings: () => shell.openExternal(MAC_FILES_AND_FOLDERS) });
     this.runBrowser = new RunBrowserHost({
       log: this.log,
       signIns: this.signIns,
@@ -993,6 +994,9 @@ export class Desktop {
           const cause = e.cause as { code?: unknown; reason?: unknown } | undefined;
           const why = typeof cause?.code === 'string' ? cause.code : typeof cause?.reason === 'string' ? cause.reason : null;
           if (why) this.log(`browser sign-ins: reading the browser's files failed: ${why}`);
+          // What macOS refused goes to the page as data: the page says what to turn on and opens Files & Folders.
+          const refused = refusalAnswer(e);
+          if (refused) return refused;
           throw e;
         }
         this.log(`browser sign-ins: ${String(args[0])} failed: ${(e as Error).message}`);

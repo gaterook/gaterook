@@ -150,13 +150,16 @@ const gwDesktop = {
   },
   /**
    * Sign-ins from the person's browsers (docs/coding-agents.md §6.8): `state`, the `sites` of a profile, `import`
-   * `{profile, sites}`, `remove` sites, `exclude` or `include` a domain. Main never answers with a cookie's value.
+   * `{profile, sites}`, `remove` sites, `exclude` or `include` a domain, open macOS's Files & Folders (`settings`).
+   * Main never answers with a cookie's value.
    */
   browserSignIns(action: string, arg?: unknown): Promise<unknown> {
     const a = String(action);
     // An import can bring up the system's keychain question: only right after the person asked for it in this window.
     const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
     if (a === 'import' && activation && !activation.isActive) return Promise.reject(new Error('Start the import from the GateRook window.'));
+    // System Settings comes to the front: only when the person asked for it.
+    if (a === 'settings' && activation && !activation.isActive) return Promise.reject(new Error('Open System Settings from the GateRook window.'));
     const strings = (v: unknown): string[] => (Array.isArray(v) ? v.slice(0, 5000).map((x) => String(x)) : []);
     let value: unknown;
     if (a === 'import') {

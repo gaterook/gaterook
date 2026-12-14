@@ -210,7 +210,23 @@ export interface CookieImportResult {
   readonly state: BrowserSignIns;
 }
 
-export type BrowserSignInsAction = 'state' | 'sites' | 'import' | 'remove' | 'exclude' | 'include';
+/**
+ * The answer to `sites` or `import` when macOS keeps the browser's data from GateRook (docs/coding-agents.md §6.8): an
+ * Error would reach the page as its message alone, and the page says what to turn on and opens Files & Folders.
+ */
+export interface BrowserReadRefused {
+  readonly refused: {
+    /** What to tell the person, in words. */
+    readonly message: string;
+    /** The browser's app, as Files & Folders names its switch. */
+    readonly browser: string;
+    /** The app Files & Folders lists the switch under: GateRook, or null in a development run (the app that started it). */
+    readonly app: string | null;
+  };
+}
+
+/** `settings` opens Files & Folders in macOS's System Settings. */
+export type BrowserSignInsAction = 'state' | 'sites' | 'import' | 'remove' | 'exclude' | 'include' | 'settings';
 
 /** The pane's place in the window, in CSS pixels of the page. */
 export interface PaneRect {

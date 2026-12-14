@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { BrowserSignIns, CookieImportResult, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
+import { BrowserAccessRefused, BrowserSignIns, CookieImportResult, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
@@ -58,6 +58,7 @@ describe('Sign-ins from your browser', () => {
       importCookies: vi.fn(async (): Promise<CookieImportResult> => ({ sites: 1, cookies: 12, storage: 3, storageError: null, unreadable: 2, state: { ...state, sites: [...state.sites, { site: 'github.com', from: 'Google Chrome · Person 1', importedAt: '2026-12-11T10:00:00.000Z', cookies: 12, storage: 3 }] } })),
       removeImportedSites: vi.fn(async () => ({ ...state, sites: [] })),
       excludeDomain: vi.fn(async (d: string, on: boolean) => ({ ...state, excluded: on ? [...state.excluded, d] : state.excluded.filter((x) => x !== d) })),
+      openBrowserAccessSettings: vi.fn(async () => undefined),
     };
     TestBed.configureTestingModule({ providers: [provideKitIcons(), { provide: DesktopBridge, useValue: desktop }] });
     TestBed.inject(AriaDisabledGuard).install();
@@ -145,29 +146,77 @@ describe('Sign-ins from your browser', () => {
   });
 
   it('shows why an import fails and keeps the dialog open', async () => {
-    desktop['importCookies']!.mockRejectedValue(new Error(MAC_BLOCKED));
+    desktop['importCookies']!.mockRejectedValue(new Error('Google Chrome keeps its cookies locked while it runs. Quit Google Chrome, then try again.'));
     const dialog = await openWith('chrome:Default');
     dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
     await settle();
     button('Import 1 site').click();
     await settle();
     expect(dialog.open).toBe(true);
-    expect(text(dialog.querySelector('[role="alert"]'))).toContain('Files & Folders, and turn on Google Chrome under GateRook');
-    // The import button is the way to try again: the sites stay, and so does the choice.
+    expect(text(dialog.querySelector('[role="alert"]'))).toBe('Google Chrome keeps its cookies locked while it runs. Quit Google Chrome, then try again.');
+    // The import button is the way to try again: the sites stay, and so does the choice. Settings change nothing here.
     expect(button('Try again')).toBeUndefined();
+    expect(button('Open System Settings')).toBeUndefined();
     expect(button('Import 1 site')).toBeTruthy();
   });
 
-  it('says why a profile\'s sites couldn\'t be read, without a spinner left turning, and reads them again', async () => {
-    desktop['profileSites']!.mockRejectedValueOnce(new Error(MAC_BLOCKED));
+  it('says what to turn on when macOS refuses an import, and opens Files & Folders', async () => {
+    desktop['importCookies']!.mockRejectedValue(new BrowserAccessRefused(MAC_BLOCKED, 'Google Chrome', 'GateRook'));
     const dialog = await openWith('chrome:Default');
-    expect(text(dialog.querySelector('[role="alert"]'))).toContain('turn on Google Chrome under GateRook');
+    dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
+    await settle();
+    button('Import 1 site').click();
+    await settle();
+    const alert = dialog.querySelector('[role="alert"]')!;
+    expect(text(alert.querySelector('.gw-alert__title'))).toBe('macOS doesn’t let GateRook read Google Chrome’s data');
+    // The steps come first, the button after them.
+    expect([...alert.querySelectorAll('ol > li')].map(text)).toEqual([
+      'Choose Open System Settings. It opens Privacy & Security › Files & Folders.',
+      'Expand GateRook and turn on Google Chrome.',
+      'Come back and choose Import.',
+    ]);
+    const open = button('Open System Settings');
+    expect(alert.querySelector('ol')!.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button('Try again')).toBeUndefined();
+    open.click();
+    await settle();
+    expect(desktop['openBrowserAccessSettings']).toHaveBeenCalledTimes(1);
+    expect(dialog.querySelector('[role="status"]')).toBeNull();
+    expect(button('Import 1 site')).toBeTruthy();
+  });
+
+  it('names the app that started a development run, and says where to go when System Settings doesn\'t open', async () => {
+    desktop['profileSites']!.mockRejectedValueOnce(new BrowserAccessRefused(MAC_BLOCKED, 'Brave Browser', null));
+    desktop['openBrowserAccessSettings']!.mockRejectedValueOnce(new Error('Open System Settings from the GateRook window.'));
+    const dialog = await openWith('chrome:Default');
+    const alert = dialog.querySelector('[role="alert"]')!;
+    expect(text(alert.querySelectorAll('ol > li')[1]!)).toBe('Expand the app you started GateRook from, such as your terminal or code editor, and turn on Brave Browser.');
+    expect(text(alert.querySelectorAll('ol > li')[2]!)).toBe('Come back and choose Try again.');
+    button('Open System Settings').click();
+    await settle();
+    expect(text(alert.querySelector('[role="status"]'))).toBe('System Settings didn’t open. Open it from the Apple menu, then Privacy & Security › Files & Folders.');
+    // Reading again clears the note with the refusal.
+    button('Try again').click();
+    await settle();
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(dialog.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('says why a profile\'s sites couldn\'t be read, without a spinner left turning, and reads them again', async () => {
+    desktop['profileSites']!.mockRejectedValueOnce(new BrowserAccessRefused(MAC_BLOCKED, 'Google Chrome', 'GateRook'));
+    desktop['profileSites']!.mockRejectedValueOnce(new BrowserAccessRefused(MAC_BLOCKED, 'Google Chrome', 'GateRook'));
+    const dialog = await openWith('chrome:Default');
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('Expand GateRook and turn on Google Chrome.');
     expect(dialog.querySelector('[aria-label="Reading the profile’s sites"]')).toBeNull();
+    // Still refused: the keyboard stays on Try again.
+    button('Try again').click();
+    await settle();
+    expect(document.activeElement).toBe(button('Try again'));
     expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
 
     button('Try again').click();
     await settle();
-    expect(desktop['profileSites']).toHaveBeenCalledTimes(2);
+    expect(desktop['profileSites']).toHaveBeenCalledTimes(3);
     expect(dialog.querySelector('[role="alert"]')).toBeNull();
     expect(dialog.querySelectorAll('input[type=checkbox]').length).toBe(4);
     expect(document.activeElement).toBe(dialog.querySelector('select'));

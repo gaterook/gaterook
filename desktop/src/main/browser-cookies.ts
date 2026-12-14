@@ -83,6 +83,8 @@ interface ChromiumBrowser {
   readonly keychain: string;
   /** The Secret Service's `application` attribute on Linux. */
   readonly secret: string;
+  /** Its app's name on macOS where it isn't `name`: System Settings names the browser's switches by it. */
+  readonly macApp?: string;
 }
 
 /** The browsers GateRook imports from, and nothing else: also the only keychain items main ever asks for. */
@@ -92,7 +94,7 @@ export const CHROMIUM: readonly ChromiumBrowser[] = [
   { kind: 'edge', name: 'Microsoft Edge', mac: 'Microsoft Edge', windows: 'Microsoft\\Edge\\User Data', linux: 'microsoft-edge',
     keychain: 'Microsoft Edge Safe Storage', secret: 'chromium' },
   { kind: 'brave', name: 'Brave', mac: 'BraveSoftware/Brave-Browser', windows: 'BraveSoftware\\Brave-Browser\\User Data',
-    linux: 'BraveSoftware/Brave-Browser', keychain: 'Brave Safe Storage', secret: 'brave' },
+    linux: 'BraveSoftware/Brave-Browser', keychain: 'Brave Safe Storage', secret: 'brave', macApp: 'Brave Browser' },
   { kind: 'chromium', name: 'Chromium', mac: 'Chromium', windows: 'Chromium\\User Data', linux: 'chromium',
     keychain: 'Chromium Safe Storage', secret: 'chromium' },
 ];
@@ -104,8 +106,27 @@ const MAX_VALUE = 8192;
 /** The largest database read, and the largest WAL beside it: a cookie database is a few megabytes. */
 export const MAX_DATABASE = 64 * 1024 * 1024;
 
+/**
+ * What the person can change so that a read works: macOS keeps a browser's data from the app GateRook counts as, until
+ * they turn the browser on under that app in Privacy & Security › Files & Folders.
+ */
+export interface ReadRefusal {
+  /** The browser's app, as Files & Folders names its switch. */
+  readonly browser: string;
+  /** The app Files & Folders lists that switch under: GateRook, or null in a development run (the app that started it). */
+  readonly app: string | null;
+}
+
 /** A failure the person can act on: its message is shown as it is. */
-export class CookieReadError extends Error {}
+export class CookieReadError extends Error {
+  /** Set when macOS refused the read: what to turn on in Files & Folders. */
+  readonly refusal: ReadRefusal | null;
+
+  constructor(message: string, options?: ErrorOptions & { refusal?: ReadRefusal }) {
+    super(message, options);
+    this.refusal = options?.refusal ?? null;
+  }
+}
 
 // ── Domains ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -303,9 +324,10 @@ export function readFailure(e: unknown, source: CookieSource, what: 'cookies' | 
   if (typeof code !== 'string' || code.startsWith('ERR_')) return new CookieReadError(form, { cause: e });
   if (code === 'EPERM' && reader.platform === 'darwin') {
     // macOS keeps the data of one app from another until the person allows it, by the app it counts as the reader.
-    const under = reader.app ?? 'the app you started GateRook from, such as your terminal or code editor';
+    const refusal: ReadRefusal = { browser: CHROMIUM.find((x) => x.kind === source.kind)?.macApp ?? b, app: reader.app ?? null };
+    const under = refusal.app ?? 'the app you started GateRook from, such as your terminal or code editor';
     return new CookieReadError(`macOS doesn't let GateRook read the data of ${b}. In System Settings, open Privacy & Security, `
-      + `then Files & Folders, and turn on ${b} under ${under}. Then try again.`, { cause: e });
+      + `then Files & Folders, and turn on ${refusal.browser} under ${under}. Then try again.`, { cause: e, refusal });
   }
   // Windows: a running Chromium browser opens its files for itself alone.
   if (code === 'EBUSY' || (code === 'EPERM' && reader.platform === 'win32')) {
