@@ -59,25 +59,31 @@ final class FirstMessage {
   static final String MERGE_STEPS = """
       To merge the task branch into another branch, when the person asks or chooses Merge in Review, follow these \
       steps. Other agents may merge into the same branch at any time. Run every command in the foreground, and don't \
-      force, reset or push as part of a merge. In a workspace of several repositories, merge each one this way.
-      1. Leave the task branch as reviewed: don't merge into it, rebase it or amend it. Only commit reviewed changes \
-      that are still uncommitted.
+      force, reset or push as part of a merge. These steps write to the repository's shared Git folder: if the \
+      sandbox refuses one, ask for approval or one-time escalation of that exact command. In a workspace of several \
+      repositories, merge each one this way.
+      1. Leave the task branch as reviewed: don't merge into it, rebase it or amend it, even to resolve a conflict. \
+      Only commit reviewed changes that are still uncommitted. Bringing a newly selected base into the task branch is \
+      a separate request.
       2. Find the checkout that has the target branch: git for-each-ref --format='%(worktreepath)' \
       refs/heads/<target>. If it has uncommitted changes to tracked files, or a merge or rebase in progress, stop and \
       tell the person. Never stash, reset or switch branches there.
-      3. Make the merge in a temporary worktree outside the task worktree, such as in your scratchpad: git worktree \
-      add --detach <folder> refs/heads/<target>, then git -C <folder> merge --no-ff refs/heads/<task branch> -m \
-      "Merge branch '<task branch>' into <target> (<issue key>)". Use full refs, since a tag of the same name would \
-      win.
-      4. Resolve conflicts there, keeping the intent of both sides. Ask the person only when a conflict needs a \
-      product decision the code can't settle. Check that no conflict markers or unmerged files remain, and name the \
-      conflicting files in the commit message.
+      3. Make the merge in a temporary worktree, in a new folder outside every repository, such as in your \
+      scratchpad: git worktree add --detach <folder> refs/heads/<target>, then git -C <folder> merge --no-ff \
+      refs/heads/<task branch> -m "Merge branch '<task branch>' into <target> (<issue key>)". Use full refs, since a \
+      tag of the same name would win.
+      4. Resolve conflicts in that worktree, keeping the intent of both sides. Ask the person only when a conflict \
+      needs a product decision the code can't settle, and keep the worktree while you wait. Check that no conflict \
+      markers or unmerged files remain, then finish with git -C <folder> commit -m "<the merge message>" -m \
+      "Conflicts resolved in: <files>", never a command that opens an editor.
       5. Run the project's checks for the files the merge touched, in that worktree.
       6. Move the target only to that tested merge: git -C <its checkout> merge --ff-only <merge>, or git update-ref \
       refs/heads/<target> <merge> <its tip before the merge> when no checkout has it. If that refuses because the \
-      target moved, merge again on its new tip, and test again what the new commits changed.
-      7. Remove the temporary worktree. Report the merge commit, its parents, the checks you ran and any conflicts \
-      you resolved.""";
+      target moved, run git -C <folder> checkout --detach refs/heads/<target>, merge again there as in step 3, \
+      repeat steps 4 and 5, and try again. If it refuses because of uncommitted changes in the target's checkout, \
+      stop and tell the person.
+      7. Remove the temporary worktree with git worktree remove --force <folder> once the merge landed or you gave it \
+      up. Report the merge commit, its parents, the checks you ran and any conflicts you resolved.""";
 
   private static final String TASK_CHAT = """
       You are working in the GateRook task chat. Use the tools available in this run for the person's request.
