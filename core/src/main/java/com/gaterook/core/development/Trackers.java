@@ -250,6 +250,19 @@ public class Trackers {
   }
 
   /**
+   * Whether the connection is there and verifies, as a save of its projects' settings needs: a run outlives its
+   * connection, and the connection's project settings go with it.
+   */
+  public boolean usable(String connectionId) {
+    try {
+      connections.open(connectionId);
+      return true;
+    } catch (ProblemException gone) {
+      return false;
+    }
+  }
+
+  /**
    * Adds the rule a task's retrospective suggested to the rules for agents of the task's project, which every new run
    * on it gets in its first message. See {@link TrackerScopes#addRule}.
    *

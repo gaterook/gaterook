@@ -608,6 +608,113 @@ describe('Task delivery', () => {
       expect(button(el, 'Request staging')?.hasAttribute('aria-disabled')).toBe(false);
     });
 
+    /** Edits the staging workflow from its settings button and saves it. */
+    async function editStaging(
+      fixture: ComponentFixture<GwTaskDelivery>,
+      el: HTMLElement,
+      text: string,
+    ) {
+      el.querySelector<HTMLButtonElement>('button[aria-label="Edit staging workflow"]')!.click();
+      await fixture.whenStable();
+      await write(fixture, el, text);
+      button(dialog(el), 'Save workflow')!.click();
+      await vi.waitFor(() => expect(dialog(el).open).toBe(false));
+    }
+
+    it('still counts a waiting request sent before its workflow changed, so it is not sent twice', async () => {
+      const selected = run({ state: 'idle' });
+      load.mockResolvedValue({
+        ...empty,
+        workflows: { stage: 'Run make deploy-staging.', prod: null },
+      });
+      saveWorkflow.mockResolvedValue({
+        stage: 'Run make deploy-staging, then check /health.',
+        prod: null,
+      });
+      let queued!: Run;
+      send.mockImplementationOnce(async (_id, text) => {
+        queued = {
+          ...selected,
+          queue: [{ id: 'msg_1', text, attachments: [], at: selected.updatedAt }],
+        };
+        return { run: queued, queued: true, masked: 0, warnings: [] };
+      });
+      const { fixture, el } = attached(selected);
+      await fixture.whenStable();
+      button(el, 'Request staging')!.click();
+      await fixture.whenStable();
+      fixture.componentRef.setInput('run', { ...queued });
+      await fixture.whenStable();
+      await editStaging(fixture, el, 'Run make deploy-staging, then check /health.');
+      expect(button(el, 'Request staging')?.getAttribute('aria-disabled')).toBe('true');
+      expect(el.textContent).toContain('Queued for the agent');
+    });
+
+    it('still counts the request the agent works on after its workflow changed', async () => {
+      const selected = run({ state: 'idle' });
+      load.mockResolvedValue({
+        ...empty,
+        workflows: { stage: 'Run make deploy-staging.', prod: null },
+      });
+      saveWorkflow.mockResolvedValue({ stage: 'Deploy with make deploy-staging.', prod: null });
+      send.mockResolvedValueOnce({
+        run: { ...selected, state: 'working' },
+        masked: 0,
+        warnings: [],
+      });
+      const { fixture, el } = attached(selected);
+      await fixture.whenStable();
+      button(el, 'Request staging')!.click();
+      await fixture.whenStable();
+      const sent: RunItem = {
+        itemId: 'u1',
+        kind: 'user',
+        payload: { text: send.mock.calls[0][1] },
+        done: true,
+        at: '',
+        seq: 2,
+        position: 2,
+      };
+      fixture.componentRef.setInput('items', [sent]);
+      fixture.componentRef.setInput('run', { ...selected, state: 'working' });
+      await fixture.whenStable();
+      expect(el.textContent).toContain('Sent to the agent');
+      await editStaging(fixture, el, 'Deploy with make deploy-staging.');
+      expect(button(el, 'Request staging')?.getAttribute('aria-disabled')).toBe('true');
+      expect(el.textContent).toContain('Sent to the agent');
+    });
+
+    it('counts a request waiting with GateRook’s own instruction from before the project had a workflow', async () => {
+      const generic = run({ state: 'idle' });
+      const { fixture, el } = attached(generic);
+      await fixture.whenStable();
+      send.mockImplementationOnce(async (_id, text) => ({
+        run: { ...generic, queue: [{ id: 'msg_1', text, attachments: [], at: generic.updatedAt }] },
+        queued: true,
+        masked: 0,
+        warnings: [],
+      }));
+      button(el, 'Request staging')!.click();
+      await fixture.whenStable();
+      const waiting = {
+        ...generic,
+        queue: [
+          { id: 'msg_1', text: send.mock.calls[0][1], attachments: [], at: generic.updatedAt },
+        ],
+      };
+      load.mockResolvedValue({
+        ...empty,
+        workflows: { stage: 'Run make deploy-staging.', prod: null },
+      });
+      fixture.componentRef.setInput('run', waiting);
+      el.querySelector<HTMLButtonElement>('[aria-label="Refresh delivery records"]')!.click();
+      await vi.waitFor(() =>
+        expect(el.querySelector('button[aria-label="Edit staging workflow"]')).not.toBeNull(),
+      );
+      expect(button(el, 'Request staging')?.getAttribute('aria-disabled')).toBe('true');
+      expect(el.textContent).toContain('Queued for the agent');
+    });
+
     it('keeps asking when nothing is left of a first workflow once the core removes invisible characters', async () => {
       const selected = run({ state: 'idle' });
       load.mockResolvedValue({ ...empty, workflows: none });

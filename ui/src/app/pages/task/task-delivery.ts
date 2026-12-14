@@ -19,7 +19,6 @@ import {
   DeliveryRequest,
   DeliveryWorkflows,
   DevelopmentApi,
-  QueuedMessage,
   Run,
   RunDelivery,
   RunItem,
@@ -133,16 +132,25 @@ function instructionFor(
 ): string {
   if (!stage.workflow || !scope || !workflow) return stage.instruction;
   return (
-    `${stage.workflow.lead(scope)}\n\n${stage.workflow.title} of ${scope}, as described in GateRook:\n\n` +
+    requestStart(stage.workflow, scope) +
     `${quoted(workflow)}\n\nThe workflow says how to do this. It doesn’t replace the checks or the approval asked for above.`
   );
 }
 
-/** Whether a waiting message is `text`: a run list's preview of a long one is its start, cut before an ellipsis. */
-function sameMessage(message: QueuedMessage, text: string): boolean {
-  if (!message.truncated) return message.text === text;
-  const start = message.text.endsWith('…') ? message.text.slice(0, -1) : message.text;
-  return start.length > 0 && text.startsWith(start);
+/** How a request with the project's workflow always begins, whatever the workflow says. */
+function requestStart(workflow: Workflow, scope: string): string {
+  return `${workflow.lead(scope)}\n\n${workflow.title} of ${scope}, as described in GateRook:\n\n`;
+}
+
+/**
+ * Whether a message the person sent, or one that waits, is the stage's request: GateRook's own instruction, or one
+ * with the project's workflow by the start it always has. So a request sent before the workflow changed still counts,
+ * and so does a run list's preview of a long one, which keeps that start.
+ */
+function isRequest(text: unknown, stage: Stage, scope: string | null): boolean {
+  if (typeof text !== 'string') return false;
+  if (text === stage.instruction) return true;
+  return !!stage.workflow && !!scope && text.startsWith(requestStart(stage.workflow, scope));
 }
 
 interface Recipient {
@@ -279,8 +287,10 @@ export class GwTaskDelivery {
       const workflow =
         configurable && workflows && stage.id !== 'review' ? workflows[stage.id] : null;
       const instruction = instructionFor(stage, run.scope, workflow);
-      const queued = run.queue?.some((message) => sameMessage(message, instruction));
-      const processing = run.state === 'working' && this.latestInstruction() === instruction;
+      // By the request's fixed start, not its whole text: editing the workflow mustn't free a second request.
+      const queued = run.queue?.some((message) => isRequest(message.text, stage, run.scope));
+      const processing =
+        run.state === 'working' && isRequest(this.latestInstruction(), stage, run.scope);
       // Queue-only changes can have the same version and sequence. A fresh snapshot owns its queue.
       const recent =
         feedback?.stage === stage.id &&
@@ -562,14 +572,12 @@ export class GwTaskDelivery {
   protected openLink(event: MouseEvent, href: string): void {
     if (event.type === 'auxclick' && event.button !== 1) return;
     event.preventDefault();
-    void this.desktop
-      .openChatLink(href)
-      .catch((e: unknown) =>
-        this.toasts.show({
-          tone: 'danger',
-          title: 'The pull request didn’t open',
-          body: e instanceof Error ? e.message : String(e),
-        }),
-      );
+    void this.desktop.openChatLink(href).catch((e: unknown) =>
+      this.toasts.show({
+        tone: 'danger',
+        title: 'The pull request didn’t open',
+        body: e instanceof Error ? e.message : String(e),
+      }),
+    );
   }
 }
