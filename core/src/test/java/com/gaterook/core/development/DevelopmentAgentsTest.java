@@ -44,6 +44,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The install plan as the page gets it: what it says comes from the catalog and the core, nothing from the page. */
 @DisabledOnOs(OS.WINDOWS)
@@ -205,6 +207,37 @@ class DevelopmentAgentsTest {
   }
 
   @Test
+  void refreshingCodexUsesTheNewlyDetectedProgramForTheSelectedAccount() {
+    var spec = AgentCatalog.find("codex").orElseThrow();
+    var terminal = dir.resolve("terminal/codex");
+    var desktop = dir.resolve("desktop/codex");
+    var detector = mock(AgentDetector.class);
+    when(detector.detect(spec)).thenReturn(new AgentDetector.Detection(spec, AgentDetector.State.READY, terminal, "0.173.0"));
+    var accounts = mock(AgentAccounts.class);
+    var folder = dir.resolve("work-account");
+    when(accounts.get("work")).thenReturn(new AgentAccounts.Account("work", "codex", "Work", folder, false,
+        false, null, null, null, null, 1, true));
+    when(accounts.folderFor("work")).thenReturn(folder);
+    var catalog = mock(AgentModelCatalog.class);
+    when(catalog.list(any(), any(), isNull(), any(), any())).thenAnswer(call -> {
+      var launch = call.getArgument(1, AgentCatalog.Launch.class);
+      assertThat(launch.env().get("CODEX_HOME")).isEqualTo(folder.toString());
+      String model = launch.program().equals(desktop) ? "gpt-6.3-astra" : "gpt-6.2-astra";
+      return new DevelopmentAgents.ModelList(List.of(new DevelopmentAgents.ModelOption(model, model, true)), null);
+    });
+    try (var service = new DevelopmentAgents(detector, accounts, mock(AccountStatus.class), null, null, null,
+        null, Map::of, dir, (id, removal) -> removal.run(), catalog)) {
+      assertThat(service.models("work").models()).extracting(DevelopmentAgents.ModelOption::id)
+          .containsExactly("gpt-6.2-astra");
+      when(detector.detect(spec)).thenReturn(new AgentDetector.Detection(spec, AgentDetector.State.READY, desktop, "0.177.4"));
+      assertThat(service.models("work", null, true).models()).extracting(DevelopmentAgents.ModelOption::id)
+          .containsExactly("gpt-6.3-astra");
+      assertThat(service.models("work").models()).extracting(DevelopmentAgents.ModelOption::id)
+          .containsExactly("gpt-6.3-astra");
+    }
+  }
+
+  @Test
   void failedOrEmptyModelResponsesAreNotCachedForTwelveHours() {
     var spec = AgentCatalog.find("codex").orElseThrow();
     var program = dir.resolve("codex");
@@ -234,8 +267,9 @@ class DevelopmentAgentsTest {
     }
   }
 
-  @Test
-  void concurrentModelRequestsForTheSameAccountShareOneProbe() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void concurrentModelRequestsForTheSameAccountShareOneProbe(boolean refresh) throws Exception {
     var spec = AgentCatalog.find("codex").orElseThrow();
     var program = dir.resolve("codex");
     var detector = mock(AgentDetector.class);
@@ -258,9 +292,9 @@ class DevelopmentAgentsTest {
     var service = new DevelopmentAgents(detector, accounts, mock(AccountStatus.class), null, null, null,
         new EventBus(clock), Map::of, dir, (id, removal) -> removal.run(), catalog, clock);
     try {
-      var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> service.models("cx_1"));
+      var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> service.models("cx_1", null, refresh));
       assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-      var second = java.util.concurrent.CompletableFuture.supplyAsync(() -> service.models("cx_1"));
+      var second = java.util.concurrent.CompletableFuture.supplyAsync(() -> service.models("cx_1", null, refresh));
       Thread.sleep(50);
       release.countDown();
       assertThat(first.get(5, TimeUnit.SECONDS).models()).extracting(DevelopmentAgents.ModelOption::id)
@@ -268,6 +302,7 @@ class DevelopmentAgentsTest {
       assertThat(second.get(5, TimeUnit.SECONDS).models()).extracting(DevelopmentAgents.ModelOption::id)
           .containsExactly("gpt-6.2");
       assertThat(calls.get()).isEqualTo(1);
+      verify(detector).detect(spec);
     } finally {
       service.close();
     }

@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import {
-  ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnChanges, OnDestroy, SimpleChanges, afterRenderEffect, computed, inject,
+  ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnChanges, OnDestroy, SimpleChanges, afterRenderEffect, computed, effect, inject,
   input, linkedSignal, output, viewChild,
 } from '@angular/core';
 import type { AgentModelOption } from '../../core/api/development.api';
@@ -71,6 +71,7 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   readonly note = input<string | null>(null);
   /** The closed control keeps a chosen model. Loading stays in the open list until a catalog exists. */
   protected readonly buttonLoading = computed(() => this.loading() && !this.value() && this.options().length === 0);
+  readonly opened = output<void>();
   readonly picked = output<string>();
   readonly effort = input('');
   readonly ultraMode = input<boolean | null>(null);
@@ -165,6 +166,9 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     ? 0 : this.visible().findIndex(option => option.id === this.selectedId()));
 
   constructor() {
+    effect(() => {
+      if (this.session()) this.opened.emit();
+    });
     afterRenderEffect(() => {
       if (!this.popup()?.open) return;
       this.visible();

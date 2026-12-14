@@ -34,7 +34,7 @@
     <gw-model-picker controlId="tk-reply-model" defaultLabel="Default model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
       [contextId]="recipient()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [disabled]="sending()" [loading]="catalog.loading()"
       [note]="catalog.message() || 'For the next message'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="change('effort', $event)"
-      (ultraPicked)="change('ultraMode', $event)" (fastPicked)="change('fastMode', $event)" (picked)="change('model', $event)" />
+      (ultraPicked)="change('ultraMode', $event)" (fastPicked)="change('fastMode', $event)" (opened)="catalog.refreshOnOpen()" (picked)="change('model', $event)" />
   }
   @if (canChangeMode()) {
     <div class="gw-menu-host">

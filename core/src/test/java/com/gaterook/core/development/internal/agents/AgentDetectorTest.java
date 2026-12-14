@@ -21,15 +21,18 @@ class AgentDetectorTest {
   @TempDir
   Path dir;
 
-  private AgentDetector detector(Duration timeout) {
+  private AgentDetector detector(Duration timeout, Path... applicationDirs) {
     return new AgentDetector(name -> Optional.of(dir.resolve(name)).filter(Files::isExecutable),
         new AgentProcessLauncher(new ProcessReaper(dir.resolve("run/p.json")), System::getenv, p -> "/usr/bin:/bin",
-            Duration.ofMillis(200)), dir, timeout);
+            Duration.ofMillis(200)), dir, timeout, List.of(applicationDirs));
   }
 
-  private void cli(String name, String body) throws Exception {
-    Path p = Files.writeString(dir.resolve(name), "#!/bin/sh\n" + body + "\n");
+  private Path cli(String name, String body) throws Exception {
+    Path p = dir.resolve(name);
+    Files.createDirectories(p.getParent());
+    Files.writeString(p, "#!/bin/sh\n" + body + "\n");
     p.toFile().setExecutable(true);
+    return p;
   }
 
   private AgentDetector.Detection detect(String agent, Duration timeout) {
@@ -47,6 +50,51 @@ class AgentDetectorTest {
     assertThat(d.version()).isEqualTo("0.162.1");
     assertThat(d.program()).isEqualTo(dir.resolve("codex"));
     assertThat(d.state().id()).isEqualTo("ready");
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void choosesTheNewerCodexAcrossTerminalAndDesktopInstallations() throws Exception {
+    var codex = AgentCatalog.find("codex").orElseThrow();
+    var detector = detector(Duration.ofSeconds(5), dir.resolve("Applications"));
+    var terminal = cli("codex", "echo 'codex-cli 0.173.0'");
+    var bundled = cli("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "echo 'codex-cli 0.177.4'");
+
+    assertThat(detector.detect(codex)).isEqualTo(
+        new AgentDetector.Detection(codex, AgentDetector.State.READY, bundled, "0.177.4"));
+    cli("codex", "echo 'codex-cli 0.177.4'");
+    assertThat(detector.detect(codex).program()).isEqualTo(terminal);
+    cli("codex", "echo 'codex-cli 0.180.0'");
+    assertThat(detector.detect(codex).program()).isEqualTo(terminal);
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void findsAStandaloneDesktopBundleAndFallsBackWhenItCannotRun() throws Exception {
+    var codex = AgentCatalog.find("codex").orElseThrow();
+    var detector = detector(Duration.ofSeconds(5), dir.resolve("Applications"));
+    String executable = "Applications/Codex.app/Contents/Resources/codex";
+    var bundled = cli(executable, "echo 'codex-cli 0.177.4'");
+
+    assertThat(detector.detect(codex).program()).isEqualTo(bundled);
+    assertThat(detector.detect(AgentCatalog.find("claude-code").orElseThrow()).state()).isEqualTo(AgentDetector.State.MISSING);
+    var terminal = cli("codex", "echo 'codex-cli 0.173.0'");
+    cli(executable, "exit 1");
+    assertThat(detector.detect(codex)).isEqualTo(
+        new AgentDetector.Detection(codex, AgentDetector.State.READY, terminal, "0.173.0"));
+    cli("codex", "echo 'custom wrapper'");
+    cli(executable, "echo 'codex-cli 0.130.0'");
+    assertThat(detector.detect(codex)).isEqualTo(
+        new AgentDetector.Detection(codex, AgentDetector.State.UNKNOWN, terminal, null));
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void oneSlowVersionCheckDoesNotDelayTheOtherCodexInstallationsProbe() throws Exception {
+    var terminal = cli("codex", "while [ ! -f desktop-started ]; do sleep 0.05; done\necho 'codex-cli 0.180.0'");
+    cli("Applications/Codex.app/Contents/Resources/codex", "touch desktop-started\necho 'codex-cli 0.177.4'");
+    var detector = detector(Duration.ofSeconds(2), dir.resolve("Applications"));
+    assertThat(detector.detect(AgentCatalog.find("codex").orElseThrow()).program()).isEqualTo(terminal);
   }
 
   @Test

@@ -528,6 +528,41 @@ describe('Start review', () => {
     expect(api.accountModels).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes an older Codex catalog on opening and keeps the current pick while the new models arrive', async () => {
+    const previous = { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' };
+    const latest = { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' };
+    let finish!: (list: AgentModelList) => void;
+    const response = new Promise<AgentModelList>(resolve => { finish = resolve; });
+    api.accountModels
+      .mockResolvedValueOnce({ models: [previous], loadedAt: new Date(Date.now() - 120_000).toISOString(), message: null })
+      .mockReturnValueOnce(response);
+    const { el, fixture, submit } = await render(preview({ agent: 'codex', accountId: 'ac_cx_1', model: previous.id }));
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+    const rows = () => Array.from(el.querySelectorAll<HTMLElement>('#tk-model-menu [role="option"]'), row => row.dataset['value']);
+    expect(api.accountModels.mock.calls).toEqual([['ac_cx_1', false]]);
+
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenLastCalledWith('ac_cx_1', true);
+    expect(rows()).toEqual(['', previous.id]);
+    expect(trigger.textContent).toContain(previous.label);
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    trigger.click();
+    await fixture.whenStable();
+    trigger.click();
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenCalledTimes(2);
+
+    finish({ models: [previous, latest], message: null });
+    await response;
+    await fixture.whenStable();
+    expect(rows()).toEqual(['', latest.id, previous.id]);
+    expect(selected(el, 'tk-model-menu')).toBe(previous.id);
+    el.querySelector<HTMLButtonElement>(`#tk-model-menu [data-value="${latest.id}"]`)!.click();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe(latest.id);
+  });
+
   it('starts with the last used model and keeps a newer family shortcut after the preview refreshes', async () => {
     api.accountModels.mockResolvedValue({
       models: [

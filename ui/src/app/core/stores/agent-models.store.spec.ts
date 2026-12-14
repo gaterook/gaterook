@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { ApiError } from '../api/api-error';
 import {
   AgentAccount,
   AgentModelList,
@@ -117,6 +118,63 @@ describe('AgentModelsStore', () => {
     const [a, b] = await Promise.all([first, second]);
     expect(a.models.map((m) => m.id)).toEqual(['sonnet']);
     expect(b.models.map((m) => m.id)).toEqual(['sonnet']);
+  });
+
+  it('joins a pending preload, rechecks its old catalog once, and uses one minute between picker checks', async () => {
+    let finish!: (list: AgentModelList) => void;
+    const recent = { models: [{ id: 'gpt-6.3-astra', label: 'Astra 6.3' }], message: null };
+    api.accountModels
+      .mockReturnValueOnce(new Promise<AgentModelList>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(recent)
+      .mockRejectedValueOnce(new Error('The CLI is busy'));
+
+    const preload = store.ensure('ac_codex');
+    const firstOpen = store.refreshOnOpen('ac_codex');
+    const anotherOpen = store.refreshOnOpen('ac_codex');
+    expect(api.accountModels.mock.calls).toEqual([['ac_codex', false]]);
+    finish({ models: [{ id: 'gpt-6.2-astra', label: 'Astra 6.2' }], loadedAt: '2026-12-09T09:00:00Z', message: null });
+    await Promise.all([preload, firstOpen, anotherOpen]);
+    expect(api.accountModels.mock.calls).toEqual([['ac_codex', false], ['ac_codex', true]]);
+    expect(store.entry('ac_codex')?.list).toEqual(recent);
+
+    vi.advanceTimersByTime(59_999);
+    await store.refreshOnOpen('ac_codex');
+    expect(api.accountModels).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    await store.refreshOnOpen('ac_codex');
+    await store.refreshOnOpen('ac_codex');
+    expect(api.accountModels).toHaveBeenCalledTimes(3);
+    expect(store.entry('ac_codex')?.list).toEqual(recent);
+    expect(store.entry('ac_codex')?.loading).toBe(false);
+  });
+
+  it('does not reload a removed account when its pending preload finishes after the picker opened', async () => {
+    let finish!: (list: AgentModelList) => void;
+    api.accountModels.mockReturnValueOnce(new Promise<AgentModelList>(resolve => { finish = resolve; }));
+    store.preloadForAgents([agent('codex', 'ready', [account('ac_old')])]);
+    const open = store.refreshOnOpen('ac_old');
+    store.preloadForAgents([]);
+    finish({ models: [{ id: 'old', label: 'Old' }], loadedAt: '2026-12-09T09:00:00Z', message: null });
+    await open;
+    expect(api.accountModels.mock.calls).toEqual([['ac_old', false]]);
+    expect(store.entry('ac_old')).toBeUndefined();
+  });
+
+  it.each([403, 409])('drops inaccessible models after a %i response and leaves the newly selected account intact', async status => {
+    const previous = { models: [{ id: 'old', label: 'Old' }], loadedAt: '2026-12-09T09:00:00Z', message: null };
+    const current = { models: [{ id: 'new', label: 'New' }], message: null };
+    let deny!: (error: ApiError) => void;
+    api.accountModels
+      .mockResolvedValueOnce(previous)
+      .mockReturnValueOnce(new Promise<AgentModelList>((_, reject) => { deny = reject; }))
+      .mockResolvedValueOnce(current);
+    await store.ensure('ac_old');
+    const refresh = store.refreshOnOpen('ac_old');
+    await store.ensure('ac_new');
+    deny(new ApiError(status === 409 ? 'conflict' : 'bad-request', status, { detail: 'Account unavailable.' }));
+    await refresh;
+    expect(store.entry('ac_old')?.list).toEqual({ models: [], message: 'Account unavailable.' });
+    expect(store.entry('ac_new')?.list).toEqual(current);
   });
 
   it('does not cache failures or empty model lists for 12 hours and supports forced refresh', async () => {

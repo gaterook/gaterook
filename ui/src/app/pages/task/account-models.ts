@@ -62,6 +62,10 @@ export function accountModels(accountId: () => string | undefined, provider: () 
     list?.models.find(option => option.id === (model || list.defaultModel));
   return {
     defaultModel: computed(() => catalogValue()?.defaultModel ?? ''),
+    refreshOnOpen(): void {
+      const id = accountId();
+      if (id && provider() === 'codex') void store.refreshOnOpen(id);
+    },
     optionAfterPick(agent: string, model: string): Promise<AgentModelOption | undefined> {
       const list = catalogValue();
       const account = accountId();
@@ -95,7 +99,7 @@ export function accountModels(accountId: () => string | undefined, provider: () 
     },
     loading,
     checkingModes: nativeSettings.isLoading,
-    message: computed(() => catalogValue()?.message ?? null),
+    message: computed(() => entry()?.refreshMessage ?? catalogValue()?.message ?? null),
     canRetry: computed(() => !loading() && !!catalogValue()?.message),
     retry: () => {
       const id = accountId();
