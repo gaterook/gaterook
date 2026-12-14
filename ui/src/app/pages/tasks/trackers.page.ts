@@ -51,7 +51,10 @@ import {
   problem,
 } from './trackers.data';
 
-const FILE_MANAGERS: Readonly<Record<string, string>> = { darwin: ' in Finder', win32: ' in File Explorer' };
+const FILE_MANAGERS: Readonly<Record<string, string>> = {
+  darwin: ' in Finder',
+  win32: ' in File Explorer',
+};
 
 /** A connection's token in the kit's words: its name in a row, in Replace token, and where it is deleted. */
 const TOKENS: Readonly<
@@ -150,7 +153,10 @@ export class TrackersPage {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   /** The Sign in again flows under way, by connection: followed for their end, and opened again on a second click. */
-  private readonly following = new Map<string, { readonly flowId: string; readonly stop: () => void }>();
+  private readonly following = new Map<
+    string,
+    { readonly flowId: string; readonly stop: () => void }
+  >();
 
   /** `?connect=jira-cloud|jira-dc|github|ghes`: Connect a tracker opens on that kind. */
   readonly connect = input<string | undefined>();
@@ -173,7 +179,8 @@ export class TrackersPage {
   protected readonly kinds = KIT_KINDS;
 
   protected readonly rows = computed<readonly Row[]>(() => {
-    const atlassian = !!this.store.kinds()?.find((k) => k.kind === 'jira')?.connectForm.signIn?.available;
+    const atlassian = !!this.store.kinds()?.find((k) => k.kind === 'jira')?.connectForm.signIn
+      ?.available;
     return (this.store.connections() ?? []).map((c) => {
       const kind = kitKindInfo(kitKind(c));
       const oauth = c.auth === 'oauth';
@@ -277,10 +284,16 @@ export class TrackersPage {
   protected readonly editError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
-  protected readonly cannotSave = computed(() =>
-    this.editBusy() || this.pickingFolder() ||
-    this.editFolders().some(folder => folder.loading || folder.searching ||
-      (folder.error ? 'folderToken' in folder.ref : !folder.baseBranch)),
+  protected readonly cannotSave = computed(
+    () =>
+      this.editBusy() ||
+      this.pickingFolder() ||
+      this.editFolders().some(
+        (folder) =>
+          folder.loading ||
+          folder.searching ||
+          (folder.error ? 'folderToken' in folder.ref : !folder.baseBranch),
+      ),
   );
 
   /** Every account of every agent: "Codex · Work". */
@@ -315,12 +328,18 @@ export class TrackersPage {
       if (!scope) return;
       this.editLinkOpened = true;
       // Once its row is on the page, from the row's own Edit button: focus goes back there when the dialog closes.
-      afterNextRender(() => {
-        const name = `Edit ${row.jira ? 'project' : 'repository'} ${key}`;
-        const edit = Array.from(this.host.nativeElement.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]'))
-          .find((b) => b.textContent?.replace(/\s+/g, ' ').trim() === name);
-        this.openEdit(row, scope, edit ?? null);
-      }, { injector: this.injector });
+      afterNextRender(
+        () => {
+          const name = `Edit ${row.jira ? 'project' : 'repository'} ${key}`;
+          const edit = Array.from(
+            this.host.nativeElement.querySelectorAll<HTMLButtonElement>(
+              'button[aria-haspopup="dialog"]',
+            ),
+          ).find((b) => b.textContent?.replace(/\s+/g, ' ').trim() === name);
+          this.openEdit(row, scope, edit ?? null);
+        },
+        { injector: this.injector },
+      );
     });
   }
 
@@ -487,7 +506,9 @@ export class TrackersPage {
    * failure says what the core says; success shows in the row, read again on the core's event.
    */
   protected async signInAgain(row: Row): Promise<void> {
-    const failed = row.oauth ? `${row.host} wasn’t signed in again` : `${row.host} didn’t move to signing in`;
+    const failed = row.oauth
+      ? `${row.host} wasn’t signed in again`
+      : `${row.host} didn’t move to signing in`;
     const id = row.c.id;
     const under = this.following.get(id);
     if (under) {
@@ -518,13 +539,17 @@ export class TrackersPage {
       const who = row.c.login ?? row.c.accountName;
       // The provider signs in with the account the browser is signed in to, which may be another one.
       const as = who ? ` Sign in as ${who}, switching accounts if it shows another.` : '';
-      this.toasts.show(row.oauth ? {
-        title: 'Sign in again',
-        body: `${row.provider}'s sign-in opens in your browser.${as} Until you finish, the connection keeps working.`,
-      } : {
-        title: `Sign in with ${row.provider}`,
-        body: `${row.provider}'s sign-in opens in your browser.${as} Once you allow GateRook on ${row.host}, the connection signs in instead of using its token and renews itself; its tasks stay.`,
-      });
+      this.toasts.show(
+        row.oauth
+          ? {
+              title: 'Sign in again',
+              body: `${row.provider}'s sign-in opens in your browser.${as} Until you finish, the connection keeps working.`,
+            }
+          : {
+              title: `Sign in with ${row.provider}`,
+              body: `${row.provider}'s sign-in opens in your browser.${as} Once you allow GateRook on ${row.host}, the connection signs in instead of using its token and renews itself; its tasks stay.`,
+            },
+      );
     } catch (err) {
       const p = problem(err, failed);
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
@@ -539,7 +564,11 @@ export class TrackersPage {
       await this.desktop.openDevelopmentSignIn(flowId);
       return true;
     } catch (e) {
-      this.toasts.show({ tone: 'danger', title: failed, body: e instanceof Error ? e.message : String(e) });
+      this.toasts.show({
+        tone: 'danger',
+        title: failed,
+        body: e instanceof Error ? e.message : String(e),
+      });
       return false;
     }
   }
@@ -578,9 +607,10 @@ export class TrackersPage {
   protected openEdit(row: Row, scope: TrackerScope, opener: EventTarget | null): void {
     this.editing.set({ row, scope });
     this.pickingFolder.set(false);
-    this.remoteBranch.set(!scope.folders.length ? scope.baseBranch ?? '' : '');
-    const folders = scope.folders.map(folder =>
-      this.folderDraft({ id: folder.id }, folder.folderDisplay, folder.baseBranch));
+    this.remoteBranch.set(!scope.folders.length ? (scope.baseBranch ?? '') : '');
+    const folders = scope.folders.map((folder) =>
+      this.folderDraft({ id: folder.id }, folder.folderDisplay, folder.baseBranch),
+    );
     this.editFolders.set(folders);
     for (const folder of folders) void this.loadBranches(folder);
     this.editAgent.set(
@@ -596,8 +626,10 @@ export class TrackersPage {
   /** Takes a rule out of the draft; focus goes to the next rule's Remove, else the one before, else Save. */
   protected removeRule(id: string, button: HTMLElement): void {
     const row = button.closest('tr');
-    const next = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector<HTMLElement>('button');
-    this.editRules.update(rules => rules.filter(rule => rule.id !== id));
+    const next = (
+      row?.nextElementSibling ?? row?.previousElementSibling
+    )?.querySelector<HTMLElement>('button');
+    this.editRules.update((rules) => rules.filter((rule) => rule.id !== id));
     (next ?? this.saveButton()?.nativeElement)?.focus();
   }
 
@@ -607,20 +639,40 @@ export class TrackersPage {
 
   private workflowsChanged(scope: TrackerScope): boolean {
     const saved = scope.workflows;
-    return !!saved && (this.editStage() !== (saved.stage ?? '') || this.editProd() !== (saved.prod ?? ''));
+    return (
+      !!saved &&
+      (this.editStage() !== (saved.stage ?? '') || this.editProd() !== (saved.prod ?? ''))
+    );
   }
 
-  private folderDraft(ref: ProjectFolderRef, display: string, baseBranch: string | null): FolderDraft {
+  private folderDraft(
+    ref: ProjectFolderRef,
+    display: string,
+    baseBranch: string | null,
+  ): FolderDraft {
     const name = display.split(/[\\/]/).filter(Boolean).at(-1) ?? display;
-    return { key: ++this.nextFolderKey, ref, display, name, baseBranch, options: [], loading: true, error: null, searching: false, needsPicker: false };
+    return {
+      key: ++this.nextFolderKey,
+      ref,
+      display,
+      name,
+      baseBranch,
+      options: [],
+      loading: true,
+      error: null,
+      searching: false,
+      needsPicker: false,
+    };
   }
 
   protected updateFolder(key: number, change: Partial<FolderDraft>): void {
-    this.editFolders.update(rows => rows.map(row => row.key === key ? { ...row, ...change } : row));
+    this.editFolders.update((rows) =>
+      rows.map((row) => (row.key === key ? { ...row, ...change } : row)),
+    );
   }
 
   protected removeFolder(key: number): void {
-    this.editFolders.update(rows => rows.filter(row => row.key !== key));
+    this.editFolders.update((rows) => rows.filter((row) => row.key !== key));
   }
 
   protected async loadBranches(folder: FolderDraft): Promise<void> {
@@ -628,16 +680,24 @@ export class TrackersPage {
     if (!target) return;
     this.updateFolder(folder.key, { loading: true, error: null, needsPicker: false });
     try {
-      const { branches, defaultBranch } = await this.api.scopeBranches(target.row.c.id, target.scope.key, folder.ref);
+      const { branches, defaultBranch } = await this.api.scopeBranches(
+        target.row.c.id,
+        target.scope.key,
+        folder.ref,
+      );
       const candidate = folder.baseBranch ?? defaultBranch;
       const baseBranch = branches.length
-        ? (candidate && branches.includes(candidate) ? candidate : null)
+        ? candidate && branches.includes(candidate)
+          ? candidate
+          : null
         : folder.baseBranch;
       this.updateFolder(folder.key, {
         baseBranch,
-        options: branches.map(value => ({ value, label: value })),
+        options: branches.map((value) => ({ value, label: value })),
         loading: false,
-        error: branches.length ? null : 'This repository has no branches. Create a branch with a commit, then try again.',
+        error: branches.length
+          ? null
+          : 'This repository has no branches. Create a branch with a commit, then try again.',
       });
     } catch (err) {
       this.updateFolder(folder.key, {
@@ -656,16 +716,23 @@ export class TrackersPage {
     try {
       const picked = await this.desktop.chooseProjectFolder();
       if (!picked || this.editing() !== target) return;
-      const folder = this.folderDraft({ folderToken: picked.token }, picked.display,
-        replacing?.display === picked.display ? replacing.baseBranch : null);
-      this.editFolders.update(rows => replacing
-        ? rows.map(row => row.key === replacing.key ? folder : row)
-        : [...rows, folder]);
+      const folder = this.folderDraft(
+        { folderToken: picked.token },
+        picked.display,
+        replacing?.display === picked.display ? replacing.baseBranch : null,
+      );
+      this.editFolders.update((rows) =>
+        replacing
+          ? rows.map((row) => (row.key === replacing.key ? folder : row))
+          : [...rows, folder],
+      );
       void this.loadBranches(folder);
     } catch (err) {
-      if (this.editing() === target) this.editError.set({
-        title: 'The folder wasn’t chosen', detail: err instanceof Error ? err.message : String(err),
-      });
+      if (this.editing() === target)
+        this.editError.set({
+          title: 'The folder wasn’t chosen',
+          detail: err instanceof Error ? err.message : String(err),
+        });
     } finally {
       if (this.editing() === target) this.pickingFolder.set(false);
     }
@@ -679,7 +746,10 @@ export class TrackersPage {
     this.editBusy.set(true);
     this.editError.set(null);
     try {
-      const folders = this.editFolders().map(folder => ({ ...folder.ref, baseBranch: folder.baseBranch }));
+      const folders = this.editFolders().map((folder) => ({
+        ...folder.ref,
+        baseBranch: folder.baseBranch,
+      }));
       const saved = await this.api.saveScope(target.row.c.id, {
         scope: target.scope.key,
         folders,
@@ -688,9 +758,11 @@ export class TrackersPage {
         defaultAccountId: account || null,
         version: target.scope.version,
         // A core that lists no rules keeps them all.
-        ...(target.scope.rules ? { rules: this.editRules().map(rule => rule.id) } : {}),
+        ...(target.scope.rules ? { rules: this.editRules().map((rule) => rule.id) } : {}),
         // Both workflows go together, and only when one changed; a core that lists none keeps them.
-        ...(this.workflowsChanged(target.scope) ? { workflows: { stage: this.editStage(), prod: this.editProd() } } : {}),
+        ...(this.workflowsChanged(target.scope)
+          ? { workflows: { stage: this.editStage(), prod: this.editProd() } }
+          : {}),
       });
       const id = target.row.c.id;
       this.scopes.update((s) => {
