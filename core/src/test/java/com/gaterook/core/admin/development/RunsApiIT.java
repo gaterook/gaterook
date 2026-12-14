@@ -2017,6 +2017,15 @@ class RunsApiIT {
     assertThat(tampered.path("requests")).isEmpty();
     core.jdbc().update("update development_scope set delivery_workflows = ?" + where, stored, connection);
     core.bean(IntegrityAlerts.class).resolve("development-scope", connection + ":PAY");
+    // A run outlives its ticket system: while that connection is gone or changed outside GateRook, its project's
+    // workflows can't be used or saved, so the run gets GateRook's own instruction, as one without a project does.
+    String name = core.jdbc().queryForObject("select name from tracker_connection where id = ?", String.class,
+        connection);
+    core.jdbc().update("update tracker_connection set name = ? where id = ?", name + "-changed", connection);
+    assertThat(api.ok(delivery).path("workflows").isNull()).as("not offered").isTrue();
+    core.jdbc().update("update tracker_connection set name = ? where id = ?", name, connection);
+    core.bean(IntegrityAlerts.class).resolve("tracker-connection", connection);
+    assertThat(api.ok(delivery).at("/workflows/stage").asString()).isEqualTo("Run make deploy-staging.");
     api.expect(200, HttpMethod.PUT, workflow, "{\"scope\":\"PAY\",\"env\":\"stage\",\"text\":\"\","
         + "\"previous\":\"Run make deploy-staging.\"}");
     assertThat(api.ok(delivery).at("/workflows/stage").isNull()).isTrue();

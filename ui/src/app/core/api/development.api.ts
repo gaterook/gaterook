@@ -215,8 +215,17 @@ export interface Issue {
 /** Additional fields for the open issue. Picture data is validated raster content encoded in base64. */
 export interface IssueDetails {
   readonly acceptanceCriteria: string | null;
-  readonly comments: readonly { readonly author: string; readonly at: Iso | null; readonly body: string }[];
-  readonly images: readonly { readonly id: string; readonly name: string; readonly mimeType: string; readonly data: string }[];
+  readonly comments: readonly {
+    readonly author: string;
+    readonly at: Iso | null;
+    readonly body: string;
+  }[];
+  readonly images: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly data: string;
+  }[];
   readonly leftOut: readonly string[];
 }
 
@@ -225,8 +234,19 @@ export interface IssueDetails {
  * the tracker's own formatted text, `select` and `sprint` one of `options` or none, `multi` some of them, `labels`
  * words without spaces, `user` and `users` people the tracker finds, `readonly` shown only.
  */
-export type IssueFieldKind = 'text' | 'markup' | 'number' | 'date' | 'datetime' | 'select' | 'multi' | 'labels'
-  | 'user' | 'users' | 'sprint' | 'readonly';
+export type IssueFieldKind =
+  | 'text'
+  | 'markup'
+  | 'number'
+  | 'date'
+  | 'datetime'
+  | 'select'
+  | 'multi'
+  | 'labels'
+  | 'user'
+  | 'users'
+  | 'sprint'
+  | 'readonly';
 
 /** An option, a person or a label (whose id is the label itself). */
 export interface IssueFieldOption {
@@ -283,8 +303,11 @@ export interface IssueFieldEdited {
 
 /** The core refused a change because the field changed in the tracker after the person read it. */
 export function issueFieldChanged(error: unknown): boolean {
-  return isApiError(error) && error.status === 409
-    && error.problem?.['type'] === 'urn:gaterook:development:issue-field-changed';
+  return (
+    isApiError(error) &&
+    error.status === 409 &&
+    error.problem?.['type'] === 'urn:gaterook:development:issue-field-changed'
+  );
 }
 
 /** `next`: a sealed cursor to pass back unchanged; `failed`: connections a merged list couldn't read. */
@@ -356,12 +379,29 @@ export interface IssueImage {
  * as it was, written back unchanged: only Jira takes them.
  */
 export interface IssueDescriptionNode {
-  readonly type: 'doc' | 'paragraph' | 'heading' | 'blockquote' | 'bullet_list' | 'ordered_list' | 'list_item' | 'code_block'
-    | 'text' | 'hard_break' | 'screenshot' | 'raw' | 'raw_block';
+  readonly type:
+    | 'doc'
+    | 'paragraph'
+    | 'heading'
+    | 'blockquote'
+    | 'bullet_list'
+    | 'ordered_list'
+    | 'list_item'
+    | 'code_block'
+    | 'text'
+    | 'hard_break'
+    | 'screenshot'
+    | 'raw'
+    | 'raw_block';
   readonly content?: readonly IssueDescriptionNode[];
   readonly text?: string;
   readonly marks?: readonly { readonly type: 'em' | 'strong' | 'code' }[];
-  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: number; readonly wiki?: string };
+  readonly attrs?: {
+    readonly index?: number;
+    readonly order?: number;
+    readonly level?: number;
+    readonly wiki?: string;
+  };
 }
 
 export interface CreateIssue {
@@ -383,7 +423,8 @@ export interface IssueDraftRequest {
   readonly clarifications: readonly { readonly question: string; readonly answer: string }[];
 }
 
-export type IssueDraftReply = { readonly question: string } | { readonly summary: string; readonly description: string };
+export type IssueDraftReply =
+  { readonly question: string } | { readonly summary: string; readonly description: string };
 
 /** What the tracker made, how many values the masker replaced, and what it didn't do. */
 export interface CreatedIssue {
@@ -733,7 +774,11 @@ export interface QueuedMessage {
   readonly id: string;
   readonly text: string;
   readonly truncated?: boolean;
-  readonly attachments: readonly { readonly kind: string; readonly name: string; readonly preview?: boolean }[];
+  readonly attachments: readonly {
+    readonly kind: string;
+    readonly name: string;
+    readonly preview?: boolean;
+  }[];
   readonly at: Iso;
 }
 
@@ -743,9 +788,13 @@ export interface ClipboardPng {
 }
 
 function messageAttachments(items: readonly (string | ClipboardPng)[]) {
-  return items.length ? {
-    attachments: items.map(item => typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng }),
-  } : {};
+  return items.length
+    ? {
+        attachments: items.map((item) =>
+          typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng },
+        ),
+      }
+    : {};
 }
 
 /** One item of a run's conversation as stored (masked); `position` is its place, `seq` its last change. */
@@ -896,7 +945,6 @@ export interface RunSettings {
   readonly placeholders: readonly string[];
   readonly offers: {
     readonly statuses: boolean;
-
   };
   readonly startStatus: string | null;
 
@@ -908,7 +956,6 @@ export interface SaveRunSettings {
   readonly parts?: Readonly<Record<string, boolean>>;
   readonly template?: string | null;
   readonly startStatus?: string | null;
-
 }
 
 /** The host a tracker is opened at: `github.com` for GitHub's public API, without an Enterprise Server's `/api/v3`. */
@@ -974,11 +1021,17 @@ export class DevelopmentApi {
   }
 
   scopeBranches(id: string, scope: string, folder: ProjectFolderRef): Promise<ProjectBranches> {
-    return this.api.post(ApiClient.path`/api/development/connections/${id}/scopes/branches`, { scope, ...folder });
+    return this.api.post(ApiClient.path`/api/development/connections/${id}/scopes/branches`, {
+      scope,
+      ...folder,
+    });
   }
 
   saveIssueFilter(id: string, jql: string | null, version: number): Promise<TrackerConnection> {
-    return this.api.put(ApiClient.path`/api/development/connections/${id}/issue-filter`, { jql, version });
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/issue-filter`, {
+      jql,
+      version,
+    });
   }
 
   saveScope(id: string, scope: SaveScope): Promise<TrackerScope> {
@@ -987,7 +1040,10 @@ export class DevelopmentApi {
 
   /** Sets one delivery workflow of a project; returns both as they are now. */
   saveDeliveryWorkflow(id: string, workflow: SaveDeliveryWorkflow): Promise<DeliveryWorkflows> {
-    return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes/workflow`, workflow);
+    return this.api.put(
+      ApiClient.path`/api/development/connections/${id}/scopes/workflow`,
+      workflow,
+    );
   }
 
   /** The connection's settings for runs, with its tracker's statuses unless `statuses` is false. */
@@ -1032,8 +1088,20 @@ export class DevelopmentApi {
     return this.api.get('/api/development/issue/transitions', { connection, key });
   }
 
-  transitionIssue(connection: string, key: string, id: string, fromStatus: string, toStatus: string): Promise<IssueTransition> {
-    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus, toStatus });
+  transitionIssue(
+    connection: string,
+    key: string,
+    id: string,
+    fromStatus: string,
+    toStatus: string,
+  ): Promise<IssueTransition> {
+    return this.api.post('/api/development/issue/transitions', {
+      connection,
+      key,
+      id,
+      fromStatus,
+      toStatus,
+    });
   }
 
   /** What the person may change in the issue, read fresh from its tracker. */
@@ -1046,7 +1114,12 @@ export class DevelopmentApi {
   }
 
   /** People a person field of the issue can be set to, narrowed by `query`. */
-  issueUsers(connection: string, key: string, field: string, query: string): Promise<readonly IssueFieldOption[]> {
+  issueUsers(
+    connection: string,
+    key: string,
+    field: string,
+    query: string,
+  ): Promise<readonly IssueFieldOption[]> {
     return this.api.get('/api/development/issue/users', { connection, key, field, q: query });
   }
 
@@ -1062,7 +1135,11 @@ export class DevelopmentApi {
     return this.api.post('/api/development/issues/draft', request);
   }
 
-  accountModels(accountId: string, modelOrRefresh?: string | boolean, refresh = false): Promise<AgentModelList> {
+  accountModels(
+    accountId: string,
+    modelOrRefresh?: string | boolean,
+    refresh = false,
+  ): Promise<AgentModelList> {
     const model = typeof modelOrRefresh === 'string' ? modelOrRefresh : undefined;
     const force = typeof modelOrRefresh === 'boolean' ? modelOrRefresh : refresh;
     const params: { model?: string; refresh?: string } = {};
@@ -1166,7 +1243,10 @@ export class DevelopmentApi {
     return this.api.get('/api/development/skill-sets');
   }
 
-  connectSkillSet(name: string, files: readonly { path: string; content: string }[]): Promise<SkillSet> {
+  connectSkillSet(
+    name: string,
+    files: readonly { path: string; content: string }[],
+  ): Promise<SkillSet> {
     return this.api.post('/api/development/skill-sets', { name, files });
   }
 
@@ -1219,7 +1299,8 @@ export class DevelopmentApi {
     options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean; later?: boolean } = {},
   ): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
-      text, agentGeneration,
+      text,
+      agentGeneration,
       ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
       ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
       ...(options.later ? { later: true } : {}),
@@ -1257,7 +1338,9 @@ export class DevelopmentApi {
 
   /** Stops a dev server of the run and everything it started. */
   stopBrowserServer(id: string, serverId: string): Promise<void> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/servers/stop`, { serverId });
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/servers/stop`, {
+      serverId,
+    });
   }
 
   /** Closes the run's browser: its tabs, its sign-ins, its allowed sites and its dev servers. */
@@ -1289,11 +1372,18 @@ export class DevelopmentApi {
   /** A new mode, model or effort; a blank model or effort is the agent's default. */
   configureRun(
     id: string,
-    change: { readonly mode?: RunMode; readonly model?: string; readonly effort?: string; readonly ultraMode?: boolean; readonly fastMode?: boolean },
+    change: {
+      readonly mode?: RunMode;
+      readonly model?: string;
+      readonly effort?: string;
+      readonly ultraMode?: boolean;
+      readonly fastMode?: boolean;
+    },
     agentGeneration = 0,
   ): Promise<Run> {
     return this.api.patch(ApiClient.path`/api/development/runs/${id}`, {
-      ...change, agentGeneration,
+      ...change,
+      agentGeneration,
       ...(change.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
     });
   }
@@ -1315,11 +1405,18 @@ export class DevelopmentApi {
   }
 
   switchAgent(
-    run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>, agent: string, accountId: string, contextDigest?: string,
+    run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>,
+    agent: string,
+    accountId: string,
+    contextDigest?: string,
     interruptActiveTurn = false,
   ): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${run.id}/switch-agent`, {
-      fromAgent: run.agent, fromAccountId: run.accountId, version: run.version, agent, accountId,
+      fromAgent: run.agent,
+      fromAccountId: run.accountId,
+      version: run.version,
+      agent,
+      accountId,
       ...(contextDigest ? { contextDigest } : {}),
       ...(interruptActiveTurn ? { interruptActiveTurn } : {}),
     });
@@ -1340,7 +1437,10 @@ export class DevelopmentApi {
   }
 
   runFileDiff(id: string, path: string, treeSha?: string): Promise<RunFileDiff> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, treeSha ? { path, treeSha } : { path });
+    return this.api.get(
+      ApiClient.path`/api/development/runs/${id}/diff/file`,
+      treeSha ? { path, treeSha } : { path },
+    );
   }
 
   runDocument(id: string, path: string): Promise<{ readonly text: string }> {

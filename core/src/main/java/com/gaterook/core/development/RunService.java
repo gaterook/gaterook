@@ -1162,11 +1162,12 @@ public class RunService {
 
   /**
    * The delivery workflows of the run's project, which Request staging and Request production send to the agent:
-   * {@code null} for a run without a project, and for one whose project settings were changed outside GateRook, whose
-   * workflows are never used.
+   * {@code null} for a run without a project, for one whose ticket system is gone or changed outside GateRook, so
+   * that a workflow could be neither read nor saved, and for one whose project settings were changed outside
+   * GateRook, whose workflows are never used. With {@code null} the page sends GateRook's own instruction.
    */
   private Trackers.WorkflowsView deliveryWorkflows(DevelopmentRunEntity row) {
-    if (row.getScopeKey() == null) {
+    if (row.getScopeKey() == null || !trackers.usable(row.getConnectionId())) {
       return null;
     }
     try {

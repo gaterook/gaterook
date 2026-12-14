@@ -282,6 +282,8 @@ class TrackersApiIT {
     api.expect(200, HttpMethod.PUT, "/api/development/connections/" + id + "/scopes",
         "{\"scope\":\"acme/api\",\"baseBranch\":\"main\"}");
     assertThat(sql("select scope_key from development_scope")).isEqualTo("acme/api");
+    Trackers trackers = core.bean(Trackers.class);
+    assertThat(trackers.usable(id)).isTrue();
 
     try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
       api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, "{\"reason\":\"done with it\"}");
@@ -297,6 +299,9 @@ class TrackersApiIT {
     assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
     assertThat(sql("select scope_key from development_scope")).isEmpty();
     assertThat(sql("select subject from setup_change where subject like 'Ticket system gh disconnected'")).isNotEmpty();
+    // A run outlives its connection: the connection's projects, their workflows among them, can't be used any more.
+    assertThat(trackers.usable(id)).isFalse();
+    assertThat(trackers.usable(null)).isFalse();
   }
 
   // ── Web origin, for Electron main ───────────────────────────────────────────────────────────────────────────
@@ -631,6 +636,10 @@ class TrackersApiIT {
         + "\"text\":\"Deploy\\ud800 it.\"}");
     assertThat(surrogate.get("stage").asString()).isEqualTo("Deploy it.");
     assertThat(api.ok(path).get(0).at("/workflows/stage").asString()).as("the row still verifies").isEqualTo("Deploy it.");
+    // NEL and the paragraph separator are line breaks too.
+    JsonNode breaks = api.expect(200, HttpMethod.PUT, workflow, workflowBody("acme/api", "stage",
+        "Open a request.\u0085Wait for its approval. Check it.", "Deploy it."));
+    assertThat(breaks.get("stage").asString()).isEqualTo("Open a request.\nWait for its approval.\nCheck it.");
 
     // A stored workflow the masker refuses today, as one saved before it knew a secret, doesn't block a project save
     // that sends it back as it is; a change to it is checked again.

@@ -66,7 +66,14 @@ const PROJECTS: TrackerScope[] = [
     name: 'Orders',
     folder: '/Users/alex/code/orders-service',
     folderDisplay: '~/code/orders-service',
-    folders: [{ id: 'pf_orders', folder: '/Users/alex/code/orders-service', folderDisplay: '~/code/orders-service', baseBranch: 'main' }],
+    folders: [
+      {
+        id: 'pf_orders',
+        folder: '/Users/alex/code/orders-service',
+        folderDisplay: '~/code/orders-service',
+        baseBranch: 'main',
+      },
+    ],
     baseBranch: 'main',
     defaultAgent: 'codex',
     defaultAccountId: 'ac_w',
@@ -89,7 +96,14 @@ const REPOS: TrackerScope[] = [
     name: 'web',
     folder: '/Users/alex/code/web',
     folderDisplay: '~/code/web',
-    folders: [{ id: 'pf_web', folder: '/Users/alex/code/web', folderDisplay: '~/code/web', baseBranch: 'main' }],
+    folders: [
+      {
+        id: 'pf_web',
+        folder: '/Users/alex/code/web',
+        folderDisplay: '~/code/web',
+        baseBranch: 'main',
+      },
+    ],
     baseBranch: 'main',
     defaultAgent: 'claude-code',
     defaultAccountId: 'ac_c',
@@ -122,12 +136,23 @@ beforeEach(() => {
     scopes: vi.fn((id: string) => Promise.resolve(id === 'tc_1' ? PROJECTS : REPOS)),
     replaceToken: vi.fn().mockResolvedValue({ ...GITHUB, version: 5 }),
     disconnect: vi.fn().mockResolvedValue(undefined),
-    saveIssueFilter: vi.fn((_id: string, jql: string | null, version: number) => Promise.resolve({ ...JIRA, settings: jql ? { issueJql: jql } : {}, version: version + 1 })),
-    scopeBranches: vi.fn((_id: string, _scope: string, ref: { id?: string }) => Promise.resolve(
-      ref.id ? { branches: ['main', 'release/2.4'], defaultBranch: 'main' } : { branches: ['develop', 'master'], defaultBranch: 'master' },
-    )),
-    saveScope: vi.fn().mockResolvedValue({ ...PROJECTS[0], version: 4,
-      folders: [{ ...PROJECTS[0].folders[0], baseBranch: 'release/2.4' }] }),
+    saveIssueFilter: vi.fn((_id: string, jql: string | null, version: number) =>
+      Promise.resolve({ ...JIRA, settings: jql ? { issueJql: jql } : {}, version: version + 1 }),
+    ),
+    scopeBranches: vi.fn((_id: string, _scope: string, ref: { id?: string }) =>
+      Promise.resolve(
+        ref.id
+          ? { branches: ['main', 'release/2.4'], defaultBranch: 'main' }
+          : { branches: ['develop', 'master'], defaultBranch: 'master' },
+      ),
+    ),
+    saveScope: vi
+      .fn()
+      .mockResolvedValue({
+        ...PROJECTS[0],
+        version: 4,
+        folders: [{ ...PROJECTS[0].folders[0], baseBranch: 'release/2.4' }],
+      }),
     connect: vi.fn(),
     signInAgain: vi.fn().mockResolvedValue({
       flowId: 'f9',
@@ -323,19 +348,40 @@ describe('Ticket systems', () => {
   describe('A Jira Cloud token Jira no longer takes', () => {
     it('says the token was refused and offers Sign in with Atlassian in its place, beside Replace token', async () => {
       api['trackers'].mockResolvedValue([
-        { kind: 'jira', label: 'Jira', connectForm: { fields: [], signIn: { available: true, label: 'Sign in with Atlassian',
-          deployment: 'cloud', hint: '' } } },
+        {
+          kind: 'jira',
+          label: 'Jira',
+          connectForm: {
+            fields: [],
+            signIn: {
+              available: true,
+              label: 'Sign in with Atlassian',
+              deployment: 'cloud',
+              hint: '',
+            },
+          },
+        },
         { kind: 'github', label: 'GitHub', connectForm: { fields: [] } },
       ]);
       api['connections'].mockResolvedValue([
         { ...JIRA, state: 'token-refused' },
-        { ...JIRA, id: 'tc_3', name: 'data-center', baseUrl: 'https://jira.acme.example', deployment: 'datacenter',
-          login: null },
+        {
+          ...JIRA,
+          id: 'tc_3',
+          name: 'data-center',
+          baseUrl: 'https://jira.acme.example',
+          deployment: 'datacenter',
+          login: null,
+        },
       ]);
       const { el, click, button, lastToast } = await render();
       const rows = Array.from(el.querySelectorAll('#tr-conns tbody tr'));
-      expect(rows[0].querySelector('.gw-status--warning')!.textContent!.trim()).toBe('Token refused');
-      expect(rows[0].textContent).toContain('Jira no longer takes it: it may have expired or been revoked.');
+      expect(rows[0].querySelector('.gw-status--warning')!.textContent!.trim()).toBe(
+        'Token refused',
+      );
+      expect(rows[0].textContent).toContain(
+        'Jira no longer takes it: it may have expired or been revoked.',
+      );
       expect(button('Replace token of acme.atlassian.net')).toBeDefined();
       expect(rows[1].textContent).toContain('Replace token');
       expect(rows[1].textContent).not.toContain('Sign in with');
@@ -346,9 +392,10 @@ describe('Ticket systems', () => {
       expect(openSignIn).toHaveBeenCalledWith('f9');
       expect(lastToast()).toMatchObject({
         title: 'Sign in with Atlassian',
-        body: "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it "
-          + 'shows another. Once you allow GateRook on acme.atlassian.net, the connection signs in instead of using its '
-          + 'token and renews itself; its tasks stay.',
+        body:
+          "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it " +
+          'shows another. Once you allow GateRook on acme.atlassian.net, the connection signs in instead of using its ' +
+          'token and renews itself; its tasks stay.',
       });
     });
   });
@@ -439,8 +486,9 @@ describe('Ticket systems', () => {
       expect(openSignIn).toHaveBeenCalledWith('f9');
       expect(lastToast()).toMatchObject({
         title: 'Sign in again',
-        body: "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it "
-          + 'shows another. Until you finish, the connection keeps working.',
+        body:
+          "Atlassian's sign-in opens in your browser. Sign in as alex@acme.example, switching accounts if it " +
+          'shows another. Until you finish, the connection keeps working.',
       });
       api['signInFlow'].mockResolvedValue({
         flowId: 'f9',
@@ -631,7 +679,7 @@ describe('Ticket systems', () => {
       expect(rows[1].querySelectorAll('td')[1].textContent!.trim()).toBe('None');
       expect(text('#tr-acme-atlassian-net .gw-form__legend')).toBe('Tickets in Tasks');
       expect(panel.textContent).toContain(
-        "Add at least one folder to start a run on a project’s tickets.",
+        'Add at least one folder to start a run on a project’s tickets.',
       );
       // What agents get and the updates to Jira: read for the tab that shows, in the same form as the rest.
       expect(api['runSettings']).toHaveBeenCalledWith('tc_1');
@@ -649,9 +697,12 @@ describe('Ticket systems', () => {
       await click(filter.querySelector<HTMLElement>('input[value="custom"]')!);
       expect(textarea.readOnly).toBe(false);
       await type('#' + textarea.id, 'project = ORD AND sprint in openSprints()');
-      api['saveIssueFilter'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
-        title: 'Invalid JQL', detail: 'Jira could not run this query.',
-      }));
+      api['saveIssueFilter'].mockRejectedValueOnce(
+        new ApiError('unprocessable', 422, {
+          title: 'Invalid JQL',
+          detail: 'Jira could not run this query.',
+        }),
+      );
       await click(button('Save filter', filter));
       expect(filter.querySelector('[role="alert"]')?.textContent).toContain('Invalid JQL');
       expect(textarea.value).toBe('project = ORD AND sprint in openSprints()');
@@ -722,7 +773,9 @@ describe('Ticket systems', () => {
       expect(agent.selectedOptions[0].textContent!.trim()).toBe('Codex · Work');
       expect(branch.labels?.[0].textContent).toBe('Base branch for ~/code/orders-service');
       await type('input[role="combobox"]', 'release');
-      expect(Array.from(dialog.querySelectorAll('[role="option"]')).map(o => o.textContent!.trim())).toEqual(['release/2.4']);
+      expect(
+        Array.from(dialog.querySelectorAll('[role="option"]')).map((o) => o.textContent!.trim()),
+      ).toEqual(['release/2.4']);
       await click(dialog.querySelector<HTMLElement>('[role="option"]')!);
       agent.value = agent.options[3].value;
       agent.dispatchEvent(new Event('change'));
@@ -744,25 +797,56 @@ describe('Ticket systems', () => {
 
     describe('Rules for agents', () => {
       const RULES = [
-        { id: 'r1', text: 'Run make db-check before you hand off a change to the database schema.', from: 'ORD-452', at: '2026-11-22T15:40:00Z' },
-        { id: 'r2', text: 'A list endpoint takes a limit and a cursor, and never returns more than 100 rows.', from: 'ORD-470', at: '2026-12-06T11:10:00Z' },
+        {
+          id: 'r1',
+          text: 'Run make db-check before you hand off a change to the database schema.',
+          from: 'ORD-452',
+          at: '2026-11-22T15:40:00Z',
+        },
+        {
+          id: 'r2',
+          text: 'A list endpoint takes a limit and a cursor, and never returns more than 100 rows.',
+          from: 'ORD-470',
+          at: '2026-12-06T11:10:00Z',
+        },
       ];
-      const withRules = (rules: typeof RULES) => api['scopes'].mockImplementation((id: string) => Promise.resolve(
-        id === 'tc_1' ? [{ ...PROJECTS[0], rules }, { ...PROJECTS[1], rules: [] }] : REPOS));
+      const withRules = (rules: typeof RULES) =>
+        api['scopes'].mockImplementation((id: string) =>
+          Promise.resolve(
+            id === 'tc_1'
+              ? [
+                  { ...PROJECTS[0], rules },
+                  { ...PROJECTS[1], rules: [] },
+                ]
+              : REPOS,
+          ),
+        );
       const rows = (dialog: HTMLElement) =>
-        Array.from(dialog.querySelectorAll('tbody tr')).map((r) => r.querySelector('td')!.textContent!.trim());
+        Array.from(dialog.querySelectorAll('tbody tr')).map((r) =>
+          r.querySelector('td')!.textContent!.trim(),
+        );
 
       it('counts a project’s rules, lists them in its dialog and saves only the ones not removed', async () => {
         withRules(RULES);
         const { el, click, button } = await render();
-        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain('2 rules for agents');
-        expect(el.querySelectorAll('#tr-acme-atlassian-net tbody tr')[1].textContent).not.toContain('rules for agents');
+        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain(
+          '2 rules for agents',
+        );
+        expect(el.querySelectorAll('#tr-acme-atlassian-net tbody tr')[1].textContent).not.toContain(
+          'rules for agents',
+        );
         await click(button('Edit project ORD'));
         const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
-        expect(dialog.querySelector('#tr-ed-rules-cap')!.textContent).toBe('Rules for agents on ORD');
+        expect(dialog.querySelector('#tr-ed-rules-cap')!.textContent).toBe(
+          'Rules for agents on ORD',
+        );
         expect(rows(dialog)).toEqual([RULES[0].text, RULES[1].text]);
-        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toContain('Every new run on ORD gets them in its first message.');
-        expect(dialog.querySelector('tbody tr time')!.getAttribute('datetime')).toBe('2026-11-22T15:40:00Z');
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toContain(
+          'Every new run on ORD gets them in its first message.',
+        );
+        expect(dialog.querySelector('tbody tr time')!.getAttribute('datetime')).toBe(
+          '2026-11-22T15:40:00Z',
+        );
         await click(button('Remove the rule from ORD-452', dialog));
         expect(rows(dialog)).toEqual([RULES[1].text]);
         expect(document.activeElement).toBe(button('Remove the rule from ORD-470', dialog));
@@ -773,12 +857,16 @@ describe('Ticket systems', () => {
       it('Cancel leaves them as they were, and removing the last one says what Save does', async () => {
         withRules([RULES[1]]);
         const { el, click, button } = await render();
-        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain('1 rule for agents');
+        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain(
+          '1 rule for agents',
+        );
         await click(button('Edit project ORD'));
         const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
         await click(button('Remove the rule from ORD-470', dialog));
         expect(rows(dialog)).toEqual([]);
-        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe('No rules. Save project to remove them from new runs.');
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe(
+          'No rules. Save project to remove them from new runs.',
+        );
         expect(document.activeElement).toBe(button('Save project', dialog));
         await click(button('Cancel', dialog));
         expect(api['saveScope']).not.toHaveBeenCalled();
@@ -794,7 +882,9 @@ describe('Ticket systems', () => {
         const { el, click, button } = await render();
         await click(button('Edit project DATA'));
         const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
-        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe('None yet. When a task on DATA closes, its retrospective can suggest one; every new run gets the rules you add in its first message.');
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe(
+          'None yet. When a task on DATA closes, its retrospective can suggest one; every new run gets the rules you add in its first message.',
+        );
       });
 
       it('a task’s link opens the project’s settings on its connection once, and closing it forgets the link', async () => {
@@ -804,11 +894,15 @@ describe('Ticket systems', () => {
         const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
         expect(dialog.open).toBe(true);
         expect(dialog.querySelector('#tr-edit-t')!.textContent).toContain('acme/web');
-        expect(el.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('github.com');
+        expect(el.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain(
+          'github.com',
+        );
         await click(button('Cancel', dialog));
         expect(document.activeElement).toBe(button('Edit repository acme/web'));
         expect(navigate).toHaveBeenCalledExactlyOnceWith([], {
-          queryParams: { connection: null, edit: null }, queryParamsHandling: 'merge', replaceUrl: true,
+          queryParams: { connection: null, edit: null },
+          queryParamsHandling: 'merge',
+          replaceUrl: true,
         });
       });
 
@@ -827,8 +921,9 @@ describe('Ticket systems', () => {
 
     describe('Delivery workflows', () => {
       const withWorkflows = (workflows: { stage: string | null; prod: string | null }) =>
-        api['scopes'].mockImplementation((id: string) => Promise.resolve(
-          id === 'tc_1' ? [{ ...PROJECTS[0], workflows }, PROJECTS[1]] : REPOS));
+        api['scopes'].mockImplementation((id: string) =>
+          Promise.resolve(id === 'tc_1' ? [{ ...PROJECTS[0], workflows }, PROJECTS[1]] : REPOS),
+        );
       const field = (dialog: HTMLElement, env: 'stage' | 'prod') =>
         dialog.querySelector<HTMLTextAreaElement>(`#tr-ed-workflow-${env}`);
 
@@ -843,11 +938,16 @@ describe('Ticket systems', () => {
         expect(field(dialog, 'prod')!.labels![0].textContent!.trim()).toBe('Production workflow');
         expect(field(dialog, 'prod')!.maxLength).toBe(4000);
         expect(dialog.querySelector('#tr-ed-workflows-hint')!.textContent).toContain(
-          'Request staging and Request production send them to the agent after GateRook’s own instruction, on every task of ORD.');
-        await type('#tr-ed-workflow-prod', 'Open a release request and wait for the release owner.');
+          'Request staging and Request production send them to the agent after GateRook’s own instruction, on every task of ORD.',
+        );
+        await type(
+          '#tr-ed-workflow-prod',
+          'Open a release request and wait for the release owner.',
+        );
         await click(button('Save project', dialog));
         expect(api['saveScope'].mock.calls[0][1].workflows).toEqual({
-          stage: 'Run make deploy-staging.\nCheck /health.', prod: 'Open a release request and wait for the release owner.',
+          stage: 'Run make deploy-staging.\nCheck /health.',
+          prod: 'Open a release request and wait for the release owner.',
         });
       });
 
@@ -873,7 +973,10 @@ describe('Ticket systems', () => {
         const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
         await type('#tr-ed-workflow-stage', '');
         await click(button('Save project', dialog));
-        expect(api['saveScope'].mock.calls[0][1].workflows).toEqual({ stage: '', prod: 'Ask the release owner.' });
+        expect(api['saveScope'].mock.calls[0][1].workflows).toEqual({
+          stage: '',
+          prod: 'Ask the release owner.',
+        });
       });
     });
 
@@ -882,7 +985,14 @@ describe('Ticket systems', () => {
         ...PROJECTS[1],
         folder: '/Users/alex/code/payments',
         folderDisplay: '~/code/payments',
-        folders: [{ id: 'pf_pay', folder: '/Users/alex/code/payments', folderDisplay: '~/code/payments', baseBranch: 'master' }],
+        folders: [
+          {
+            id: 'pf_pay',
+            folder: '/Users/alex/code/payments',
+            folderDisplay: '~/code/payments',
+            baseBranch: 'master',
+          },
+        ],
         version: 1,
       });
       const { el, click, button, lastToast } = await render();
@@ -923,23 +1033,32 @@ describe('Ticket systems', () => {
         ['tc_1', 'ORD', { id: 'pf_orders' }],
         ['tc_1', 'ORD', { folderToken: 'grant-1' }],
       ]);
-      expect(Array.from(dialog.querySelectorAll<HTMLInputElement>('[role="combobox"]')).map(b => b.value))
-        .toEqual(['main', 'master']);
+      expect(
+        Array.from(dialog.querySelectorAll<HTMLInputElement>('[role="combobox"]')).map(
+          (b) => b.value,
+        ),
+      ).toEqual(['main', 'master']);
       await click(button('Save project', dialog));
       expect(api['saveScope'].mock.calls[0][1].folders).toEqual([
-        { id: 'pf_orders', baseBranch: 'main' }, { folderToken: 'grant-1', baseBranch: 'master' },
+        { id: 'pf_orders', baseBranch: 'main' },
+        { folderToken: 'grant-1', baseBranch: 'master' },
       ]);
     });
 
     it('keeps a failed branch lookup visible and lets the person remove the folder', async () => {
-      api['scopeBranches'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
-        title: 'Invalid repository', detail: 'Choose a Git repository.',
-      }));
+      api['scopeBranches'].mockRejectedValueOnce(
+        new ApiError('unprocessable', 422, {
+          title: 'Invalid repository',
+          detail: 'Choose a Git repository.',
+        }),
+      );
       const { el, click, button } = await render();
       await click(button('Edit project DATA'));
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       await click(button('Add folder', dialog));
-      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Choose a Git repository.');
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+        'Choose a Git repository.',
+      );
       await click(button('Save project', dialog));
       expect(api['saveScope']).not.toHaveBeenCalled();
       await click(dialog.querySelector<HTMLElement>('button[aria-label^="Remove "]')!);
@@ -948,15 +1067,20 @@ describe('Ticket systems', () => {
     });
 
     it('retains the saved branch when its repository is temporarily unavailable', async () => {
-      api['scopeBranches'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
-        title: 'Project branches', detail: 'This folder is unavailable.',
-      }));
+      api['scopeBranches'].mockRejectedValueOnce(
+        new ApiError('unprocessable', 422, {
+          title: 'Project branches',
+          detail: 'This folder is unavailable.',
+        }),
+      );
       const { el, click, button } = await render();
       await click(button('Edit project ORD'));
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       expect(dialog.textContent).toContain('Saved base branch main');
       await click(button('Save project', dialog));
-      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([{ id: 'pf_orders', baseBranch: 'main' }]);
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([
+        { id: 'pf_orders', baseBranch: 'main' },
+      ]);
     });
 
     it('replaces an expired grant in place without losing the chosen branch or the other folders', async () => {
@@ -965,7 +1089,9 @@ describe('Ticket systems', () => {
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       await click(button('Add folder', dialog));
       const expired = new ApiError('unprocessable', 422, {
-        title: 'Choose the folder again', detail: 'That folder choice is no longer valid.', field: '/folderToken',
+        title: 'Choose the folder again',
+        detail: 'That folder choice is no longer valid.',
+        field: '/folderToken',
       });
       api['saveScope'].mockRejectedValueOnce(expired);
       api['scopeBranches'].mockRejectedValueOnce(expired);
@@ -975,7 +1101,8 @@ describe('Ticket systems', () => {
       await click(button('Choose folder again', dialog));
       await click(button('Save project', dialog));
       expect(api['saveScope'].mock.lastCall?.[1].folders).toEqual([
-        { id: 'pf_orders', baseBranch: 'main' }, { folderToken: 'renewed', baseBranch: 'master' },
+        { id: 'pf_orders', baseBranch: 'main' },
+        { folderToken: 'renewed', baseBranch: 'master' },
       ]);
     });
 
@@ -986,7 +1113,9 @@ describe('Ticket systems', () => {
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       await click(button('Add folder', dialog));
       await click(button('Save project', dialog));
-      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([{ id: 'pf_orders', baseBranch: 'main' }]);
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([
+        { id: 'pf_orders', baseBranch: 'main' },
+      ]);
     });
 
     it('shows the core’s refusal of a save in the dialog', async () => {
