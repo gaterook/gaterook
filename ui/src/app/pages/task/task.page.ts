@@ -27,6 +27,7 @@ import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/des
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { KnownIssues } from '../../core/stores/known-issues.store';
+import { RunDiffs } from '../../core/stores/run-diffs.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwCopy } from '../../kit/copy';
@@ -158,6 +159,8 @@ export class TaskPage {
   protected readonly store = inject(DevelopmentStore);
   /** The last read of each issue: an issue opened again shows it while it is read again. */
   private readonly known = inject(KnownIssues);
+  /** The changes last read for recent runs, shown while a run's changes are read again. */
+  private readonly diffs = inject(RunDiffs);
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   protected readonly time = inject(TimeService);
@@ -287,6 +290,8 @@ export class TaskPage {
   protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
   private previewReads = 0;
   private diffRead: { again: boolean } | null = null;
+  /** The changes shown are an earlier read from {@link RunDiffs}, not yet confirmed by a read of this page. */
+  private diffSeeded = false;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
   protected readonly resumable = resumable;
   protected readonly keyText = computed(() => this.key() ?? '');
@@ -1176,7 +1181,9 @@ export class TaskPage {
     this.items.set([]);
     this.itemsLoaded.set(false);
     this.itemsError.set(null);
-    this.diff.set(null);
+    // The changes last read for this run show at once. The read that follows replaces them.
+    this.diff.set(id ? this.diffs.diff(id) : null);
+    this.diffSeeded = !!this.diff();
     this.diffError.set(null);
     this.plan.set(null);
     this.planError.set(null);
@@ -1294,9 +1301,18 @@ export class TaskPage {
           const diff = await this.api.runDiff(id);
           if (this.diffRead !== read) return;
           this.diff.set(diff);
+          this.diffSeeded = false;
+          this.diffs.remember(id, diff);
           this.diffError.set(null);
         } catch (e) {
-          if (this.diffRead === read) this.diffError.set(problem(e, 'The changes didn’t load'));
+          if (this.diffRead !== read) return;
+          this.diffs.forget(id);
+          // Changes kept from an earlier visit that this read could not confirm are not shown any longer.
+          if (this.diffSeeded) {
+            this.diff.set(null);
+            this.diffSeeded = false;
+          }
+          this.diffError.set(problem(e, 'The changes didn’t load'));
         }
       } while (read.again && this.diffRead === read);
     } finally {
@@ -1510,6 +1526,7 @@ export class TaskPage {
     );
     this.discardDialog().close(ok ? 'discarded' : '');
     if (!ok) return;
+    this.diffs.forget(r.id);
     // The address stops naming a run that is gone: the task shows the one it opens with.
     if (this.chosen() === r.id) this.showRun(null);
     this.toasts.show({
