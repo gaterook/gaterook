@@ -1,6 +1,10 @@
 .gw-composer__options {
   column-gap: var(--gw-space-0-5);
 }
+/* The row the choices take once the first preview is in. */
+.start-pending {
+  min-block-size: var(--gw-size-control-sm);
+}
 .gw-composer__options > .gw-menu-host > button {
   gap: var(--gw-space-1);
   padding-inline: var(--gw-space-1);

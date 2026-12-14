@@ -80,7 +80,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -288,6 +291,10 @@ public class RunService {
   static final Duration PREVIEW_TTL = Duration.ofMinutes(15);
   /** How long after reading an issue a preview for another choice may take that read from the preview it replaces. */
   static final Duration ISSUE_REUSE = Duration.ofMinutes(5);
+  /** How long a preview takes an agent found able to run by an earlier one as found ({@link RunPrograms#recent}). */
+  static final Duration AGENT_REUSE = Duration.ofMinutes(5);
+  /** A read of the ticket system made beside the rest of a preview, on a virtual thread of its own. */
+  private static final Executor BESIDE = task -> Thread.ofVirtual().name("preview-read").start(task);
   static final int MAX_MESSAGE = 100_000;
   static final int MAX_ANSWER = 10_000;
   static final int MAX_ENDPOINTS = 20;
@@ -583,14 +590,22 @@ public class RunService {
     Pending candidate = replaces == null ? null : previews.get(replaces);
     Pending earlier = candidate != null && candidate.read().servesAgain(key, connection, changes, wanted, now)
         ? candidate : null;
+    // The project the key names gives the agent and account before the ticket system answers. When they are known,
+    // the issue's other parts (comments, pictures, criteria) are read beside the issue itself and the rest of this
+    // preview, so none of it waits for another read; when they aren't, nothing more is read until the issue says. A
+    // preview refused meanwhile drops what that read answers.
+    String asked = earlier != null ? null : trackers.scopeOf(connectionId, key);
+    Choice early = earlier != null ? null : chooseIfAble(connectionId, asked, agentId, accountId);
+    CompletableFuture<IssueContext> parts = early == null ? null
+        : CompletableFuture.supplyAsync(() -> trackers.context(connectionId, key, wanted), BESIDE);
     Issue issue = earlier != null ? earlier.read().issue() : trackers.issue(connectionId, key);
     String scope = earlier != null ? earlier.read().scope() : trackers.scopeOf(connectionId, issue.key());
-    TrackerScopes.Settings set = scope == null ? null : scopes.get(connectionId, scope);
-    AgentSpec agent = AgentCatalog.find(agentId != null ? agentId : set == null ? null : set.defaultAgent())
-        .orElseThrow(() -> ProblemException.unprocessable("Agent", "Choose one of the agents GateRook knows.",
-            "/agent"));
-    AgentAccounts.Account account = account(agent, accountId != null ? accountId
-        : set != null && set.defaultAccountId() != null ? set.defaultAccountId() : null, accountId != null);
+    // The ticket system may know the issue under another key, in another project: that project chooses.
+    Choice choice = early != null && Objects.equals(scope, asked) ? early
+        : choose(connectionId, scope, agentId, accountId);
+    TrackerScopes.Settings set = choice.set();
+    AgentSpec agent = choice.agent();
+    AgentAccounts.Account account = choice.account();
     List<String> problems = new ArrayList<>();
     Path folder = null;
     String source = null;
@@ -650,9 +665,10 @@ public class RunService {
     }
     folder = targets.isEmpty() ? null : Path.of(targets.getFirst().path());
     String base = targets.isEmpty() ? null : targets.getFirst().baseBranch();
-    // The same agent, found ready for the preview this one replaces, is taken as found: the start checks it again.
+    // The same agent, found ready for the preview this one replaces or by a recent preview, is taken as found: asking
+    // a program its version takes a second or more. The start checks it again.
     AgentDetector.Detection found = earlier != null && earlier.agent().id().equals(agent.id())
-        && runnable(earlier.found()) ? earlier.found() : programs.find(agent);
+        && runnable(earlier.found()) ? earlier.found() : programs.recent(agent, now, AGENT_REUSE);
     if (found.state() == AgentDetector.State.MISSING || found.program() == null) {
       problems.add(agent.name() + " isn't installed on this computer.");
     } else if (found.state() == AgentDetector.State.TOO_OLD) {
@@ -669,7 +685,7 @@ public class RunService {
       IssueContext got = IssueContext.NONE;
       boolean whole = true;
       try {
-        got = trackers.context(connectionId, issue.key(), wanted);
+        got = parts != null ? joined(parts) : trackers.context(connectionId, issue.key(), wanted);
       } catch (ProblemException e) {
         whole = false;
         warnings.add("GateRook could not read more of " + issue.key() + " than its title and description: "
@@ -720,6 +736,41 @@ public class RunService {
     previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
         set == null ? null : set.baseBranch(), folderIds == null, recommended, read, found, settings.template()));
     return view;
+  }
+
+  /** The project's settings, and the agent and account a preview of one of its issues starts with. */
+  private record Choice(TrackerScopes.Settings set, AgentSpec agent, AgentAccounts.Account account) {}
+
+  /** The agent and account asked for, or the project's defaults; a problem when there are none GateRook can use. */
+  private Choice choose(String connectionId, String scope, String agentId, String accountId) {
+    TrackerScopes.Settings set = scope == null ? null : scopes.get(connectionId, scope);
+    AgentSpec agent = AgentCatalog.find(agentId != null ? agentId : set == null ? null : set.defaultAgent())
+        .orElseThrow(() -> ProblemException.unprocessable("Agent", "Choose one of the agents GateRook knows.",
+            "/agent"));
+    AgentAccounts.Account account = account(agent, accountId != null ? accountId
+        : set != null && set.defaultAccountId() != null ? set.defaultAccountId() : null, accountId != null);
+    return new Choice(set, agent, account);
+  }
+
+  /** {@link #choose}, or null where it would be a problem: the issue's own project says once it is read. */
+  private Choice chooseIfAble(String connectionId, String scope, String agentId, String accountId) {
+    try {
+      return choose(connectionId, scope, agentId, accountId);
+    } catch (ProblemException e) {
+      return null;
+    }
+  }
+
+  /** What a read made beside the preview answered; its failure is the preview's. */
+  private static <T> T joined(CompletableFuture<T> read) {
+    try {
+      return read.join();
+    } catch (CompletionException e) {
+      if (e.getCause() instanceof RuntimeException failure) {
+        throw failure;
+      }
+      throw e;
+    }
   }
 
   private static List<TrackerScopes.Folder> selectedFolders(List<TrackerScopes.Folder> folders, List<String> ids) {

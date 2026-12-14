@@ -8,7 +8,7 @@ import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { GwRunStart } from './run-start';
+import { GwRunStart, placeholderPreview } from './run-start';
 import { TaskStartAttachments } from './task-start-attachments';
 import { StartChoice } from './task.data';
 import { preview, run } from './task.fixtures';
@@ -49,6 +49,9 @@ const CHOICES: StartChoice[] = [
   template: `<form
     gwRunStart
     [preview]="preview()"
+    [placeholder]="placeholder()"
+    [reading]="reading()"
+    [previewFailed]="failed()"
     [choices]="choices"
     host="github.com"
     [confirmBypass]="confirm"
@@ -61,6 +64,9 @@ const CHOICES: StartChoice[] = [
 class Host {
   readonly start = viewChild(GwRunStart);
   readonly preview = signal<RunPreview>(preview());
+  readonly placeholder = signal(false);
+  readonly reading = signal(false);
+  readonly failed = signal(false);
   readonly choices = CHOICES;
   readonly confirm = vi.fn().mockResolvedValue(false);
   chosen: StartChoice | null = null;
@@ -894,6 +900,98 @@ describe('Start review', () => {
       tone: 'danger',
       title: 'Worktree not made',
       body: 'main is checked out elsewhere.',
+    });
+  });
+
+  describe('before the core’s first preview (GR-62)', () => {
+    /** The box as the page shows it while the first preview of PAY-311 is read. */
+    async function renderWaiting() {
+      const view = await render(placeholderPreview('tc_1', 'PAY-311', 'jira'));
+      view.host.placeholder.set(true);
+      view.host.reading.set(true);
+      await view.fixture.whenStable();
+      return view;
+    }
+    /** The first preview comes in, as the page passes it. */
+    async function arrive(view: Awaited<ReturnType<typeof render>>, p: RunPreview) {
+      view.host.preview.set(p);
+      view.host.placeholder.set(false);
+      view.host.reading.set(false);
+      await view.fixture.whenStable();
+      await new Promise((r) => setTimeout(r));
+      await view.fixture.whenStable();
+    }
+
+    it('takes instructions and a Start agent at once, and shows nothing of the run it doesn’t know', async () => {
+      const { el, submit } = await renderWaiting();
+      const start = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      expect(el.querySelector<HTMLTextAreaElement>('#tk-start-text')!.placeholder).toBe('Add instructions for the agent (optional)');
+      expect(start.getAttribute('aria-disabled')).toBeNull();
+      expect(start.getAttribute('aria-describedby')).toBe('tk-start-keys');
+      // The choices' row keeps its place, empty; the Run card and its options wait too.
+      expect(el.querySelector('[aria-label="Who works on it and how"]')).toBeNull();
+      expect(el.querySelector('.start-pending')?.getAttribute('aria-hidden')).toBe('true');
+      expect(el.querySelector('aside')?.children.length).toBe(0);
+      expect(el.querySelector('.gw-field__error, #tk-branch-hint, #tk-start-problems')).toBeNull();
+      expect(api.accountModels).not.toHaveBeenCalled();
+      expect(api.recommendSkills).not.toHaveBeenCalled();
+      await submit();
+      expect(api.startRun).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('starts once the first preview is in, with its choices and the instructions written meanwhile', async () => {
+      const view = await renderWaiting();
+      const field = view.el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+      field.value = 'Keep the original event ID.';
+      field.dispatchEvent(new Event('input'));
+      await view.submit();
+      await arrive(view, preview());
+      expect(api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        previewId: 'pv_1',
+        mode: 'edit',
+        endpoints: ['default', 'billing'],
+        message: 'Work on PAY-311: Retry failed refund webhooks.\n\nKeep the original event ID.',
+      }));
+      expect(view.host.started).not.toBeNull();
+    });
+
+    it('drops a start held for a first preview that failed', async () => {
+      const view = await renderWaiting();
+      const start = view.el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      await view.submit();
+      // The page keeps the stand-in and says the preview failed.
+      view.host.failed.set(true);
+      view.host.reading.set(false);
+      await view.fixture.whenStable();
+      await new Promise((r) => setTimeout(r));
+      await view.fixture.whenStable();
+      expect(api.startRun).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBe('true');
+    });
+
+    it('starts nothing when the first preview can’t start, and says why', async () => {
+      const view = await renderWaiting();
+      await view.submit();
+      await arrive(view, preview({ problems: ['Choose a folder for PAY in Ticket systems.'] }));
+      expect(api.startRun).not.toHaveBeenCalled();
+      expect(view.text('#tk-start-problems')).toContain('Choose a folder for PAY in Ticket systems.');
+      const start = view.el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      expect(start.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBe('true');
+    });
+
+    it('takes the first preview’s mode, endpoints and pictures as they are, not the stand-in’s', async () => {
+      const view = await renderWaiting();
+      await arrive(view, preview({
+        mode: 'bypass',
+        images: [{ id: 'att_1', name: 'shot.png', mimeType: 'image/png', size: 4, data: 'iVBORw==' }],
+      }));
+      await view.submit();
+      expect(api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        mode: 'bypass', endpoints: ['default', 'billing'], images: ['att_1'],
+      }));
     });
   });
 });

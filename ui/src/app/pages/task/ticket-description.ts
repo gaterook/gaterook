@@ -150,13 +150,15 @@ function descriptionBlocks(text: string, jira: boolean, rich: boolean): TicketBl
   host: { class: 'gw-stack gw-stack--sm gw-text-body-read' },
   templateUrl: './ticket-description.html',
   styles: `
-    ol, ul { margin-block: 0; padding-inline-start: var(--gw-space-6); }
-    ol { list-style: decimal; }
-    ul { list-style: disc; }
+    /* The Tasks workspace takes the markers off its lists (.gw-split--workspace :is(ol, ul)): a ticket's keep theirs. */
+    :host(.gw-text-body-read) ol, :host(.gw-text-body-read) ul { margin-block: 0; padding-inline-start: var(--gw-space-6); }
+    :host(.gw-text-body-read) ol { list-style: decimal; }
+    :host(.gw-text-body-read) ul { list-style: disc; }
     blockquote { margin: 0; padding-inline-start: var(--gw-space-3); border-inline-start: var(--gw-border-width-strong) solid var(--gw-color-border-default); }
     li + li { margin-block-start: var(--gw-space-1); }
     pre { white-space: pre-wrap; }
     :host { overflow-wrap: anywhere; }
+    .picture-name { display: block; margin-block: var(--gw-space-2); }
   `,
 })
 export class GwTicketDescription {
@@ -165,6 +167,11 @@ export class GwTicketDescription {
   readonly rich = input(false, { transform: booleanAttribute });
   /** The issue's own pictures, which a `!name!` in the text shows in its place; else the markup stays as text. */
   readonly picture = input<TicketPicture | undefined>(undefined);
+  /**
+   * A `!name!` without its picture shows the picture's name instead of its markup: where the pictures arrive later
+   * than the text, or may not arrive at all.
+   */
+  readonly pictureNames = input(false, { transform: booleanAttribute });
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   protected readonly blocks = computed(() => descriptionBlocks(this.text() ?? '', this.jira(), this.rich()));

@@ -42,6 +42,12 @@
           <ng-container [ngTemplateOutlet]="replyComposer" />
           <p id="tk-reply-recipient" class="gw-sr-only">{{ k }} · {{ agentName() }}</p>
         </footer>
+      } @else if (!r && ph !== null) {
+        <!-- Not started: the box that starts a run is where its message box will be, under the issue. -->
+        <footer class="work-composition">
+          @if (previewError(); as e) {<ng-container [ngTemplateOutlet]="previewProblem" [ngTemplateOutletContext]="{ $implicit: e }" />}
+          <ng-container [ngTemplateOutlet]="startBox" />
+        </footer>
       }
     </div>
     @if (readSource() && issue(); as ticket) {
@@ -197,21 +203,10 @@
 
 <ng-template #threadContent>
   @if (!r) {
-    @if (workspace() && !conversationRun()) {
-      <div class="gw-empty gw-empty--compact">
-        <p class="gw-empty__title">{{ anotherRun() ? 'Start another run' : 'Start the first run' }}</p>
-        <p class="gw-empty__text">Choose an agent for {{ k }} to begin the conversation.</p>
-      </div>
-    }
-    @if (previewError(); as e) {
-      <div class="gw-alert gw-alert--danger" role="alert">
-        <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content">
-          <p class="gw-alert__title">{{ e.title }}</p>
-          <p class="gw-alert__body">{{ e.detail }}</p>
-          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retryPreview()">Try again</button></div>
-        </div>
-      </div>
+    @if (workspace()) {
+      @if (!conversationRun()) {<ng-container [ngTemplateOutlet]="startIssue" />}
+    } @else if (previewError(); as e) {
+      <ng-container [ngTemplateOutlet]="previewProblem" [ngTemplateOutletContext]="{ $implicit: e }" />
     }
     @if (!workspace() && issue(); as i) {
       <section class="gw-card" aria-labelledby="tk-issue-t">
@@ -253,16 +248,43 @@
   @if (conversationRun(); as chatRun) {
     <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
   }
-  @if (!r) {
-    @if (preview(); as p) {
-      <form gwRunStart [preview]="p" [compact]="workspace()" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
-        [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
-        [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
-        [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
-        (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
-    } @else if (!previewError()) {
-      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Preparing the run…</span></p>
-    }
+  @if (!r && !workspace()) {<ng-container [ngTemplateOutlet]="startBox" />}
+</ng-template>
+
+<ng-template #previewProblem let-e>
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">{{ e.title }}</p>
+      <p class="gw-alert__body">{{ e.detail }}</p>
+      <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retryPreview()">Try again</button></div>
+    </div>
+  </div>
+</ng-template>
+
+<!-- Not started: the issue as its tracker has it, above the box that starts a run on it. An issue read before shows at
+     once; the pictures it names are those the agent gets, in the run's preview. -->
+<ng-template #startIssue>
+  <section class="work-start-issue" aria-labelledby="tk-start-issue-t">
+    <h3 class="gw-text-h2" id="tk-start-issue-t">Description</h3>
+    @if (issue(); as i) {
+      <gw-ticket-description rich pictureNames [text]="i.description" [jira]="trackerKind() === 'jira'" [picture]="pictureByName()" />
+    } @else if (issueError(); as e) {
+      <div class="gw-alert gw-alert--warning" role="alert"><div class="gw-alert__content"><p class="gw-alert__title">{{ e.title }}</p><p class="gw-alert__body">{{ e.detail }}</p>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="retryIssue()">Try again</button></div></div>
+    } @else {<p class="gw-text-small gw-fg-muted" role="status">Reading {{ k }}…</p>}
+  </section>
+</ng-template>
+
+<!-- The box that starts a run. It shows at once: before the core's first preview is in, it takes the instructions and
+     a Start agent that waits for that preview (placeholder). -->
+<ng-template #startBox>
+  @if (startPreview(); as sp) {
+    <form gwRunStart [preview]="sp" [placeholder]="!preview()" [compact]="workspace()" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
+      [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
+      [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
+      [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
+      (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
   }
 </ng-template>
 

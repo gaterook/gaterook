@@ -53,7 +53,7 @@ import { GwRunDiff } from './run-diff';
 import { GwTurboWorkers, workersOf } from './run-turbo-workers';
 import { GwRunSubagents } from './run-subagents';
 import { pictureSrc } from './attachment-image';
-import { GwRunStart } from './run-start';
+import { GwRunStart, placeholderPreview } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
@@ -121,6 +121,8 @@ interface ReplyTarget {
   styles: `
     :host(.tk-workspace) { display: contents; }
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
+    .work-composition > * + * { margin-block-start: var(--gw-space-3); }
+    .work-start-issue > h3 { margin-block-end: var(--gw-space-3); }
     .work-inspector.work-inspector--browser { overflow: hidden; }
     .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
@@ -543,6 +545,22 @@ export class TaskPage {
       return src ? [{ id: i.id, name: i.name, src }] : [];
     }),
   );
+  /** Those pictures by attachment name, for the pictures a description names: the ones the agent gets. */
+  protected readonly pictureByName = computed(() => {
+    const byName = new Map(this.pictures().map((picture) => [picture.name, picture.src]));
+    return (name: string) => {
+      const url = byName.get(name);
+      return url ? { url, alt: name } : undefined;
+    };
+  });
+  /**
+   * What the start box shows: the core's preview, or before its first one of the issue is in, the issue alone
+   * ({@link placeholderPreview}). The box doesn't wait for the core, which reads the ticket system for it.
+   */
+  protected readonly startPreview = computed(() => {
+    const [c, k] = [this.connection(), this.key()];
+    return this.preview() ?? (c && k ? placeholderPreview(c, k, this.trackerKind()) : null);
+  });
 
   protected readonly mainLimitShown = computed(() => {
     const r = this.run();
@@ -685,10 +703,10 @@ export class TaskPage {
       return '';
     }
   });
-  /** What a fragment names is there: the start review, or the run's conversation. */
+  /** What a fragment names is there: the start box, or the run's conversation. */
   protected readonly ready = computed(() => {
     const p = this.phase();
-    return p === 'start' ? this.preview() !== null : p !== null && this.items().length > 0;
+    return p === 'start' ? this.startPreview() !== null : p !== null && this.items().length > 0;
   });
   protected readonly runsError = computed(() => {
     const e = this.store.runsError();
@@ -1636,12 +1654,9 @@ export class TaskPage {
   private end(): { readonly main: Element; readonly below: number } | null {
     if (this.workspace()) {
       if (!this.workspaceChatVisible()) return null;
+      // An archived chat ends the thread too: the next run's setup is in the message box's place under it.
       const main = this.thread()?.nativeElement;
-      if (!main) return null;
-      // An archived chat can be followed by the next run's setup in the same viewport.
-      const archived = this.conversationRun()?.state === 'discarded' ? this.transcript()?.nativeElement : null;
-      return { main, below: archived ? archived.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom
-        : main.scrollHeight - main.clientHeight - main.scrollTop };
+      return main ? { main, below: main.scrollHeight - main.clientHeight - main.scrollTop } : null;
     }
     const column = this.column()?.nativeElement;
     const main = column?.closest('main');
