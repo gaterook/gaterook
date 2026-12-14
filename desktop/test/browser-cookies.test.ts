@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
   cbcKey, CookieReadError, decryptValue, findSources, firefoxProfiles, listSites, needsKey, normalizeDomain, readCookies,
-  siteOfHost, underDomain, type CookieSource,
+  readFailure, siteOfHost, underDomain, type CookieSource,
 } from '../src/main/browser-cookies.ts';
 import { browserKeys } from '../src/main/browser-keys.ts';
+import { SnapshotError } from '../src/main/sqlite-snapshot.ts';
 
 const NOW = 1_800_000_000; // seconds
 const chromeTime = (unix: number): number => (unix + 11_644_473_600) * 1e6;
@@ -102,7 +103,7 @@ test('profiles come from the browsers\' own folders; a name that is a path is ne
   assert.deepEqual(firefoxProfiles('[Profile0]\r\nName=A\r\nPath=p\r\n').map((p) => p.path), ['p']);
 });
 
-test('a Chromium profile: values decrypt with the host hash; expired, partitioned and app-bound cookies stay', (t) => {
+test('a Chromium profile: values decrypt with the host hash; expired, partitioned and app-bound cookies stay', async (t) => {
   const dir = tempDir(t);
   const file = join(dir, 'Cookies');
   chromeDb(file, [
@@ -115,11 +116,11 @@ test('a Chromium profile: values decrypt with the host hash; expired, partitione
     { host: '.other.example', name: 'tok', enc: cbc('elsewhere', '.other.example') },
   ]);
   const source = chromeSource(file);
-  assert.deepEqual(listSites(source, NOW), [{ site: 'example.com', cookies: 4 }, { site: 'other.example', cookies: 1 }]);
+  assert.deepEqual(await listSites(source, NOW), [{ site: 'example.com', cookies: 4 }, { site: 'other.example', cookies: 1 }]);
   const keep = (host: string): boolean => siteOfHost(host) === 'example.com';
-  assert.equal(needsKey(source, keep, NOW), true);
-  assert.equal(needsKey(source, (h) => h === 'app.example.com', NOW), false);
-  const { cookies, unreadable } = readCookies(source, keep, { v10: cbcKey(PASSWORD, 1003) }, NOW);
+  assert.equal(await needsKey(source, keep, NOW), true);
+  assert.equal(await needsKey(source, (h) => h === 'app.example.com', NOW), false);
+  const { cookies, unreadable } = await readCookies(source, keep, { v10: cbcKey(PASSWORD, 1003) }, NOW);
   assert.equal(unreadable, 1);
   assert.deepEqual(cookies.map((c) => [c.host, c.name, c.value, c.sameSite, c.expires]), [
     ['.example.com', 'sid', 'synthetic-session', 'lax', NOW + 3600],
@@ -128,7 +129,28 @@ test('a Chromium profile: values decrypt with the host hash; expired, partitione
     ['.example.com', 'session', 'until-quit', 'unspecified', null],
   ]);
   // Another key opens nothing.
-  assert.equal(readCookies(source, keep, { v10: cbcKey('wrong', 1003) }, NOW).unreadable, 3);
+  assert.equal((await readCookies(source, keep, { v10: cbcKey('wrong', 1003) }, NOW)).unreadable, 3);
+});
+
+test('a profile its browser has open is read as it stands: the browser\'s lock stops nothing, and nothing is written', async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'Cookies');
+  chromeDb(file, [{ host: '.example.com', name: 'sid', enc: cbc('synthetic-session', '.example.com') }]);
+  // As Chromium keeps it: one connection that holds the database for itself.
+  const browser = new DatabaseSync(file);
+  const other = new DatabaseSync(file);
+  try {
+    browser.exec('PRAGMA locking_mode = EXCLUSIVE');
+    browser.prepare(`INSERT INTO cookies VALUES (0, '.other.example', '', 'tok', 'plain', x'', '/', ?, 1, 0, 0, 1, 1, 1, 1, 2)`)
+      .run(chromeTime(NOW + 3600));
+    assert.throws(() => other.prepare('SELECT 1 FROM cookies').all(), /locked/, 'SQLite itself is locked out');
+    assert.deepEqual(await listSites(chromeSource(file), NOW), [{ site: 'example.com', cookies: 1 }, { site: 'other.example', cookies: 1 }]);
+    const { cookies } = await readCookies(chromeSource(file), () => true, { v10: cbcKey(PASSWORD, 1003) }, NOW);
+    assert.deepEqual(cookies.map((c) => [c.name, c.value]), [['sid', 'synthetic-session'], ['tok', 'plain']]);
+  } finally {
+    other.close();
+    browser.close();
+  }
 });
 
 test('a value whose host hash belongs to another host is refused; old databases carry no hash', () => {
@@ -142,7 +164,7 @@ test('a value whose host hash belongs to another host is refused; old databases 
   assert.equal(decryptValue(tampered, '.example.com', 24, { v10: { alg: 'gcm', key: winKey } }), null);
 });
 
-test('a Firefox profile: containers and partitions stay; expiry in seconds or milliseconds', (t) => {
+test('a Firefox profile: containers and partitions stay; expiry in seconds or milliseconds', async (t) => {
   const dir = tempDir(t);
   const file = join(dir, 'cookies.sqlite');
   const db = new DatabaseSync(file);
@@ -157,19 +179,60 @@ test('a Firefox profile: containers and partitions stay; expiry in seconds or mi
   insert.run('', 'e', 'gone', '.example.com', '/', NOW - 60, 1);
   db.close();
   const source: CookieSource = { id: 'firefox:p', kind: 'firefox', browser: 'Firefox', profile: 'p', root: dir, dir, cookies: file };
-  assert.equal(needsKey(source, () => true, NOW), false);
-  const { cookies } = readCookies(source, () => true, {}, NOW);
+  assert.equal(await needsKey(source, () => true, NOW), false);
+  const { cookies } = await readCookies(source, () => true, {}, NOW);
   assert.deepEqual(cookies.map((c) => [c.name, c.value, c.sameSite, c.expires]), [['a', 'one', 'lax', NOW + 60], ['b', 'two', 'strict', NOW + 120]]);
 });
 
-test('a database GateRook does not know, or one it can\'t read, ends in a message the person can act on', (t) => {
+test('a database GateRook does not know, or one it can\'t read, ends in a message the person can act on', async (t) => {
   const dir = tempDir(t);
   const file = join(dir, 'Cookies');
   const db = new DatabaseSync(file);
   db.exec('CREATE TABLE cookies(x TEXT)');
   db.close();
-  assert.throws(() => listSites(chromeSource(file)), /form GateRook doesn't know/);
-  assert.throws(() => listSites(chromeSource(join(dir, 'missing'))), CookieReadError);
+  await assert.rejects(listSites(chromeSource(file)), /form GateRook doesn't know/);
+  await assert.rejects(listSites(chromeSource(join(dir, 'missing'))),
+    (e: Error) => e instanceof CookieReadError && e.message === 'GateRook couldn\'t read the cookies of Google Chrome.');
+  const view = join(dir, 'View');
+  const other = new DatabaseSync(view);
+  other.exec('CREATE TABLE cookies(host_key TEXT, encrypted_value BLOB); CREATE VIEW v AS SELECT 1');
+  other.close();
+  await assert.rejects(listSites(chromeSource(view)), /form GateRook doesn't know/);
+  writeFileSync(join(dir, 'Text'), 'not a database at all, but long enough to have a header of one hundred bytes or so..........');
+  await assert.rejects(listSites(chromeSource(join(dir, 'Text'))), /form GateRook doesn't know/);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    chmodSync(file, 0o000);
+    await assert.rejects(listSites(chromeSource(file), NOW, { platform: process.platform }),
+      (e: Error) => e instanceof CookieReadError && e.message === 'The system doesn\'t let GateRook read the cookies of Google Chrome.');
+  }
+});
+
+test('what stopped a read says what the person does: macOS names the app to allow, Windows asks to quit the browser', () => {
+  const source = chromeSource('/profile/Cookies');
+  const os = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: open '/profile/Cookies'`), { code });
+  const said = (e: unknown, reader: Parameters<typeof readFailure>[3], what: 'cookies' | 'Local Storage' = 'cookies'): string =>
+    readFailure(e, source, what, reader).message;
+  assert.equal(said(os('EPERM'), { platform: 'darwin', app: 'GateRook' }), 'macOS doesn\'t let GateRook read the data of Google Chrome. '
+    + 'In System Settings, open Privacy & Security, then Files & Folders, and turn on Google Chrome under GateRook. Then try again.');
+  assert.match(said(os('EPERM'), { platform: 'darwin' }), /turn on Google Chrome under the app you started GateRook from, such as your terminal/);
+  assert.equal(said(os('EBUSY'), { platform: 'win32' }), 'Google Chrome keeps its cookies locked while it runs. Quit Google Chrome, then try again.');
+  assert.equal(said(os('EPERM'), { platform: 'win32' }, 'Local Storage'),
+    'Google Chrome keeps its Local Storage locked while it runs. Quit Google Chrome, then try again.');
+  assert.equal(said(os('EPERM'), { platform: 'linux' }), 'The system doesn\'t let GateRook read the cookies of Google Chrome.');
+  assert.equal(said(os('EACCES'), { platform: 'darwin' }), 'The system doesn\'t let GateRook read the cookies of Google Chrome.');
+  assert.equal(said(os('EIO'), { platform: 'darwin' }), 'GateRook couldn\'t read the cookies of Google Chrome.');
+  assert.equal(said(new SnapshotError('changing', 'x'), { platform: 'darwin' }),
+    'Google Chrome kept changing its cookies while GateRook read them. Try again.');
+  assert.equal(said(new SnapshotError('too-large', 'x'), { platform: 'darwin' }), 'The cookie database of Google Chrome is larger than GateRook reads.');
+  assert.equal(said(new SnapshotError('layout', 'x'), { platform: 'darwin' }), 'The cookies of Google Chrome have a form GateRook doesn\'t know.');
+  assert.equal(said(Object.assign(new Error('no such table: cookies'), { code: 'ERR_SQLITE_ERROR', errcode: 1 }), { platform: 'darwin' }),
+    'The cookies of Google Chrome have a form GateRook doesn\'t know.');
+  // No path or system text reaches the message; the cause stays for main's log.
+  const failure = readFailure(os('EPERM'), source, 'cookies', { platform: 'darwin', app: 'GateRook' });
+  assert.ok(!failure.message.includes('/profile'));
+  assert.equal((failure.cause as NodeJS.ErrnoException).code, 'EPERM');
+  const own = new CookieReadError('Choose the sites to import.');
+  assert.equal(readFailure(own, source, 'cookies', { platform: 'darwin' }), own);
 });
 
 test('macOS: the helper is asked for the fixed item of the browser only, and its refusals become actions', async () => {

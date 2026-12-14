@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -63,27 +63,27 @@ function chromeProfile(dir: string): void {
   });
 }
 
-test('Chromium: the newest value of each key in both encodings; partitions, extensions and damaged origins stay out', (t) => {
+test('Chromium: the newest value of each key in both encodings; partitions, extensions and damaged origins stay out', async (t) => {
   const dir = tempDir(t);
   chromeProfile(dir);
-  assert.deepEqual(Object.fromEntries(listStorageSites(chrome(dir))), { 'example.com': 6, 'other.test': 1, localhost: 1 });
+  assert.deepEqual(Object.fromEntries(await listStorageSites(chrome(dir))), { 'example.com': 6, 'other.test': 1, localhost: 1 });
 
-  const read = readLocalStorage(chrome(dir), under('example.com'));
+  const read = await readLocalStorage(chrome(dir), under('example.com'));
   assert.deepEqual(read.origins.map((o) => [o.origin, o.host, asObject(o.entries)]), [
     ['https://app.example.com', 'app.example.com', { token: 'new', café: 'crème', 日本: '語' }],
     ['https://www.example.com', 'www.example.com', { theme: 'dark' }],
   ]);
   assert.equal(read.unreadable, 1, 'broken.example.com has a value that doesn\'t decode, so none of it is taken');
-  assert.deepEqual(readLocalStorage(chrome(dir), under('localhost')).origins.map((o) => o.origin), ['http://localhost:3000']);
-  assert.deepEqual(readLocalStorage(chrome(dir), under('b.example')).origins, []);
+  assert.deepEqual((await readLocalStorage(chrome(dir), under('localhost'))).origins.map((o) => o.origin), ['http://localhost:3000']);
+  assert.deepEqual((await readLocalStorage(chrome(dir), under('b.example'))).origins, []);
 
   // A profile without Local Storage has none to read.
   const empty = tempDir(t);
-  assert.deepEqual(listStorageSites(chrome(empty)).size, 0);
-  assert.deepEqual(readLocalStorage(chrome(empty), () => true), { origins: [], unreadable: 0 });
+  assert.deepEqual((await listStorageSites(chrome(empty))).size, 0);
+  assert.deepEqual(await readLocalStorage(chrome(empty), () => true), { origins: [], unreadable: 0 });
 });
 
-test('Chromium: an origin over the browser\'s own quota is left out whole', (t) => {
+test('Chromium: an origin over the browser\'s own quota is left out whole', async (t) => {
   const dir = tempDir(t);
   writeDatabase(join(dir, 'Local Storage', 'leveldb'), {
     tables: [{ file: 5, entries: [
@@ -92,16 +92,16 @@ test('Chromium: an origin over the browser\'s own quota is left out whole', (t) 
     ] }],
     logNumber: 6,
   });
-  const read = readLocalStorage(chrome(dir), under('example.com'));
+  const read = await readLocalStorage(chrome(dir), under('example.com'));
   assert.deepEqual(read.origins.map((o) => o.origin), ['https://small.example.com']);
   assert.equal(read.unreadable, 1);
 });
 
-test('Chromium: a database being rewritten or damaged gives a plain message and never a value', (t) => {
+test('Chromium: a database being rewritten or damaged gives a plain message and never a value', async (t) => {
   const moving = tempDir(t);
   chromeProfile(moving);
   unlinkSync(join(moving, 'Local Storage', 'leveldb', '000005.ldb'));
-  assert.throws(() => readLocalStorage(chrome(moving), () => true),
+  await assert.rejects(readLocalStorage(chrome(moving), () => true),
     (e: Error) => e instanceof CookieReadError && /Google Chrome kept changing its Local Storage/.test(e.message));
 
   const damaged = tempDir(t);
@@ -114,7 +114,7 @@ test('Chromium: a database being rewritten or damaged gives a plain message and 
   const bytes = readFileSync(table);
   bytes[bytes.indexOf('s3cr3t-value')] = bytes[bytes.indexOf('s3cr3t-value')]! ^ 0x01;
   writeFileSync(table, bytes);
-  assert.throws(() => listStorageSites(chrome(damaged)), (e: Error) =>
+  await assert.rejects(listStorageSites(chrome(damaged)), (e: Error) =>
     e instanceof CookieReadError && /form GateRook doesn't know/.test(e.message) && !e.message.includes('s3cr3t'));
 });
 
@@ -140,7 +140,7 @@ function firefoxDb(dir: string, folder: string, rows: FirefoxRow[], schema: 'cur
   db.close();
 }
 
-test('Firefox: per-origin databases, UTF-8 and UTF-16, Snappy, the older schema; containers and partitions stay out', (t) => {
+test('Firefox: per-origin databases, UTF-8 and UTF-16, Snappy, the older schema; containers and partitions stay out', async (t) => {
   const dir = tempDir(t);
   firefoxDb(dir, 'https+++app.example.com', [
     { key: 'token', value: Buffer.from('ff-token', 'utf8') },
@@ -161,18 +161,51 @@ test('Firefox: per-origin databases, UTF-8 and UTF-16, Snappy, the older schema;
   ], 'old');
   mkdirSync(join(dir, 'storage', 'default', 'https+++noLs.example.com'), { recursive: true });
 
-  assert.deepEqual(Object.fromEntries(listStorageSites(firefox(dir))), { 'example.com': 5, localhost: 1, '[::1]': 1, 'example.org': 2 });
+  assert.deepEqual(Object.fromEntries(await listStorageSites(firefox(dir))), { 'example.com': 5, localhost: 1, '[::1]': 1, 'example.org': 2 });
 
-  const read = readLocalStorage(firefox(dir), under('example.com'));
+  const read = await readLocalStorage(firefox(dir), under('example.com'));
   assert.deepEqual(read.origins.map((o) => [o.origin, asObject(o.entries)]), [
     ['https://app.example.com', { token: 'ff-token', big: 'é'.repeat(500), lone: '\ud800z', packed: '\udfff'.repeat(50) }],
   ]);
   assert.equal(read.unreadable, 1);
-  assert.deepEqual(readLocalStorage(firefox(dir), under('example.org')).origins.map((o) => asObject(o.entries)),
+  assert.deepEqual((await readLocalStorage(firefox(dir), under('example.org'))).origins.map((o) => asObject(o.entries)),
     [{ plain: 'text kept as text', packed: 'ü'.repeat(100) }]);
-  assert.deepEqual(readLocalStorage(firefox(dir), under('[::1]')).origins.map((o) => [o.origin, o.host]), [['http://[::1]:8080', '[::1]']]);
-  assert.deepEqual(readLocalStorage(firefox(dir), under('other.test')).origins, []);
+  assert.deepEqual((await readLocalStorage(firefox(dir), under('[::1]'))).origins.map((o) => [o.origin, o.host]),
+    [['http://[::1]:8080', '[::1]']]);
+  assert.deepEqual((await readLocalStorage(firefox(dir), under('other.test'))).origins, []);
 
   const none = tempDir(t);
-  assert.deepEqual(readLocalStorage(firefox(none), () => true), { origins: [], unreadable: 0 });
+  assert.deepEqual(await readLocalStorage(firefox(none), () => true), { origins: [], unreadable: 0 });
+});
+
+test('Firefox: a database it has open in WAL mode is read with its committed changes', async (t) => {
+  const dir = tempDir(t);
+  firefoxDb(dir, 'https+++app.example.com', [{ key: 'token', value: Buffer.from('first') }]);
+  const browser = new DatabaseSync(join(dir, 'storage', 'default', 'https+++app.example.com', 'ls', 'data.sqlite'));
+  try {
+    browser.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
+    browser.prepare('UPDATE data SET value = ? WHERE key = ?').run(Buffer.from('renewed'), 'token');
+    browser.prepare('INSERT INTO data(key, utf16_length, conversion_type, compression_type, value) VALUES (?, 0, 1, 0, ?)')
+      .run('added', Buffer.from('later'));
+    const read = await readLocalStorage(firefox(dir), () => true);
+    assert.deepEqual(read.origins.map((o) => asObject(o.entries)), [{ token: 'renewed', added: 'later' }]);
+  } finally {
+    browser.close();
+  }
+});
+
+test('Firefox: what the system refuses for one origin stops the read with a message; a damaged origin is only left out', async (t) => {
+  const dir = tempDir(t);
+  firefoxDb(dir, 'https+++app.example.com', [{ key: 'token', value: Buffer.from('ff-token') }]);
+  firefoxDb(dir, 'https+++www.example.com', [{ key: 'theme', value: Buffer.from('dark') }]);
+  const damaged = join(dir, 'storage', 'default', 'https+++www.example.com', 'ls', 'data.sqlite');
+  writeFileSync(damaged, 'SQLite format 3\0'.padEnd(4096, '\u0001'));
+  const read = await readLocalStorage(firefox(dir), () => true);
+  assert.deepEqual([read.origins.map((o) => o.origin), read.unreadable], [['https://app.example.com'], 1]);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const locked = join(dir, 'storage', 'default', 'https+++app.example.com', 'ls', 'data.sqlite');
+    chmodSync(locked, 0o000);
+    await assert.rejects(readLocalStorage(firefox(dir), () => true, { platform: process.platform }),
+      (e: Error) => e instanceof CookieReadError && e.message === 'The system doesn\'t let GateRook read the Local Storage of Firefox.');
+  }
 });

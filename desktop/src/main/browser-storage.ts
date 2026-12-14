@@ -9,12 +9,14 @@
 //   value is UTF-8 or UTF-16LE by its conversion type, and Snappy-compressed by its compression type.
 // - Only http and https origins. An origin with a key or value that doesn't decode stays out as a whole: a part of a
 //   site's storage could leave it in a state it never wrote.
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// - Both are read in place while the browser runs, a Firefox database through sqlite-snapshot.ts; what the system
+//   refuses is said as for the cookies (readFailure).
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { columns, CookieReadError, isFile, siteOfHost, type CookieSource } from './browser-cookies.ts';
+import type { DatabaseSync } from 'node:sqlite';
+import { columns, CookieReadError, isFile, readFailure, siteOfHost, type CookieSource, type Reader } from './browser-cookies.ts';
 import { LevelDbError, readLevelDb, snappyUncompress } from './leveldb.ts';
+import { withSnapshot } from './sqlite-snapshot.ts';
 
 /** A change a page of a run's browser made to its origin's Local Storage (run-browser-cdp.ts reports them). */
 export type StorageChange =
@@ -95,19 +97,16 @@ function dataKey(key: Buffer): { origin: string; name: Buffer } | null {
   return origin ? { origin, name: key.subarray(sep + 1) } : null;
 }
 
-function chromiumFailure(source: CookieSource, e: unknown): CookieReadError {
-  if (e instanceof CookieReadError) return e;
-  const code = (e as NodeJS.ErrnoException).code;
-  if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-    return new CookieReadError(`${source.browser} keeps its Local Storage locked. Quit ${source.browser}, then try again.`);
+function chromiumFailure(source: CookieSource, e: unknown, reader: Reader | undefined): CookieReadError {
+  if (e instanceof LevelDbError) {
+    return new CookieReadError(/kept changing/.test(e.message)
+      ? `${source.browser} kept changing its Local Storage while GateRook read it. Try again.`
+      : `The Local Storage of ${source.browser} has a form GateRook doesn't know.`, { cause: e });
   }
-  if (e instanceof LevelDbError && /kept changing/.test(e.message)) {
-    return new CookieReadError(`${source.browser} kept changing its Local Storage while GateRook read it. Try again.`);
-  }
-  return new CookieReadError(`The Local Storage of ${source.browser} has a form GateRook doesn't know.`);
+  return readFailure(e, source, 'Local Storage', reader);
 }
 
-function chromiumRead(source: CookieSource, keep: ((host: string) => boolean) | null): Read {
+function chromiumRead(source: CookieSource, keep: ((host: string) => boolean) | null, reader: Reader | undefined): Read {
   const dir = join(source.dir, 'Local Storage', 'leveldb');
   if (!existsSync(join(dir, 'CURRENT'))) return { origins: new Map(), unreadable: 0 };
   const wanted = new Map<string, boolean>();
@@ -126,7 +125,7 @@ function chromiumRead(source: CookieSource, keep: ((host: string) => boolean) | 
       return d && take(d.origin) ? (keep === null ? 'presence' : 'value') : false;
     } });
   } catch (e) {
-    throw chromiumFailure(source, e);
+    throw chromiumFailure(source, e, reader);
   }
   // A key or value that doesn't decode spoils its whole origin.
   const out = new Map<string, Map<string, string> | number>();
@@ -172,34 +171,6 @@ export function firefoxOrigin(name: string): string | null {
   return webOrigin(`${m[1]}://${host}${m[4] ? `:${m[4]}` : ''}`);
 }
 
-/** A private copy of a database, deleted after `use`. */
-function withCopy<T>(file: string, source: CookieSource, use: (db: DatabaseSync) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), 'gaterook-storage-'));
-  try {
-    const copy = join(dir, 'data.sqlite');
-    try {
-      copyFileSync(file, copy);
-      for (const suffix of ['-wal', '-journal']) {
-        if (existsSync(file + suffix)) copyFileSync(file + suffix, copy + suffix);
-      }
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        throw new CookieReadError(`${source.browser} keeps its Local Storage locked. Quit ${source.browser}, then try again.`);
-      }
-      throw e;
-    }
-    const db = new DatabaseSync(copy);
-    try {
-      return use(db);
-    } finally {
-      db.close();
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 function firefoxValue(value: unknown, conversion: number, compression: number): string | null {
   // A value kept as text is UTF-8 that SQLite already decoded.
   if (typeof value === 'string') return compression === 0 ? value : null;
@@ -230,7 +201,7 @@ function firefoxEntries(db: DatabaseSync): Map<string, string> | null {
   return out;
 }
 
-function firefoxRead(source: CookieSource, keep: ((host: string) => boolean) | null): Read {
+async function firefoxRead(source: CookieSource, keep: ((host: string) => boolean) | null, reader: Reader | undefined): Promise<Read> {
   const base = join(source.dir, 'storage', 'default');
   let names: string[];
   try {
@@ -246,15 +217,14 @@ function firefoxRead(source: CookieSource, keep: ((host: string) => boolean) | n
     const file = join(base, name, 'ls', 'data.sqlite');
     if (!isFile(file)) continue;
     try {
-      if (statSync(file).size > MAX_DATABASE) {
-        unreadable++;
-        continue;
-      }
-      const entries = withCopy(file, source, (db) => (keep === null ? countRows(db) : firefoxEntries(db)));
+      // One that is too large, damaged or kept changing is left out.
+      const entries = await withSnapshot(file, { maxBytes: MAX_DATABASE }, (db) => (keep === null ? countRows(db) : firefoxEntries(db)));
       if (entries === null) unreadable++;
       else if (typeof entries === 'number' ? entries > 0 : entries.size > 0) origins.set(origin, entries);
     } catch (e) {
-      if (e instanceof CookieReadError) throw e;
+      // What the system refuses for one origin it refuses for all of them: the person has to act on it.
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') throw readFailure(e, source, 'Local Storage', reader);
       unreadable++;
     }
   }
@@ -269,8 +239,8 @@ function countRows(db: DatabaseSync): number | null {
 // ── What sign-ins ask ──────────────────────────────────────────────────────────────────────────────────────────
 
 /** The sites of a profile's Local Storage, and how many keys each has. */
-export function listStorageSites(source: CookieSource): Map<string, number> {
-  const { origins } = source.kind === 'firefox' ? firefoxRead(source, null) : chromiumRead(source, null);
+export async function listStorageSites(source: CookieSource, reader?: Reader): Promise<Map<string, number>> {
+  const { origins } = source.kind === 'firefox' ? await firefoxRead(source, null, reader) : chromiumRead(source, null, reader);
   const out = new Map<string, number>();
   for (const [origin, n] of origins) {
     const site = siteOfHost(hostOfOrigin(origin));
@@ -283,8 +253,9 @@ export function listStorageSites(source: CookieSource): Map<string, number> {
  * The Local Storage of the origins of `source` whose host `keep` takes. `unreadable` counts the origins left out: a
  * key or value that didn't decode, or more than a browser keeps for one origin.
  */
-export function readLocalStorage(source: CookieSource, keep: (host: string) => boolean): { origins: StorageOrigin[]; unreadable: number } {
-  const read = source.kind === 'firefox' ? firefoxRead(source, keep) : chromiumRead(source, keep);
+export async function readLocalStorage(source: CookieSource, keep: (host: string) => boolean,
+  reader?: Reader): Promise<{ origins: StorageOrigin[]; unreadable: number }> {
+  const read = source.kind === 'firefox' ? await firefoxRead(source, keep, reader) : chromiumRead(source, keep, reader);
   const origins: StorageOrigin[] = [];
   let unreadable = read.unreadable;
   for (const [origin, entries] of read.origins) {

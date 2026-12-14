@@ -9,14 +9,15 @@
 //   puts SHA-256 of the cookie's host before the value. `v20` (Chrome's app-bound encryption on Windows) can't be
 //   read by any other program: such cookies are counted, never imported.
 // - Firefox keeps them in `cookies.sqlite` (`moz_cookies`), not encrypted.
-// - The database is copied into a private temporary folder first: the browser may have it open, and the copy is
-//   deleted at once.
+// - The database is read as it stands while the browser runs, never copied: sqlite-snapshot.ts reads its bytes and
+//   opens them in memory. What stops a read is the system: on macOS the person allows the app that reads another app's
+//   data (Privacy & Security, Files & Folders), and on Windows a running Chromium browser keeps the file locked.
 import { createDecipheriv, createHash, pbkdf2Sync } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { getDomain } from 'tldts';
+import { SnapshotError, withSnapshot } from './sqlite-snapshot.ts';
 
 export type BrowserKind = 'chrome' | 'edge' | 'brave' | 'chromium' | 'firefox';
 export type SameSite = 'unspecified' | 'no_restriction' | 'lax' | 'strict';
@@ -60,7 +61,17 @@ export interface Environment {
   readonly platform: NodeJS.Platform;
   readonly home: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /**
+   * The app macOS asks the person about when GateRook reads a browser's files, as Files & Folders lists it: GateRook
+   * itself when installed. Unknown in a development run, which reads with the permissions of the app that started it.
+   */
+  readonly app?: string;
 }
+
+/** Who reads: what stops a read, and what the person does about it, depends on the system and the app. */
+export type Reader = Pick<Environment, 'platform' | 'app'>;
+
+const INSTALLED: Reader = { platform: process.platform, app: 'GateRook' };
 
 interface ChromiumBrowser {
   readonly kind: Exclude<BrowserKind, 'firefox'>;
@@ -90,6 +101,8 @@ export const CHROMIUM: readonly ChromiumBrowser[] = [
 const WINDOWS_EPOCH_SECONDS = 11_644_473_600;
 const MAX_ROWS = 200_000;
 const MAX_VALUE = 8192;
+/** The largest database read, and the largest WAL beside it: a cookie database is a few megabytes. */
+export const MAX_DATABASE = 64 * 1024 * 1024;
 
 /** A failure the person can act on: its message is shown as it is. */
 export class CookieReadError extends Error {}
@@ -267,39 +280,49 @@ interface Row {
   readonly expires: number | null;
 }
 
-/** Opens a private copy of a browser's database and deletes it after `use`. */
-function withCopy<T>(source: CookieSource, use: (db: DatabaseSync) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), 'gaterook-cookies-'));
+/**
+ * What the person reads when a browser's cookies or Local Storage couldn't be read: what stopped it, and what to do.
+ * A CookieReadError passes as it is.
+ */
+export function readFailure(e: unknown, source: CookieSource, what: 'cookies' | 'Local Storage', reader: Reader = INSTALLED): CookieReadError {
+  if (e instanceof CookieReadError) return e;
+  const b = source.browser;
+  const form = what === 'cookies' ? `The cookies of ${b} have a form GateRook doesn't know.` : `The Local Storage of ${b} has a form GateRook doesn't know.`;
+  if (e instanceof SnapshotError) {
+    switch (e.reason) {
+      case 'changing': return new CookieReadError(`${b} kept changing its ${what} while GateRook read ${what === 'cookies' ? 'them' : 'it'}. `
+        + 'Try again.', { cause: e });
+      case 'too-large': return new CookieReadError(what === 'cookies' ? `The cookie database of ${b} is larger than GateRook reads.`
+        : `The Local Storage of ${b} is larger than GateRook reads.`, { cause: e });
+      case 'not-a-file': return new CookieReadError(`GateRook couldn't read the ${what} of ${b}.`, { cause: e });
+      default: return new CookieReadError(form, { cause: e });
+    }
+  }
+  const code = (e as NodeJS.ErrnoException | null)?.code;
+  // Not the system's: SQLite, or a database it doesn't take.
+  if (typeof code !== 'string' || code.startsWith('ERR_')) return new CookieReadError(form, { cause: e });
+  if (code === 'EPERM' && reader.platform === 'darwin') {
+    // macOS keeps the data of one app from another until the person allows it, by the app it counts as the reader.
+    const under = reader.app ?? 'the app you started GateRook from, such as your terminal or code editor';
+    return new CookieReadError(`macOS doesn't let GateRook read the data of ${b}. In System Settings, open Privacy & Security, `
+      + `then Files & Folders, and turn on ${b} under ${under}. Then try again.`, { cause: e });
+  }
+  // Windows: a running Chromium browser opens its files for itself alone.
+  if (code === 'EBUSY' || (code === 'EPERM' && reader.platform === 'win32')) {
+    return new CookieReadError(`${b} keeps its ${what} locked while it runs. Quit ${b}, then try again.`, { cause: e });
+  }
+  if (code === 'EPERM' || code === 'EACCES') {
+    return new CookieReadError(`The system doesn't let GateRook read the ${what} of ${b}.`, { cause: e });
+  }
+  return new CookieReadError(`GateRook couldn't read the ${what} of ${b}.`, { cause: e });
+}
+
+/** Runs `use` on the browser's cookie database as it stands, read while the browser runs. */
+async function withCookies<T>(source: CookieSource, reader: Reader, use: (db: DatabaseSync) => T): Promise<T> {
   try {
-    const copy = join(dir, 'cookies.sqlite');
-    try {
-      copyFileSync(source.cookies, copy);
-      for (const suffix of ['-wal', '-journal']) {
-        if (existsSync(source.cookies + suffix)) copyFileSync(source.cookies + suffix, copy + suffix);
-      }
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        throw new CookieReadError(`${source.browser} keeps its cookies locked. Quit ${source.browser}, then try again.`);
-      }
-      throw new CookieReadError(`GateRook couldn't read the cookies of ${source.browser}.`);
-    }
-    let db: DatabaseSync;
-    try {
-      db = new DatabaseSync(copy);
-    } catch {
-      throw new CookieReadError(`The cookies of ${source.browser} couldn't be opened.`);
-    }
-    try {
-      return use(db);
-    } catch (e) {
-      if (e instanceof CookieReadError) throw e;
-      throw new CookieReadError(`The cookies of ${source.browser} have a form GateRook doesn't know.`);
-    } finally {
-      db.close();
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    return await withSnapshot(source.cookies, { maxBytes: MAX_DATABASE }, use);
+  } catch (e) {
+    throw readFailure(e, source, 'cookies', reader);
   }
 }
 
@@ -367,8 +390,8 @@ function rows(source: CookieSource, db: DatabaseSync, now: number): { rows: Row[
 }
 
 /** The sites of a profile's cookies that are still valid, and how many each has. */
-export function listSites(source: CookieSource, now = Date.now() / 1000): { site: string; cookies: number }[] {
-  return withCopy(source, (db) => {
+export function listSites(source: CookieSource, now = Date.now() / 1000, reader: Reader = INSTALLED): Promise<{ site: string; cookies: number }[]> {
+  return withCookies(source, reader, (db) => {
     const count = new Map<string, number>();
     for (const r of rows(source, db, now).rows) {
       if (!bareHost(r.host)) continue;
@@ -380,9 +403,10 @@ export function listSites(source: CookieSource, now = Date.now() / 1000): { site
 }
 
 /** Whether reading `source`'s cookies of the hosts `keep` takes needs the browser's key. */
-export function needsKey(source: CookieSource, keep: (host: string) => boolean, now = Date.now() / 1000): boolean {
+export async function needsKey(source: CookieSource, keep: (host: string) => boolean, now = Date.now() / 1000,
+  reader: Reader = INSTALLED): Promise<boolean> {
   if (source.kind === 'firefox') return false;
-  return withCopy(source, (db) => rows(source, db, now).rows.some((r) => r.encrypted !== null && keep(r.host)));
+  return withCookies(source, reader, (db) => rows(source, db, now).rows.some((r) => r.encrypted !== null && keep(r.host)));
 }
 
 /**
@@ -390,8 +414,8 @@ export function needsKey(source: CookieSource, keep: (host: string) => boolean, 
  * app-bound (`v20`) values, or values of another key.
  */
 export function readCookies(source: CookieSource, keep: (host: string) => boolean, keys: ChromiumKeys,
-  now = Date.now() / 1000): { cookies: BrowserCookie[]; unreadable: number } {
-  return withCopy(source, (db) => {
+  now = Date.now() / 1000, reader: Reader = INSTALLED): Promise<{ cookies: BrowserCookie[]; unreadable: number }> {
+  return withCookies(source, reader, (db) => {
     const { rows: all, version } = rows(source, db, now);
     const cookies: BrowserCookie[] = [];
     let unreadable = 0;

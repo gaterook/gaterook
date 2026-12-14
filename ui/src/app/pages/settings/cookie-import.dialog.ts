@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, output, signal, viewChild } from '@angular/core';
+import { afterNextRender, ChangeDetectionStrategy, Component, computed, DOCUMENT, inject, Injector, output, signal, viewChild } from '@angular/core';
 import { BrowserSignIns, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -37,6 +37,9 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content"><p class="gw-alert__body">{{ error() }}</p></div>
+            @if (failed()) {
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [id]="uid + '-retry'" (click)="retry()">Try again</button></div>
+            }
           </div>
         }
         @if (state()?.unavailable; as reason) {
@@ -57,10 +60,10 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
                   <option [value]="p.id" [selected]="p.id === profile()">{{ p.browser }} · {{ p.profile }}</option>
                 }
               </select>
-              <p class="gw-field__hint" [id]="uid + '-profile-hint'">Your computer may ask whether GateRook can read the browser’s key: choose Allow. Firefox needs no key.</p>
+              <p class="gw-field__hint" [id]="uid + '-profile-hint'">Your computer may ask whether GateRook can read the browser’s data and its key: choose Allow. Firefox needs no key.</p>
             </div>
           }
-        } @else {
+        } @else if (failed() !== 'state') {
           <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Looking for browsers"></span>
         }
         @if (profile()) {
@@ -97,7 +100,7 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
               }
               <p class="gw-field__hint" [id]="uid + '-sites-hint'">A site covers its subdomains. Importing a site again replaces its cookies and Local Storage. Never import keeps a domain out of every import and removes what was imported of it.</p>
             </fieldset>
-          } @else {
+          } @else if (failed() !== 'sites') {
             <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Reading the profile’s sites"></span>
           }
         }
@@ -112,6 +115,8 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
 export class GwCookieImport {
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
+  private readonly doc = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
   private readonly dialog = viewChild.required<GwDialog>('dlg');
 
   /** An import or an exclusion changed what is imported. */
@@ -126,6 +131,8 @@ export class GwCookieImport {
   protected readonly query = signal('');
   protected readonly busy = signal<string | null>(null);
   protected readonly error = signal<string | null>(null);
+  /** What couldn't be read, so the alert offers to read it again: the browsers, or the chosen profile's sites. */
+  protected readonly failed = signal<'state' | 'sites' | null>(null);
 
   protected readonly shown = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -141,6 +148,7 @@ export class GwCookieImport {
   /** Opens the dialog; focus returns to `opener`. */
   open(opener?: HTMLElement | null): void {
     this.error.set(null);
+    this.failed.set(null);
     this.query.set('');
     this.picked.set(new Set());
     this.sites.set(null);
@@ -150,6 +158,8 @@ export class GwCookieImport {
   }
 
   private async load(): Promise<void> {
+    this.error.set(null);
+    this.failed.set(null);
     try {
       const s = await this.desktop.browserSignIns();
       this.state.set(s);
@@ -157,7 +167,7 @@ export class GwCookieImport {
       if (keep) await this.choose(keep);
       else this.profile.set('');
     } catch (e) {
-      this.error.set(e instanceof Error ? e.message : String(e));
+      this.fail('state', e);
     }
   }
 
@@ -166,13 +176,28 @@ export class GwCookieImport {
     this.sites.set(null);
     this.picked.set(new Set());
     this.error.set(null);
+    this.failed.set(null);
     if (!id) return;
     try {
       const sites = await this.desktop.profileSites(id);
       if (this.profile() === id) this.sites.set(sites);
     } catch (e) {
-      if (this.profile() === id) this.error.set(e instanceof Error ? e.message : String(e));
+      if (this.profile() === id) this.fail('sites', e);
     }
+  }
+
+  private fail(what: 'state' | 'sites', e: unknown): void {
+    this.error.set(e instanceof Error ? e.message : String(e));
+    this.failed.set(what);
+  }
+
+  /** Reads again what failed: once the person has done what the message asked, say. */
+  protected async retry(): Promise<void> {
+    const what = this.failed();
+    if (what === 'state') await this.load();
+    else if (what === 'sites') await this.choose(this.profile());
+    // The button went with the alert: the keyboard goes on from the profile, or to the button of a new failure.
+    afterNextRender(() => this.doc.getElementById(`${this.uid}-${this.failed() ? 'retry' : 'profile'}`)?.focus(), { injector: this.injector });
   }
 
   /** "12 cookies · 3 Local Storage items", without a kind the site has none of. */

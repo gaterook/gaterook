@@ -9,6 +9,8 @@ const PROFILES = [
   { id: 'chrome:Default', browser: 'Google Chrome', profile: 'Person 1' },
   { id: 'firefox:abc.default', browser: 'Firefox', profile: 'default' },
 ];
+const MAC_BLOCKED = 'macOS doesn’t let GateRook read the data of Google Chrome. In System Settings, open Privacy & Security, then Files & Folders, '
+  + 'and turn on Google Chrome under GateRook. Then try again.';
 const SITES: ProfileSite[] = [
   { site: 'github.com', cookies: 12, storage: 3, imported: false, excluded: false },
   { site: 'bank.example', cookies: 3, storage: 0, imported: false, excluded: true },
@@ -143,14 +145,61 @@ describe('Sign-ins from your browser', () => {
   });
 
   it('shows why an import fails and keeps the dialog open', async () => {
-    desktop['importCookies']!.mockRejectedValue(new Error('Google Chrome keeps its cookies locked. Quit Google Chrome, then try again.'));
+    desktop['importCookies']!.mockRejectedValue(new Error(MAC_BLOCKED));
     const dialog = await openWith('chrome:Default');
     dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
     await settle();
     button('Import 1 site').click();
     await settle();
     expect(dialog.open).toBe(true);
-    expect(text(dialog.querySelector('[role="alert"]'))).toContain('keeps its cookies locked');
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('Files & Folders, and turn on Google Chrome under GateRook');
+    // The import button is the way to try again: the sites stay, and so does the choice.
+    expect(button('Try again')).toBeUndefined();
+    expect(button('Import 1 site')).toBeTruthy();
+  });
+
+  it('says why a profile\'s sites couldn\'t be read, without a spinner left turning, and reads them again', async () => {
+    desktop['profileSites']!.mockRejectedValueOnce(new Error(MAC_BLOCKED));
+    const dialog = await openWith('chrome:Default');
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('turn on Google Chrome under GateRook');
+    expect(dialog.querySelector('[aria-label="Reading the profile’s sites"]')).toBeNull();
+    expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
+
+    button('Try again').click();
+    await settle();
+    expect(desktop['profileSites']).toHaveBeenCalledTimes(2);
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(dialog.querySelectorAll('input[type=checkbox]').length).toBe(4);
+    expect(document.activeElement).toBe(dialog.querySelector('select'));
+
+    // Another profile starts afresh.
+    desktop['profileSites']!.mockRejectedValueOnce(new Error('Firefox kept changing its cookies while GateRook read them. Try again.'));
+    const select = dialog.querySelector<HTMLSelectElement>('select')!;
+    select.value = 'firefox:abc.default';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('Firefox kept changing');
+    select.value = 'chrome:Default';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect(button('Try again')).toBeUndefined();
+  });
+
+  it('looks for the browsers again when they couldn\'t be listed', async () => {
+    desktop['browserSignIns']!.mockRejectedValueOnce(new Error('GateRook couldn\'t do that with your browser\'s sign-ins.'));
+    button('Import cookies…').click();
+    await settle();
+    const dialog = root.querySelector<HTMLDialogElement>('dialog')!;
+    expect(text(dialog.querySelector('[role="alert"]'))).toContain('couldn\'t do that');
+    expect(dialog.querySelector('[aria-label="Looking for browsers"]')).toBeNull();
+    const retry = button('Try again');
+    retry.focus();
+    retry.click();
+    await settle();
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    expect([...dialog.querySelector<HTMLSelectElement>('select')!.options].map((o) => o.text)).toEqual(['Choose a profile', 'Google Chrome · Person 1', 'Firefox · default']);
+    expect(document.activeElement).toBe(dialog.querySelector('select'));
   });
 
   it('says why imports are unavailable and refuses to import', async () => {
@@ -170,7 +219,7 @@ describe('Sign-ins from your browser', () => {
 
   it('imports the cookies when the profile\'s Local Storage can\'t be read, and says why it wasn\'t', async () => {
     desktop['importCookies']!.mockResolvedValue({ sites: 1, cookies: 12, storage: 0, unreadable: 0, state,
-      storageError: 'Google Chrome keeps its Local Storage locked. Quit Google Chrome, then try again.' });
+      storageError: 'Google Chrome keeps its Local Storage locked while it runs. Quit Google Chrome, then try again.' });
     const dialog = await openWith('chrome:Default');
     dialog.querySelector<HTMLInputElement>('input[value="github.com"]')!.click();
     await settle();
@@ -178,7 +227,7 @@ describe('Sign-ins from your browser', () => {
     await settle();
     expect(dialog.open).toBe(false);
     expect(toasts.show).toHaveBeenCalledWith({ tone: 'warning', title: 'Sign-ins imported',
-      body: '12 cookies of 1 site from Google Chrome · Person 1. Google Chrome keeps its Local Storage locked. Quit Google Chrome, then try again.' });
+      body: '12 cookies of 1 site from Google Chrome · Person 1. Google Chrome keeps its Local Storage locked while it runs. Quit Google Chrome, then try again.' });
   });
 
   it('says nothing was imported when no cookie or Local Storage could be read', async () => {

@@ -236,10 +236,13 @@ export class BrowserSignIns {
   private async profileSites(id: unknown): Promise<ProfileSite[]> {
     const source = this.source(id);
     const sites = new Map<string, { cookies: number; storage: number }>();
-    for (const s of listSites(source, this.now() / 1000)) sites.set(s.site, { cookies: s.cookies, storage: 0 });
+    const reader = this.o.environment;
+    for (const s of await listSites(source, this.now() / 1000, reader)) sites.set(s.site, { cookies: s.cookies, storage: 0 });
     // A site may keep its sign-in in Local Storage only; one that can't be read lists its cookies alone.
     try {
-      for (const [site, storage] of listStorageSites(source)) sites.set(site, { cookies: sites.get(site)?.cookies ?? 0, storage });
+      for (const [site, storage] of await listStorageSites(source, reader)) {
+        sites.set(site, { cookies: sites.get(site)?.cookies ?? 0, storage });
+      }
     } catch (e) {
       this.o.log(`browser sign-ins: the Local Storage of ${source.browser} couldn't be listed: ${(e as Error).message}`);
     }
@@ -281,16 +284,18 @@ export class BrowserSignIns {
       if (chosen.size === 0) throw new CookieReadError('Every site you chose is on the list of domains never imported.');
       const keep = (host: string): boolean => chosen.has(siteOfHost(host)) && !this.excluded(host);
       const now = this.now() / 1000;
-      const keys = needsKey(source, keep, now) ? await this.o.keys(source) : {};
-      const { cookies, unreadable } = readCookies(source, keep, keys, now);
-      for (const spec of Object.values(keys)) spec?.key.fill(0);
+      const reader = this.o.environment;
+      const keys = await needsKey(source, keep, now, reader) ? await this.o.keys(source) : {};
+      const { cookies, unreadable } = await readCookies(source, keep, keys, now, reader).finally(() => {
+        for (const spec of Object.values(keys)) spec?.key.fill(0);
+      });
       // Local Storage that can't be read doesn't stop the cookies: the result says why it didn't come.
       let origins: StorageOrigin[] = [];
       let storageError: string | null = null;
       try {
-        const read = readLocalStorage(source, keep);
-        origins = read.origins;
-        if (read.unreadable) this.o.log(`browser sign-ins: the Local Storage of ${read.unreadable} origins was left out`);
+        const stored = await readLocalStorage(source, keep, reader);
+        origins = stored.origins;
+        if (stored.unreadable) this.o.log(`browser sign-ins: the Local Storage of ${stored.unreadable} origins was left out`);
       } catch (e) {
         storageError = e instanceof CookieReadError ? e.message : `GateRook couldn't read the Local Storage of ${source.browser}.`;
         if (!(e instanceof CookieReadError)) this.o.log(`browser sign-ins: reading Local Storage failed: ${(e as Error).message}`);
