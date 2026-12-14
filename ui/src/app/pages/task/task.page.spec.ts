@@ -108,6 +108,7 @@ beforeEach(() => {
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
     previewRun: vi.fn().mockResolvedValue(preview({ key: 'ORD-485' })),
     startRun: vi.fn(),
+    rememberRunMode: vi.fn().mockResolvedValue({ mode: 'edit' }),
     interruptRun: vi.fn().mockResolvedValue(run()),
     stopRun: vi.fn().mockResolvedValue(run({ state: 'stopped' })),
     resumeRun: vi.fn().mockResolvedValue(run()),
@@ -2713,11 +2714,14 @@ describe('Task: not started', () => {
     await click(button('Cancel', dialog));
     expect(dialog.open).toBe(false);
     expect(mode()).toBe('edit');
+    expect(api['rememberRunMode']).not.toHaveBeenCalled();
 
     await pick('bypass');
     await click(button('Bypass permissions', dialog));
     expect(dialog.open).toBe(false);
     expect(mode()).toBe('bypass');
+    // The confirmed mode is the one every later task starts in.
+    expect(api['rememberRunMode']).toHaveBeenCalledExactlyOnceWith('bypass');
   });
 
   it('shows the chosen agent at once while the new preview is still loading', async () => {
