@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { DesktopBridge } from './desktop-bridge';
+import { BrowserAccessRefused, DesktopBridge } from './desktop-bridge';
 
 /** What the desktop tells the page about incoming connections: taken as data from another process, shape by shape. */
 describe('DesktopBridge: incoming connections', () => {
@@ -347,5 +347,50 @@ describe('DesktopBridge: links in a conversation', () => {
     await expect(bridge({ platform: 'darwin' }).openChatLink(link)).rejects.toThrow(
       'Open the link from the current GateRook desktop app.',
     );
+  });
+});
+
+/** What main answers a sign-ins action with when macOS refused a read: data from another process, checked before it is shown. */
+describe('DesktopBridge: browser sign-ins', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (browserSignIns: (...args: unknown[]) => Promise<unknown>): DesktopBridge => {
+    host.gwDesktop = { platform: 'darwin', browserSignIns };
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('turns a refusal into the error the dialog shows, and takes nothing else for one', async () => {
+    const message = 'macOS doesn’t let GateRook read the data of Google Chrome.';
+    let answer: unknown = { refused: { message, browser: 'Google Chrome', app: 'GateRook' } };
+    const b = bridge(() => Promise.resolve(answer));
+    const refused = await b.profileSites('chrome:Default').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(BrowserAccessRefused);
+    expect(refused).toMatchObject({ message, browser: 'Google Chrome', app: 'GateRook' });
+    answer = { refused: { message, browser: 'Brave Browser', app: null } };
+    await expect(b.importCookies('chrome:Default', ['github.com'])).rejects.toMatchObject({ browser: 'Brave Browser', app: null });
+    for (const junk of [{ refused: null }, { refused: { message, browser: '<b>x</b>', app: 'GateRook' } },
+      { refused: { message, browser: 'Google Chrome', app: '/Applications/GateRook.app' } }, { refused: { message: ' ', browser: 'Google Chrome', app: null } },
+      { refused: { message, browser: 'Google Chrome' } }]) {
+      answer = junk;
+      const e = await b.profileSites('chrome:Default').catch((x: unknown) => x);
+      expect(e).not.toBeInstanceOf(BrowserAccessRefused);
+      expect((e as Error).message).toBe('GateRook could not do that with your browser’s sign-ins. Try again.');
+    }
+    answer = [{ site: 'github.com', cookies: 1, storage: 0, imported: false, excluded: false }];
+    expect(await b.profileSites('chrome:Default')).toEqual(answer);
+  });
+
+  it('asks main to open Files & Folders, naming no address', async () => {
+    const calls: unknown[][] = [];
+    const b = bridge((...args) => {
+      calls.push(args);
+      return Promise.resolve(null);
+    });
+    await b.openBrowserAccessSettings();
+    expect(calls).toEqual([['settings']]);
   });
 });

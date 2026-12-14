@@ -1,5 +1,5 @@
 import { afterNextRender, ChangeDetectionStrategy, Component, computed, DOCUMENT, inject, Injector, output, signal, viewChild } from '@angular/core';
-import { BrowserSignIns, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
+import { BrowserAccessRefused, BrowserSignIns, DesktopBridge, ProfileSite } from '../../core/desktop/desktop-bridge';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
@@ -23,6 +23,9 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
     .ci-site .gw-checkbox { min-inline-size: 0; }
     .ci-tools { display: flex; align-items: center; gap: var(--gw-space-2); }
     .ci-tools > .gw-search { flex: 1 1 auto; }
+    /* The kit takes the numbers off lists with a class: the steps keep theirs. */
+    .ci-steps { margin: 0; padding-inline-start: var(--gw-space-5); list-style: decimal; }
+    .ci-steps > li + li { margin-block-start: var(--gw-space-0-5); }
   `,
   template: `
     <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #dlg="gwDialog" [attr.aria-labelledby]="uid + '-t'" [attr.aria-describedby]="uid + '-d'">
@@ -33,7 +36,29 @@ const count = (n: number, one: string, many: string): string => `${n.toLocaleStr
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body gw-stack">
-        @if (error()) {
+        @if (refusal(); as r) {
+          <!-- macOS keeps the browser's data from GateRook: what the person does, then the pane where they do it. -->
+          <div class="gw-alert gw-alert--warning" role="alert">
+            <svg lucideIcon="folder-lock" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">macOS doesn’t let GateRook read {{ r.browser }}’s data</p>
+              <ol class="gw-alert__body ci-steps">
+                <li>Choose <strong>Open System Settings</strong>. It opens Privacy &amp; Security › Files &amp; Folders.</li>
+                <li>@if (r.app) {Expand <strong>{{ r.app }}</strong>} @else {Expand the app you started GateRook from, such as your terminal or code editor,} and turn on <strong>{{ r.browser }}</strong>.</li>
+                <li>Come back and choose <strong>{{ failed() ? 'Try again' : 'Import' }}</strong>.</li>
+              </ol>
+              @if (settingsNote(); as note) {
+                <p class="gw-alert__body gw-text-caption" role="status">{{ note }}</p>
+              }
+              <div class="gw-alert__actions">
+                <button class="gw-btn gw-btn--sm" type="button" [id]="uid + '-settings'" (click)="openSettings()">Open System Settings</button>
+                @if (failed()) {
+                  <button class="gw-btn gw-btn--sm" type="button" [id]="uid + '-retry'" (click)="retry()">Try again</button>
+                }
+              </div>
+            </div>
+          </div>
+        } @else if (error()) {
           <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content"><p class="gw-alert__body">{{ error() }}</p></div>
@@ -131,6 +156,10 @@ export class GwCookieImport {
   protected readonly query = signal('');
   protected readonly busy = signal<string | null>(null);
   protected readonly error = signal<string | null>(null);
+  /** macOS keeps the browser's data from GateRook: the alert says what to turn on, and opens Files & Folders. */
+  protected readonly refusal = signal<BrowserAccessRefused | null>(null);
+  /** Why System Settings didn't open, when it didn't. */
+  protected readonly settingsNote = signal<string | null>(null);
   /** What couldn't be read, so the alert offers to read it again: the browsers, or the chosen profile's sites. */
   protected readonly failed = signal<'state' | 'sites' | null>(null);
 
@@ -147,7 +176,7 @@ export class GwCookieImport {
 
   /** Opens the dialog; focus returns to `opener`. */
   open(opener?: HTMLElement | null): void {
-    this.error.set(null);
+    this.clearError();
     this.failed.set(null);
     this.query.set('');
     this.picked.set(new Set());
@@ -158,7 +187,7 @@ export class GwCookieImport {
   }
 
   private async load(): Promise<void> {
-    this.error.set(null);
+    this.clearError();
     this.failed.set(null);
     try {
       const s = await this.desktop.browserSignIns();
@@ -175,7 +204,7 @@ export class GwCookieImport {
     this.profile.set(id);
     this.sites.set(null);
     this.picked.set(new Set());
-    this.error.set(null);
+    this.clearError();
     this.failed.set(null);
     if (!id) return;
     try {
@@ -187,8 +216,30 @@ export class GwCookieImport {
   }
 
   private fail(what: 'state' | 'sites', e: unknown): void {
-    this.error.set(e instanceof Error ? e.message : String(e));
+    this.showError(e);
     this.failed.set(what);
+  }
+
+  private clearError(): void {
+    this.error.set(null);
+    this.refusal.set(null);
+    this.settingsNote.set(null);
+  }
+
+  private showError(e: unknown): void {
+    this.error.set(e instanceof Error ? e.message : String(e));
+    this.refusal.set(e instanceof BrowserAccessRefused ? e : null);
+    this.settingsNote.set(null);
+  }
+
+  /** Opens Files & Folders in System Settings, where the person turns the browser on for GateRook. */
+  protected async openSettings(): Promise<void> {
+    this.settingsNote.set(null);
+    try {
+      await this.desktop.openBrowserAccessSettings();
+    } catch {
+      this.settingsNote.set('System Settings didn’t open. Open it from the Apple menu, then Privacy & Security › Files & Folders.');
+    }
   }
 
   /** Reads again what failed: once the person has done what the message asked, say. */
@@ -225,7 +276,7 @@ export class GwCookieImport {
   protected async exclude(site: string, excluded: boolean): Promise<void> {
     if (this.busy()) return;
     this.busy.set(`exclude ${site}`);
-    this.error.set(null);
+    this.clearError();
     try {
       const s = await this.desktop.excludeDomain(site, excluded);
       this.state.set(s);
@@ -233,7 +284,7 @@ export class GwCookieImport {
       if (excluded) this.toggle(site, false);
       this.changed.emit(s);
     } catch (e) {
-      this.error.set(e instanceof Error ? e.message : String(e));
+      this.showError(e);
     } finally {
       this.busy.set(null);
     }
@@ -242,7 +293,7 @@ export class GwCookieImport {
   protected async run(): Promise<void> {
     if (!this.canImport() || this.busy()) return;
     this.busy.set('import');
-    this.error.set(null);
+    this.clearError();
     const from = this.profileLabel();
     try {
       const r = await this.desktop.importCookies(this.profile(), [...this.picked()]);
@@ -256,7 +307,7 @@ export class GwCookieImport {
         body: got ? `${got} of ${count(r.sites, 'site', 'sites')} from ${from}.${notes}`
           : `No cookie or Local Storage of the chosen sites could be read.${notes}` });
     } catch (e) {
-      this.error.set(e instanceof Error ? e.message : String(e));
+      this.showError(e);
     } finally {
       this.busy.set(null);
     }

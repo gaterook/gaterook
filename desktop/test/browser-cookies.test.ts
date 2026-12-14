@@ -235,6 +235,24 @@ test('what stopped a read says what the person does: macOS names the app to allo
   assert.equal(readFailure(own, source, 'cookies', { platform: 'darwin' }), own);
 });
 
+test('a read macOS refused says what to turn on, and under which app, for the page to show; no other failure does', () => {
+  const os = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: open '/profile/Cookies'`), { code });
+  const chrome = chromeSource('/profile/Cookies');
+  assert.deepEqual(readFailure(os('EPERM'), chrome, 'cookies', { platform: 'darwin', app: 'GateRook' }).refusal, { browser: 'Google Chrome', app: 'GateRook' });
+  // A development run: macOS counts it as the app that started it, which only the person sees in the list.
+  assert.deepEqual(readFailure(os('EPERM'), chrome, 'Local Storage', { platform: 'darwin' }).refusal, { browser: 'Google Chrome', app: null });
+  // System Settings names a browser by its app: Brave's switch is "Brave Browser".
+  const brave: CookieSource = { id: 'brave:Default', kind: 'brave', browser: 'Brave', profile: 'P', root: '/x', dir: '/x', cookies: '/x/Cookies' };
+  const refused = readFailure(os('EPERM'), brave, 'cookies', { platform: 'darwin', app: 'GateRook' });
+  assert.deepEqual(refused.refusal, { browser: 'Brave Browser', app: 'GateRook' });
+  assert.match(refused.message, /^macOS doesn't let GateRook read the data of Brave\. .* turn on Brave Browser under GateRook\./);
+  for (const [code, platform] of [['EPERM', 'win32'], ['EBUSY', 'win32'], ['EPERM', 'linux'], ['EACCES', 'darwin'], ['EIO', 'darwin']] as const) {
+    assert.equal(readFailure(os(code), chrome, 'cookies', { platform }).refusal, null, `${code} on ${platform}`);
+  }
+  assert.equal(readFailure(new SnapshotError('changing', 'x'), chrome, 'cookies', { platform: 'darwin' }).refusal, null);
+  assert.equal(new CookieReadError('Choose the sites to import.').refusal, null);
+});
+
 test('macOS: the helper is asked for the fixed item of the browser only, and its refusals become actions', async () => {
   const source: CookieSource = { id: 'brave:Default', kind: 'brave', browser: 'Brave', profile: 'P', root: '/x', dir: '/x', cookies: '/x/Cookies' };
   const calls: { file: string; args: readonly string[]; input: string }[] = [];

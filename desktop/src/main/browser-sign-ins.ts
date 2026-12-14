@@ -27,7 +27,7 @@ import {
   hostOfOrigin, listStorageSites, ORIGIN_UNITS, readLocalStorage, storageUnits, webOrigin, type StorageChange, type StorageOrigin,
 } from './browser-storage.ts';
 import type { SafeStorageLike } from './file-key.ts';
-import type { BrowserSignIns as State, CookieImportResult, ImportedSite, ProfileSite } from '../shared/contract.ts';
+import type { BrowserReadRefused, BrowserSignIns as State, CookieImportResult, ImportedSite, ProfileSite } from '../shared/contract.ts';
 
 const META = 'browser-sign-ins.json';
 const STORE = 'browser-sign-ins.bin';
@@ -86,6 +86,20 @@ export interface SignInsOptions {
   readonly now?: () => number;
   /** The profiles: findSources of the environment unless a test gives its own. */
   readonly sources?: () => CookieSource[];
+  /** Opens MAC_FILES_AND_FOLDERS in System Settings (macOS). */
+  readonly openSettings?: () => Promise<void>;
+}
+
+/** Where macOS lets an app read another app's data: System Settings › Privacy & Security › Files & Folders. */
+export const MAC_FILES_AND_FOLDERS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders';
+
+/**
+ * A read macOS refused, as the answer to the page: an Error reaches the page as its message alone, and the dialog
+ * needs the browser and the app to say what to turn on, with a button that opens Files & Folders.
+ */
+export function refusalAnswer(e: unknown): BrowserReadRefused | null {
+  if (!(e instanceof CookieReadError) || !e.refusal) return null;
+  return { refused: { message: e.message, browser: e.refusal.browser, app: e.refusal.app } };
 }
 
 interface SiteRecord {
@@ -194,7 +208,7 @@ export class BrowserSignIns {
   // ── What the page asks ─────────────────────────────────────────────────────────────────────────────────────────
 
   /** The person's action from the app's window, checked here: the page is not trusted with its arguments. */
-  async action(action: unknown, arg?: unknown): Promise<State | ProfileSite[] | CookieImportResult> {
+  async action(action: unknown, arg?: unknown): Promise<State | ProfileSite[] | CookieImportResult | null> {
     switch (action) {
       case 'state': return this.state();
       case 'sites': return this.profileSites(arg);
@@ -205,8 +219,16 @@ export class BrowserSignIns {
       case 'remove': return this.remove(arg);
       case 'exclude': return this.exclude(arg, true);
       case 'include': return this.exclude(arg, false);
+      case 'settings': return this.openSettings();
       default: throw new Error('Unknown sign-in action.');
     }
+  }
+
+  /** Opens Files & Folders, where the person lets GateRook read a browser's data: only macOS keeps it from GateRook. */
+  private async openSettings(): Promise<null> {
+    if (this.o.environment.platform !== 'darwin' || !this.o.openSettings) throw new Error('Only macOS keeps a browser\'s data from GateRook.');
+    await this.o.openSettings();
+    return null;
   }
 
   async state(): Promise<State> {

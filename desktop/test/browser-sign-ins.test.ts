@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import type { CookieSource } from '../src/main/browser-cookies.ts';
-import { BrowserSignIns, type CookieJar, type JarCookie, type JarCookieDetails } from '../src/main/browser-sign-ins.ts';
+import { CookieReadError, type CookieSource } from '../src/main/browser-cookies.ts';
+import {
+  BrowserSignIns, MAC_FILES_AND_FOLDERS, refusalAnswer, type CookieJar, type JarCookie, type JarCookieDetails,
+} from '../src/main/browser-sign-ins.ts';
 import { ORIGIN_UNITS } from '../src/main/browser-storage.ts';
 import type { BrowserSignIns as State, CookieImportResult, ProfileSite } from '../src/shared/contract.ts';
 import { chromiumBytes, chromiumKey, writeDatabase } from './leveldb-fixture.ts';
@@ -215,6 +217,38 @@ test('the page can\'t name a path, an unknown profile or a malformed site; nothi
   const u = unprotected();
   assert.match((await state(u)).unavailable ?? '', /can't protect/);
   await assert.rejects(u.action('import', { profile: 'chrome:Default', sites: ['example.com'] }), /can't protect/);
+});
+
+test('a read macOS refused reaches the page as what to turn on; every other failure stays an error', () => {
+  const message = 'macOS doesn\'t let GateRook read the data of Google Chrome.';
+  assert.deepEqual(refusalAnswer(new CookieReadError(message, { refusal: { browser: 'Google Chrome', app: 'GateRook' } })),
+    { refused: { message, browser: 'Google Chrome', app: 'GateRook' } });
+  assert.deepEqual(refusalAnswer(new CookieReadError(message, { refusal: { browser: 'Google Chrome', app: null } })),
+    { refused: { message, browser: 'Google Chrome', app: null } });
+  assert.equal(refusalAnswer(new CookieReadError('Google Chrome keeps its cookies locked while it runs.')), null);
+  assert.equal(refusalAnswer(new Error('Unknown sign-in action.')), null);
+  assert.equal(refusalAnswer(undefined), null);
+});
+
+test('the page has main open Files & Folders, on macOS only, and can\'t choose what opens', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gw-sign-ins-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let opened = 0;
+  const open = async (): Promise<void> => {
+    opened++;
+  };
+  const make = (platform: NodeJS.Platform, openSettings?: () => Promise<void>): BrowserSignIns => new BrowserSignIns({
+    dir: join(dir, platform), safe: safe(true), log: () => {}, environment: { platform, home: dir, env: {} }, now: () => NOW,
+    sources: () => [], keys: async () => ({}), ...(openSettings ? { openSettings } : {}) });
+  assert.equal(MAC_FILES_AND_FOLDERS, 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders');
+  assert.equal(await make('darwin', open).action('settings'), null);
+  // An argument from the page changes nothing: the opener takes none.
+  assert.equal(await make('darwin', open).action('settings', 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera'), null);
+  assert.equal(opened, 2);
+  await assert.rejects(make('win32', open).action('settings'), /Only macOS/);
+  await assert.rejects(make('linux', open).action('settings'), /Only macOS/);
+  await assert.rejects(make('darwin').action('settings'), /Only macOS/);
+  assert.equal(opened, 2);
 });
 
 test('a store this computer can\'t open any more starts empty, and says so', async (t) => {

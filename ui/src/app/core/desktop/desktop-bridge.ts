@@ -112,6 +112,9 @@ export interface IncomingAnswer extends IncomingConnections {
   readonly settings: boolean;
 }
 
+/** A name main gives the page to show, never markup or a path: letters, digits, spaces and a few marks. */
+const PLAIN_NAME = /^[\p{L}\p{N} ._()-]{1,60}$/u;
+
 function incoming(value: unknown): IncomingConnections | null {
   if (typeof value !== 'object' || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -119,8 +122,7 @@ function incoming(value: unknown): IncomingConnections | null {
   const system = v['system'];
   if (state !== 'allowed' && state !== 'not-asked' && state !== 'blocked' && state !== 'unknown') return null;
   const program = v['program'];
-  // A name to show, never markup or a path: letters, digits, spaces and a few marks.
-  const named = typeof program === 'string' && /^[\p{L}\p{N} ._()-]{1,60}$/u.test(program) ? { program } : {};
+  const named = typeof program === 'string' && PLAIN_NAME.test(program) ? { program } : {};
   return { state, system: system === 'macos' || system === 'windows' ? system : 'other', ...named };
 }
 
@@ -234,6 +236,34 @@ export interface CookieImportResult {
   readonly storageError: string | null;
   readonly unreadable: number;
   readonly state: BrowserSignIns;
+}
+
+/**
+ * macOS keeps the browser's data from GateRook (docs/coding-agents.md §6.8): the person turns `browser` on under `app`
+ * in System Settings › Privacy & Security › Files & Folders. `app` is null in a development run, which macOS counts as
+ * the app that started it.
+ */
+export class BrowserAccessRefused extends Error {
+  readonly browser: string;
+  readonly app: string | null;
+
+  constructor(message: string, browser: string, app: string | null) {
+    super(message);
+    this.name = 'BrowserAccessRefused';
+    this.browser = browser;
+    this.app = app;
+  }
+}
+
+/** Main's answer when macOS refused a read, `{ refused: { message, browser, app } }`, as the error the page shows. */
+function refusedRead(refused: unknown): Error {
+  const r = (typeof refused === 'object' && refused !== null ? refused : {}) as Record<string, unknown>;
+  const { message, browser, app } = r;
+  if (typeof message !== 'string' || !message.trim() || message.length > 1000 || typeof browser !== 'string' || !PLAIN_NAME.test(browser)
+    || (app !== null && (typeof app !== 'string' || !PLAIN_NAME.test(app)))) {
+    return new Error('GateRook could not do that with your browser’s sign-ins. Try again.');
+  }
+  return new BrowserAccessRefused(message, browser, app);
 }
 
 /** What the person does in a run's browser. */
@@ -702,11 +732,15 @@ export class DesktopBridge {
 
   private async signIns<T>(action: string, arg?: unknown): Promise<T> {
     if (!this.desktop?.browserSignIns) throw new Error('Import sign-ins from the GateRook desktop app.');
+    let answer: unknown;
     try {
-      return (await (arg === undefined ? this.desktop.browserSignIns(action) : this.desktop.browserSignIns(action, arg))) as T;
+      answer = await (arg === undefined ? this.desktop.browserSignIns(action) : this.desktop.browserSignIns(action, arg));
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not do that with your browser’s sign-ins. Try again.'));
     }
+    // macOS refused a read: main says so as data, since an error would bring its message alone.
+    if (typeof answer === 'object' && answer !== null && 'refused' in answer) throw refusedRead(answer.refused);
+    return answer as T;
   }
 
   /** The browser profiles on this computer, the imported sites, and the domains never imported. */
@@ -731,6 +765,11 @@ export class DesktopBridge {
   /** Never imports `domain` and what lies under it again, and removes what was imported of it; or allows it again. */
   excludeDomain(domain: string, excluded: boolean): Promise<BrowserSignIns> {
     return this.signIns(excluded ? 'exclude' : 'include', domain);
+  }
+
+  /** Opens Files & Folders in macOS's System Settings, where the person lets GateRook read a browser's data. */
+  async openBrowserAccessSettings(): Promise<void> {
+    await this.signIns('settings');
   }
 
   onRunBrowserState(cb: (state: RunBrowserState) => void): () => void {
