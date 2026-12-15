@@ -290,6 +290,11 @@ class RunsApiIT {
         if [ -e "$here/gh-fails" ]; then
           echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4
         fi
+        case "$1 $2 $3" in
+          "pr list "*) cat "$here/list.json"; exit $?;;
+          "api "*"/git/ref/heads/"*) cat "$here/ref.json"; exit $?;;
+          "api "*"/merge") echo "$*" >> "$here/merges"; echo '{"merged":true}'; exit 0;;
+        esac
         for a in "$@"; do case "$a" in --repo=*) echo "https://${a#--repo=}/pull/42";; esac; done
         """);
     Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
@@ -3281,6 +3286,107 @@ class RunsApiIT {
   }
 
   // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void repositoryPullRequestsAreBoundToOneReviewedWorktreeAndVerifiedOnGitHub() throws Exception {
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode previous = pay(scopes);
+    var keep = Map.of("id", previous.at("/folders/0/id").asString(), "baseBranch", "main");
+    Path web = TestRepos.init(userHome.resolve("code/web-pr"));
+    String token = core.bean(FileGrants.class).grant(web, FileGrants.Purpose.PROJECT_FOLDER);
+    api.expect(200, HttpMethod.PUT, scopes, Map.of("scope", "PAY", "version", previous.get("version").asLong(),
+        "folders", List.of(keep, Map.of("folderToken", token, "baseBranch", "main"))));
+    JsonNode run = start("say Ready.", "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    Path bin = gh.getParent();
+    try {
+      awaitRun(id, RunsApiIT::idle, "the workspace turn to end");
+      Path shop = Path.of(run.at("/repositories/0/worktree").asString());
+      Path tree = Path.of(run.at("/repositories/1/worktree").asString());
+      String branch = run.at("/repositories/1/branch").asString();
+      String key = run.at("/repositories/1/id").asString();
+      String baseSha = TestRepos.head(tree);
+      TestRepos.git(tree, "remote", "add", "origin", "git@github.com:acme/web.git");
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/main", baseSha);
+      Files.writeString(shop.resolve("other.txt"), "unpublished");
+      Files.writeString(tree.resolve("web.txt"), "publish me");
+      JsonNode plan = plan(id);
+      assertThat(plan.get("problems")).isNotEmpty(); // The other repository has no remote.
+      JsonNode pr = plan.at("/repositories/1/pr");
+      assertThat(pr.path("repository").asString()).isEqualTo("github.com/acme/web");
+      String publish = route + "/agent-publication";
+      var request = JSON.createObjectNode().put("action", "pr").put("prMode", "regular")
+          .put("agentGeneration", run.path("agentGeneration").asLong())
+          .put("headSha", pr.get("headSha").asString()).put("treeSha", pr.get("treeSha").asString());
+      request.putObject("targets").putObject(key).put("branch", "main").put("sha", baseSha);
+      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("prMode", "unknown"));
+      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "merge"));
+      var extra = request.deepCopy();
+      extra.putObject("targets").putObject("unknown").put("branch", "main").put("sha", baseSha);
+      api.expect(409, HttpMethod.POST, publish, extra);
+      Files.writeString(tree.resolve("web.txt"), "changed meanwhile");
+      api.expect(409, HttpMethod.POST, publish, request);
+      Files.writeString(tree.resolve("web.txt"), "publish me");
+      Files.writeString(shop.resolve("other.txt"), "new unrelated work");
+      for (String mode : List.of("regular", "draft", "manual")) {
+        api.expect(200, HttpMethod.POST, publish, request.put("prMode", mode));
+        awaitRun(id, RunsApiIT::idle, "the PR request to reach the agent");
+        String sent = said(id).getLast();
+        assertThat(sent).contains(tree.getFileName().toString(), "github.com/acme/web", "Push URL SHA-256")
+            .doesNotContain(shop.getFileName().toString());
+        if (mode.equals("manual")) {
+          assertThat(sent).contains("Do not create a pull request").doesNotContain("Open or reuse");
+        } else {
+          assertThat(sent).contains(mode.equals("draft") ? "draft pull request" : "regular pull request");
+        }
+      }
+
+      String path = route + "/repositories/" + key + "/pull-request";
+      String compare = path + "?manualTree=" + pr.get("treeSha").asString();
+      Files.writeString(bin.resolve("list.json"), "[]");
+      api.expect(409, HttpMethod.GET, compare, null); // Agent has not committed this work yet.
+      TestRepos.commit(tree, "web.txt", "publish me", "Web change");
+      String sha = TestRepos.head(tree);
+      Files.writeString(bin.resolve("ref.json"), JSON.writeValueAsString(Map.of("ref", "refs/heads/" + branch,
+          "object", Map.of("type", "commit", "sha", sha))));
+      assertThat(api.ok(compare).path("compareUrl").asString())
+          .isEqualTo("https://github.com/acme/web/compare/main..." + branch + "?expand=1");
+      String url = "https://github.com/acme/web/pull/42";
+      var current = JSON.createObjectNode().put("number", 42).put("url", url).put("baseRefName", "main")
+          .put("headRefName", branch).put("headRefOid", sha).put("state", "OPEN").put("isDraft", false)
+          .put("isCrossRepository", false);
+      Files.writeString(bin.resolve("list.json"), List.of(current).toString());
+      assertThat(api.ok(path).at("/pull/url").asString()).isEqualTo(url);
+      var merge = JSON.createObjectNode().put("agentGeneration", run.path("agentGeneration").asLong())
+          .put("number", 42).put("url", url).put("base", "main").put("headSha", sha);
+      assertThat(api.sendUnsigned(HttpMethod.POST, path + "/merge", merge).status()).isEqualTo(401);
+      api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("agentGeneration", 99));
+      api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("base", "wrong"));
+      api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("url", url.replace("web", "other")));
+      api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("headSha", baseSha));
+      TestRepos.git(tree, "update-ref", "refs/replace/" + baseSha, sha);
+      try {
+        api.expect(409, HttpMethod.POST, path + "/merge", merge);
+      } finally {
+        TestRepos.git(tree, "update-ref", "-d", "refs/replace/" + baseSha);
+      }
+      TestRepos.git(tree, "remote", "set-url", "--push", "origin", "git@github.com:fork/web.git");
+      api.expect(409, HttpMethod.GET, path, null);
+      api.expect(409, HttpMethod.POST, path + "/merge", merge);
+      TestRepos.git(tree, "config", "--unset", "remote.origin.pushurl");
+      assertThat(bin.resolve("merges")).doesNotExist();
+      assertThat(api.expect(200, HttpMethod.POST, path + "/merge", merge).path("state").asString()).isEqualTo("merged");
+      assertThat(Files.readAllLines(bin.resolve("merges"))).singleElement().asString()
+          .contains("repos/acme/web/pulls/42/merge", "sha=" + sha);
+      assertThat(Files.readString(shop.resolve("other.txt"))).isEqualTo("new unrelated work");
+      assertThat(Files.readString(bin.resolve("gh-env.txt"))).doesNotContain(JIRA_TOKEN, GITHUB_TOKEN);
+    } finally {
+      api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", run.path("branch").asString()));
+      api.expect(200, HttpMethod.PUT, scopes, Map.of("scope", "PAY", "version", pay(scopes).get("version").asLong(),
+          "folders", List.of(keep)));
+    }
+  }
 
   @Test
   void aLocalMergeOffersOnlyTheRepositoryDevelopDoesNotAlreadyContain() throws Exception {

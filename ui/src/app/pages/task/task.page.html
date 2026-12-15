@@ -460,20 +460,21 @@
           <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
         } @else if (changedCount()) {
           <details class="work-activity">
-            <summary>{{ changesText() }}</summary>
+            <summary><ng-container [ngTemplateOutlet]="changeTotals" /></summary>
             <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
           </details>
         } @else if (diff()) {<p class="gw-text-small gw-fg-muted">No changes in the worktree.</p>}
         @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
         @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
         @if (r.repositories?.length || r.branch) {
-          <details class="work-activity">
+          <details class="work-activity" [open]="showActions() && !!r.repositories?.length">
             <summary>@if (multiRepo) {Repositories ({{ r.repositories?.length }})} @else {Repository}</summary>
             <ul class="work-details-stack">
-              @for (repo of r.repositories; track repo.id) {
-                <li class="gw-stack gw-stack--sm">
-                  <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ fileName(repo.folder) }}</p>
-                  <gw-branch-badge [branch]="repo.branch" />
+              @for (repo of repositoryRows(); track repo.key) {
+                <li>
+                  <gw-repository-pr [run]="r" [repo]="repo" [name]="fileName(repo.folder)"
+                    [plan]="planError() ? null : plan()" [publish]="publishWithAgent"
+                    [enabled]="showActions() && !busy() && !publicationPending()" />
                 </li>
               } @empty {
                 <li class="gw-stack gw-stack--sm">
@@ -495,7 +496,7 @@
             <header class="gw-card__header">
               <div class="gw-card__heading">
                 <h2 class="gw-card__title" id="tk-changes-t">Changes</h2>
-                @if (changedCount()) {<p class="gw-card__description">{{ changesText() }}</p>}
+                @if (changedCount()) {<p class="gw-card__description"><ng-container [ngTemplateOutlet]="changeTotals" /></p>}
               </div>
               @if (changedCount()) {
                 <div class="gw-card__actions">
@@ -605,6 +606,10 @@
   }
 </ng-template>
 
+<ng-template #changeTotals>{{ changedCount() }} {{ changedCount() === 1 ? 'file' : 'files' }},
+  <span class="gw-fg-success gw-tabular">+{{ diff()?.insertions ?? 0 }}</span>&ngsp;<span class="gw-fg-danger gw-tabular">−{{ diff()?.deletions ?? 0 }}</span>
+</ng-template>
+
 <!-- The run's changed files and the action to retry a failed read. -->
 <ng-template #changes let-run let-heading="heading" let-soFar="soFar">
   @if (diffError(); as error) {
@@ -618,7 +623,7 @@
   } @else if (diff(); as d) {
     @if (heading) {
       <section class="gw-stack gw-stack--sm" aria-labelledby="tk-changes-t">
-        <h3 class="gw-text-h3" id="tk-changes-t">@if (d.runId === run.id && d.files.length) {{{ soFar ? 'Changes so far' : 'Changes' }} · {{ changesText() }}} @else {No changes in the worktree{{ soFar ? ' yet' : '' }}}</h3>
+        <h3 class="gw-text-h3" id="tk-changes-t">@if (d.runId === run.id && d.files.length) {{{ soFar ? 'Changes so far' : 'Changes' }} · <ng-container [ngTemplateOutlet]="changeTotals" />} @else {No changes in the worktree{{ soFar ? ' yet' : '' }}}</h3>
         @if (d.runId === run.id && d.files.length) {
           <gw-run-changes [diff]="d" (refreshRequested)="readDiff(run.id)" />
           <div><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button></div>
@@ -832,7 +837,7 @@
   <header class="gw-dialog__header">
     <h2 class="gw-dialog__title" id="tk-diff-t">Changes so far · {{ k }}</h2>
     @if (changedCount()) {
-      <p class="gw-dialog__description">{{ changesText() }}</p>
+      <p class="gw-dialog__description"><ng-container [ngTemplateOutlet]="changeTotals" /></p>
     } @else if (diff()) {
       <p class="gw-dialog__description">Nothing changed in the worktree yet.</p>
     }

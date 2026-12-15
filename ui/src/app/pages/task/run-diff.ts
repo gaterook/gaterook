@@ -21,7 +21,7 @@ let nextId = 0;
           ><svg lucideIcon="shield-alert" class="gw-icon gw-badge__icon"></svg>Protected</span
         >
       }
-      <span class="gw-diff__summary">+{{ file().insertions }} −{{ file().deletions }}</span>
+      <span class="gw-diff__summary"><span class="gw-fg-success">+{{ file().insertions }}</span>&ngsp;<span class="gw-fg-danger">−{{ file().deletions }}</span></span>
     </ng-template>
     @if (collapsible()) {
       <button class="gw-diff__header diff-toggle" type="button" gwToggle [(expanded)]="expanded" [attr.aria-controls]="uid + '-body'">

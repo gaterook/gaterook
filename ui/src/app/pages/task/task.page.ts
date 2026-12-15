@@ -44,6 +44,7 @@ import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusGroup, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwAgentAccountPicker } from './agent-account-picker';
+import { GwRepositoryPr } from './repository-pr';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { runUsage } from './run-usage';
@@ -110,6 +111,7 @@ interface ReplyTarget {
     GwRunComposer,
     GwRunStart,
     GwReviewBranchAction,
+    GwRepositoryPr,
     GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
@@ -575,13 +577,14 @@ export class TaskPage {
     const matches = this.diffMatches();
     return this.diffQuery() && matches.length === 1 ? matches[0].path : null;
   });
-  protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
-  /** "2 files, +34 −6". */
-  protected readonly changesText = computed(() => {
-    const d = this.diff();
-    const n = this.changedCount();
-    return `${n} ${n === 1 ? 'file' : 'files'}, +${d?.insertions ?? 0} −${d?.deletions ?? 0}`;
+  // A folder ID can recur in several runs. Drop its PR state and any pending dialog on a change of recipient.
+  protected readonly repositoryRows = computed(() => {
+    const run = this.run();
+    return run?.repositories?.map(repo => ({
+      ...repo, key: [run.id, run.agentGeneration, repo.id, repo.branch, repo.baseBranch].join(':'),
+    })) ?? [];
   });
+  protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
   /** The issue's pictures the start review offers, as the From card shows them. */
   protected readonly pictures = computed(() =>
     (this.preview()?.images ?? []).flatMap((i) => {
@@ -1737,27 +1740,29 @@ export class TaskPage {
     this.diffDialog().open(opener);
   }
 
-  protected async publishWithAgent(request: ReviewBranches): Promise<void> {
+  protected readonly publishWithAgent = async (request: ReviewBranches): Promise<boolean> => {
     const run = this.run();
-    if (!run || this.busy() || this.publicationPending() || !this.showActions()) return;
+    if (!run || this.busy() || this.publicationPending() || !this.showActions()) return false;
     const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
       (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
     this.publishing.update(ids => [...ids, run.id]);
     try {
       const sent = await this.api.publishWithAgent(run.id, { ...request, agentGeneration: run.agentGeneration ?? 0 });
-      if (!current()) return;
+      if (!current()) return true;
       this.messageChanged(sent.run);
-      this.arrive('tk-reply');
+      if (!request.prMode) this.arrive('tk-reply');
       if (sent.warnings.length) this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
+      return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       const p = problem(error, 'The agent request wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
       if (isApiError(error) && error.status === 409) await this.refreshActions(run.id);
+      return false;
     } finally {
       this.publishing.update(ids => ids.filter(id => id !== run.id));
     }
-  }
+  };
 
   /** The timeline restored the queued message into this run’s own draft. */
   protected editQueued(): void {

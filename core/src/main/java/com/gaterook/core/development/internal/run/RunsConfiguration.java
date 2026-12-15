@@ -82,6 +82,8 @@ class RunsConfiguration {
   RunPrograms runPrograms(AgentDetector detector, Bootstrap bootstrap, Environment environment) {
     Map<String, Path> overrides = new HashMap<>();
     if (bootstrap.dev() && !BuildFlags.RELEASE) {
+      String gh = environment.getProperty("gateway.development.test-program.gh");
+      if (gh != null && !gh.isBlank()) overrides.put("gh", Path.of(gh));
       for (AgentSpec agent : AgentCatalog.all()) {
         String program = environment.getProperty("gateway.development.test-program." + agent.id());
         if (program != null && !program.isBlank()) {

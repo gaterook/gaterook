@@ -879,6 +879,12 @@ export interface RunActions {
   readonly warnings: readonly string[];
   readonly repositories: readonly {
     readonly id: string;
+    readonly pr?: {
+      readonly headSha: string;
+      readonly treeSha: string;
+      readonly repository: string | null;
+      readonly problem: string | null;
+    };
     readonly folderDisplay: string;
     readonly branch: string;
     readonly baseBranch: string;
@@ -893,7 +899,20 @@ export interface RunActions {
   }[];
 }
 
+export interface RepositoryPull {
+  readonly number: number;
+  readonly url: string;
+  readonly state: 'open' | 'closed' | 'merged';
+  readonly draft: boolean;
+  readonly base: string;
+  readonly headSha: string;
+}
+
+export type PullMode = 'regular' | 'draft' | 'manual';
+
 export interface AgentPublicationRequest {
+  /** Present only for a single repository selected in Changes. */
+  readonly prMode?: PullMode;
   readonly action: 'pr' | 'merge';
   readonly agentGeneration: number;
   readonly headSha: string;
@@ -1461,6 +1480,16 @@ export class DevelopmentApi {
 
   runActions(id: string): Promise<RunActions> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/actions`);
+  }
+
+  repositoryPull(id: string, repository: string, manualTree?: string):
+    Promise<{ pull: RepositoryPull | null; compareUrl: string | null }> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/repositories/${repository}/pull-request`, { manualTree });
+  }
+
+  mergePull(id: string, repository: string,
+    request: Pick<RepositoryPull, 'number' | 'url' | 'base' | 'headSha'> & { agentGeneration: number }): Promise<RepositoryPull> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/repositories/${repository}/pull-request/merge`, request);
   }
 
   publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {

@@ -35,6 +35,17 @@ class AgentPublicationTest {
   }
 
   @Test
+  void aRepositoryActionNamesTheRequestedModeAndNeverDelegatesTheManualForm() {
+    assertThat(AgentPublication.message("WEB-42", List.of(API), "regular"))
+        .contains("regular pull request", "Do not change any other repository");
+    assertThat(AgentPublication.message("WEB-42", List.of(API), "draft"))
+        .contains("draft pull request", "Do not change any other repository");
+    assertThat(AgentPublication.message("WEB-42", List.of(API), "manual"))
+        .contains("Push only the reviewed task branch", "Do not create a pull request", "Do not change any other repository")
+        .doesNotContain("Open or reuse", "Create a pull request");
+  }
+
+  @Test
   void localMergeNamesTheTaskBranchAndItsTarget() {
     var shop = new AgentPublication.Repository("1-shop", "task/shop", "a".repeat(40), "b".repeat(40),
         "c".repeat(40), "develop", "d".repeat(40), null);

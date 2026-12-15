@@ -39,7 +39,8 @@ import tools.jackson.databind.JsonNode;
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
-    RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
+    RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.PullReview.class,
+    RunService.PullStatus.class, RunService.PullView.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.DeliveryView.class, RunService.DeliveryRequest.class,
     RunService.SwitchContext.class,
     RunsController.WorktreePath.class, RunsController.RememberedMode.class})
@@ -284,9 +285,22 @@ class RunsController {
   /** {@code {action: "pr", agentGeneration, headSha, treeSha, targets}}: asks the agent to open the pull requests. */
   @PostMapping("/api/development/runs/{id}/agent-publication")
   RunService.Sent publishWithAgent(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("action", "agentGeneration", "headSha", "treeSha", "targets"));
+    JsonNode b = StrictBody.object(body, Set.of("action", "agentGeneration", "headSha", "treeSha", "targets", "prMode"));
     return runs.publishWithAgent(id, StrictBody.text(b, "action"), StrictBody.number(b, "agentGeneration"),
-        StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b));
+        StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b), b.has("prMode") ? StrictBody.text(b, "prMode") : null);
+  }
+
+  @GetMapping("/api/development/runs/{id}/repositories/{repository}/pull-request")
+  RunService.PullStatus repositoryPull(@PathVariable String id, @PathVariable String repository,
+      @RequestParam(required = false) String manualTree) {
+    return runs.repositoryPull(id, repository, manualTree);
+  }
+
+  @PostMapping("/api/development/runs/{id}/repositories/{repository}/pull-request/merge")
+  RunService.PullView mergePull(@PathVariable String id, @PathVariable String repository, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("agentGeneration", "number", "url", "base", "headSha"));
+    return runs.mergePull(id, repository, StrictBody.number(b, "agentGeneration"), StrictBody.number(b, "number"),
+        StrictBody.text(b, "url"), StrictBody.text(b, "base"), StrictBody.text(b, "headSha"));
   }
 
   private static Map<String, BranchTip> targets(JsonNode b) {
