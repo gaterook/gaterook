@@ -259,7 +259,7 @@
               <gw-run-base-branch folderId="remote" [connection]="pv.connectionId" [scope]="pv.scope" label="Start from"
                 [compact]="false" [base]="baseBranchFor('remote', pv.baseBranch)" [remoteBranches]="pv.remoteBranches"
                 [disabled]="starting()" (chosen)="pickBaseBranch('remote', $event)" (unresolved)="setBaseSearching('remote', $event)" />
-              <p class="gw-field__hint">The pull request goes back into this branch.</p>
+              <p class="gw-field__hint">New pull requests target main or master on origin.</p>
             </div>
           }
           <div class="gw-field">

@@ -758,13 +758,27 @@ class RunsApiIT {
           .containsExactly("1-shop/server.txt", "2-web/client.txt");
       api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=.claude/.cc-writes/note.txt", null);
       assertThat(diff.get("repositoryPatches")).hasSize(2);
+      assertThat(diff.get("repositoryPatches").valueStream().map(p -> p.get("id").asString()))
+          .containsExactly(teamRun.at("/repositories/0/id").asString(), teamRun.at("/repositories/1/id").asString());
       String unified = diff.get("diff").asString();
       for (JsonNode part : diff.get("repositoryPatches")) {
+        assertThat(part.get("insertions").asInt()).isOne();
+        assertThat(part.get("deletions").asInt()).isZero();
         int offset = part.get("offset").asInt();
         String patch = unified.substring(offset, offset + part.get("length").asInt());
         String filename = part.get("prefix").asString().equals("1-shop") ? "server.txt" : "client.txt";
         assertThat(patch).startsWith("diff --git a/" + filename + " b/" + filename);
       }
+      Files.writeString(workspace.resolve("1-shop/server.txt"), "0123456789abcdef\n".repeat(65536));
+      Files.writeString(workspace.resolve("2-web/README.md"), "updated\nagain\n");
+      JsonNode limited = api.ok(teamPath + "/diff");
+      assertThat(limited.get("truncated").asBoolean()).isTrue();
+      assertThat(limited.at("/repositoryPatches/0/insertions").asInt()).isEqualTo(65536);
+      assertThat(limited.at("/repositoryPatches/1/length").asInt()).isZero();
+      assertThat(limited.at("/repositoryPatches/1/insertions").asInt()).isEqualTo(3);
+      assertThat(limited.at("/repositoryPatches/1/deletions").asInt()).isOne();
+      Files.writeString(workspace.resolve("1-shop/server.txt"), "changed");
+      Files.writeString(workspace.resolve("2-web/README.md"), "hello\n");
       String pinned = teamPath + "/diff/file?path=2-web/client.txt&treeSha=" + diff.get("treeSha").asString();
       assertThat(api.ok(teamPath + "/diff/file?path=2-web/client.txt").get("diff").asString()).contains("+changed");
       Files.delete(workspace.resolve("2-web/client.txt"));
@@ -3311,6 +3325,8 @@ class RunsApiIT {
       String baseSha = TestRepos.head(tree);
       TestRepos.git(tree, "remote", "add", "origin", "git@github.com:acme/web.git");
       TestRepos.git(tree, "update-ref", "refs/remotes/origin/main", baseSha);
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/master", baseSha);
+      TestRepos.git(tree, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
       // The agent opened this PR outside the Changes controls, with a target other than the task's base.
       String path = route + "/repositories/" + key + "/pull-request";
       String releaseUrl = "https://github.com/acme/web/pull/44";
@@ -3332,11 +3348,33 @@ class RunsApiIT {
       assertThat(plan.get("problems")).isNotEmpty(); // The other repository has no remote.
       JsonNode pr = plan.at("/repositories/1/pr");
       assertThat(pr.path("repository").asString()).isEqualTo("github.com/acme/web");
+      assertThat(pr.get("targetBranch").asString()).isEqualTo("master");
+      assertThat(pr.get("treeSha").asString()).matches("[0-9a-f]{64}\\." + baseSha);
+      assertThat(plan.at("/repositories/1/defaultTarget").asString()).isEqualTo("master");
+      assertThat(plan.at("/repositories/1/baseBranch").asString()).isEqualTo("main");
+      assertThat(plan.at("/repositories/1/targetBranchOrder").valueStream().map(JsonNode::asString))
+          .containsExactly("master");
       String publish = route + "/agent-publication";
       var request = JSON.createObjectNode().put("action", "pr").put("prMode", "regular")
           .put("agentGeneration", run.path("agentGeneration").asLong())
           .put("headSha", pr.get("headSha").asString()).put("treeSha", pr.get("treeSha").asString());
-      request.putObject("targets").putObject(key).put("branch", "main").put("sha", baseSha);
+      var choice = request.putObject("targets").putObject(key).put("branch", "main").put("sha", baseSha);
+      api.expect(409, HttpMethod.POST, publish, request); // Same SHA but not the reviewed PR destination.
+      choice.put("branch", "master");
+      TestRepos.git(tree, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      api.expect(409, HttpMethod.POST, publish, request);
+      choice.put("branch", "main");
+      api.expect(409, HttpMethod.POST, publish, request); // New preferred branch still needs a fresh review.
+      TestRepos.git(tree, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+      choice.put("branch", "master");
+      String rewritten = TestRepos.git(tree, "commit-tree", "HEAD^{tree}", "-m", "Unrelated root");
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/master", rewritten);
+      api.expect(409, HttpMethod.POST, publish, request);
+      String advanced = TestRepos.git(tree, "commit-tree", "HEAD^{tree}", "-p", baseSha, "-m", "Merge another task");
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/master", advanced);
+      choice.put("sha", advanced);
+      api.expect(409, HttpMethod.POST, publish, request); // A newer tip cannot replace the one the person reviewed.
+      choice.put("sha", baseSha); // The original selection can follow a verified fast-forward.
       api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("prMode", "unknown"));
       api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "merge"));
       var extra = request.deepCopy();
@@ -3350,7 +3388,8 @@ class RunsApiIT {
         api.expect(200, HttpMethod.POST, publish, request.put("prMode", mode));
         awaitRun(id, RunsApiIT::idle, "the PR request to reach the agent");
         String sent = said(id).getLast();
-        assertThat(sent).contains(tree.getFileName().toString(), "github.com/acme/web", "Push URL SHA-256")
+        assertThat(sent).contains(tree.getFileName().toString(), "github.com/acme/web", "Push URL SHA-256",
+            "Target branch \"master\" at \"" + advanced + "\"")
             .doesNotContain(shop.getFileName().toString());
         if (mode.equals("manual")) {
           assertThat(sent).contains("Do not create a pull request").doesNotContain("Open or reuse");
@@ -3367,9 +3406,19 @@ class RunsApiIT {
           "object", Map.of("type", "commit", "sha", sha))));
       release.put("headRefOid", sha);
       Files.writeString(bin.resolve("list.json"), List.of(release).toString());
+      api.expect(409, HttpMethod.GET, compare + "0", null);
+      api.expect(409, HttpMethod.GET, compare.replace(baseSha, advanced), null);
+      TestRepos.git(tree, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      api.expect(409, HttpMethod.GET, compare, null);
+      TestRepos.git(tree, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+      TestRepos.git(tree, "update-ref", "-d", "refs/remotes/origin/master");
+      api.expect(409, HttpMethod.GET, compare, null);
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/master", rewritten);
+      api.expect(409, HttpMethod.GET, compare, null);
+      TestRepos.git(tree, "update-ref", "refs/remotes/origin/master", advanced);
       JsonNode form = api.ok(compare);
       assertThat(form.path("compareUrl").asString())
-          .isEqualTo("https://github.com/acme/web/compare/main..." + branch + "?expand=1");
+          .isEqualTo("https://github.com/acme/web/compare/master..." + branch + "?expand=1");
       assertThat(form.at("/otherPulls/0/url").asString()).isEqualTo(releaseUrl);
       String url = "https://github.com/acme/web/pull/42";
       var current = JSON.createObjectNode().put("number", 42).put("url", url).put("baseRefName", "main")
@@ -3382,6 +3431,10 @@ class RunsApiIT {
       assertThat(both.at("/pull/url").asString()).isEqualTo(url);
       assertThat(both.at("/otherPulls/0/url").asString()).isEqualTo(releaseUrl);
       assertThat(both.toString()).doesNotContain(LEAKED);
+      assertThat(api.ok(compare).path("compareUrl").asString()).isEqualTo(form.path("compareUrl").asString());
+      Files.writeString(bin.resolve("list.json"), List.of(release, current.deepCopy().put("baseRefName", "master")).toString());
+      assertThat(api.ok(compare).at("/pull/url").asString()).isEqualTo(url);
+      Files.writeString(bin.resolve("list.json"), List.of(release, current).toString());
       var merge = JSON.createObjectNode().put("agentGeneration", run.path("agentGeneration").asLong())
           .put("number", 42).put("url", url).put("base", "main").put("headSha", sha);
       var alternative = merge.deepCopy().put("number", 44).put("url", releaseUrl).put("base", "release");
@@ -3568,19 +3621,31 @@ class RunsApiIT {
       Path bare = origin("https://github.com/acme/shop.git");
       TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
       TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
-      JsonNode withOrigin = plan(id);
-      assertThat(withOrigin.at("/repositories/0/targetBranches").get(target).asString()).isEqualTo(baseSha);
-      assertThat(withOrigin.at("/repositories/0/targetBranchOrder").valueStream().map(JsonNode::asString))
-          .containsSubsequence("remote-only", target);
-      assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
-      api.expect(409, HttpMethod.POST, publish, request); // The remote tip differs from the selected local tip.
+      JsonNode unavailable = plan(id);
+      assertThat(unavailable.at("/repositories/0/targetBranches")).isEmpty();
+      assertThat(unavailable.at("/repositories/0/pr/targetBranch").isNull()).isTrue();
       choice.put("sha", baseSha);
+      request.put("headSha", unavailable.path("headSha").asString());
+      api.expect(409, HttpMethod.POST, publish, request);
+      TestRepos.git(repo, "update-ref", "refs/remotes/origin/main", baseSha);
+      JsonNode withOrigin = plan(id);
+      assertThat(withOrigin.at("/repositories/0/targetBranches/main").asString()).isEqualTo(baseSha);
+      assertThat(withOrigin.at("/repositories/0/targetBranchOrder").valueStream().map(JsonNode::asString))
+          .containsExactly("main");
+      assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
       request.put("headSha", withOrigin.path("headSha").asString());
+      api.expect(409, HttpMethod.POST, publish, request); // The release branch is local-merge only.
+      TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", baseSha);
+      TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+      choice.put("branch", "master");
+      api.expect(409, HttpMethod.POST, publish, request); // Even with the same SHA this is another PR destination.
+      TestRepos.git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+      choice.put("branch", "main");
       JsonNode sent = api.expect(200, HttpMethod.POST, publish, request);
       assertThat(sent.at("/run/id").asString()).isEqualTo(id);
       awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
       String message = said(id).getLast();
-      assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"",
+      assertThat(message).contains("Target branch \"main\"", run.get("branch").asString(), "Worktree \".\"",
           "PR base repository \"github.com/acme/shop\"", "Push URL SHA-256", baseSha);
       assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("pull request");
       assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
@@ -3625,7 +3690,7 @@ class RunsApiIT {
     String route = "/api/development/runs/" + id;
     String publish = route + "/agent-publication";
     Path tree = Path.of(run.get("worktree").asString());
-    String target = "release/queue";
+    String target = pr ? "main" : "release/queue";
     String ref = (pr ? "refs/remotes/origin/" : "refs/heads/") + target;
     String command = "git status --short";
     String refused = "Refresh the branch review before running this command.";
@@ -3666,6 +3731,24 @@ class RunsApiIT {
       assertThat(awaitItem(id, "permission", i -> ask.path("itemId").equals(i.path("itemId"))).at("/payload/state")
           .asString()).isEqualTo("allowed");
       int asked = items(id, "permission").size();
+
+      if (pr) {
+        Files.createFile(hold);
+        before = prompts(id).size();
+        api.expect(200, HttpMethod.POST, publish, request);
+        awaitPrompt(id, before);
+        TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", moved);
+        TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+        Files.delete(hold);
+        awaitRun(id, RunsApiIT::idle, "the changed PR destination to stop the action");
+        assertThat(items(id, "tool").getLast().at("/payload/output").asString()).isEqualTo(refused);
+        assertThat(items(id, "permission")).hasSize(asked);
+        api.expect(409, HttpMethod.POST, publish, request);
+        choice.put("branch", "master");
+        api.expect(409, HttpMethod.POST, publish, request); // Can't swap the selected branch on an old confirmation.
+        choice.put("branch", target);
+        TestRepos.git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+      }
 
       // The target is rewound to before the reviewed tip: the action's next command is refused, not asked, and a
       // choice of the tip it no longer holds is stale.

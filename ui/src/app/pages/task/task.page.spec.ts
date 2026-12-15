@@ -1800,11 +1800,16 @@ describe('Task: completed agent turn', () => {
     id, folder: '/projects/' + id, worktree: '/tasks/' + id, branch: 'gaterook/ord-482',
     baseBranch: 'develop', baseSha: 'base',
   }));
-  const plans = repositories.map(repo => ({
-    ...PLAN.repositories[0], ...repo, folderDisplay: repo.id,
-    pr: { headSha: 'head-' + repo.id, treeSha: 'tree-' + repo.id, repository: 'github.com/acme/' + repo.id, problem: null },
-  }));
-  const pull = { number: 42, url: 'https://github.com/acme/web/pull/42', base: 'develop',
+  const plans = repositories.map(repo => {
+    const targetBranch = repo.id === 'web' ? 'main' : 'master';
+    return {
+      ...PLAN.repositories[0], ...repo, folderDisplay: repo.id, defaultTarget: targetBranch,
+      targetBranches: { [targetBranch]: 'remote-tip', develop: 'wrong-tip' }, targetBranchOrder: ['develop', targetBranch],
+      pr: { headSha: 'head-' + repo.id, treeSha: 'tree-' + repo.id, repository: 'github.com/acme/' + repo.id,
+        targetBranch, problem: null },
+    };
+  });
+  const pull = { number: 42, url: 'https://github.com/acme/web/pull/42', base: 'main',
     title: 'fix(search): keep broader titles on mobile', additions: 686, deletions: 39,
     headSha: 'b'.repeat(40), draft: false, state: 'open' };
   const pullMenu = (row: Element, n = 42) => row.querySelector('button[aria-label^="Actions for PR #' + n + ' "]');
@@ -1834,10 +1839,10 @@ describe('Task: completed agent turn', () => {
     await click(web.querySelector(primary));
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action: 'pr', prMode: mode, agentGeneration: 0, headSha: 'head-web', treeSha: 'tree-web',
-      targets: { web: { branch: 'develop', sha: 'remote-tip' } },
+      targets: { web: { branch: 'main', sha: 'remote-tip' } },
     });
     expect(desktop['openChatLink']).not.toHaveBeenCalled();
-    const compareUrl = 'https://github.com/acme/web/compare/develop...gaterook/ord-482?expand=1';
+    const compareUrl = 'https://github.com/acme/web/compare/main...gaterook/ord-482?expand=1';
     api['repositoryPull'].mockImplementation(async (_id, repo, manualTree) => ({
       pull: repo === 'web' && mode !== 'manual' ? { ...pull, draft: mode === 'draft' } : null,
       compareUrl: repo === 'web' && manualTree === 'tree-web' ? compareUrl : null,
@@ -1857,17 +1862,98 @@ describe('Task: completed agent turn', () => {
     expect(text(primary, rows[0])).toBe('Create PR');
   });
 
-  it('colors the added and removed line totals in Changes and the diff', async () => {
+  it('shows only the split action and colored totals per repository and opens just its diff', async () => {
     setupRepos();
+    api['runDiff'].mockResolvedValue({
+      ...DIFF, insertions: 17100, deletions: 1498, truncated: true,
+      files: [file('1-app/src/refunds/retry.ts', 12, 2), file('1-app-web/src/refunds/webhook.test.ts', 17088, 1496)],
+      repositoryPatches: [
+        { id: 'web', prefix: '1-app-web', offset: RETRY_PATCH.length, length: 0, insertions: 17088, deletions: 1496 },
+        { id: 'app', prefix: '1-app', offset: 0, length: RETRY_PATCH.length, insertions: 12, deletions: 2 },
+      ],
+    });
     const { el, click, button, text } = await open(workspace);
     const section = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
-    expect(text('summary .gw-fg-success', section)).toBe('+14');
-    expect(text('summary .gw-fg-danger', section)).toBe('−3');
-    await click(button('View diff', section));
-    expect(text('#tk-diff .gw-dialog__description .gw-fg-success')).toBe('+14');
-    expect(text('#tk-diff .gw-dialog__description .gw-fg-danger')).toBe('−3');
+    const rows = section.querySelectorAll('gw-repository-pr');
+    expect(rows).toHaveLength(2);
+    expect(section.querySelector('details, gw-branch-badge, [aria-label^="Refresh"]')).toBeNull();
+    expect(section.textContent).not.toMatch(/Repositories|acme|develop|gaterook\/ord-482|files|Refresh/);
+    expect(button('View diff', section)).toBeNull();
+    for (const [i, row] of [...rows].entries()) {
+      expect(text('.gw-fg-success', row)).toBe(i ? '+17,088' : '+12');
+      expect(text('.gw-fg-danger', row)).toBe(i ? '−1,496' : '−2');
+      expect(row.querySelector('[aria-controls="tk-diff"]')?.getAttribute('aria-label')).toContain(repositories[i].id);
+      expect(row.querySelectorAll('.gw-btn-group button')).toHaveLength(2);
+      expect(row.querySelectorAll('button:not([role])')).toHaveLength(3);
+    }
+    const openApp = rows[0].querySelector('[aria-controls="tk-diff"]');
+    await click(openApp);
+    expect(el.querySelectorAll('#tk-diff .gw-diff__filename')).toHaveLength(1);
+    expect(text('#tk-diff .gw-dialog__description .gw-fg-success')).toBe('+12');
+    expect(text('#tk-diff .gw-dialog__description .gw-fg-danger')).toBe('−2');
     expect(text('#tk-diff .gw-diff__summary .gw-fg-success')).toBe('+12');
     expect(text('#tk-diff .gw-diff__summary .gw-fg-danger')).toBe('−2');
+    await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
+    expect(document.activeElement).toBe(openApp);
+    await click(rows[1].querySelector('[aria-controls="tk-diff"]'));
+    expect(el.querySelectorAll('#tk-diff .gw-diff__filename')).toHaveLength(1);
+    expect(text('#tk-diff .gw-diff__filename')).toContain('webhook.test.ts');
+    expect(text('#tk-diff .gw-dialog__description .gw-fg-success')).toBe('+17,088');
+    await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
+    await click(button('Create PR', rows[0]));
+    expect(api['publishWithAgent']).toHaveBeenCalledWith('run_1', expect.objectContaining({
+      targets: { app: { branch: 'master', sha: 'remote-tip' } },
+    }));
+  });
+
+  it('keeps every PR control unavailable for an unsupported target without blocking local merge', async () => {
+    setupRepos();
+    const repo = plans[0];
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [{
+      ...repo, defaultTarget: 'develop', pr: { ...repo.pr, targetBranch: 'develop' },
+    }, plans[1]] });
+    const { el, click } = await open(workspace);
+    for (const selector of ['gw-repository-pr .gw-btn-group button', '#tk-review-pr', '#tk-chat-pr']) {
+      const control = el.querySelector(selector);
+      expect(control?.getAttribute('aria-disabled')).toBe('true');
+      await click(control);
+    }
+    expect(el.querySelector('#tk-review-merge')?.hasAttribute('aria-disabled')).toBe(false);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('offers only the reviewed main or master per repository for quick PR actions', async () => {
+    setupRepos();
+    const { el, click } = await open(workspace);
+    const { trigger, fields, panel, confirm } = branchAction(el, 'pr');
+    await click(trigger);
+    expect(fields()).toHaveLength(0);
+    expect(panel.textContent).not.toContain('develop');
+    expect(panel.textContent).toMatch(/app.*master.*web.*main/s);
+    await click(confirm());
+    expect(api['publishWithAgent']).toHaveBeenCalledWith('run_1', expect.objectContaining({
+      targets: { app: { branch: 'master', sha: 'remote-tip' }, web: { branch: 'main', sha: 'remote-tip' } },
+    }));
+  });
+
+  it('uses the whole diff for a single repository and keeps the task base out of manual GitHub links', async () => {
+    const single = [repositories[0]];
+    api['runs'].mockResolvedValue([idle({ repositories: single })]);
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [plans[0]] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories: single, state: 'working' }), warnings: [] });
+    const { el, click, settle, text } = await open(workspace);
+    const app = el.querySelector('gw-repository-pr')!;
+    expect(text('.gw-fg-success', app)).toBe('+14');
+    expect(text('.gw-fg-danger', app)).toBe('−3');
+    await click(app.querySelector('[aria-haspopup="menu"]'));
+    await click(app.querySelector('[data-value="manual"]'));
+    await click(app.querySelector('.gw-btn-group button'));
+    api['repositoryPull'].mockResolvedValue({ pull: null,
+      compareUrl: 'https://github.com/acme/app/compare/develop...gaterook/ord-482?expand=1' });
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories: single, version: 3, seq: 15 }));
+    await settle();
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+    expect(app.querySelector('[role="alert"]')).not.toBeNull();
   });
 
   it('rejects a PR from a different origin even when the branch and number match', async () => {
@@ -1887,7 +1973,7 @@ describe('Task: completed agent turn', () => {
     await click(web.querySelector('[aria-haspopup="menu"]'));
     await click(web.querySelector('[data-value="manual"]'));
     await click(web.querySelector('.gw-btn-group button'));
-    const compareUrl = 'https://github.com/acme/web/compare/develop...gaterook/ord-482?expand=1';
+    const compareUrl = 'https://github.com/acme/web/compare/main...gaterook/ord-482?expand=1';
     api['repositoryPull'].mockImplementation(async (_id, repo) => {
       if (repo === 'web') throw new ApiError('conflict', 409, { title: 'Check the push' });
       return { pull: null };
@@ -1897,17 +1983,50 @@ describe('Task: completed agent turn', () => {
     expect(web.textContent).toContain('Check the push');
     expect(desktop['openChatLink']).not.toHaveBeenCalled();
     api['repositoryPull'].mockResolvedValue({ pull: null, compareUrl });
-    await click(web.querySelector('button[aria-label^="Refresh"]'));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
     expect(api['repositoryPull']).toHaveBeenLastCalledWith('run_1', 'web', 'tree-web');
     expect(desktop['openChatLink']).toHaveBeenCalledExactlyOnceWith(compareUrl);
     expect(api['publishWithAgent']).toHaveBeenCalledTimes(1);
     // Publishing another repository must not discard the form the person has yet to submit.
-    api['repositoryPull'].mockResolvedValue({ pull: null, compareUrl: null });
+    const appPull = { ...pull, base: 'master', url: 'https://github.com/acme/app/pull/42' };
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'app' ? appPull : null }));
     api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories, state: 'working', version: 6, seq: 23 }), warnings: [] });
     await click(el.querySelector('gw-repository-pr .gw-btn-group button'));
     TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 7, seq: 25 }));
     await settle();
-    expect(web.querySelector('a')?.getAttribute('href')).toBe(compareUrl);
+    expect(el.querySelector('gw-repository-pr article a')?.getAttribute('href')).toBe(appPull.url);
+    expect(web.querySelector('a')).toBeNull();
+    api['repositoryPull'].mockClear().mockResolvedValue({ pull });
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', undefined);
+    expect(pullMenu(web)).not.toBeNull();
+    expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifies a manual form again before reopening and never replays a failed manual request as a draft', async () => {
+    setupRepos();
+    const { el, click, settle } = await open(workspace);
+    const web = el.querySelectorAll('gw-repository-pr')[1];
+    const act = () => click(web.querySelector('.gw-btn-group button'));
+    await click(web.querySelector('[aria-haspopup="menu"]'));
+    await click(web.querySelector('[data-value="manual"]'));
+    await act();
+    const compareUrl = 'https://github.com/acme/web/compare/main...gaterook/ord-482?expand=1';
+    api['repositoryPull'].mockImplementation(async (_run, _repo, tree) => ({ pull: null, compareUrl: tree ? compareUrl : null }));
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 4, seq: 19 }));
+    await settle();
+    expect(desktop['openChatLink']).toHaveBeenCalledExactlyOnceWith(compareUrl);
+    api['repositoryPull'].mockClear().mockRejectedValue(new Error('Remote changed'));
+    await act();
+    expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', 'tree-web');
+    expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
+    expect(api['publishWithAgent']).toHaveBeenCalledTimes(1);
+    await click(web.querySelector('[aria-haspopup="menu"]'));
+    await click(web.querySelector('[data-value="draft"]'));
+    await act();
+    expect(api['publishWithAgent']).toHaveBeenLastCalledWith('run_1', expect.objectContaining({ prMode: 'draft' }));
     expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
   });
 
@@ -1936,8 +2055,8 @@ describe('Task: completed agent turn', () => {
     expect(text('article .gw-fg-danger.gw-tabular', web)).toBe('−39');
     expect(text('article [role="status"]', web)).toBe('Open');
     expect(web.querySelector('article .gw-status__dot')).not.toBeNull();
-    expect(web.querySelector('article')?.textContent).toContain('release/2.4');
-    expect(text('gw-branch-badge + span', web)).toContain('develop');
+    expect(web.textContent).not.toMatch(/release\/2.4|develop|acme|Refresh PR/);
+    expect(web.querySelector('gw-branch-badge, .gw-btn-group')).toBeNull();
     expect(web.textContent).not.toContain('untrusted label');
     expect(pullMenu(web)).not.toBeNull();
     announce(16, 'Checked the tests.');
@@ -1954,7 +2073,7 @@ describe('Task: completed agent turn', () => {
     }));
     const { el, click, button, settle, emit } = await open(workspace);
     const [app, web] = el.querySelectorAll('gw-repository-pr');
-    expect(web.closest('details')?.open).toBe(true);
+    expect(web.closest('details')).toBeNull();
     expect(web.querySelector('article')?.textContent).toContain(pull.title);
     expect(app.querySelector('article')).toBeNull();
     api['repositoryPull'].mockClear();
@@ -1980,7 +2099,7 @@ describe('Task: completed agent turn', () => {
     const { el } = await open(workspace);
     const web = el.querySelectorAll('gw-repository-pr')[1];
     expect(web.querySelector('article')?.textContent).toContain(pull.title);
-    expect(web.closest('details')?.open).toBe(true);
+    expect(web.closest('details')).toBeNull();
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     expect(api['repositoryPull']).toHaveBeenCalledTimes(2);
   });
@@ -2032,7 +2151,7 @@ describe('Task: completed agent turn', () => {
     const copy = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
     await click(pullMenu(web, 43));
     expect([...row.querySelectorAll('[role="menuitem"]')].map(option => option.textContent?.trim())).toEqual([
-      'Open on GitHub', 'Copy link', 'View changes', 'Refresh PR', 'Merge PR', 'Convert to draft', 'Dismiss',
+      'Open on GitHub', 'Copy link', 'View changes', 'Merge PR', 'Convert to draft', 'Dismiss',
     ]);
     await click(button('Copy link', row));
     expect(copy).toHaveBeenCalledExactlyOnceWith(other.url);
@@ -2045,7 +2164,7 @@ describe('Task: completed agent turn', () => {
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
-  it('dismisses only this PR locally until an explicit refresh, even with the same number in both repositories', async () => {
+  it('dismisses only this PR locally until restored, even with the same number in both repositories', async () => {
     setupRepos();
     api['repositoryPull'].mockImplementation(async (_id, repo) => ({
       pull: { ...pull, url: pull.url.replace('/web/', '/' + repo + '/') },
@@ -2055,7 +2174,8 @@ describe('Task: completed agent turn', () => {
     await click(pullMenu(web));
     await click(button('Dismiss', web));
     expect(pullMenu(web)).toBeNull();
-    expect(document.activeElement).toBe(web.querySelector('button[aria-label^="Refresh PR"]'));
+    expect(document.activeElement).toBe(button('Show PR', web));
+    expect(button('Create PR', web)).toBeNull();
     expect(pullMenu(app)).not.toBeNull();
     expect(api['mergePull']).not.toHaveBeenCalled();
     expect(api['draftPull']).not.toHaveBeenCalled();
@@ -2066,7 +2186,7 @@ describe('Task: completed agent turn', () => {
     await settle();
     expect(pullMenu(web)).toBeNull();
     api['repositoryPull'].mockClear();
-    await click(web.querySelector('button[aria-label^="Refresh PR"]'));
+    await click(button('Show PR', web));
     expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', undefined);
     expect(pullMenu(web)).not.toBeNull();
   });
@@ -2115,7 +2235,7 @@ describe('Task: completed agent turn', () => {
     await click(button('Merge PR', web));
     const dialog = el.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('acme/web');
-    expect(dialog.textContent).toContain('develop');
+    expect(dialog.textContent).toContain('main');
     expect(api['mergePull']).not.toHaveBeenCalled();
     await click(button('Cancel', dialog));
     expect(api['mergePull']).not.toHaveBeenCalled();
@@ -2123,7 +2243,7 @@ describe('Task: completed agent turn', () => {
     await click(button('Merge PR', web));
     await click(dialog.querySelector('.gw-btn--danger'));
     expect(api['mergePull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', {
-      agentGeneration: 0, number: 42, url: pull.url, headSha: pull.headSha, base: 'develop',
+      agentGeneration: 0, number: 42, url: pull.url, headSha: pull.headSha, base: 'main',
     });
     expect(web.textContent).toContain('Merged');
     expect(button('Merge PR', web)).toBeNull();
@@ -2140,7 +2260,7 @@ describe('Task: completed agent turn', () => {
     await click(button('Convert to draft', web));
     await click(web.querySelector('dialog[open] .gw-btn--danger'));
     expect(text('article [role="status"]', web)).toBe('Open');
-    expect(text('[role="alert"]', web)).toContain('Refresh');
+    expect(text('[role="alert"]', web)).toContain('changed');
     expect(api['mergePull']).not.toHaveBeenCalled();
   });
 
@@ -2150,13 +2270,14 @@ describe('Task: completed agent turn', () => {
       if (repo === 'app') throw new ApiError('conflict', 409, { title: 'Sign in to GitHub' });
       return { pull: { ...pull, draft: true } };
     });
-    const { el, click, button } = await open(workspace);
+    const { el, settle, button } = await open(workspace);
     const [app, web] = el.querySelectorAll('gw-repository-pr');
     expect(web.textContent).toContain('Draft');
     expect(button('Merge PR', web)).toBeNull();
     expect(app.textContent).toContain('Sign in to GitHub');
     api['repositoryPull'].mockClear().mockResolvedValue({ pull: null });
-    await click(app.querySelector('button[aria-label^="Refresh"]'));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
     expect(api['repositoryPull']).toHaveBeenCalledTimes(1);
     expect(app.textContent).not.toContain('Sign in');
     expect(web.textContent).toContain('Draft');
@@ -2183,7 +2304,7 @@ describe('Task: completed agent turn', () => {
     await click(chooser.querySelector('.gw-popover__footer button'));
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
-      targets: { app: { branch: 'develop', sha: action === 'merge' ? 'local-tip' : 'remote-tip' } },
+      targets: { app: { branch: action === 'merge' ? 'develop' : 'main', sha: action === 'merge' ? 'local-tip' : 'remote-tip' } },
       agentGeneration: 2,
     });
     expect(el.querySelector('#tk-chat-actions')).toBeNull();
@@ -2237,7 +2358,7 @@ describe('Task: completed agent turn', () => {
     const { el, click, button, harness } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
     const pane = vi.fn();
     (harness.routeDebugElement!.componentInstance as TaskPage).paneChange.subscribe(pane);
-    const opener = button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!);
+    const opener = el.querySelector('[aria-labelledby="tk-changes-t"] [aria-controls="tk-diff"]');
     await click(opener);
     expect(el.querySelectorAll('#tk-diff[open] .gw-diff__filename')).toHaveLength(2);
     await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
@@ -2311,9 +2432,9 @@ describe('Task: completed agent turn', () => {
   it('offers a local merge only for repositories that still differ from the target', async () => {
     const unchanged = {
       id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'develop',
-      changed: true, localMergeChanged: false, defaultTarget: 'develop', pushDestinations: ['origin'],
-      targetBranches: { develop: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
-      targetBranchOrder: ['develop'], localTargetBranchOrder: ['develop'],
+      changed: true, localMergeChanged: false, defaultTarget: 'master', pushDestinations: ['origin'],
+      targetBranches: { master: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
+      targetBranchOrder: ['master'], localTargetBranchOrder: ['develop'],
     };
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: [PLAN.repositories[0], unchanged] });
     api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
@@ -2321,7 +2442,7 @@ describe('Task: completed agent turn', () => {
     const merge = branchAction(page.el, 'merge');
     const pr = branchAction(page.el, 'pr');
     expect(page.squash(merge.trigger.textContent)).toBe('Merge into… · Claude Code');
-    expect(page.squash(pr.trigger.textContent)).toBe('Create pull request into… · Claude Code');
+    expect(page.squash(pr.trigger.textContent)).toBe('Create pull request… · Claude Code');
     expect(merge.panel.hidden).toBe(true);
     await page.click(merge.trigger);
     expect(merge.panel.hidden).toBe(false);
@@ -2329,7 +2450,7 @@ describe('Task: completed agent turn', () => {
     expect(merge.panel.textContent).not.toContain('web');
     await page.click(pr.trigger);
     expect(merge.panel.hidden).toBe(true);
-    expect(pr.fields().map(pr.label)).toEqual(['app', 'web']);
+    expect(pr.panel.textContent).toMatch(/app.*main.*web.*master/s);
     await page.click(merge.trigger);
     expect(page.squash(merge.confirm().textContent)).toBe('Merge into develop · Claude Code');
     await page.click(merge.confirm());
@@ -2352,14 +2473,14 @@ describe('Task: completed agent turn', () => {
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(panel.getAttribute('role')).toBe('dialog');
-    expect(document.activeElement).toBe(fields()[0]);
-    expect(fields().map(field => field.value)).toEqual(['develop']);
+    expect(document.activeElement).toBe(action === 'merge' ? fields()[0] : confirm());
+    expect(fields().map(field => field.value)).toEqual(action === 'merge' ? ['develop'] : []);
     expect(page.squash(confirm().textContent))
-      .toBe((action === 'merge' ? 'Merge into develop' : 'Create pull request into develop') + ' · Claude Code');
+      .toBe((action === 'merge' ? 'Merge into develop' : 'Create pull request into main') + ' · Claude Code');
     await page.click(confirm());
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
-      targets: {app: {branch: 'develop', sha: action === 'merge' ? 'local-tip' : 'remote-tip'}},
+      targets: {app: {branch: action === 'merge' ? 'develop' : 'main', sha: action === 'merge' ? 'local-tip' : 'remote-tip'}},
       agentGeneration: idle().agentGeneration ?? 0,
     });
     expect(panel.hidden).toBe(true);
@@ -2403,6 +2524,17 @@ describe('Task: completed agent turn', () => {
     });
   });
 
+  it('keeps the local branch order when the task base is missing and the PR target exists locally', async () => {
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [{
+      ...PLAN.repositories[0], baseBranch: 'remote-only', defaultTarget: 'main',
+      localTargetBranches: { main: 'main-tip', develop: 'develop-tip' }, localTargetBranchOrder: ['develop', 'main'],
+    }] });
+    const { el, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, fields } = branchAction(el, 'merge');
+    await click(trigger);
+    expect(fields().map(field => field.value)).toEqual(['develop']);
+  });
+
   it('asks for a branch in each repository the merge covers and names both in its button', async () => {
     const web = {
       id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'main',
@@ -2428,7 +2560,7 @@ describe('Task: completed agent turn', () => {
 
   it('closes the branch list, then the chooser, on Escape without sending anything', async () => {
     const { el, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const { trigger, panel, fields } = branchAction(el, 'pr');
+    const { trigger, panel, fields } = branchAction(el, 'merge');
     const escape = async () => {
       fields()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await settle();
@@ -4542,7 +4674,7 @@ describe('Task workspace', () => {
     expect(text('[aria-labelledby="tk-source-summary"] p', reader)).toBe('Retry refund webhooks');
   });
 
-  it('keeps the active plan step and Delivery visible while the full plan and repository details are folded', async () => {
+  it('keeps the active plan step, Delivery and compact Changes visible while the full plan is folded', async () => {
     const { el, text, click } = await open(page + ISSUE.key);
     const inspector = el.querySelector('#work-inspector')!;
     const steps = inspector.querySelector<HTMLElement>('#tk-plan')!;
@@ -4552,8 +4684,9 @@ describe('Task workspace', () => {
     expect(text('.work-plan-current', inspector)).toContain('Choose the retry limit');
     const delivery = inspector.querySelector('gw-task-delivery')!;
     expect(delivery.compareDocumentPosition(inspector.querySelector('#tk-changes-t')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const repository = Array.from(inspector.querySelectorAll('details')).find(details => details.querySelector('summary')?.textContent?.includes('Repository'));
-    expect(repository?.open).toBe(false);
+    const changes = inspector.querySelector('[aria-labelledby="tk-changes-t"]')!;
+    expect(changes.querySelector('details')).toBeNull();
+    expect(changes.querySelector('button[aria-controls="tk-diff"]')).not.toBeNull();
     await click(toggle);
     expect(steps.hidden).toBe(false);
     expect(steps.textContent).toContain('Find where failures are dropped');
@@ -4672,19 +4805,19 @@ describe('Task workspace', () => {
       await harness.navigateByUrl(page + key, TaskPage);
       await settle();
     };
-    expect(changes()).toContain('1 file, +12 −2');
+    expect(changes()).toContain('+12 −2');
     let answer!: (diff: RunDiff) => void;
     api['runDiff'].mockImplementation(() => new Promise(resolve => { answer = resolve; }));
     await visit('ORD-470');
     // Nothing was read for this run yet.
     expect(changes()).toContain('Reading changes…');
     await visit('PAY-311');
-    expect(changes()).toContain('1 file, +12 −2');
+    expect(changes()).toContain('+12 −2');
     expect(changes()).not.toContain('Reading changes…');
     expect(api['runDiff']).toHaveBeenLastCalledWith('run_1');
     answer(DIFF);
     await settle();
-    expect(changes()).toContain('2 files, +14 −3');
+    expect(changes()).toContain('+14 −3');
 
     api['runDiff'].mockRejectedValue(new Error('Worktree unavailable'));
     await visit('ORD-470');

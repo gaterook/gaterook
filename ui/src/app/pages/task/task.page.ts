@@ -1,4 +1,4 @@
-import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
+import { DOCUMENT, DecimalPipe, NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -17,7 +17,6 @@ import {
   signal,
   untracked,
   viewChild,
-  viewChildren,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -93,6 +92,7 @@ interface ReplyTarget {
   selector: 'gw-task-page',
   imports: [
     NgTemplateOutlet,
+    DecimalPipe,
     RouterLink,
     GwIcon,
     GwMenu,
@@ -250,8 +250,6 @@ export class TaskPage {
   protected readonly onStart = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
   protected readonly pullActivity = signal<ReadonlyMap<string, number>>(new Map());
-  private readonly pullRows = viewChildren(GwRepositoryPr);
-  protected readonly hasRepositoryPull = computed(() => this.pullRows().some(row => row.hasPull()));
   protected readonly itemsLoaded = signal(false);
   protected readonly itemsError = signal<{
     readonly title: string;
@@ -565,18 +563,29 @@ export class TaskPage {
     },
     loader: ({ params }) => this.api.issueTransitions(params.connectionId, params.key),
   });
-  protected readonly files = computed(() => filesOf(this.diff()));
+  private readonly diffRepository = signal<string | null>(null);
+  protected readonly drawerTotals = computed(() => {
+    const id = this.diffRepository();
+    const diff = this.diff();
+    return id ? diff?.repositoryPatches?.find(part => part.id === id) : diff;
+  });
+  protected readonly drawerFiles = computed(() => {
+    const files = filesOf(this.diff());
+    const totals = this.drawerTotals();
+    if (!totals) return [];
+    return 'prefix' in totals ? files.filter(file => file.path.startsWith(totals.prefix + '/')) : files;
+  });
   protected readonly diffQuery = signal('');
   private readonly diffFileLimit = linkedSignal({ source: this.diffQuery, computation: () => DIFFS_PER_BATCH });
-  protected readonly diffMatches = computed(() => matchingFiles(this.files(), this.diffQuery()));
+  protected readonly diffMatches = computed(() => matchingFiles(this.drawerFiles(), this.diffQuery()));
   protected readonly visibleDiffs = computed(() => this.diffMatches().slice(0, this.diffFileLimit()));
-  /** The paths of the whole-run diff's files open in the drawer. */
+  /** Paths of expanded files within the current diff. */
   protected readonly expandedDiffs = signal<ReadonlySet<string>>(new Set());
   protected readonly allDiffsExpanded = computed(() => {
     const open = this.expandedDiffs();
     return this.visibleDiffs().every(f => open.has(f.path));
   });
-  /** The one file the search narrows the whole-run diff to. */
+  /** The one file the search narrows the diff to. */
   private readonly foundDiff = computed(() => {
     const matches = this.diffMatches();
     return this.diffQuery() && matches.length === 1 ? matches[0].path : null;
@@ -584,9 +593,18 @@ export class TaskPage {
   // A folder ID can recur in several runs. Drop its PR state and any pending dialog on a change of recipient.
   protected readonly repositoryRows = computed(() => {
     const run = this.run();
-    return run?.repositories?.map(repo => ({
-      ...repo, key: [run.id, run.agentGeneration, repo.id, repo.branch, repo.baseBranch].join(':'),
-    })) ?? [];
+    const diff = this.diff();
+    return run?.repositories?.map((repo, _, repos) => {
+      const multi = repos.length > 1;
+      const totals = multi ? diff?.repositoryPatches?.find(part => part.id === repo.id) : diff;
+      const hasFiles = totals && 'prefix' in totals
+        ? diff?.files.some(file => file.path.startsWith(totals.prefix + '/'))
+        : !!totals?.files.length;
+      return {
+        ...repo, key: [run.id, run.agentGeneration, repo.id, repo.branch, repo.baseBranch].join(':'),
+        totals, hasFiles, scope: multi ? repo.id : null,
+      };
+    }) ?? [];
   });
   protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
   /** The issue's pictures the start review offers, as the From card shows them. */
@@ -1737,7 +1755,8 @@ export class TaskPage {
     composer.mention(`[${pick.label} · ref ${pick.ref} in browser tab ${pick.tabId} · ${page}]`);
   }
 
-  protected openDiff(opener: HTMLElement): void {
+  protected openDiff(opener: HTMLElement, repository: string | null = null): void {
+    this.diffRepository.set(repository);
     this.diffQuery.set('');
     this.diffFileLimit.set(DIFFS_PER_BATCH);
     this.expandedDiffs.set(new Set());

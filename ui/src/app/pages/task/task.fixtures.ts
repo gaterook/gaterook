@@ -196,8 +196,8 @@ export const PLAN: RunActions = {
   localMergeProblems: [], problems: [], warnings: [],
   repositories: [{
     id: 'app', folderDisplay: 'app', branch: 'gaterook/pay-311', baseBranch: 'develop',
-    changed: true, localMergeChanged: true, defaultTarget: 'develop', pushDestinations: ['origin'],
-    targetBranches: { develop: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
-    targetBranchOrder: ['develop'], localTargetBranchOrder: ['develop'],
+    changed: true, localMergeChanged: true, defaultTarget: 'main', pushDestinations: ['origin'],
+    targetBranches: { main: 'remote-tip' }, localTargetBranches: { develop: 'local-tip' },
+    targetBranchOrder: ['main'], localTargetBranchOrder: ['develop'],
   }],
 };

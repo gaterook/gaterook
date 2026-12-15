@@ -11,13 +11,17 @@
     <header class="gw-popover__header"><h3 class="gw-popover__title" [id]="id() + '-title'">{{ title() }}</h3></header>
     <div class="gw-popover__body">
       @for (choice of fields(); track choice.key) {
-        <gw-search-select [id]="id() + '-' + $index" [label]="multiple() ? choice.repo.folderDisplay : 'Branch'"
-          placeholder="Find a branch" icon="git-branch" [options]="choice.options"
-          [selected]="selected()[choice.repo.id] ? [selected()[choice.repo.id]] : []"
-          (selectedChange)="choose(choice.repo.id, $event[0])" (unresolvedChange)="search(choice.repo.id, $event)"
-          (click)="$event.stopPropagation()" (keydown.arrowdown)="$event.stopPropagation()"
-          (keydown.arrowup)="$event.stopPropagation()" (keydown.home)="$event.stopPropagation()"
-          (keydown.end)="$event.stopPropagation()" />
+        @if (kind() === 'pr') {
+          <p class="gw-text-small gw-wrap-anywhere">{{ choice.repo.folderDisplay }} → <span class="gw-mono">{{ selected()[choice.repo.id] }}</span></p>
+        } @else {
+          <gw-search-select [id]="id() + '-' + $index" [label]="multiple() ? choice.repo.folderDisplay : 'Branch'"
+            placeholder="Find a branch" icon="git-branch" [options]="choice.options"
+            [selected]="selected()[choice.repo.id] ? [selected()[choice.repo.id]] : []"
+            (selectedChange)="choose(choice.repo.id, $event[0])" (unresolvedChange)="search(choice.repo.id, $event)"
+            (click)="$event.stopPropagation()" (keydown.arrowdown)="$event.stopPropagation()"
+            (keydown.arrowup)="$event.stopPropagation()" (keydown.home)="$event.stopPropagation()"
+            (keydown.end)="$event.stopPropagation()" />
+        }
       }
       @if (blocked(); as reason) {
         <p class="gw-field__hint" [id]="id() + '-blocked'">{{ reason }}</p>

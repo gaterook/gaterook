@@ -15,7 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -324,13 +323,33 @@ class WorktreesTest {
     git(project, "update-ref", "refs/remotes/origin/task", "HEAD");
     git(project, "update-ref", "refs/remotes/origin/release/next", "HEAD");
     assertThat(worktrees.reviewBranches(project, "task"))
-        .containsOnlyKeys("master", "demo", "release/next").containsEntry("release/next", head(project));
-    Set<String> names = Set.of("master", "demo", "stage", "local-only", "--all", "alias");
-    var targets = worktrees.pullRequestTargets(project, "task", "develop", names);
-    assertThat(targets.defaultTarget()).isEqualTo("master");
-    assertThat(targets.suggestedTargets()).containsExactly("demo");
-    git(project, "update-ref", "-d", "refs/remotes/origin/demo");
-    assertThat(worktrees.pullRequestTargets(project, "task", "develop", names).offers("demo")).isFalse();
+        .containsOnlyKeys("master").containsEntry("master", head(project));
+  }
+
+  @Test
+  void pullRequestReviewUsesOnlyDirectMainOrMasterAndPrefersAnEligibleOriginHead() throws Exception {
+    String prefix = "refs/remotes/origin/";
+    git(project, "update-ref", prefix + "develop", "HEAD");
+    git(project, "update-ref", prefix + "main/next", "HEAD");
+    git(project, "symbolic-ref", prefix + "HEAD", prefix + "develop");
+    assertThat(worktrees.reviewBranches(project, "task")).isEmpty();
+    git(project, "update-ref", prefix + "master", "HEAD");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("master");
+    git(project, "update-ref", "-d", prefix + "main/next");
+    git(project, "update-ref", prefix + "main", "HEAD");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("main");
+    git(project, "symbolic-ref", prefix + "HEAD", prefix + "master");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("master");
+    assertThat(worktrees.reviewBranches(project, "master")).containsOnlyKeys("main");
+    git(project, "symbolic-ref", prefix + "HEAD", prefix + "main");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("main");
+    git(project, "symbolic-ref", "--delete", prefix + "HEAD");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("main");
+    git(project, "symbolic-ref", prefix + "HEAD", prefix + "master");
+    git(project, "update-ref", "-d", prefix + "master");
+    assertThat(worktrees.reviewBranches(project, "task")).containsOnlyKeys("main");
+    git(project, "symbolic-ref", prefix + "main", prefix + "develop");
+    assertThat(worktrees.reviewBranches(project, "task")).isEmpty();
   }
 
   @Test
@@ -347,7 +366,7 @@ class WorktreesTest {
         .containsOnlyKeys("main", "release/next")
         .containsEntry("main", head(project)).containsEntry("release/next", task.baseSha());
     assertThat(worktrees.reviewBranches(task.worktree(), BRANCH))
-        .containsOnlyKeys("main", "remote-only").containsEntry("main", task.baseSha());
+        .containsOnlyKeys("main").containsEntry("main", task.baseSha());
   }
 
   @Test
@@ -363,10 +382,10 @@ class WorktreesTest {
       git(project, "update-ref", prefix + "feature/b", old);
       git(project, "update-ref", prefix + "feature/z", recent);
     }
-    for (var targets : List.of(worktrees.localReviewBranches(project, "main"), worktrees.reviewBranches(project, "main"))) {
-      assertThat(targets.keySet()).containsExactly("develop", "100", "feature/z", "feature/a", "feature/b");
-      assertThat(targets).containsEntry("100", old).containsEntry("feature/z", recent);
-    }
+    var targets = worktrees.localReviewBranches(project, "main");
+    assertThat(targets.keySet()).containsExactly("develop", "100", "feature/z", "feature/a", "feature/b");
+    assertThat(targets).containsEntry("100", old).containsEntry("feature/z", recent);
+    assertThat(worktrees.reviewBranches(project, "main")).isEmpty();
   }
 
   private String commitWithDates(String committed, String authored) throws GitException {

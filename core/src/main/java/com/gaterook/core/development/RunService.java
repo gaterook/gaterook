@@ -225,8 +225,8 @@ public class RunService {
   public record ChangedFile(String path, String from, String status, int insertions, int deletions, boolean binary,
       boolean protectedPlace) {}
 
-  /** A repository's range of UTF-16 code units in the masked, bounded unified diff. */
-  public record RepositoryPatch(String prefix, int offset, int length) {}
+  /** Full review totals and the repository's UTF-16 range in the masked, bounded unified diff. */
+  public record RepositoryPatch(String id, String prefix, int offset, int length, int insertions, int deletions) {}
 
   /** Masked contents of a Markdown document linked from a task conversation. */
   public record DocumentView(String text) {}
@@ -242,7 +242,7 @@ public class RunService {
       List<String> problems, List<String> localMergeProblems, List<String> warnings, List<RepositoryPlan> repositories) {}
 
   /** The fingerprints and GitHub destination of a single-repository action in Changes. */
-  public record PullReview(String headSha, String treeSha, String repository, String problem) {}
+  public record PullReview(String headSha, String treeSha, String repository, String targetBranch, String problem) {}
 
   public enum PullAction { MERGE, DRAFT }
   public record PullView(String url, int number, String state, String base, String headSha, boolean draft,
@@ -2529,7 +2529,8 @@ public class RunService {
       patch.append(header, 0, headerLength);
       int length = Math.min(safe.text().length(), Changes.MAX_DIFF - patch.length());
       if (multi) {
-        repositoryPatches.add(new RepositoryPatch(label, patch.length(), length));
+        repositoryPatches.add(new RepositoryPatch(target.repo().id(), label, patch.length(), length,
+            r.insertions(), r.deletions()));
       }
       patch.append(safe.text(), 0, length);
       truncated |= r.truncated() || headerLength < header.length() || length < safe.text().length();
@@ -2550,6 +2551,11 @@ public class RunService {
     return digest(checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
         Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), ""), t.changes().headRef(),
         revision(t, true))).toList());
+  }
+
+  /** Bind bulk PR destinations in reviewed repository order. Their tips can advance on the same branches. */
+  private static String quickPullHead(List<Reviewed> checked, List<String> branches) {
+    return digest(List.of(publicationHead(checked), branches));
   }
 
   /** Binds the reviewed checkout and revision to its local repository, independent of any remote configuration. */
@@ -2603,10 +2609,20 @@ public class RunService {
     return repositories(row).stream().filter(repo -> repo.id().equals(key)).findFirst().orElseThrow(RunService::stale);
   }
 
-  /** Keep the origin, base and complete tree bound across the agent's commit for the manual form. */
-  private static String pullTree(Reviewed t) {
-    return digest(List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(), revision(t, false),
-        Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), "")));
+  private static final Pattern PULL_TREE = Pattern.compile("[0-9a-f]{64}\\.([0-9a-f]{40}|[0-9a-f]{64})");
+
+  /** Carry the original target tip through the agent's commit so the manual form can recheck its ancestry. */
+  private static String pullTree(Reviewed t, String branch, String sha) {
+    String hash = digest(List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(), revision(t, false),
+        Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), ""), Objects.toString(branch, ""),
+        Objects.toString(sha, "")));
+    return sha == null ? hash : hash + "." + sha;
+  }
+
+  private static BranchTip reviewedPullTarget(Reviewed t, String branch, String tree) {
+    Matcher token = PULL_TREE.matcher(tree);
+    if (branch == null || !token.matches() || !tree.equals(pullTree(t, branch, token.group(1)))) throw stale();
+    return new BranchTip(branch, token.group(1));
   }
 
   private boolean github(GitRemotes.Remote origin) {
@@ -2622,6 +2638,7 @@ public class RunService {
 
   /** A fork can have another open PR with the same branch name. Only a matching origin identifies this task's PR. */
   private PullReview pullReview(Reviewed t, Map<String, String> tips, String problem) {
+    String targetBranch = tips.keySet().stream().findFirst().orElse(null);
     String repository = null;
     if (!github(t.origin())) {
       problem = "Use a GitHub origin or connect its GitHub Enterprise Server.";
@@ -2630,11 +2647,12 @@ public class RunService {
     } else {
       repository = t.baseRepository();
       if (!t.hasReviewedDelta()) problem = "No changes to publish.";
-      else if (problem == null && !tips.containsKey(t.repo().baseBranch())) {
-        problem = "Fetch the task base from origin before creating a PR.";
+      else if (problem == null && targetBranch == null) {
+        problem = "Fetch main or master from origin before creating a PR.";
       }
     }
-    return new PullReview(publicationHead(List.of(t)), pullTree(t), repository, problem);
+    String tip = targetBranch == null ? null : tips.get(targetBranch);
+    return new PullReview(publicationHead(List.of(t)), pullTree(t, targetBranch, tip), repository, targetBranch, problem);
   }
 
   /** Find only pull requests of the run's own branch. A manual request also needs the published, reviewed tree. */
@@ -2650,18 +2668,26 @@ public class RunService {
       }
       PullRequestHost host = new PullRequestHost(programs.gitHubCli());
       String repository = PullRequestHost.repository(origin);
-      List<PullView> pulls = host.find(paths.tmp(), origin, repo.branch(), repo.baseBranch()).stream()
-          .map(this::pullView).toList();
-      PullView first = pulls.isEmpty() ? null : pulls.getFirst();
-      // A PR into a different target can coexist with the one the person wants to open on GitHub.
-      if (manualTree != null && (first == null || !PullState.OPEN.equals(first.state())
-          || !first.base().equals(repo.baseBranch()))) {
+      String target = repo.baseBranch();
+      String publishedHead = null;
+      if (manualTree != null) {
         requireIdle(row, active.get(id));
         checkedGitWorktree(scratchOf(id), repositories(row), repo);
         Reviewed t = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
-        if (!origin.equals(t.origin()) || !manualTree.equals(pullTree(t)) || t.changes().uncommitted()
-            || branchActionProblem(t) != null) throw stale();
-        String form = host.compare(paths.tmp(), origin, repo.branch(), repo.baseBranch(), t.changes().headSha());
+        Map<String, String> tips = publicationBranches(t, false);
+        PullReview pr = pullReview(t, tips, branchActionProblem(t));
+        target = pr.targetBranch();
+        BranchTip chosen = reviewedPullTarget(t, target, manualTree);
+        if (!origin.equals(t.origin()) || t.changes().uncommitted() || pr.problem() != null
+            || !movedOn(t, chosen, tips).sha().equals(tips.get(target))) throw stale();
+        publishedHead = t.changes().headSha();
+      }
+      List<PullView> pulls = host.find(paths.tmp(), origin, repo.branch(), target).stream().map(this::pullView).toList();
+      PullView first = pulls.isEmpty() ? null : pulls.getFirst();
+      // A PR into a different target can coexist with the one the person wants to open on GitHub.
+      if (publishedHead != null && (first == null || !PullState.OPEN.equals(first.state())
+          || !first.base().equals(target))) {
+        String form = host.compare(paths.tmp(), origin, repo.branch(), target, publishedHead);
         return new PullStatus(repository, null, form, pulls.stream().filter(p -> PullState.OPEN.equals(p.state())).toList());
       }
       return new PullStatus(repository, first, null, pulls.stream().skip(1).toList());
@@ -2832,10 +2858,12 @@ public class RunService {
       String problem = changed ? branchActionProblem(target) : null;
       if (problem != null && localMergeChanged) localProblems.add(problem);
       if (problem != null) prProblems.add(problem);
-      if (changed && remote.isEmpty()) prProblems.add("No pull request targets available for " + display(repo.folder()) + ".");
+      if (changed && remote.isEmpty()) {
+        prProblems.add("No pull request targets available for " + display(repo.folder()) + ". Fetch main or master from origin.");
+      }
+      PullReview pr = pullReview(target, remote, problem);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(), changed,
-          localMergeChanged, remote, local, repo.baseBranch(), pushDestinations(target),
-          pullReview(target, remote, problem)));
+          localMergeChanged, remote, local, pr.targetBranch(), pushDestinations(target), pr));
     }
     if (plans.stream().noneMatch(RepositoryPlan::localMergeChanged)) {
       localProblems.add("There are no changes to merge.");
@@ -2847,7 +2875,8 @@ public class RunService {
     List<String> protectedFiles = diff.files().stream().filter(ChangedFile::protectedPlace).map(ChangedFile::path).toList();
     if (!protectedFiles.isEmpty()) warnings.add(protectedPlaces(protectedFiles));
     if (diff.masked() > 0) warnings.add("The reviewed changes contain values that look like secrets.");
-    return new ActionChoices(id, publicationHead(checked), diff.treeSha(), localFingerprint(checked, true),
+    List<String> branches = plans.stream().filter(RepositoryPlan::changed).map(RepositoryPlan::defaultTarget).toList();
+    return new ActionChoices(id, quickPullHead(checked, branches), diff.treeSha(), localFingerprint(checked, true),
         List.copyOf(prProblems), List.copyOf(localProblems), List.copyOf(warnings), List.copyOf(plans));
   }
 
@@ -2935,21 +2964,29 @@ public class RunService {
       } else {
         checked = reviewed(row, true);
       }
-      String head = local ? localFingerprint(checked, true) : publicationHead(checked);
-      String tree = prMode == null ? localFingerprint(checked, false) : pullTree(checked.getFirst());
-      if (!head.equals(headSha) || !tree.equals(treeSha)) throw stale();
+      String head;
+      if (local) head = localFingerprint(checked, true);
+      else if (prMode != null) head = publicationHead(checked);
+      else {
+        List<String> branches = checked.stream().filter(Reviewed::hasReviewedDelta)
+            .map(t -> targets.get(t.repo().id())).filter(Objects::nonNull).map(BranchTip::branch).toList();
+        head = quickPullHead(checked, branches);
+      }
+      if (!head.equals(headSha) || prMode == null && !localFingerprint(checked, false).equals(treeSha)) throw stale();
       List<AgentPublication.Repository> selected = new ArrayList<>();
       for (Reviewed t : checked) {
         if (!t.hasReviewedDelta()) continue;
         RunRepository repo = t.repo();
         Map<String, String> tips = publicationBranches(t, local);
-        BranchTip target = movedOn(t, targets.get(repo.id()), tips);
-        if (local && !needsLocalMerge(t, target == null ? tips.get(repo.baseBranch()) : target.sha())) continue;
+        BranchTip chosen = targets.get(repo.id());
         String problem = branchActionProblem(t);
         if (prMode != null) {
-          if (target == null || !repo.baseBranch().equals(target.branch())) throw stale();
-          problem = pullReview(t, tips, problem).problem();
+          PullReview pr = pullReview(t, tips, problem);
+          if (!reviewedPullTarget(t, pr.targetBranch(), treeSha).equals(chosen)) throw stale();
+          problem = pr.problem();
         }
+        BranchTip target = movedOn(t, chosen, tips);
+        if (local && !needsLocalMerge(t, target == null ? tips.get(repo.baseBranch()) : target.sha())) continue;
         if (problem != null) throw ProblemException.conflict("Branch action unavailable", problem);
         if (target == null || !target.sha().equals(tips.get(target.branch()))) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh the changes and choose a current target for each repository.");

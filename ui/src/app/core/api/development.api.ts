@@ -852,8 +852,15 @@ export interface RunDiff {
   readonly insertions: number;
   readonly deletions: number;
   readonly diff: string;
-  /** Worktree name and UTF-16 range of its masked patch in a multi-repository diff. */
-  readonly repositoryPatches?: readonly { prefix: string; offset: number; length: number }[];
+  /** Repository totals before truncation and the UTF-16 range of its masked patch in a multi-repository diff. */
+  readonly repositoryPatches?: readonly {
+    readonly id: string;
+    readonly prefix: string;
+    readonly offset: number;
+    readonly length: number;
+    readonly insertions: number;
+    readonly deletions: number;
+  }[];
   readonly truncated: boolean;
   readonly masked: number;
   readonly uncommitted: boolean;
@@ -883,6 +890,7 @@ export interface RunActions {
       readonly headSha: string;
       readonly treeSha: string;
       readonly repository: string | null;
+      readonly targetBranch: string | null;
       readonly problem: string | null;
     };
     readonly folderDisplay: string;
