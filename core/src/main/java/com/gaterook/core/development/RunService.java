@@ -870,8 +870,8 @@ public class RunService {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
     }
-    Mode mode = modeId == null ? Mode.EDIT : mode(modeId);
-    if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+    Mode asked = modeId == null ? null : mode(modeId);
+    if (asked == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
       throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
           + "without asking, outside its worktree too. Confirm it to start the run this way.", "/confirm");
     }
@@ -881,6 +881,14 @@ public class RunService {
     List<String> chosen = endpoints(endpointSlugs);
     Pending pending = pending(previewId);
     Preview p = pending.view();
+    // Without a mode, the one the preview showed: the mode chosen last, for every new task. Bypass still needs its
+    // confirmation then.
+    Mode mode = asked != null ? asked : Objects.requireNonNullElse(Mode.of(p.mode()), Mode.EDIT);
+    if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+      throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions, this preview's mode, "
+          + "lets the agent act without asking, outside its worktree too. Confirm it, or name another mode.",
+          "/confirm");
+    }
     checkProviderSettings(p.agent(), ultraMode, fastMode);
     if (turboCode) TurboCode.requireProvider(p.agent());
     List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);

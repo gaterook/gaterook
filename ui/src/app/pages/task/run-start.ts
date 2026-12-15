@@ -191,7 +191,18 @@ export class GwRunStart {
   protected readonly nativeModes = computed(() => this.catalog.nativeModes(
     this.preview().agent, this.model(), this.effort(), this.ultraChoice(), this.fastChoice(),
   ));
-  protected readonly mode = this.reviewChoice(p => p.mode);
+  /**
+   * The permission mode, one for every new task: the first preview of the issue names the mode chosen last, and only a
+   * pick here changes it. Another agent, account, repository or base branch keeps it, and so does a later preview naming
+   * a mode chosen meanwhile for another task. The stand-in before the first preview has no id: its mode gives way.
+   */
+  private readonly modeState = linkedSignal<RunPreview, ModeState>({
+    source: this.preview,
+    computation: (next, previous) =>
+      previous?.value.named && previous.source.connectionId === next.connectionId && previous.source.key === next.key
+        ? previous.value : { mode: next.mode, named: !!next.previewId },
+  });
+  protected readonly mode = computed(() => this.modeState().mode);
   protected readonly supportsTurbo = computed(() => ['codex', 'claude-code'].includes(this.preview().agent));
   protected readonly turboCode = this.reviewChoice(() => false);
   protected readonly turboConcurrency = this.reviewChoice(() => '25');
@@ -393,21 +404,23 @@ export class GwRunStart {
    * A choice that stays is the mode every later task starts in.
    */
   protected async pickMode(id: RunMode): Promise<void> {
-    const was = this.mode();
-    if (id === was) return;
+    const was = this.modeState();
+    if (id === was.mode) return;
     const save = ++this.modeSave;
-    this.mode.set(id);
+    // Only this pick goes back: not a later one, nor the mode of another issue shown meanwhile.
+    const picked: ModeState = { mode: id, named: true };
+    this.modeState.set(picked);
     // The menu already shows the pick: render it, so putting it back reaches the screen.
     this.cdr.detectChanges();
     if (id === 'bypass' && !(await this.confirmBypass()())) {
-      if (save === this.modeSave && this.mode() === id) this.mode.set(was);
+      if (this.modeState() === picked) this.modeState.set(was);
       return;
     }
     if (save !== this.modeSave) return;
     try {
       await this.api.rememberRunMode(id);
     } catch (err) {
-      if (save === this.modeSave && this.mode() === id) this.mode.set(was);
+      if (this.modeState() === picked) this.modeState.set(was);
       const refused = problem(err, 'The mode wasn’t kept');
       this.toasts.show({ tone: 'danger', title: refused.title, body: refused.detail });
     }
@@ -499,6 +512,12 @@ export class GwRunStart {
       this.starting.set(false);
     }
   }
+}
+
+/** The start box's mode, and whether a preview or the person named it rather than the stand-in. */
+interface ModeState {
+  readonly mode: RunMode;
+  readonly named: boolean;
 }
 
 function toggled(set: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {

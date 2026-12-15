@@ -799,6 +799,64 @@ describe('Start review', () => {
     expect(selected(next, 'tk-mode')).toBe('ask');
   });
 
+  it('keeps the mode you pick when you then choose another agent or account, and starts in it', async () => {
+    const { el, submit, host, fixture } = await render(preview({ mode: 'bypass' }));
+    await pick(el, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    expect(api.rememberRunMode).toHaveBeenCalledWith('ask');
+    // The page shows the pick at once on the preview on screen, which still says the mode it was read with.
+    const codex = { agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1', accountName: 'Work' };
+    host.preview.set({ ...host.preview(), ...codex });
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('ask');
+    host.preview.set(preview({ previewId: 'pv_codex', ...codex, mode: 'ask' }));
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('ask');
+    host.preview.set(preview({ previewId: 'pv_personal', accountId: 'ac_cc_2', accountName: 'Personal', mode: 'ask' }));
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('ask');
+    await submit();
+    expect(api.startRun).toHaveBeenCalledTimes(1);
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ previewId: 'pv_personal', mode: 'ask' });
+  });
+
+  it('widens the mode it opened with only on your pick, not on a later preview of the issue', async () => {
+    const { el, submit, host, fixture } = await render(preview({ mode: 'ask' }));
+    // Another task was given Bypass permissions meanwhile, so later previews of this one name it.
+    host.preview.set(preview({ previewId: 'pv_2', baseBranch: 'develop', mode: 'bypass' }));
+    await fixture.whenStable();
+    host.preview.set(preview({ previewId: 'pv_3', accountId: 'ac_cc_2', accountName: 'Personal', mode: 'bypass' }));
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('ask');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ previewId: 'pv_3', mode: 'ask' });
+  });
+
+  it('takes the preview’s mode again for another issue, and keeps your pick through a stand-in of the same one', async () => {
+    const { el, host, fixture } = await render();
+    await pick(el, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    host.preview.set(preview({ previewId: 'pv_other', connectionId: 'tc_2', key: 'ORD-9', mode: 'bypass' }));
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('bypass');
+
+    await pick(el, 'tk-mode', 'ask');
+    await fixture.whenStable();
+    // The page drops the preview and shows the stand-in until a preview of its own is in, whether or not anything
+    // reads the mode meanwhile.
+    for (const read of [false, true]) {
+      host.placeholder.set(true);
+      host.preview.set(placeholderPreview('tc_2', 'ORD-9', 'jira'));
+      await fixture.whenStable();
+      if (read) expect(host.start()!['mode']()).toBe('ask');
+      expect(selected(el, 'tk-mode')).toBeNull();
+      host.preview.set(preview({ previewId: `pv_new_${read}`, connectionId: 'tc_2', key: 'ORD-9', mode: 'edit' }));
+      host.placeholder.set(false);
+      await fixture.whenStable();
+      expect(selected(el, 'tk-mode')).toBe('ask');
+    }
+  });
+
   it('puts the mode back when GateRook does not keep it', async () => {
     api.rememberRunMode.mockRejectedValueOnce(new Error('offline'));
     const { el, fixture } = await render();
@@ -806,6 +864,20 @@ describe('Start review', () => {
     await fixture.whenStable();
     expect(selected(el, 'tk-mode')).toBe('edit');
     expect(TestBed.inject(ToastService).toasts().at(-1)?.title).toBe('The mode wasn’t kept');
+  });
+
+  it('puts back only its own pick when Bypass permissions is cancelled after the issue changed', async () => {
+    let answer!: (confirmed: boolean) => void;
+    const { el, host, fixture } = await render();
+    host.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { answer = resolve; }));
+    await pick(el, 'tk-mode', 'bypass');
+    host.preview.set(preview({ previewId: 'pv_other', connectionId: 'tc_2', key: 'ORD-9', mode: 'bypass' }));
+    await fixture.whenStable();
+    answer(false);
+    await new Promise((r) => setTimeout(r));
+    await fixture.whenStable();
+    expect(selected(el, 'tk-mode')).toBe('bypass');
+    expect(api.rememberRunMode).not.toHaveBeenCalled();
   });
 
   it('sends the pictures you leave in, says the start status, and what wasn’t done', async () => {
@@ -954,6 +1026,16 @@ describe('Start review', () => {
         message: 'Work on PAY-311: Retry failed refund webhooks.\n\nKeep the original event ID.',
       }));
       expect(view.host.started).not.toBeNull();
+    });
+
+    it('starts a held start in the mode the first preview names, the one chosen last', async () => {
+      const view = await renderWaiting();
+      // The stand-in's own mode, read meanwhile, gives way to the preview's.
+      expect(view.host.start()!['mode']()).toBe('ask');
+      await view.submit();
+      await arrive(view, preview({ mode: 'bypass' }));
+      expect(selected(view.el, 'tk-mode')).toBe('bypass');
+      expect(api.startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previewId: 'pv_1', mode: 'bypass' }));
     });
 
     it('drops a start held for a first preview that failed', async () => {
