@@ -1,17 +1,29 @@
 import {
-  ChangeDetectionStrategy, Component, computed, input, linkedSignal, output, signal,
+  ChangeDetectionStrategy, Component, computed, effect, input, linkedSignal, output, signal, untracked, viewChild,
 } from '@angular/core';
 import { AgentPublicationRequest, RunActions, Run } from '../../core/api/development.api';
+import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchSelect } from '../../kit/search-select';
 
 export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
 
-/** Targets for the current agent's local merge or pull request. */
+/**
+ * The current agent's local merge or pull request. Its button opens a chooser with a branch for each repository the
+ * action covers, starting on the task's base, and the chooser's own button sends what it names.
+ */
 @Component({
   selector: 'gw-review-branch-action',
-  imports: [GwSearchSelect],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwSearchSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-stack' },
+  styles: `
+    .gw-popover { width: 24rem; }
+    /* The button names the branches, which can be long: it wraps before the agent rather than overflowing. */
+    .gw-popover__footer .gw-btn { height: auto; min-height: var(--gw-size-control-md);
+      padding-block: var(--gw-space-1-5); white-space: normal; overflow-wrap: anywhere; text-align: center; }
+    .agent { white-space: nowrap; }
+  `,
   templateUrl: './review-branch-action.html',
 })
 export class GwReviewBranchAction {
@@ -22,7 +34,7 @@ export class GwReviewBranchAction {
   readonly sending = input(false);
   readonly publish = output<ReviewBranches>();
 
-  readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
+  readonly id = computed(() => 'tk-review-' + this.kind());
   protected readonly choices = computed(() => (this.plan()?.repositories ?? [])
     .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed)
     .map(repo => {
@@ -31,12 +43,18 @@ export class GwReviewBranchAction {
       const order = (local ? repo.localTargetBranchOrder : repo.targetBranchOrder) ?? [];
       const branches = new Set(order.filter(branch => Object.hasOwn(tips, branch)));
       for (const branch of Object.keys(tips)) branches.add(branch);
-      return { repo, tips, branches: [...branches], options: [...branches].map(value => ({ value, label: value })) };
+      const options = [...branches].map(value => value === repo.baseBranch
+        ? { value, label: value, detail: 'Task base' } : { value, label: value });
+      return { repo, tips, branches: [...branches], options };
     }));
+  protected readonly opener = computed(() => this.kind() === 'merge' ? 'Merge into…' : 'Create pull request into…');
+  protected readonly title = computed(() => this.kind() === 'merge' ? 'Merge into' : 'Create pull request into');
+  /** What the chooser's button does with the branches chosen, such as "Merge into develop and main". */
   protected readonly actionLabel = computed(() => {
-    if (this.kind() === 'pr') return 'Create pull request';
-    const targets = [...new Set(Object.values(this.selected()).filter(Boolean))];
-    return targets.length === 1 ? 'Merge into ' + targets[0] : 'Merge into local branches';
+    const verb = this.kind() === 'merge' ? 'Merge' : this.multiple() ? 'Create pull requests' : 'Create pull request';
+    const targets = [...new Set(this.choices().map(c => this.selected()[c.repo.id]).filter(Boolean))];
+    if (!targets.length) return verb;
+    return verb + ' into ' + (targets.length > 2 ? targets.length + ' branches' : targets.join(' and '));
   });
   protected readonly multiple = computed(() => this.choices().length > 1);
   protected readonly selected = linkedSignal({
@@ -49,6 +67,32 @@ export class GwReviewBranchAction {
     },
   });
   private readonly searching = signal<ReadonlySet<string>>(new Set());
+  private readonly chooser = viewChild<GwMenu>('chooser');
+  private readonly closings = signal(0);
+  /** The chooser's fields, made anew at each closing: it opens on the branches chosen, never on an unfinished search. */
+  protected readonly fields = computed(() => {
+    const round = this.closings();
+    return this.choices().map(choice => ({ ...choice, key: choice.repo.id + ' ' + round }));
+  });
+
+  constructor() {
+    let wasOpen = false;
+    effect(() => {
+      const chooser = this.chooser();
+      const open = !!chooser?.open;
+      const unavailable = !!this.unavailable();
+      untracked(() => {
+        // The action can't run any more, such as after a refreshed plan reports a problem: its button says why.
+        if (open && unavailable) chooser?.close(true);
+        if (wasOpen && !open) {
+          this.searching.set(new Set());
+          this.closings.update(n => n + 1);
+        }
+        wasOpen = open;
+      });
+    });
+  }
+
   protected search(id: string, unresolved: boolean): void {
     this.searching.update(current => {
       const next = new Set(current);
@@ -58,6 +102,7 @@ export class GwReviewBranchAction {
     });
   }
   protected readonly ready = computed(() => this.choices().every(c => c.branches.includes(this.selected()[c.repo.id])));
+  /** Why the action can't be chosen at all: its button stays unavailable, with this reason under it. */
   readonly unavailable = computed(() => {
     const plan = this.plan();
     if (this.sending()) return 'Sending the request to the agent.';
@@ -83,6 +128,7 @@ export class GwReviewBranchAction {
     this.selected.update(current => ({ ...current, [id]: branch }));
   }
 
+  /** Why the chooser's button can't send yet. */
   readonly blocked = computed(() => this.unavailable()
     ?? (this.choices().some(c => this.searching().has(c.repo.id)) ? 'Select a branch from the list.' : this.ready() ? null : 'Choose a branch for each repository.'));
 

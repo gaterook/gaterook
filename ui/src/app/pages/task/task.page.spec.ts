@@ -1610,6 +1610,18 @@ describe('Task: completed agent turn', () => {
     expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
+  /** A branch action of Quick actions (GR-46): the button that opens its chooser, the chooser, its fields and its button. */
+  const branchAction = (el: HTMLElement, kind: 'merge' | 'pr') => {
+    const trigger = el.querySelector<HTMLButtonElement>(`#tk-review-${kind}`)!;
+    const panel = el.querySelector<HTMLElement>(`#tk-review-${kind}-chooser`)!;
+    const fields = () => [...panel.querySelectorAll<HTMLInputElement>('[role="combobox"]')];
+    const label = (field: HTMLInputElement) => panel.querySelector(`label[for="${field.id}"]`)?.textContent?.trim();
+    const confirm = () => panel.querySelector<HTMLButtonElement>('.gw-popover__footer button')!;
+    const options = (field: HTMLInputElement) =>
+      [...el.querySelectorAll<HTMLElement>(`#${field.getAttribute('aria-controls')} [role="option"]`)];
+    return { trigger, panel, fields, label, confirm, options };
+  };
+
   it('offers a local merge only for repositories that still differ from the target', async () => {
     const unchanged = {
       id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'develop',
@@ -1620,14 +1632,21 @@ describe('Task: completed agent turn', () => {
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: [PLAN.repositories[0], unchanged] });
     api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const [merge, pr] = [...page.el.querySelectorAll('gw-review-branch-action')];
-    expect(merge.textContent).toContain('Merge into develop');
-    expect(merge.textContent).not.toContain('web');
-    expect(merge.querySelectorAll('gw-search-select')).toHaveLength(1);
-    expect(pr.textContent).toContain('app');
-    expect(pr.textContent).toContain('web');
-    const btn = [...merge.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Merge into develop'));
-    await page.click(btn!);
+    const merge = branchAction(page.el, 'merge');
+    const pr = branchAction(page.el, 'pr');
+    expect(page.squash(merge.trigger.textContent)).toBe('Merge into… · Claude Code');
+    expect(page.squash(pr.trigger.textContent)).toBe('Create pull request into… · Claude Code');
+    expect(merge.panel.hidden).toBe(true);
+    await page.click(merge.trigger);
+    expect(merge.panel.hidden).toBe(false);
+    expect(merge.fields().map(merge.label)).toEqual(['Branch']);
+    expect(merge.panel.textContent).not.toContain('web');
+    await page.click(pr.trigger);
+    expect(merge.panel.hidden).toBe(true);
+    expect(pr.fields().map(pr.label)).toEqual(['app', 'web']);
+    await page.click(merge.trigger);
+    expect(page.squash(merge.confirm().textContent)).toBe('Merge into develop · Claude Code');
+    await page.click(merge.confirm());
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action: 'merge', headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
       targets: { app: { branch: 'develop', sha: 'local-tip' } },
@@ -1635,18 +1654,164 @@ describe('Task: completed agent turn', () => {
     });
   });
 
-  it.each(['merge', 'pr'] as const)('asks the current agent for the selected %s action', async action => {
+  it.each(['merge', 'pr'] as const)('asks the current agent for the %s action into the branch confirmed in its chooser', async action => {
     api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const label = action === 'merge' ? 'Merge into develop' : 'Create pull request';
-    const btn = [...page.el.querySelectorAll<HTMLButtonElement>('gw-review-branch-action button')].find(b => b.textContent?.includes(label));
-    expect(btn?.disabled).toBe(false);
-    await page.click(btn!);
+    const { trigger, panel, fields, confirm } = branchAction(page.el, action);
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(trigger.getAttribute('aria-disabled')).toBeNull();
+    await page.click(trigger);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(panel.getAttribute('role')).toBe('dialog');
+    expect(document.activeElement).toBe(fields()[0]);
+    expect(fields().map(field => field.value)).toEqual(['develop']);
+    expect(page.squash(confirm().textContent))
+      .toBe((action === 'merge' ? 'Merge into develop' : 'Create pull request into develop') + ' · Claude Code');
+    await page.click(confirm());
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
       targets: {app: {branch: 'develop', sha: action === 'merge' ? 'local-tip' : 'remote-tip'}},
       agentGeneration: idle().agentGeneration ?? 0,
     });
+    expect(panel.hidden).toBe(true);
+  });
+
+  it('sends the branch chosen in the chooser at its tip, once the search names a branch', async () => {
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [{
+      ...PLAN.repositories[0], localTargetBranches: { develop: 'local-tip', main: 'main-tip', 'release/2.1': 'release-tip' },
+      localTargetBranchOrder: ['develop', 'main', 'release/2.1'],
+    }] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
+    const { el, click, squash, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, fields, confirm, options } = branchAction(el, 'merge');
+    await click(trigger);
+    const [field] = fields();
+    await click(field);
+    expect(options(field).map(option => option.dataset['value'])).toEqual(['develop', 'main', 'release/2.1']);
+    expect(options(field).map(option => option.querySelector('.gw-menu__hint')?.textContent ?? null))
+      .toEqual(['Task base', null, null]);
+
+    field.value = 'ma';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(confirm().getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector(`#${confirm().getAttribute('aria-describedby')}`)?.textContent).toContain('Select a branch from the list.');
+    await click(confirm());
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    await click(options(field).find(option => option.dataset['value'] === 'main')!);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(field.value).toBe('main');
+    expect(confirm().getAttribute('aria-disabled')).toBeNull();
+    expect(squash(confirm().textContent)).toBe('Merge into main · Claude Code');
+    await click(confirm());
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { app: { branch: 'main', sha: 'main-tip' } },
+      agentGeneration: idle().agentGeneration ?? 0,
+    });
+  });
+
+  it('asks for a branch in each repository the merge covers and names both in its button', async () => {
+    const web = {
+      id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'main',
+      changed: true, localMergeChanged: true, defaultTarget: 'main', pushDestinations: ['origin'],
+      targetBranches: { main: 'web-remote' }, localTargetBranches: { develop: 'web-develop', main: 'web-main' },
+      targetBranchOrder: ['main'], localTargetBranchOrder: ['develop', 'main'],
+    };
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [PLAN.repositories[0], web] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
+    const { el, click, squash } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, fields, label, confirm } = branchAction(el, 'merge');
+    await click(trigger);
+    expect(fields().map(label)).toEqual(['app', 'web']);
+    expect(fields().map(field => field.value)).toEqual(['develop', 'main']);
+    expect(squash(confirm().textContent)).toBe('Merge into develop and main · Claude Code');
+    await click(confirm());
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { app: { branch: 'develop', sha: 'local-tip' }, web: { branch: 'main', sha: 'web-main' } },
+      agentGeneration: idle().agentGeneration ?? 0,
+    });
+  });
+
+  it('closes the branch list, then the chooser, on Escape without sending anything', async () => {
+    const { el, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, panel, fields } = branchAction(el, 'pr');
+    const escape = async () => {
+      fields()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle();
+    };
+    await click(trigger);
+    const [field] = fields();
+    const list = el.querySelector<HTMLElement>(`#${field.getAttribute('aria-controls')}`)!;
+    await click(field);
+    expect(list.hidden).toBe(false);
+    await escape();
+    expect(list.hidden).toBe(true);
+    expect(panel.hidden).toBe(false);
+    await escape();
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('closes on a click outside or on its button and opens again on the branch chosen, not on a search', async () => {
+    const { el, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, panel, fields, confirm } = branchAction(el, 'merge');
+    await click(trigger);
+    fields()[0].value = 'ma';
+    fields()[0].dispatchEvent(new Event('input'));
+    await settle();
+    expect(confirm().getAttribute('aria-disabled')).toBe('true');
+    await click(el.querySelector('#tk-review-t'));
+    expect(panel.hidden).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    await click(trigger);
+    expect(fields().map(field => field.value)).toEqual(['develop']);
+    expect(confirm().getAttribute('aria-disabled')).toBeNull();
+    await click(trigger);
+    expect(panel.hidden).toBe(true);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('closes the chooser when a refreshed plan makes the action unavailable while it is open', async () => {
+    const { el, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { trigger, panel } = branchAction(el, 'merge');
+    await click(trigger);
+    expect(panel.hidden).toBe(false);
+    api['runActions'].mockResolvedValue({ ...PLAN, localMergeProblems: ['Finish the pending merge in app first.'] });
+    TestBed.inject(DevelopmentStore).runs.update(runs => runs?.map(r => ({ ...r, seq: r.seq + 1 })) ?? []);
+    await settle();
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector(`#${trigger.getAttribute('aria-describedby')}`)?.textContent?.trim())
+      .toBe('Finish the pending merge in app first.');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('keeps Merge unavailable with its reason once the task’s base holds the work', async () => {
+    api['runActions'].mockResolvedValue({
+      ...PLAN, localMergeProblems: ['There are no changes to merge.'],
+      repositories: [{ ...PLAN.repositories[0], localMergeChanged: false }],
+    });
+    const { el, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const merge = branchAction(el, 'merge');
+    expect(merge.trigger.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector(`#${merge.trigger.getAttribute('aria-describedby')}`)?.textContent?.trim())
+      .toBe('There are no changes to merge.');
+    await click(merge.trigger);
+    expect(merge.panel.hidden).toBe(true);
+    expect(merge.trigger.getAttribute('aria-expanded')).toBe('false');
+    const pr = branchAction(el, 'pr');
+    expect(pr.trigger.getAttribute('aria-disabled')).toBeNull();
+    await click(pr.trigger);
+    expect(pr.panel.hidden).toBe(false);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
   it.each(['quick actions', 'header without a run'])('changes the Jira status directly from the %s', async entry => {
