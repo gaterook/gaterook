@@ -13,7 +13,7 @@
     doesn't lose the page a person was on.
   -->
   <a class="gw-skip-link" href="#main" (click)="skipToMain($event)" [attr.inert]="showStatus() ? '' : null">Skip to content</a>
-  <div class="gw-shell" [attr.inert]="showStatus() ? '' : null" [attr.aria-hidden]="showStatus() ? 'true' : null">
+  <div class="gw-shell" data-collapsed [attr.inert]="showStatus() ? '' : null" [attr.aria-hidden]="showStatus() ? 'true' : null">
     <header class="gw-titlebar" [class.gw-titlebar--mac]="mac">
       <div class="gw-titlebar__drag">
         @if (frame() === 'app') {
@@ -76,7 +76,7 @@
             <img class="gw-logo__mark" src="assets/logo-mark.svg" alt="">
             <span class="gw-logo__name">GateRook</span>
           </a>
-          <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle" type="button" gwSidebarToggle aria-controls="gw-sidebar" aria-expanded="true" aria-label="Collapse sidebar"><svg lucideIcon="panel-left" class="gw-icon"></svg></button>
+          <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle" type="button" gwSidebarToggle aria-controls="gw-sidebar" aria-expanded="false" aria-label="Expand sidebar"><svg lucideIcon="panel-left" class="gw-icon"></svg></button>
         </div>
 
         <nav class="gw-sidebar__body gw-nav" data-gw-nav aria-label="Main">

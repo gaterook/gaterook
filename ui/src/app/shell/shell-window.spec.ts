@@ -132,6 +132,41 @@ describe('the sidebar’s sections', () => {
 
   const current = (el: HTMLElement) => Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text);
 
+  it('starts compact even after a previous expansion and keeps both icons and labels navigable', async () => {
+    const key = 'gw-sidebar-collapsed';
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, '');
+    try {
+      const { fixture, el } = await runningApp();
+      await TestBed.inject(Router).navigateByUrl('/overview');
+      await fixture.whenStable();
+      const shell = el.querySelector('.gw-shell')!;
+      const toggle = el.querySelector<HTMLButtonElement>('.gw-sidebar__toggle')!;
+      expect(shell.hasAttribute('data-collapsed')).toBe(true);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.getAttribute('aria-label')).toBe('Expand sidebar');
+
+      el.querySelector<SVGElement>('nav a[href="/tasks"] .gw-nav__icon')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await fixture.whenStable();
+      expect(current(el)).toEqual(['Tasks']);
+      expect(shell.hasAttribute('data-collapsed')).toBe(true);
+
+      toggle.click();
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      el.querySelector<HTMLElement>('nav a[href="/tasks/trackers"] .gw-nav__label')!.click();
+      await fixture.whenStable();
+      expect(current(el)).toEqual(['Ticket systems']);
+      expect(shell.hasAttribute('data-collapsed')).toBe(false);
+      toggle.click();
+      expect(shell.hasAttribute('data-collapsed')).toBe(true);
+      expect(localStorage.getItem(key)).toBe('');
+    } finally {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
   it('has eight rows for the jobs GateRook is for, each section’s own pages under its row', async () => {
     const { fixture, el } = await runningApp();
     await TestBed.inject(Router).navigateByUrl('/overview');
@@ -270,8 +305,6 @@ describe('Connectors in the sidebar', () => {
 });
 
 describe('import tasks in the sidebar', () => {
-  const sidebarPreference = 'gw-sidebar-collapsed';
-  let previousSidebarPreference: string | null;
   const startedAt = '2026-11-07T12:00:00Z';
   const task: ConnectionImportTask = {
     id: 'ci_abcdefgh1234', repository: '/workspace/example', endpoint: 'default',
@@ -280,8 +313,6 @@ describe('import tasks in the sidebar', () => {
   };
 
   beforeEach(() => {
-    previousSidebarPreference = localStorage.getItem(sidebarPreference);
-    localStorage.setItem(sidebarPreference, '');
     configure([
       { path: 'overview', component: Page, data: { section: 'Overview' } },
       { path: 'connections', component: Page, data: { section: 'Connections' } },
@@ -289,21 +320,17 @@ describe('import tasks in the sidebar', () => {
     ]);
   });
 
-  afterEach(() => {
-    if (previousSidebarPreference === null) localStorage.removeItem(sidebarPreference);
-    else localStorage.setItem(sidebarPreference, previousSidebarPreference);
-  });
-
   it('restores active imports from the core and links back from other screens and a collapsed sidebar', async () => {
     vi.spyOn(TestBed.inject(TimeService), 'now').mockReturnValue(Date.parse(startedAt));
     const { fixture, http, el } = await runningApp();
-    expect(el.querySelector('.gw-shell')!.hasAttribute('data-collapsed')).toBe(false);
     const router = TestBed.inject(Router);
     await router.navigateByUrl('/overview');
     http.expectOne('/api/connection-imports').flush({ items: [task,
       { ...task, id: 'ci_1234abcdefgh', repository: 'C:\\workspace\\example', endpoint: 'stage' },
     ] });
     await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('.gw-sidebar__toggle')!.click();
+    expect(el.querySelector('.gw-shell')!.hasAttribute('data-collapsed')).toBe(false);
     const links = () => Array.from(el.querySelectorAll<HTMLAnchorElement>('[aria-labelledby="gw-nav-imports"] a'));
     expect(links().map(link => link.getAttribute('aria-label'))).toEqual([
       'Import example, In progress, endpoint default', 'Import example, In progress, endpoint stage',
