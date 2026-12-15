@@ -13,15 +13,37 @@
   }
 <div class="gw-card gw-composer__box">
   @if (files.items().length) {
-    <ul gwDraftAttachments [attachments]="files.items()" aria-label="Files for the agent" [locked]="starting()" (removed)="removeFile($event)"></ul>
+    <ul gwDraftAttachments [attachments]="files.items()" [readOnlyFolders]="!placeholder() && mode() !== 'bypass'" aria-label="Files for the agent" [locked]="starting()" (removed)="removeFile($event)"></ul>
+    @if (attachedFolders() && placeholder()) {
+      <p class="gw-text-caption gw-fg-muted" id="tk-folder-mode" role="status">Waiting for the permission mode before sharing folders.</p>
+    } @else if (attachedFolders() && mode() === 'bypass') {
+      <p class="gw-text-caption gw-fg-warning" role="status">Bypass permissions allows changes outside the workspace, including attached folders.</p>
+    }
   }
   @if (tooManyFiles()) {
-    <p class="gw-text-caption gw-fg-danger" id="tk-start-files-limit" role="status">The first message takes at most 10 attachments. Remove a file here@if (images().size) { or deselect a ticket image under Change → What it gets}.</p>
+    <p class="gw-text-caption gw-fg-danger" id="tk-start-files-limit" role="status">The first message takes at most 10 attachments. Remove an attachment here@if (images().size) { or deselect a ticket image under Change → What it gets}.</p>
   }
   <div class="gw-composer__row">
-    @if (files.desktop.agentFilesPickerAvailable) {
-      <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files to the first message" title="Add files to the first message"
-        [disabled]="starting()" (click)="files.chooseFiles()"><svg lucideIcon="file-plus-2" class="gw-icon"></svg></button>
+    @if (files.desktop.agentFilesPickerAvailable || files.desktop.agentFolderPickerAvailable) {
+      <div class="gw-menu-host">
+        <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files or a folder to the first message"
+          [disabled]="starting() || files.pending() || pickingFolder()" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+        <div class="gw-menu gw-menu--wide" gwMenu #addMenu="gwMenu" id="tk-start-add" role="menu" aria-label="Add to the first message" hidden>
+          @if (files.desktop.agentFilesPickerAvailable) {
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [disabled]="starting()" (click)="files.chooseFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your first message</span></span></button>
+          }
+          @if (files.desktop.agentFolderPickerAvailable) {
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [disabled]="starting() || placeholder()" (click)="files.chooseFolder()">
+              <svg lucideIcon="folder-plus" class="gw-icon gw-menu__icon"></svg>
+              <span class="gw-menu__label">Folder<span class="gw-menu__hint">
+                @if (placeholder()) {Waiting for the permission mode}
+                @else if (mode() === 'bypass') {Bypass permissions allows changes outside the workspace}
+                @else {Read-only context for this run}
+              </span></span>
+            </button>
+          }
+        </div>
+      </div>
     }
     <label class="gw-sr-only" for="tk-start-text">Instructions for the agent, added to the first message</label>
     @for (issue of [issueKey()]; track issue) {
@@ -37,7 +59,7 @@
   <div class="gw-composer__options start-pending" aria-hidden="true"></div>
 } @else {
 <div class="gw-composer__options" role="group" aria-label="Who works on it and how">
-  @if (repositories().length) {
+  @if (repositories().length || files.desktop.projectFolderPickerAvailable) {
     <div class="gw-menu-host repository-picker">
       <button id="tk-repositories-button" class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog"
         [gwMenuTrigger]="repoMenu" [disabled]="starting()" [attr.aria-describedby]="missingFolder() ? 'tk-repositories-hint' : null">
@@ -57,7 +79,9 @@
       </button>
       <div id="tk-repositories-panel" class="gw-popover repository-panel" role="dialog" aria-label="Repositories for this run"
         gwMenu #repoMenu="gwMenu" hidden>
-        <div class="repository-columns gw-text-caption gw-fg-muted" aria-hidden="true"><span>Repository</span><span>Base branch</span></div>
+        @if (repositories().length) {
+          <div class="repository-columns gw-text-caption gw-fg-muted" aria-hidden="true"><span>Repository</span><span>Base branch</span></div>
+        }
         <div class="repository-list">
           @for (repo of repositories(); track repo.id) {
             <div class="repository-columns">
@@ -70,7 +94,7 @@
               @if (repo.selected && repoMenu.open) {
                 <gw-run-base-branch [embedded]="true" [folderId]="repo.id" [connection]="p.connectionId" [scope]="p.scope"
                   [label]="'Base branch for ' + repo.path" [base]="repo.base"
-                  [remoteBranches]="p.folderSource === 'remote' ? p.remoteBranches : undefined" [disabled]="starting()"
+                  [suppliedBranches]="repo.branches" [disabled]="starting()"
                   (chosen)="pickBaseBranch(repo.id, $event)" (unresolved)="setBaseSearching(repo.id, $event)"
                   (click)="$event.stopPropagation()" (keydown.arrowdown)="$event.stopPropagation()" (keydown.arrowup)="$event.stopPropagation()"
                   (keydown.home)="$event.stopPropagation()" (keydown.end)="$event.stopPropagation()" />
@@ -80,6 +104,9 @@
             </div>
           }
         </div>
+        @if (files.desktop.projectFolderPickerAvailable) {
+          <div class="gw-popover__footer"><ng-container [ngTemplateOutlet]="addRepository" /></div>
+        }
       </div>
     </div>
   }
@@ -133,6 +160,16 @@
 <p class="gw-sr-only" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.checkingModes() ? 'Checking model settings…' : catalog.message() }}</p>
 <p class="gw-sr-only" id="tk-start-keys">Enter starts the agent, Shift+Enter starts a new line. The instructions are optional: the agent gets the {{ p.trackerKind === 'github' ? 'issue' : 'ticket' }} either way.</p>
 
+<ng-template #addRepository>
+  <span class="gw-text-caption gw-fg-muted">Local Git repository for this run only</span>
+  <button type="button" class="gw-btn gw-btn--sm" [disabled]="starting() || files.pending()" [attr.aria-disabled]="pickingFolder() || null"
+    [attr.aria-busy]="pickingFolder() || null" (click)="addFolder.emit()">
+    @if (pickingFolder()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+    @else {<svg lucideIcon="folder-plus" class="gw-icon gw-icon--sm"></svg>}
+    Add folder
+  </button>
+</ng-template>
+
 <!-- The run as it will start, one line each, and the options for this run: the page shows them beside the box.
      It reads the preview itself: the page can draw its second column before this form. Nothing before the first
      preview is in. -->
@@ -166,7 +203,7 @@
         </div>
         <div class="gw-kv__row"><dt class="gw-kv__key">You follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Can use</dt><dd class="gw-kv__value">{{ canUse() }}</dd></div>
-        <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (files.items().length) {, {{ files.items().length === 1 ? '1 local file' : files.items().length + ' local files' }}}@if (instructions().trim()) {, your instructions}@if (pv.rules && edited() === null) { · {{ pv.rules === 1 ? '1 rule for agents' : pv.rules + ' rules for agents' }}}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
+        <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (attachedFiles()) {, {{ attachedFiles() === 1 ? '1 local file' : attachedFiles() + ' local files' }}}@if (attachedFolders()) {, {{ attachedFolders() }} {{ mode() === 'bypass' ? 'attached' : 'read-only' }} {{ attachedFolders() === 1 ? 'folder' : 'folders' }}}@if (instructions().trim()) {, your instructions}@if (pv.rules && edited() === null) { · {{ pv.rules === 1 ? '1 rule for agents' : pv.rules + ' rules for agents' }}}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
         <div class="gw-kv__row gw-kv__row--wide"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {@if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in GateRook.} @else {Starting keeps the current status.}} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
       </dl>
       @if (missingFolder()) {
@@ -197,33 +234,34 @@
     <div class="gw-drawer__body gw-stack gw-stack--lg">
       <section class="gw-stack" aria-labelledby="tk-opt-where-t">
         <h3 class="gw-text-h3" id="tk-opt-where-t">Where it works</h3>
-        @if (pv.folders.length) {
+        @let showTable = pv.folders.length || manualFolders().size;
+        @if (showTable) {
           <fieldset class="gw-field" aria-describedby="tk-folder-hint">
             <legend class="gw-field__label">Repositories for this run</legend>
             <div class="gw-table-wrap">
               <table class="gw-table">
-                <caption class="gw-sr-only">Project folders and their base branches</caption>
+                <caption class="gw-sr-only">Folders for this run and their base branches</caption>
                 <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
                 <tbody>
-                  @for (folder of pv.folders; track folder.id) {
+                  @for (folder of repositories(); track folder.id) {
                     <tr>
                       <th scope="row">
                         <label class="gw-checkbox">
                           <input class="gw-checkbox__input" type="checkbox" name="tk-folders" [value]="folder.id"
-                            [checked]="folderIds().includes(folder.id)" [disabled]="starting()"
+                            [checked]="folder.selected" [disabled]="starting()"
                             (change)="toggleFolder(folder.id, $any($event.target).checked)">
                           <span class="gw-checkbox__control" aria-hidden="true"></span>
-                          <span class="gw-checkbox__label gw-mono gw-wrap-anywhere">{{ folder.folderDisplay }}</span>
+                          <span class="gw-checkbox__label gw-mono gw-wrap-anywhere">{{ folder.path }}</span>
                         </label>
                       </th>
                       <td>
-                        @if (optionsOpen() && folderIds().includes(folder.id)) {
+                        @if (optionsOpen() && folder.selected) {
                           <gw-run-base-branch [folderId]="folder.id" [connection]="pv.connectionId" [scope]="pv.scope"
-                            [label]="'Base branch for ' + folder.folderDisplay" [base]="baseBranchFor(folder.id, folder.baseBranch)"
+                            [label]="'Base branch for ' + folder.path" [base]="folder.base" [suppliedBranches]="folder.branches"
                             [disabled]="starting()" (chosen)="pickBaseBranch(folder.id, $event)"
                             (unresolved)="setBaseSearching(folder.id, $event)" />
                         } @else {
-                          <span class="gw-mono gw-fg-muted">{{ baseBranchFor(folder.id, folder.baseBranch) ?? 'Unavailable' }}</span>
+                          <span class="gw-mono gw-fg-muted">{{ folder.base ?? 'Unavailable' }}</span>
                         }
                       </td>
                     </tr>
@@ -233,13 +271,15 @@
             </div>
             @if (missingFolder()) {
               <p class="gw-field__error" id="tk-folder-hint" role="status">Select at least one folder to start the agent.</p>
-            } @else if (pv.folders.length > 1) {
+            } @else if (repositories().length > 1) {
               <p class="gw-field__hint" id="tk-folder-hint">The agent works in the selected repositories in one workspace.</p>
+            } @else if (manualFolders().size) {
+              <p class="gw-field__hint" id="tk-folder-hint">The added folder applies to this run only.</p>
             } @else {
               <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ pv.trackerKind === 'github' ? 'repository' : 'project' }} {{ pv.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
             }
           </fieldset>
-        } @else {
+        } @else if (pv.folderSource === 'remote' || !files.desktop.projectFolderPickerAvailable) {
           <div class="gw-field">
             <label class="gw-field__label" for="tk-folder">Folder</label>
             <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="missingFolder() ? '' : pv.folderDisplay ?? ''" aria-describedby="tk-folder-hint">
@@ -253,11 +293,14 @@
             }
           </div>
         }
-        <div class="gw-grid" [class.gw-grid--2]="!pv.folders.length">
-          @if (pv.folderSource === 'remote' && optionsOpen() && !missingFolder()) {
+        @if (files.desktop.projectFolderPickerAvailable) {
+          <div class="gw-toolbar"><ng-container [ngTemplateOutlet]="addRepository" /></div>
+        }
+        <div class="gw-grid" [class.gw-grid--2]="!showTable">
+          @if (!showTable && pv.folderSource === 'remote' && optionsOpen() && !missingFolder()) {
             <div class="gw-field">
               <gw-run-base-branch folderId="remote" [connection]="pv.connectionId" [scope]="pv.scope" label="Start from"
-                [compact]="false" [base]="baseBranchFor('remote', pv.baseBranch)" [remoteBranches]="pv.remoteBranches"
+                [compact]="false" [base]="baseBranchFor('remote', pv.baseBranch)" [suppliedBranches]="pv.remoteBranches"
                 [disabled]="starting()" (chosen)="pickBaseBranch('remote', $event)" (unresolved)="setBaseSearching('remote', $event)" />
               <p class="gw-field__hint">The pull request goes back into this branch.</p>
             </div>

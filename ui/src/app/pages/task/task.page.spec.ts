@@ -18,6 +18,7 @@ import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { RunMessageDrafts } from './run-message-drafts';
 import { GwTaskIssueReader } from './task-issue-reader';
+import { TaskStartAttachments } from './task-start-attachments';
 import { TaskPage } from './task.page';
 import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
 
@@ -3576,6 +3577,201 @@ describe('Task: not started', () => {
   const repositoryTrigger = (page: Element) => page.querySelector<HTMLButtonElement>('#tk-repositories-button')!;
   const repoCheckbox = (panel: Element, id: string) =>
     panel.querySelector<HTMLInputElement>(`input[name="tk-run-repos"][value="${id}"]`)!;
+
+  const extra = { id: 'pf_web', folder: '/Users/alex/code/web', folderDisplay: '~/code/web', baseBranch: 'develop' };
+  function enablePicker() {
+    desktop['projectFolderPickerAvailable'] = true;
+    const pick = vi.fn().mockResolvedValue({ token: 'ft_web', display: 'alias' });
+    desktop['chooseProjectFolder'] = pick;
+    api['scopeBranches'].mockResolvedValue({ folder: extra, branches: ['develop', 'release'], defaultBranch: 'develop' });
+    return pick;
+  }
+
+  it('adds a Git folder for one run, shares its branches with Options and keeps an unchecked row without sending its grant', async () => {
+    enablePicker();
+    const project = preview().folders[0];
+    const ids = [project.id, extra.id];
+    const added = { ...preview(), folderSource: 'manual', folders: [project, extra], folderIds: ids, previewId: 'pv_added' };
+    api['previewRun'].mockResolvedValueOnce(preview()).mockResolvedValueOnce(added)
+      .mockResolvedValueOnce({ ...added, previewId: 'pv_release' }).mockResolvedValueOnce(preview())
+      .mockResolvedValueOnce({ ...added, previewId: 'pv_final' });
+    api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+    const { el, click, button, kv } = await open();
+    const form = el.querySelector('form#tk-start')!;
+    const instructions = form.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    instructions.value = 'Preserve the API.';
+    instructions.dispatchEvent(new Event('input'));
+    await click(repositoryTrigger(form));
+    await click(button('Add folder', form));
+    expect(api['scopeBranches']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY', { folderToken: 'ft_web' });
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', ids, undefined, 'pv_1', ['ft_web']);
+    expect(kv('tk-setup-t')['Works in']).toContain('2 repositories');
+    expect(repoCheckbox(form, extra.id).checked).toBe(true);
+    const branch = form.querySelectorAll<HTMLInputElement>('gw-run-base-branch [role=combobox]')[1];
+    expect(branch.value).toBe('develop');
+    await click(branch);
+    await click(form.querySelector(`#${branch.getAttribute('aria-controls')} [data-value="release"]`));
+    expect(api['scopeBranches']).toHaveBeenCalledTimes(1);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', ids,
+      { pf_web: 'release' }, 'pv_added', ['ft_web']);
+    await click(button('Change', el.querySelector('aside')!));
+    const drawer = el.querySelector('#tk-options')!;
+    expect(drawer.querySelectorAll<HTMLInputElement>('gw-run-base-branch [role=combobox]')[1].value).toBe('release');
+    const box = drawer.querySelector<HTMLInputElement>('input[name=tk-folders][value=pf_web]')!;
+    await click(box);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [project.id], undefined, 'pv_release');
+    expect(repoCheckbox(form, extra.id).checked).toBe(false);
+    await click(box);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', ids,
+      { pf_web: 'release' }, 'pv_1', ['ft_web']);
+    expect(el.outerHTML).not.toContain('ft_web');
+    await click(button('Done', drawer));
+    await click(button('Start agent', form));
+    expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      previewId: 'pv_final', message: preview().message + '\n\nPreserve the API.',
+    }));
+    expect(api['startRun'].mock.lastCall?.[0]).not.toHaveProperty('attachments');
+  });
+
+  it('adds the first Git folder without project defaults and replaces a stale grant without adding a duplicate', async () => {
+    const pick = enablePicker();
+    const empty = preview({ folderSource: null, folders: [], folderIds: [], folderId: null, folder: null,
+      folderDisplay: null, baseBranch: null, problems: ['Choose a repository.'] });
+    api['previewRun'].mockResolvedValueOnce(empty)
+      .mockRejectedValueOnce(new ApiError('unprocessable', 422, { field: '/folderToken', detail: 'Choose the folder again.' }))
+      .mockResolvedValue({ ...preview(), folderSource: 'manual', folders: [extra], folderIds: [extra.id], previewId: 'pv_fixed' });
+    const { el, button, click } = await open();
+    const form = el.querySelector('form#tk-start')!;
+    expect(repositoryTrigger(form)?.textContent).toContain('Add repository');
+    await click(repositoryTrigger(form));
+    await click(button('Add folder', form));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [extra.id], undefined, 'pv_1', ['ft_web']);
+    expect(button('Start agent', form)?.getAttribute('aria-disabled')).toBe('true');
+    pick.mockResolvedValue({ token: 'ft_new', display: 'web' });
+    await click(button('Change', el.querySelector('aside')!));
+    await click(button('Add folder', el.querySelector('#tk-options')!));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [extra.id], undefined, 'pv_1', ['ft_new']);
+    expect(form.querySelectorAll('input[name=tk-run-repos]')).toHaveLength(1);
+    expect(button('Start agent', form)?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('keeps the GitHub clone in a manual selection and returns to its implicit preview when it is alone', async () => {
+    enablePicker();
+    const remote = { ...preview().folders[0], id: 'remote' };
+    const p = preview({ trackerKind: 'github', folderSource: 'remote', folders: [], folderIds: [], folderId: null,
+      remoteBranches: ['main', 'release'] });
+    const ids = ['remote', extra.id];
+    api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({
+      ...p, folderSource: 'manual', folders: [remote, extra], folderIds: ids, previewId: 'pv_both',
+    }).mockResolvedValue(p);
+    const { el, click, button } = await open();
+    const form = el.querySelector('form#tk-start')!;
+    await click(repositoryTrigger(form));
+    await click(button('Add folder', form));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', ids, undefined, 'pv_1', ['ft_web']);
+    await click(repoCheckbox(form, extra.id));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, undefined, 'pv_both');
+    expect(repoCheckbox(form, 'remote').checked).toBe(true);
+    expect(button('Start agent', form)?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('keeps the current selection on cancellation, invalid Git folders and an already selected project folder', async () => {
+    const pick = enablePicker().mockResolvedValueOnce(null);
+    api['scopeBranches'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
+      title: 'Project branches', detail: 'Choose a Git repository.', field: '/folders',
+    })).mockResolvedValueOnce({ folder: preview().folders[0], branches: ['main'], defaultBranch: 'main' });
+    api['previewRun'].mockResolvedValue(preview());
+    const { el, button, click, lastToast } = await open();
+    const form = el.querySelector('form#tk-start')!;
+    await click(repositoryTrigger(form));
+    const add = button('Add folder', form);
+    await click(add);
+    expect(api['scopeBranches']).not.toHaveBeenCalled();
+    await click(add);
+    expect(lastToast()?.body).toContain('Choose a Git repository.');
+    await click(add);
+    expect(pick).toHaveBeenCalledTimes(3);
+    expect(api['previewRun']).toHaveBeenCalledTimes(1);
+    expect(form.querySelectorAll('input[name=tk-run-repos]:checked')).toHaveLength(1);
+  });
+
+  it('blocks Start during folder selection and discards a result that arrived after opening another issue', async () => {
+    let finish!: () => void;
+    enablePicker().mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ token: 'ft_old', display: 'web' });
+    }));
+    api['previewRun'].mockResolvedValueOnce(preview()).mockResolvedValue(preview({ key: 'ORD-485' }));
+    const { el, click, button, harness, settle } = await open();
+    const form = el.querySelector('form#tk-start')!;
+    await click(repositoryTrigger(form));
+    await click(button('Add folder', form));
+    expect(button('Start agent', form)?.getAttribute('aria-disabled')).toBe('true');
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-485', TaskPage);
+    await settle();
+    finish();
+    await settle();
+    expect(api['scopeBranches']).not.toHaveBeenCalled();
+    expect(api['previewRun']).toHaveBeenCalledTimes(2);
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  it('attaches a read-only folder to the first message separately from editable repositories', async () => {
+    const pick = enablePicker();
+    desktop['agentFolderPickerAvailable'] = true;
+    desktop['chooseAgentFolder'] = vi.fn().mockResolvedValue({ token: 'ft_notes', display: '~/notes' });
+    api['previewRun'].mockResolvedValue(preview());
+    api['startRun'].mockResolvedValue({ run: run(), warnings: [] });
+    const { el, click, text, kv, button } = await open();
+    await click(el.querySelector('[aria-controls="tk-start-add"]'));
+    await click(el.querySelector('#tk-start-add [role=menuitem]'));
+    expect(text('#tk-start .gw-tag__label')).toContain('~/notes · read only');
+    expect(kv('tk-setup-t')['Gets']).toContain('1 read-only folder');
+    expect(pick).not.toHaveBeenCalled();
+    expect(api['previewRun']).toHaveBeenCalledTimes(1);
+    await click(button('Start agent'));
+    expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      previewId: 'pv_1', attachments: ['ft_notes'],
+    }));
+  });
+
+  it('waits for the saved mode before starting with a restored folder', async () => {
+    TestBed.inject(TaskStartAttachments).set(ISSUE.connectionId, ISSUE.key, [
+      { attachment: 'ft_notes', display: '~/notes', folder: true, preview: null },
+    ]);
+    let finish!: (value: ReturnType<typeof preview>) => void;
+    api['previewRun'].mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { el, click, button, text, settle } = await open();
+    expect(text('#tk-start .gw-tag__label')).toBe('~/notes');
+    const start = button('Start agent')!;
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    await click(start);
+    finish(preview({ mode: 'bypass' }));
+    await settle();
+    expect(api['startRun']).not.toHaveBeenCalled();
+    expect(el.querySelector('#tk-start .gw-composer__box [role=status]')?.textContent).toContain('Bypass');
+    expect(start.hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it('warns about attached folders instead of promising read-only access with Bypass permissions', async () => {
+    desktop['agentFolderPickerAvailable'] = true;
+    desktop['chooseAgentFolder'] = vi.fn().mockResolvedValue({ token: 'ft_notes', display: '~/notes' });
+    let finish!: (value: ReturnType<typeof preview>) => void;
+    api['previewRun'].mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { el, click, text, kv, settle } = await open();
+    await click(el.querySelector('[aria-controls="tk-start-add"]'));
+    const folder = el.querySelector<HTMLButtonElement>('#tk-start-add [role=menuitem]')!;
+    expect(folder.disabled).toBe(true);
+    expect(folder.textContent).not.toMatch(/read.only/i);
+    finish(preview({ mode: 'bypass' }));
+    await settle();
+    expect(folder.disabled).toBe(false);
+    expect(folder.textContent).toContain('Bypass');
+    await click(el.querySelector('#tk-start-add [role=menuitem]'));
+    expect(text('#tk-start .gw-tag__label')).toBe('~/notes');
+    expect(text('#tk-start .gw-composer__box [role=status]')).toContain('changes outside the workspace');
+    expect(kv('tk-setup-t')['Gets']).toContain('1 attached folder');
+  });
 
   it('shows the latest discarded conversation read-only beside the new run setup', async () => {
     api['runs'].mockResolvedValue([

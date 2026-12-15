@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -20,6 +21,8 @@ import {
 import { RouterLink } from '@angular/router';
 import {
   DevelopmentApi,
+  ProjectBranches,
+  ProjectFolder,
   Run,
   RunMode,
   RunPreview,
@@ -49,6 +52,17 @@ export function worktreeOf(folder: string, branch: string): string {
   return `${folder.replace(/[\\/]+$/, '')}${sep}.worktrees${sep}${branch.slice(branch.lastIndexOf('/') + 1)}`;
 }
 
+/** The core reports a lone GitHub clone outside the configured list, and includes it as "remote" in mixed runs. */
+export function previewFolders(p: RunPreview): readonly ProjectFolder[] {
+  return p.folderSource === 'remote' && p.folder && p.folderDisplay
+    ? [{ id: 'remote', folder: p.folder, folderDisplay: p.folderDisplay, baseBranch: p.baseBranch }]
+    : p.folders;
+}
+
+export function previewFolderIds(p: RunPreview | null): readonly string[] {
+  return p?.folderSource === 'remote' ? ['remote'] : p?.folderIds ?? [];
+}
+
 /**
  * What the start box has of a run before the core's first preview of the issue is in: the issue alone, no choices.
  * Pass it with `placeholder`: none of its empty values is shown, kept as a choice or sent.
@@ -73,7 +87,7 @@ export function placeholderPreview(connectionId: string, key: string, trackerKin
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker,
+  imports: [NgTemplateOutlet, RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker,
     GwRunBaseBranch, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -120,6 +134,9 @@ export class GwRunStart {
   readonly reading = input(false);
   readonly previewFailed = input(false);
   readonly requestedFolders = input<readonly string[]>();
+  readonly manualFolders = input<ReadonlyMap<string, ProjectBranches>>(new Map());
+  readonly pickingFolder = input(false);
+  readonly addFolder = output<void>();
   readonly chooseFolders = output<readonly string[] | undefined>();
   readonly requestedBases = input<Readonly<Record<string, string>>>({});
   readonly chooseBase = output<{ id: string; branch: string }>();
@@ -140,18 +157,21 @@ export class GwRunStart {
   /** The Run card and its options drawer, for the page's side column. */
   readonly aside = viewChild.required<TemplateRef<unknown>>('aside');
 
-  protected readonly folderIds = computed(() => this.requestedFolders() ?? this.preview().folderIds);
+  private readonly previewIds = computed(() => previewFolderIds(this.preview()));
+  private readonly folderIds = computed(() => this.requestedFolders() ?? this.previewIds());
   protected readonly repositories = computed(() => {
     const p = this.preview();
-    const remote = p.folderSource === 'remote';
-    const folders = remote && p.folderDisplay
-      ? [{ id: 'remote', folderDisplay: p.folderDisplay, baseBranch: p.baseBranch }]
-      : p.folders;
+    const manual = this.manualFolders();
+    const known = new Map(previewFolders(p).map(folder => [folder.id, folder]));
+    // The preview contains selected grants only. Keep all picked rows in the order they were added.
+    const folders = [...known.values()].filter(folder => !manual.has(folder.id));
+    for (const [id, choice] of manual) folders.push(known.get(id) ?? choice.folder);
     const names = folders.map(f => fileName(f.folderDisplay));
     return folders.map((f, i) => ({
       id: f.id, path: f.folderDisplay, base: this.baseBranchFor(f.id, f.baseBranch),
       name: names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : f.folderDisplay,
-      selected: remote ? this.requestedFolders() === undefined : this.folderIds().includes(f.id),
+      selected: this.folderIds().includes(f.id),
+      branches: f.id === 'remote' ? p.remoteBranches : manual.get(f.id)?.branches,
     }));
   });
   protected readonly selectedRepositories = computed(() => this.repositories().filter(r => r.selected));
@@ -217,6 +237,8 @@ export class GwRunStart {
   protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
   protected readonly images = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.images.map(i => i.id)));
   protected readonly tooManyFiles = computed(() => this.files.items().length + this.images().size > MAX_ATTACHMENTS);
+  protected readonly attachedFolders = computed(() => this.files.items().filter(f => f.folder).length);
+  protected readonly attachedFiles = computed(() => this.files.items().length - this.attachedFolders());
   protected readonly recommendations = resource({
     params: () => this.preview().skills.length ? this.preview().previewId : undefined,
     loader: ({ params }) => this.api.recommendSkills(params),
@@ -285,7 +307,10 @@ export class GwRunStart {
   protected readonly blocked = computed(
     () =>
       this.starting() ||
+      this.pickingFolder() ||
       this.files.pending() ||
+      // A restored folder may be about to enter Bypass. Let the person see the saved mode before starting.
+      (this.placeholder() && this.attachedFolders() > 0) ||
       this.tooManyFiles() ||
       this.previewFailed() ||
       this.missingFolder() ||
@@ -294,14 +319,15 @@ export class GwRunStart {
       !!this.branchError() ||
       // A preview on its way replaces this one's folders, problems and message: they count once it is in.
       (!this.reading() && !this.placeholder() && (
-        this.folderIds().length !== this.preview().folderIds.length ||
-        this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
+        this.folderIds().length !== this.previewIds().length ||
+        this.folderIds().some(id => !this.previewIds().includes(id)) ||
         this.preview().problems.length > 0 ||
         !this.message().trim())),
   );
   /** The text that says why Start agent waits. */
   protected readonly why = computed(() => {
     if (this.invalidTurboLimit()) return 'tk-turbo-limit-error';
+    if (this.placeholder() && this.attachedFolders()) return 'tk-folder-mode';
     if (this.tooManyFiles()) return 'tk-start-files-limit';
     if (this.missingFolder() || this.unresolvedBase()) return 'tk-repositories-hint';
     if (this.branchError()) return 'tk-branch-hint';
@@ -376,13 +402,8 @@ export class GwRunStart {
 
   protected toggleFolder(id: string, checked: boolean): void {
     if (!checked) this.setBaseSearching(id, false);
-    if (this.preview().folderSource === 'remote') {
-      // The core discovers this clone by its origin. Only configured folders have selectable IDs.
-      this.chooseFolders.emit(checked ? undefined : []);
-      return;
-    }
     const selected = toggled(new Set(this.folderIds()), id, checked);
-    this.chooseFolders.emit(this.preview().folders.map(f => f.id).filter(folder => selected.has(folder)));
+    this.chooseFolders.emit(this.repositories().map(f => f.id).filter(folder => selected.has(folder)));
   }
 
   protected baseBranchFor(id: string, fallback: string | null): string | null {

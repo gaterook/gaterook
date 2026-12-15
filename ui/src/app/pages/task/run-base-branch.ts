@@ -34,7 +34,8 @@ export class GwRunBaseBranch {
   readonly scope = input.required<string | null>();
   readonly label = input.required<string>();
   readonly base = input.required<string | null>();
-  readonly remoteBranches = input<readonly string[]>();
+  /** The caller already has the branches for an auto-matched GitHub clone or a newly picked repository. */
+  readonly suppliedBranches = input<readonly string[]>();
   readonly compact = input(true);
   readonly embedded = input(false);
   readonly disabled = input(false);
@@ -46,13 +47,13 @@ export class GwRunBaseBranch {
   protected readonly catalog = resource({
     params: () => {
       const scope = this.scope();
-      if (!scope || this.remoteBranches() || (this.embedded() && !this.catalogRequested())) return undefined;
+      if (!scope || this.suppliedBranches() || (this.embedded() && !this.catalogRequested())) return undefined;
       return { connection: this.connection(), scope, id: this.folderId() };
     },
     loader: async ({ params }) => (await this.api.scopeBranches(params.connection, params.scope, { id: params.id })).branches,
   });
   protected readonly options = computed(() => {
-    const branches = this.remoteBranches() ?? (this.catalog.hasValue() ? this.catalog.value() : []);
+    const branches = this.suppliedBranches() ?? (this.catalog.hasValue() ? this.catalog.value() : []);
     const base = this.base();
     const values = base && !branches.includes(base) ? [...branches, base] : branches;
     return values.map(value => ({ value, label: value }));

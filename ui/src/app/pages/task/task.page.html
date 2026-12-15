@@ -336,6 +336,7 @@
     <form gwRunStart [preview]="sp" [placeholder]="!preview()" [compact]="workspace()" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
       [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
       [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
+      [manualFolders]="manualFolders()" [pickingFolder]="!!folderPicker()" (addFolder)="addFolder()"
       [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
       (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
   }

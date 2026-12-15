@@ -13,9 +13,7 @@ import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.Taint;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -94,7 +92,7 @@ public class TrackerScopes {
   public static final String PROD = "prod";
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
-  private static final int MAX_FOLDERS = 64;
+  public static final int MAX_FOLDERS = 64;
   /** White space and control characters of any script, line and paragraph separators among them. */
   private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
@@ -316,9 +314,10 @@ public class TrackerScopes {
     return kept;
   }
 
+  public record FolderBranches(Folder folder, Worktrees.Branches choices) {}
+
   /** Inspect only a current folder of this scope or a live native project-folder grant. */
-  public Worktrees.Branches branches(String connectionId, String scope, String id, String token) {
-    String key = scopeKey(scope);
+  public FolderBranches branches(String connectionId, String scope, String id, String token) {
     if ((id == null) == (token == null)) {
       throw invalidChoice();
     }
@@ -326,14 +325,15 @@ public class TrackerScopes {
     if (token != null) {
       path = grantedFolder(token, false);
     } else {
-      Settings set = get(connectionId, key);
+      Settings set = get(connectionId, scopeKey(scope));
       path = existing(set == null ? List.of() : set.folders(), id).path();
     }
     if (worktrees == null) {
       throw ProblemException.conflict("Git not installed", "Install git to list branches on this computer.");
     }
     try {
-      return worktrees.branches(Path.of(path));
+      Worktrees.Branches choices = worktrees.branches(Path.of(path));
+      return new FolderBranches(new Folder(path, choices.defaultBranch()), choices);
     } catch (GitRunner.GitException e) {
       throw ProblemException.unprocessable("Project branches", e.getMessage(), "/folders");
     }
@@ -497,24 +497,13 @@ public class TrackerScopes {
   }
 
   /** The real path of the folder a grant names: a folder the person picked, links resolved. */
-  private String grantedFolder(String token, boolean redeem) {
-    Path picked;
+  public String grantedFolder(String token, boolean redeem) {
     try {
-      picked = redeem ? grants.take(token, FileGrants.Purpose.PROJECT_FOLDER)
-          : grants.peek(token, FileGrants.Purpose.PROJECT_FOLDER);
+      return (redeem ? grants.take(token, FileGrants.Purpose.PROJECT_FOLDER)
+          : grants.peek(token, FileGrants.Purpose.PROJECT_FOLDER)).toString();
     } catch (IllegalArgumentException e) {
       throw ProblemException.unprocessable("Choose the folder again", "That folder choice is no longer valid. Choose "
           + "the folder again.", "/folderToken");
-    }
-    try {
-      Path real = picked.toRealPath();
-      if (!real.equals(picked) || !Files.isDirectory(real)) {
-        throw new IOException("not a folder");
-      }
-      return real.toString();
-    } catch (IOException e) {
-      throw ProblemException.unprocessable("Folder not found", picked + " is not a folder any more. Choose the "
-          + "folder again.", "/folderToken");
     }
   }
 
