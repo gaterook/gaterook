@@ -192,6 +192,10 @@ public class TrackerHttp {
     char[] refused;
     try (Credential.Held held = link.credential().open()) {
       reply = send(link, authorized(request, authorization.apply(held.chars())), followMoved);
+      if (missingJiraBoardScope(reply)) {
+        // A refresh cannot expand the grant. Other Jira requests can still use this token.
+        return reply;
+      }
       if (reply.status() != 401 || !link.oauth()) {
         return accepted(link, reply);
       }
@@ -357,12 +361,22 @@ public class TrackerHttp {
     }
   }
 
+  private boolean missingJiraBoardScope(Reply reply) {
+    return reply.status() == 401 && reply.uri().getPath().contains("/rest/agile/1.0/board")
+        && reply.header("X-Seraph-LoginReason").isEmpty()
+        && "Unauthorized; scope does not match".equalsIgnoreCase(errorText(reply));
+  }
+
   /**
    * Turns a status outside 2xx into the exception the person acts on; {@code what} is what was being done ("read the
    * issue"). The tracker's own error text is masked and cut.
    */
   public TrackerException failure(Reply reply, String what) {
     int status = reply.status();
+    if (missingJiraBoardScope(reply)) {
+      return new TrackerException(Kind.REJECTED, "Jira needs permission to read boards and sprints. "
+          + "In Ticket systems, choose Sign in again. If you use an API token, replace it with one that has access.");
+    }
     String detail = errorText(reply);
     String tail = detail.isEmpty() ? "" : " (" + detail + ")";
     if (status == 401) {

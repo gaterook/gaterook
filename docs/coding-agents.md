@@ -49,8 +49,10 @@ A ticket system on a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.
 | --- | --- | --- |
 | Redirect | `http://localhost:47465/callback`, exactly as GateRook's Atlassian app registered it | `http://127.0.0.1` on a free port |
 | Proof of the code | None: Atlassian takes no PKCE | PKCE with S256 |
-| Scopes | `read:jira-work write:jira-work read:jira-user read:sprint:jira-software read:board-scope:jira-software offline_access` | `repo read:user` |
+| Scopes | `read:jira-work write:jira-work read:jira-user read:sprint:jira-software read:board-scope:jira-software read:project:jira offline_access` | `repo read:user` |
 | Tokens | An access token for an hour and a refresh token; GateRook renews them | Not renewed |
+
+Jira Cloud requires both `read:board-scope:jira-software` and `read:project:jira` to list a project's Scrum boards. Reading their sprints requires `read:sprint:jira-software`. Enable these permissions for the OAuth app in the Atlassian developer console. For an existing connection, choose **Ticket systems → Sign in again** and approve access for the same account and site. Refreshing the previous token cannot add permissions.
 
 GitHub's device flow is not used. One sign-in runs at a time and ends after 10 minutes; its state is compared in constant time. An Atlassian account that reaches several Jira sites chooses one; at most 50 are listed, those its token may read issues of (`read:jira-work`). While the person chooses a site, and once the sign-in is done, its state names the account that signed in (`accountName`): Jira's display name, or GitHub's name or else its login, at most 128 characters and never an email address.
 

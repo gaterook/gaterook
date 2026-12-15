@@ -36,6 +36,43 @@ class TrackerHttpTest {
   }
 
   @Test
+  void aMissingJiraBoardScopeNeedsConsentAndDoesNotInvalidateTheConnection() {
+    try (TrackerServer s = new TrackerServer(); TrackerHarness h = new TrackerHarness()) {
+      String boards = "/ex/jira/site/rest/agile/1.0/board";
+      s.json("GET", boards, 401, """
+          {"code":401,"message":"Unauthorized; scope does not match"}
+          """);
+      Credential credential = new Credential() {
+        @Override
+        public Held open() {
+          return Credential.of("test-access".toCharArray()).open();
+        }
+
+        @Override
+        public boolean renew(char[] refused) {
+          throw new AssertionError("Refreshing a token cannot add a missing scope");
+        }
+      };
+      Link oauth = new Link("tk_httptest00003", "t", s.address(), s.address() + "/ex/jira/site", "cloud", null,
+          Map.of(), true, true, credential);
+      TrackerHttp.Request request = get(s.address() + boards + "?projectKeyOrId=PAY&type=scrum");
+      TrackerHttp.Reply reply = h.http.signed(oauth, request, t -> "Bearer test", false);
+      TrackerException failure = h.http.failure(reply, "read Scrum boards");
+      assertThat(failure.kind()).isEqualTo(Kind.REJECTED);
+      assertThat(failure.getMessage()).contains("Ticket systems", "Sign in again").doesNotContain("create a new one");
+
+      Link token = new Link("tk_httptest00004", "t", s.address(), "cloud", "ada@example.test", Map.of(), true,
+          Credential.stored(credential));
+      h.http.signed(token, request, t -> "Basic test", false);
+      assertThat(h.http.tokenRefused(token.connectionId())).isFalse();
+
+      s.json("GET", boards + "/7/sprint", 401, "{\"message\":\"Unauthorized\"}");
+      h.http.signed(token, get(s.address() + boards + "/7/sprint"), t -> "Basic test", false);
+      assertThat(h.http.tokenRefused(token.connectionId())).isTrue();
+    }
+  }
+
+  @Test
   void aTokenJiraAnswersAsSignedOutIsRefusedAndOnlyTheStoredTokenMarksItsConnection() {
     try (TrackerServer s = new TrackerServer(); TrackerHarness h = new TrackerHarness()) {
       var answer = new java.util.concurrent.atomic.AtomicReference<String>("AUTHENTICATED_FAILED");
