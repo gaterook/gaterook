@@ -312,7 +312,7 @@ export class App {
     });
     // The status screen is the window: its title, as the kit's core-starting page; the page's comes back after.
     const titles = inject(GwTitleStrategy);
-    effect(() => titles.cover(this.showStatus() ? 'Core starting' : null));
+    effect(() => titles.cover(this.showStatus() ? 'Startup' : null));
     // The stream can't reconnect: maybe the core is gone (a browser has no Electron main to say so).
     effect(() => {
       if (this.events.failing() === 0) return;

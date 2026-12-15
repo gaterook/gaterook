@@ -236,13 +236,13 @@ afterEach(() => {
 });
 
 describe('starting', () => {
-  it('shows the kit’s live state from the progress lines: three steps done, Local API binding', async () => {
+  it('shows GateRook startup with three steps done and Local API binding', async () => {
     const page = await render();
     await emit(KIT_LIVE);
     const main = page.querySelector('gw-status-screen')!;
     expect(main.getAttribute('role')).toBe('main');
     expect(main.getAttribute('data-state')).toBe('starting');
-    expect(text(document.getElementById(main.getAttribute('aria-labelledby')!))).toBe('Starting the gateway core');
+    expect(text(document.getElementById(main.getAttribute('aria-labelledby')!))).toBe('GateRook');
     expect(text(page.querySelector('.gw-status-screen__text p'))).toBe(
       'Preparing GateRook and starting local services. This may take a moment.',
     );
@@ -255,7 +255,7 @@ describe('starting', () => {
       'Local API, in progress',
     ]);
     expect(steps[3].getAttribute('aria-current')).toBe('step');
-    expect(text(page.querySelector('[role=status]'))).toBe('Starting the gateway core: local api, step 4 of 4.');
+    expect(text(page.querySelector('[role=status]'))).toBe('Starting GateRook. Local API, step 4 of 4.');
     expect(text(page.querySelector('.gw-status-screen__meta'))).toBe('GateRook 0.4.0 · log ~/.gaterook/logs/core.log');
   });
 
@@ -265,12 +265,14 @@ describe('starting', () => {
     expect(text(page.querySelector('.gw-status-screen__card'))).not.toMatch(/127\.0\.0\.1|7475/);
     expect(text(page.querySelector('.gw-status-screen__meta'))).toBe('GateRook 0.4.0 · log ~/.gaterook/logs/core.log');
     expect(text(page.querySelector('.gw-stepper__step[data-state=current]'))).toContain('Native core');
+    expect(text(page.querySelector('[role=status]'))).toBe('Starting GateRook. Native core, step 1 of 4.');
 
     // The local API binding, then listening: the step says so without the address.
     await emit({ kind: 'starting', steps: [{ step: 'local-api', state: 'running' }], port: 7475, publicPort: 7466, version: '0.4.0' });
     expect(text(page.querySelector('.gw-stepper__step[data-state=current]'))).toBe('Local API, in progress');
     await emit({ kind: 'starting', steps: [{ step: 'local-api', state: 'done' }], port: 7475, publicPort: 7466, version: '0.4.0' });
     expect(text(page.querySelectorAll('.gw-stepper__step')[3])).toBe('Local API, completed Listening');
+    expect(text(page.querySelector('[role=status]'))).toBe('Starting GateRook.');
     expect(text(page.querySelector('.gw-status-screen__card'))).not.toMatch(/127\.0\.0\.1|7475/);
   });
 });
@@ -545,7 +547,7 @@ describe('port in use', () => {
     expect(dialog.hasAttribute('open')).toBe(false);
     expect(document.activeElement).toBe(opener);
     await emit({ kind: 'starting', steps: [], port: 7481, publicPort: 7466, version: '0.4.0' });
-    expect(text(page.querySelector('h1'))).toBe('Starting the gateway core');
+    expect(text(page.querySelector('h1'))).toBe('GateRook');
     expect(TestBed.inject(CoreStore).address()).toBe('127.0.0.1:7481');
     expect(text(page.querySelector('.gw-status-screen__meta'))).not.toContain('7481');
   });
@@ -840,7 +842,7 @@ describe('stopped and failed starts', () => {
     expect(desktop.calls).toEqual(['restart']);
     finish();
     await emit(KIT_LIVE);
-    expect(text(page.querySelector('h1'))).toBe('Starting the gateway core');
+    expect(text(page.querySelector('h1'))).toBe('GateRook');
   });
 
   it('a restart main can’t do is said in the card', async () => {

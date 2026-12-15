@@ -94,7 +94,7 @@ export const KIT_ELEMENTS: readonly KitElement[] = [
     name: 'status-screen',
     title: 'Status screen',
     description:
-      'What the window shows while the gateway core is not available: starting, failed to start (port in use, master key missing, any other reason), or stopped. It replaces the whole app (no sidebar, nothing to navigate to), says what is happening and why, and offers the one or two actions that fix it. Used on Core starting and by the desktop app whenever the core exits. Each state below sits in a preview frame; in the app the screen covers the window.',
+      'This screen fills the window while GateRook starts or when the core stops. It explains what is happening and offers the actions available in each state. Each state below sits in a preview frame.',
   },
   {
     name: 'command-palette',
