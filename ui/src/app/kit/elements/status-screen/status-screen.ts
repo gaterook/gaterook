@@ -197,12 +197,11 @@ export class GwStatusScreen {
     return v.kind === 'starting' || v.kind === 'port-in-use' || v.kind === 'locked' || v.kind === 'start-failed' ? v.steps : [];
   });
 
-  /** "Starting the gateway core: local API, step 4 of 4." */
   protected readonly startingStatus = computed(() => {
     const steps = this.steps();
     const i = steps.findIndex((s) => s.state === 'current');
-    if (i < 0) return 'Starting the gateway core.';
-    return `Starting the gateway core: ${this.label(steps[i]).toLowerCase()}, step ${i + 1} of ${steps.length}.`;
+    if (i < 0) return 'Starting GateRook.';
+    return `Starting GateRook. ${this.label(steps[i])}, step ${i + 1} of ${steps.length}.`;
   });
 
   constructor() {

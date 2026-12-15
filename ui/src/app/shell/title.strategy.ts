@@ -8,8 +8,8 @@ export const PRODUCT = 'GateRook';
 /**
  * `<Section> · GateRook` from the deepest route's `title`, `GateRook` alone without one.
  *
- * A screen that covers the window without being a route (core-starting: `Core starting · GateRook`, as the kit's
- * page) takes the title with {@link cover}; the route's title comes back when it is gone. Provided with
+ * A screen that covers the window without being a route can set its own title with {@link cover}.
+ * The startup screen uses `Startup · GateRook`. The route's title returns when the screen closes. Provided with
  * `useExisting` so the router and the shell share this one instance.
  */
 @Injectable({ providedIn: 'root' })
