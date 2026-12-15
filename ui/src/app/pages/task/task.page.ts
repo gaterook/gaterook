@@ -675,17 +675,27 @@ export class TaskPage {
     const run = this.run();
     if (!run || !['working', 'idle', 'ready'].includes(run.state) || !this.canCompose() ||
         this.itemsState() !== 'ready' || run.waiting || run.approvals || this.approvals() || this.waitingQuestion()) return null;
-    return chatQuestions(this.agentItems(), this.queue(), run);
+    const prompt = chatQuestions(this.agentItems(), this.queue(), run);
+    return prompt?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : prompt;
   });
 
-  protected draftAnswer(pick: { from: ChatQuestions; index: number; option?: string }): void {
+  protected pickAnswer(pick: { from: ChatQuestions; index: number; option?: string }): void {
     const current = this.chatQuestions();
     if (!current || pick.from !== current) return;
     const question = current.questions[pick.index];
-    if (!question || (pick.option !== undefined && !question.options.includes(pick.option))) return;
+    const option = pick.option;
+    if (!question || (option !== undefined && !question.options.includes(option))) return;
+    if (option !== undefined && current.questions.length === 1) {
+      this.composer()?.sendSuggestion(current.itemId, option, () => {
+        // Saving a setting can refresh the run or leave a different question waiting.
+        const latest = this.chatQuestions();
+        return latest?.itemId === current.itemId && latest.questions.length === 1 &&
+          latest.questions[0].title === question.title && latest.questions[0].options.includes(option);
+      });
+      return;
+    }
     const quote = question.title.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
-    const answer = pick.option === undefined ? quote : current.questions.length > 1 ? quote + pick.option : pick.option;
-    this.composer()?.draftAnswer(current.itemId, pick.index, answer);
+    this.composer()?.draftAnswer(current.itemId, pick.index, quote + (option ?? ''));
   }
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {

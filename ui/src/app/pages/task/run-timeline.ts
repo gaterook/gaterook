@@ -55,10 +55,9 @@ import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choice
     }
     .agent-message > .gw-timeline__content { padding-block-start: 0; }
     .agent-message .message-author { min-block-size: var(--gw-timeline-marker); }
-    .chat-answer-options { display: flex; flex-wrap: wrap; gap: var(--gw-space-2); }
     .chat-answer-options button {
       height: auto; min-height: var(--gw-size-control-sm); max-width: 100%;
-      white-space: normal; overflow-wrap: anywhere; text-align: start;
+      white-space: pre-wrap; overflow-wrap: anywhere; text-align: start;
     }
     .message-controls { display: grid; justify-items: end; align-self: start; }
     .copy-action { position: relative; display: flex; }
@@ -133,7 +132,7 @@ export class GwRunTimeline {
   readonly summaryItemId = input<string>();
   /** The worktree has changes: a turn that waits for a reply offers them with its last message. */
   readonly changed = input(false);
-  readonly draftAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
+  readonly pickAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly reply = output<string>();
   /** View diff of a step that changed files. */
@@ -149,6 +148,7 @@ export class GwRunTimeline {
    */
   readonly viewBrowser = output<{ tabId: string; url?: string }>();
   private readonly draft = computed(() => this.drafts.for(this.run()));
+  protected readonly sending = computed(() => this.draft().sending());
   protected readonly queueAction = computed(() => this.draft().pendingQueueItem());
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {

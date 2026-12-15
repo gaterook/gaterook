@@ -659,7 +659,7 @@
     @if (itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
       <div [class.gw-card__body]="!workspace()" id="tk-chat">
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
-        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (draftAnswer)="draftAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
 
 
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
