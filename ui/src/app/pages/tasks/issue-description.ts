@@ -31,6 +31,11 @@ const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const KEPT = new Set(['jiraRaw', 'jiraRawBlock']);
 /** The longest markup a block kept as written may have. */
 const MAX_KEPT = 32_000;
+
+function leafText(node: EditorNode): string {
+  return node.type.name === 'hardBreak' ? '\n' : node.type.spec.leafText?.(node) ?? '';
+}
+
 interface Screenshot {
   readonly url: string;
   readonly mimeType: string;
@@ -287,7 +292,7 @@ export class GwIssueDescription {
       const image = this.images.get(id);
       if (image) images.set(id, image);
     });
-    return { document: doc.toJSON(), text: doc.textBetween(0, doc.content.size, '\n'), images };
+    return { document: doc.toJSON(), text: doc.textBetween(0, doc.content.size, '\n', leafText), images };
   }
 
   clear(): void {
@@ -309,7 +314,7 @@ export class GwIssueDescription {
     event.preventDefault();
     event.stopPropagation();
     const { from, to } = view.state.selection;
-    const text = view.state.doc.textBetween(from, to, '\n');
+    const text = view.state.doc.textBetween(from, to, '\n', leafText);
     event.clipboardData.setData('text/plain', text);
     // Kept Jira markup would come back as text, and be written as text: its copy is remembered to paste as it was.
     const slice = view.state.selection.content();

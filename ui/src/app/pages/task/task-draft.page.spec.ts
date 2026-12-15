@@ -158,6 +158,44 @@ describe('Preparing a task from Overview', () => {
     expect(api.createIssue).toHaveBeenCalledTimes(1);
   }, 20000);
 
+  it('keeps generated list items one line apart through review, reopening and creation', async () => {
+    const description = [
+      'Search parameters:', '', '- Title', '- Location', '  • City', '',
+      'Scope of work:', '4. Inspect', '7. Verify', '', 'First paragraph.', '', 'Second paragraph.',
+    ].join('\n');
+    api.draftIssue.mockResolvedValueOnce({
+      ...generated, description: description.replace('- Location', '\n \t\n- Location').replaceAll('\n', '\r\n'),
+    });
+    TestBed.inject(TaskDraftStore).current.set({ ...input, files: [] });
+    const el = await show(fixture());
+    const dialog = await reviewDialog(el);
+    const preview = () => el.querySelector('[aria-labelledby="draft-heading"] .draft-text')?.textContent;
+    expect.soft(preview()).toBe(description);
+    click(dialog, 'Cancel');
+    await vi.waitFor(() => expect(el.querySelector('button[aria-haspopup="dialog"]:enabled')).not.toBeNull());
+    expect.soft(preview()).toBe(description);
+    click(el, 'Review ticket fields');
+    click(await reviewDialog(el), 'Create');
+
+    const request = api.createIssue.mock.calls[0][0];
+    expect.soft(request.description).toBe(description);
+    // The tracker puts a blank line between paragraphs, even when the plain text had none.
+    const text = (text: string) => ({ type: 'text', text });
+    const br = { type: 'hard_break' };
+    expect(request.descriptionDoc.content).toEqual([
+      { type: 'paragraph', content: [text('Search parameters:')] },
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [text('- Title'), br, text('- Location'), br, text('  • City')] },
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [text('Scope of work:')] },
+      { type: 'paragraph', content: [text('4. Inspect'), br, text('7. Verify')] },
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [text('First paragraph.')] },
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [text('Second paragraph.')] },
+    ]);
+  }, 20000);
+
   it('asks for missing information and retries a failed drafting request with the same answer', async () => {
     api.draftIssue.mockResolvedValueOnce({ question: 'Which payment provider is affected?' })
       .mockRejectedValueOnce(new Error('The agent was unavailable.'));

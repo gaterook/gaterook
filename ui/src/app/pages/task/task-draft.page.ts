@@ -9,7 +9,7 @@ import { base64Bytes, issueImageLimit } from '../tasks/issue-image-limits';
 import type { IssueReviewFields } from '../tasks/new-issue';
 import { problem } from '../tasks/trackers.data';
 import { DraftAttachment, GwDraftAttachments, draftImages, taskFileHint } from './draft-attachments';
-import { TaskPreparation, TaskDraftStore } from './task-draft.store';
+import { generatedDescription, TaskPreparation, TaskDraftStore } from './task-draft.store';
 
 @Component({
   selector: 'gw-task-draft-page',
@@ -69,7 +69,7 @@ export class TaskDraftPage {
       } else {
         draft.question.set('');
         draft.summary.set(result.summary);
-        draft.description.set(result.description);
+        draft.generated.set(generatedDescription(result.description));
         draft.phase.set('generated');
       }
     } catch (err) {
@@ -109,7 +109,6 @@ export class TaskDraftPage {
         if (!fields || draft.issue()) return;
         draft.reviewFields.set(fields);
         draft.summary.set(fields.summary);
-        draft.description.set(fields.description);
         draft.files.set(fields.files);
       };
       const leaving = this.router.events.subscribe(event => {
@@ -137,6 +136,7 @@ export class TaskDraftPage {
       const edits = draft.reviewFields();
       const opened = dialog.instance.open(opener, edits?.connection ?? draft.input.connection, {
         scope: edits?.scope ?? draft.input.scope, summary: draft.summary(), description: draft.description(), files: draft.files(),
+        editor: draft.generated(),
       }, edits);
       if (!opened) {
         dialog.destroy();
