@@ -31,7 +31,7 @@
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'" [attr.inert]="sending() ? '' : null">
   <ng-content select="gw-agent-account-picker" />
   @if (canChooseModel() || usage()?.context) {
-    <div class="gw-btn-group" role="group" aria-label="Model and context">
+    <div class="gw-toolbar" role="group" aria-label="Model and context">
       @if (canChooseModel()) {
         <gw-model-picker controlId="tk-reply-model" defaultLabel="Default model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
           [contextId]="recipient()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [disabled]="sending()" [loading]="catalog.loading()"

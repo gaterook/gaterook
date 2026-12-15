@@ -20,11 +20,11 @@ describe('Composer usage', () => {
     ], 1, now);
     expect(report).toMatchObject({
       context: {
-        summary: '1,500 tokens left', fraction: 0.25,
+        summary: '1,500 tokens left', indicator: { fraction: 0.25, level: null },
         meters: [{ label: 'Context', detail: '500 of 2,000 tokens used' }],
       },
       limits: {
-        title: 'Plan usage limits · Pro', summary: 'Weekly limit · 99.8% used', fraction: 99.8 / 100,
+        title: 'Plan usage limits · Pro', summary: 'Weekly limit · 99.8% used', indicator: { fraction: 99.8 / 100, level: 'warn' },
         meters: [
           { label: '5-hour limit', value: '0% used', detail: '100% left · Resets today at 15:30' },
           { label: 'Weekly limit', value: '99.8% used', detail: '0.2% left' },
@@ -39,7 +39,7 @@ describe('Composer usage', () => {
       { label: 'Weekly limit', usedPercent: 71, resetsAt: reset + 100 },
     ] })];
     expect(runUsage(rows, 2, now)).toBeNull();
-    expect(runUsage(rows, 1, reset * 1000)).toMatchObject({ context: null, limits: { summary: 'Weekly limit · 71% used', fraction: 0.71 } });
+    expect(runUsage(rows, 1, reset * 1000)).toMatchObject({ context: null, limits: { summary: 'Weekly limit · 71% used', indicator: { fraction: 0.71 } } });
     expect(runUsage(rows, 1, (reset + 100) * 1000)).toBeNull();
   });
 
@@ -49,6 +49,6 @@ describe('Composer usage', () => {
       expect(runUsage([...rows, usage(2, { contextUsed, contextWindow })], 1, now)).toBeNull();
     }
     expect(runUsage([usage(3, { contextUsed: 101, contextWindow: 100 })], 1, now))
-      .toMatchObject({ context: { summary: '0 tokens left', fraction: 1 }, limits: null });
+      .toMatchObject({ context: { summary: '0 tokens left', indicator: { fraction: 1, level: 'critical' } }, limits: null });
   });
 });

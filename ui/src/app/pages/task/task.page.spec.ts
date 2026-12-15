@@ -449,6 +449,9 @@ describe('Task: the agent at work', () => {
     const { el, click, text, emit, settle } = await open();
     const limits = el.querySelector<HTMLButtonElement>('.gw-composer__options > :last-child > [aria-controls="tk-reply-limits"]')!;
     const trigger = el.querySelector<HTMLButtonElement>('gw-model-picker + .gw-menu-host > [aria-controls="tk-reply-context"]')!;
+    const controls = trigger.closest('.gw-toolbar');
+    expect(controls?.querySelector('gw-model-picker')).toBeTruthy();
+    expect(trigger.closest('.gw-btn-group')).toBeNull();
     expect(limits.textContent?.trim()).toBe('');
     expect(trigger.textContent?.trim()).toBe('');
     expect(trigger.getAttribute('aria-label')).toContain('128,000 tokens left');
@@ -480,6 +483,41 @@ describe('Task: the agent at work', () => {
     expect(panel.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger);
     expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('matches the context bar and the plan ring to their meters as usage changes', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const context = item(1, 'usage', { agentGeneration: 0, contextUsed: 244351, contextWindow: 258400 });
+    const quota = item(2, 'usage', { agentGeneration: 0, windows: [
+      { label: '5-hour limit', usedPercent: 32 }, { label: 'Weekly limit', usedPercent: 90 },
+    ] });
+    api['runItems'].mockResolvedValue({ items: [context, quota], seq: 2, more: false });
+    const { el, click, emit, settle } = await open();
+    const trigger = el.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-context"]')!;
+    await click(trigger);
+    const bar = trigger.querySelector<HTMLElement>('.gw-progress')!;
+    const meter = el.querySelector<HTMLElement>('#tk-reply-context [role="meter"]')!;
+    expect(trigger.getAttribute('aria-label')).toContain('14,049 tokens left');
+    expect(bar.classList.contains('gw-progress--warning')).toBe(true);
+    expect(meter.dataset['level']).toBe('warn');
+    expect(bar.style.getPropertyValue('--gw-progress')).toBe(String(244351 / 258400));
+    expect(bar.style.getPropertyValue('--gw-progress')).toBe(meter.style.getPropertyValue('--gw-meter'));
+
+    const ring = el.querySelector('[aria-controls="tk-reply-limits"] svg')!;
+    const weekly = el.querySelector<HTMLElement>('#tk-reply-limits .gw-stack:last-child [role="meter"]')!;
+    expect(ring.classList.contains('gw-fg-warning')).toBe(true);
+    expect(weekly.dataset['level']).toBe('warn');
+    expect(ring.querySelector('[stroke-dasharray]')?.getAttribute('stroke-dasharray')).toBe(weekly.style.getPropertyValue('--gw-meter') + ' 1');
+
+    for (const [seq, used, tone, level] of [[3, 100, 'danger', 'critical'], [4, 89, 'brand', null]] as const) {
+      api['runItems'].mockResolvedValue({ items: [item(seq, 'usage', { agentGeneration: 0, contextUsed: used, contextWindow: 100 })], seq, more: false });
+      emit('development.run', { runId: 'run_1', seq });
+      await settle();
+      expect(bar.classList.contains('gw-progress--' + tone)).toBe(true);
+      expect(meter.getAttribute('data-level')).toBe(level);
+      expect(bar.style.getPropertyValue('--gw-progress')).toBe(String(used / 100));
+      expect(bar.style.getPropertyValue('--gw-progress')).toBe(meter.style.getPropertyValue('--gw-meter'));
+    }
   });
 
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
