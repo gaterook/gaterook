@@ -35,6 +35,17 @@ describe('DevelopmentApi', () => {
     ]);
   });
 
+  it('sends a PR confirmation only to the registered repository and selected action', async () => {
+    const path = '/api/development/runs/run%2F1/repositories/repo%2F2/pull-request';
+    const review = { agentGeneration: 3, number: 42, url: 'https://github.com/acme/web/pull/42',
+      base: 'release/2.4', headSha: 'b'.repeat(40) };
+    await api.repositoryPull('run/1', 'repo/2');
+    await api.draftPull('run/1', 'repo/2', review);
+    await api.mergePull('run/1', 'repo/2', review);
+    expect(http.get).toHaveBeenCalledExactlyOnceWith(path, { manualTree: undefined });
+    expect(http.post.mock.calls).toEqual([[path + '/draft', review], [path + '/merge', review]]);
+  });
+
   it('reads a switch summary locally and confirms the reviewed digest for the selected destination', async () => {
     const run = { id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 };
     http.get.mockResolvedValue({ text: 'Recovered conversation context', digest: 'approved' });
