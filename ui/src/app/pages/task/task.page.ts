@@ -63,7 +63,6 @@ import { GwRunStart, placeholderPreview } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
-import { GwWorkflowNotes } from './workflow-notes';
 import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwIssueFieldEditor } from './issue-field-editor';
 import { GwTaskIssueReader } from './task-issue-reader';
@@ -123,7 +122,6 @@ interface ReplyTarget {
     GwTaskIssueReader,
     GwIssueFieldEditor,
     GwTaskDelivery,
-    GwWorkflowNotes,
     TaskWorkspaceResize,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,

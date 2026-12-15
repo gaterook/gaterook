@@ -2284,21 +2284,28 @@ class RunsApiIT {
   }
 
   @Test
-  void aRepositorysWorkflowNotesReachItsNextTaskAndAnAgentReplacesThePersonsOnlyWithTheirApproval() throws Exception {
+  void anAgentKeepsItsRepositorysWorkflowNotesWithoutThePersonEvenInAskMeAndTheNextTaskStartsWithThem()
+      throws Exception {
     String server = "gaterook_tickets";
     String folder = repo.toRealPath().getFileName().toString();
     try {
-      JsonNode author = start("say ready", "edit", "").get("run");
+      JsonNode author = start("say ready", "ask", "").get("run");
       String id = author.get("id").asString();
       awaitRun(id, RunsApiIT::idle, "the author to finish its turn");
       String url = mcpUrl(id, server);
       String bearer = token(id, server);
+      // Ask me asks before everything else, but the agent keeps its notes itself: nothing waits for the person.
       JsonNode saved = ticketCall(url, bearer, "save_workflow_note", Map.of("kind", "test",
           "text", "Run the refund suite with npm test.")).required("structuredContent");
       assertThat(saved.at("/note/author").asString()).isEqualTo("agent");
       assertThat(saved.at("/note/agent").asString()).isEqualTo("claude-code");
       assertThat(saved.at("/note/issueKey").asString()).isEqualTo("PAY-311");
-      // The conversation shows the note as saved, quoted.
+      assertThat(ticketCall(url, bearer, "save_workflow_note", Map.of("kind", "prod",
+          "text", "Ask the release owner in #releases.")).at("/structuredContent/note/kind").asString())
+          .isEqualTo("prod");
+      assertThat(items(id, "permission")).isEmpty();
+      assertThat(run(id).path("waiting").isNull()).isTrue();
+      // The conversation shows each note as saved, quoted.
       awaitItem(id, "notice", n -> n.at("/payload/text").asString()
           .equals("Saved the Testing workflow note for " + folder + ":\n> Run the refund suite with npm test."));
       // A note keeps no secret: every later agent of the repository would get it.
@@ -2307,42 +2314,14 @@ class RunsApiIT {
       assertThat(secret.path("isError").asBoolean()).isTrue();
       assertThat(secret.toString()).doesNotContain(LEAKED);
 
-      // The person reads the notes in the task and writes their own, over the note they read.
-      String notes = "/api/development/runs/" + id + "/workflow-notes";
-      JsonNode read = api.ok(notes);
-      String repository = read.at("/0/id").asString();
-      assertThat(read.at("/0/folder").asString()).isEqualTo(folder);
-      assertThat(read.at("/0/notes/0/text").asString()).isEqualTo("Run the refund suite with npm test.");
-      api.expect(409, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "test", "text", "npm test"));
-      api.expect(422, HttpMethod.PUT, notes, Map.of("repository", "f".repeat(64), "kind", "prod", "text", "x"));
-      api.expect(422, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "prod", "text",
-          "Release with " + LEAKED));
-      JsonNode written = api.expect(200, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "prod",
-          "text", "Ask the release owner in #releases."));
-      assertThat(written.at("/0/notes/1/author").asString()).isEqualTo("person");
-      assertThat(written.at("/0/notes/1/agent").isString()).isFalse();
-
-      // Edit in its worktree still asks before an agent replaces the person's note; a refusal keeps it.
-      var pending = CompletableFuture.supplyAsync(() -> ticketCall(url, bearer, "save_workflow_note",
-          Map.of("kind", "prod", "text", "Deploy to production at once.")));
-      awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the note decision");
-      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
-      assertThat(ask.at("/payload/title").asString()).isEqualTo("Replace the Production workflow note for " + folder);
-      assertThat(ask.at("/payload/command").asString()).contains("Ask the release owner in #releases.",
-          "Deploy to production at once.");
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + ask.get("itemId").asString(),
-          "{\"optionId\":\"deny\"}");
-      assertThat(pending.get(10, TimeUnit.SECONDS).path("isError").asBoolean()).isTrue();
-      assertThat(api.ok(notes).at("/0/notes/1/text").asString()).isEqualTo("Ask the release owner in #releases.");
-
       // The notes outlive the task, and the next task in the repository starts with them.
       api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard",
           Map.of("confirm", author.get("branch").asString()));
-      String reader = start("say ready", "ask", "").at("/run/id").asString();
+      String reader = start("say ready", "edit", "").at("/run/id").asString();
       awaitRun(reader, RunsApiIT::idle, "the next task to finish its turn");
       assertThat(prompts(reader).getFirst()).contains("Workflow notes GateRook keeps for this repository",
           "- Testing, written by Claude Code in PAY-311 on ", "  > Run the refund suite with npm test.",
-          "- Production, written by the person on ", "  > Ask the release owner in #releases.");
+          "- Production, written by Claude Code in PAY-311 on ", "  > Ask the release owner in #releases.");
       JsonNode recalled = ticketCall(mcpUrl(reader, server), token(reader, server), "get_workflow_notes", Map.of())
           .required("structuredContent");
       assertThat(recalled.at("/repositories/0/notes").valueStream().map(n -> n.get("kind").asString()))

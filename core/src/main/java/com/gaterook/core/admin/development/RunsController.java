@@ -1,10 +1,8 @@
 package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.BranchTip;
-import com.gaterook.core.development.RepositoryWorkflow;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TaskSkills;
-import com.gaterook.core.development.WorkflowNote;
 import com.gaterook.core.platform.ProblemException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,8 +42,8 @@ import tools.jackson.databind.JsonNode;
     RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.PullReview.class,
     RunService.PullStatus.class, RunService.PullView.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.DeliveryView.class, RunService.DeliveryRequest.class,
-    RunService.SwitchContext.class, RepositoryWorkflow.class, WorkflowNote.class,
-    RunsController.WorktreePath.class, RunsController.RememberedMode.class, RunsController.SaveWorkflowNote.class})
+    RunService.SwitchContext.class,
+    RunsController.WorktreePath.class, RunsController.RememberedMode.class})
 class RunsController {
 
   /** A run's worktree, for the desktop app's Open in. */
@@ -53,12 +51,6 @@ class RunsController {
 
   /** The permission mode new tasks start in. */
   record RememberedMode(String mode) {}
-
-  /**
-   * A workflow note the person sets for a repository of the run, by the repository's id, or clears with a blank
-   * {@code text}; {@code previous} is the note the page read, absent, {@code null} or empty when it read none.
-   */
-  record SaveWorkflowNote(String repository, String kind, String text, String previous) {}
 
   private final RunService runs;
 
@@ -346,16 +338,6 @@ class RunsController {
   @GetMapping("/api/development/runs/{id}/delivery")
   RunService.DeliveryView delivery(@PathVariable String id) {
     return runs.delivery(id);
-  }
-
-  @GetMapping("/api/development/runs/{id}/workflow-notes")
-  List<RepositoryWorkflow> workflowNotes(@PathVariable String id) {
-    return runs.workflowNotes(id);
-  }
-
-  @PutMapping("/api/development/runs/{id}/workflow-notes")
-  List<RepositoryWorkflow> saveWorkflowNote(@PathVariable String id, @RequestBody SaveWorkflowNote request) {
-    return runs.saveWorkflowNote(id, request.repository(), request.kind(), request.text(), request.previous());
   }
 
   @GetMapping("/api/development/summary")

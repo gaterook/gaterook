@@ -127,8 +127,8 @@ class RunTicketController {
         + "tasks in the repository: kind review (what to do when work is ready for review), test (how to test "
         + "changes), stage (how to deploy to staging) or prod (how to release to production). The text replaces the "
         + "repository's note of that kind, and an empty text clears it. Write what the repository's files or the "
-        + "person showed you, in a few lines, without credentials. The person may be asked first, and always when you "
-        + "replace a note they wrote, unless the run has Bypass permissions." + repositoryHint, false);
+        + "person showed you, in a few lines, without credentials. It saves at once, with nothing for the person to "
+        + "do, and the conversation shows the note." + repositoryHint, false);
     string(saveNote, "repository", 255, false);
     ObjectNode noteProperties = (ObjectNode) saveNote.at("/inputSchema/properties");
     noteProperties.putObject("kind").put("type", "string").putArray("enum").add(WorkflowNote.REVIEW)
@@ -316,7 +316,7 @@ class RunTicketController {
         case "get_workflow_notes" -> workflows(access.workflowNotes(args.path("repository").asString(null)));
         case "save_workflow_note" -> {
           WorkflowNote note = access.saveWorkflowNote(args.path("repository").asString(null),
-              args.get("kind").asString(), args.get("text").asString(), env.id().toString());
+              args.get("kind").asString(), args.get("text").asString());
           ObjectNode saved = json.createObjectNode().put("kind", args.get("kind").asString());
           if (note == null) saved.putNull("note");
           else saved.set("note", note(note));

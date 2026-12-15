@@ -156,42 +156,6 @@ export interface SaveDeliveryWorkflow {
   readonly previous: string | null;
 }
 
-/**
- * A repository's workflow notes: what to do when its work is ready for review (`review`), how to test it (`test`), how
- * to deploy it to staging (`stage`) and how to release it to production (`prod`).
- */
-export type WorkflowNoteKind = 'review' | 'test' | 'stage' | 'prod';
-
-/** One workflow note as an agent or the person last wrote it; an agent's names the agent and the ticket. */
-export interface WorkflowNote {
-  readonly kind: WorkflowNoteKind;
-  readonly text: string;
-  readonly author: 'agent' | 'person';
-  readonly agent: string | null;
-  readonly issueKey: string | null;
-  readonly runId: string | null;
-  readonly updatedAt: Iso;
-}
-
-/** A repository of a run with its workflow notes, in the order a task meets them. */
-export interface RepositoryWorkflow {
-  readonly id: string;
-  /** Its worktree folder in the run. */
-  readonly repository: string;
-  /** The name of the repository's own folder. */
-  readonly folder: string;
-  readonly notes: readonly WorkflowNote[];
-}
-
-/** `PUT /runs/{id}/workflow-notes`: one note of a repository of the run; a blank text clears it. */
-export interface SaveWorkflowNote {
-  readonly repository: string;
-  readonly kind: WorkflowNoteKind;
-  readonly text: string;
-  /** The text the page read; null when it read none. */
-  readonly previous: string | null;
-}
-
 export interface ProjectRule {
   readonly id: string;
   readonly text: string;
@@ -1554,16 +1518,6 @@ export class DevelopmentApi {
 
   runDelivery(id: string): Promise<RunDelivery> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/delivery`);
-  }
-
-  /** The workflow notes of the run's repositories. */
-  runWorkflowNotes(id: string): Promise<RepositoryWorkflow[]> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/workflow-notes`);
-  }
-
-  /** Sets one note of a repository of the run as the person's; returns the notes of the run's repositories. */
-  saveWorkflowNote(id: string, note: SaveWorkflowNote): Promise<RepositoryWorkflow[]> {
-    return this.api.put(ApiClient.path`/api/development/runs/${id}/workflow-notes`, note);
   }
 
   /** The active issues in the sidebar and the number of runs waiting for the person. */
