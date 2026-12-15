@@ -381,6 +381,7 @@ export class TaskWorkspacePage {
     afterNextRender(() => {
       // The task may already have focused a specific destination, such as Staging.
       if (pane === 'details' && this.host.nativeElement.querySelector('#work-inspector :focus')) return;
+      if (pane === 'chat' && this.host.nativeElement.querySelector('#tk-reply-text:focus')) return;
       const target = { list: '#work-search', chat: '#work-title', details: '#work-details-title' }[pane];
       this.host.nativeElement.querySelector<HTMLElement>(target)?.focus();
     }, { injector: this.injector });

@@ -16,7 +16,7 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
   selector: 'gw-review-branch-action',
   imports: [GwIcon, GwMenu, GwMenuTrigger, GwSearchSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-stack' },
+  host: { class: 'gw-stack', '[class.gw-stack--sm]': 'inline()' },
   styles: `
     .gw-popover { width: 24rem; }
     /* The button names the branches, which can be long: it wraps before the agent rather than overflowing. */
@@ -31,10 +31,11 @@ export class GwReviewBranchAction {
   readonly plan = input<RunActions | null>(null);
   readonly run = input.required<Run>();
   readonly agent = input.required<string>();
+  readonly inline = input(false);
   readonly sending = input(false);
   readonly publish = output<ReviewBranches>();
 
-  readonly id = computed(() => 'tk-review-' + this.kind());
+  readonly id = computed(() => (this.inline() ? 'tk-chat-' : 'tk-review-') + this.kind());
   protected readonly choices = computed(() => (this.plan()?.repositories ?? [])
     .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed)
     .map(repo => {

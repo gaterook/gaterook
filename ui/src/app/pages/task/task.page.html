@@ -167,6 +167,13 @@
         <div class="gw-menu-host">
           <button class="gw-btn gw-btn--icon" type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
           <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
+            @if (canGuideReview()) {
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-controls="tk-reply-text" (click)="draftReview()"><svg lucideIcon="sparkles" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Draft guide</span></button>
+              @if (workspace() && !diffError() && changedCount()) {
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-controls="tk-staging" (click)="showStaging()"><svg lucideIcon="layers" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Staging options</span></button>
+              }
+              <div class="gw-menu__divider" role="separator"></div>
+            }
             @if (r.worktree && openIn(); as o) {
               @for (a of o.all; track a.id) {
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.id === 'files' ? 'Show in' : 'Open in' }} {{ a.name }}</span></button>
@@ -564,21 +571,33 @@
     <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
       <header class="gw-card__header"><h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Quick actions</h2></header>
       <div class="gw-card__body gw-stack">
-        @if (planError(); as error) {
-          <div class="gw-alert gw-alert--danger" role="alert"><div class="gw-alert__content"><p class="gw-alert__title">{{ error.title }}</p><p class="gw-alert__body">{{ error.detail }}</p></div></div>
-          <button type="button" class="gw-btn gw-btn--sm" (click)="readPlan(r.id)">Refresh branches</button>
-        } @else if (plan(); as targets) {
-          @for (kind of branchActions; track kind) {
-            <gw-review-branch-action [kind]="kind" [run]="r" [plan]="targets" [agent]="agentName()"
-              [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
-          }
-        } @else { <p class="gw-text-small" role="status">Loading branches…</p> }
-        @if (issue(); as ticket) {
-          <gw-issue-status [issue]="ticket" menuId="tk-quick-status" actionLabel="Change task status"
-            [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
-        }
+        <ng-container [ngTemplateOutlet]="actionControls" [ngTemplateOutletContext]="{ $implicit: false }" />
       </div>
     </section>
+  }
+</ng-template>
+
+<ng-template #chatActions>
+  <div class="gw-toolbar" id="tk-chat-actions" role="group" aria-label="Quick actions">
+    <ng-container [ngTemplateOutlet]="actionControls" [ngTemplateOutletContext]="{ $implicit: true }" />
+  </div>
+</ng-template>
+
+<ng-template #actionControls let-inline>
+  @if (r) {
+    @if (planError(); as error) {
+      <div class="gw-alert gw-alert--danger" role="alert"><div class="gw-alert__content"><p class="gw-alert__title">{{ error.title }}</p><p class="gw-alert__body">{{ error.detail }}</p></div></div>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="readPlan(r.id)">Refresh branches</button>
+    } @else if (plan(); as targets) {
+      @for (kind of branchActions; track kind) {
+        <gw-review-branch-action [kind]="kind" [run]="r" [plan]="targets" [agent]="agentName()" [inline]="inline"
+          [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+      }
+    } @else { <p class="gw-text-small" role="status">Loading branches…</p> }
+    @if (issue(); as ticket) {
+      <gw-issue-status [issue]="ticket" [menuId]="inline ? 'tk-chat-status' : 'tk-quick-status'" actionLabel="Change task status"
+        [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
+    }
   }
 </ng-template>
 
@@ -648,28 +667,6 @@
   }
 </ng-template>
 
-<ng-template #reviewGuide>
-  @let changed = !diffError() && changedCount() > 0;
-  <div class="gw-alert gw-alert--brand" id="tk-review-guide">
-    <div class="gw-alert__content">
-      <p class="gw-alert__title">
-        @if (changed) {Review changes · {{ changesText() }}}
-        @else {Review outcome · {{ diffError() ? 'Diff unavailable' : diff() ? 'No file changes' : 'Checking files…' }}}
-      </p>
-      <p class="gw-alert__body">Ask {{ agentName() }} for a walkthrough with checks, expected results and risks. Edit the request before sending.</p>
-      <div class="gw-alert__actions">
-        <button type="button" class="gw-btn gw-btn--sm" aria-controls="tk-reply-text" (click)="draftReview()"><svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg> Draft guide</button>
-        @if (changed) {
-          <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
-          @if (workspace()) {
-            <button type="button" class="gw-btn gw-btn--sm" aria-controls="tk-staging" (click)="showStaging()">Staging options</button>
-          }
-        }
-      </div>
-    </div>
-  </div>
-</ng-template>
-
 <!-- The entry count toggles the history. Current work stays visible in either view. -->
 <ng-template #chat let-chatRun>
   <section #transcript [class.gw-card]="!workspace()" aria-labelledby="tk-chat-t">
@@ -682,7 +679,7 @@
       <div [class.gw-card__body]="!workspace()" id="tk-chat">
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
         <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (draftAnswer)="draftAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
-          [reviewGuide]="canGuideReview() ? reviewGuide : undefined"
+          [finishedActions]="showChatActions() ? chatActions : undefined"
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     } @else if (workspace()) {
