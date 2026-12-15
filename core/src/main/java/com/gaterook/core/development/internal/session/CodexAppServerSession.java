@@ -297,6 +297,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     p.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user").put("sandbox", sandbox(mode));
     ObjectNode config = p.putObject("config");
+    config.put("model_auto_compact_token_limit", AUTO_COMPACT_TOKENS);
+    config.put("model_auto_compact_token_limit_scope", "total");
     config.put("features.default_mode_request_user_input", true);
     config.put("tools.experimental_request_user_input.enabled", true);
     for (Endpoint e : spec.endpoints()) {

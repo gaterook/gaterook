@@ -104,6 +104,19 @@ class CodexAppServerSessionTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
+  void compactsAtFourHundredThousandTokensOfActiveContextOnStartAndResume(boolean resume) throws Exception {
+    fake.script(INIT, resume ? "{'expect':'thread/resume'},{'reply':'thread/resume','result':{'thread':{'id':'th-old'}}}"
+        : START);
+    session(new Settings(Mode.EDIT, null, null), resume ? "th-old" : null).open();
+
+    JsonNode config = fake.sent(resume ? "thread/resume" : "thread/start").at("/params/config");
+    assertThat(config.path("model_auto_compact_token_limit").asLong(0)).isEqualTo(400_000);
+    assertThat(config.path("model_auto_compact_token_limit_scope").asString("")).isEqualTo("total");
+    assertThat(config.has("model_context_window")).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void taskThreadsDiscoverSkillsOnDemandAndDelegateOnlyTicketToolsToGateRook(boolean resume) throws Exception {
     AgentSession.Spec base = fake.spec("codex", Mode.ASK, resume ? "th-old" : null);
     AgentSession.Endpoint tickets = AgentSession.Endpoint.tickets("http://127.0.0.1:9/mcp/run/tickets", "ticket-token");

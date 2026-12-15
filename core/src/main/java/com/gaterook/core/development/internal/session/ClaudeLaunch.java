@@ -107,6 +107,9 @@ final class ClaudeLaunch {
 
   static ObjectNode settings(Spec spec, boolean sandbox, List<WorktreeGit> git) {
     ObjectNode root = JsonNodeFactory.instance.objectNode();
+    // The run's env overrides a larger saved window, including one set for a specific model.
+    root.put("autoCompactEnabled", true).put("precomputeCompactionEnabled", true);
+    root.putObject("env").put("CLAUDE_CODE_AUTO_COMPACT_WINDOW", Integer.toString(AgentSession.AUTO_COMPACT_TOKENS));
     if (spec.settings().ultraMode() != null) {
       root.put("ultracode", spec.settings().ultraMode());
     }

@@ -28,6 +28,9 @@ import java.util.function.Predicate;
  */
 public interface AgentSession extends AutoCloseable {
 
+  /** Ask agents with a configurable auto-compaction window to compact by this many tokens of active context. */
+  int AUTO_COMPACT_TOKENS = 400_000;
+
   /**
    * What configures git and the coding agents in a worktree, or runs code when the folder is opened, built or
    * committed, as paths from its top folder: the worktree's {@code .git} file, Claude Code's {@code .claude/} and
