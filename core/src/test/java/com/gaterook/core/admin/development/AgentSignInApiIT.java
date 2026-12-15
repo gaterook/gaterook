@@ -3,6 +3,7 @@ package com.gaterook.core.admin.development;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.testfixtures.TestCore;
 import java.io.IOException;
@@ -119,15 +120,21 @@ class AgentSignInApiIT {
     String id = added.get("id").asString();
     // Not asked yet: not known, not signed out.
     assertThat(added.get("signIn").asString()).isEqualTo("unknown");
+    core.bean(AgentAccounts.class).rememberSelection(id, "sonnet", "high");
 
     JsonNode all = api.expect(200, HttpMethod.POST, "/api/development/agents/scan", null);
     JsonNode scanned = account(all, "claude-code", id);
     assertThat(scanned.get("signIn").asString()).isEqualTo("notSignedIn");
     assertThat(scanned.get("signedInAs").isNull()).isTrue();
+    assertThat(scanned.required("lastUsed").asBoolean()).isFalse();
 
     signIn(id);
 
-    JsonNode after = account(api.ok("/api/development/agents"), "claude-code", id);
+    JsonNode refreshed = api.ok("/api/development/agents");
+    assertThat(refreshed.valueStream().flatMap(a -> a.get("accounts").valueStream())
+        .filter(a -> a.required("lastUsed").asBoolean()).map(a -> a.get("id").asString()))
+        .containsExactly(id);
+    JsonNode after = account(refreshed, "claude-code", id);
     assertThat(after.get("signIn").asString()).isEqualTo("signedIn");
     // Who the status command named, not what the sign-in printed.
     assertThat(after.get("signedInAs").asString()).isEqualTo("work@example.test");

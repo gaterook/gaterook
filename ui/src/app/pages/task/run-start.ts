@@ -167,11 +167,14 @@ export class GwRunStart {
   );
   protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
   private readonly requestedModel = computed<string>(() => {
-    const preview = this.preview();
-    const recent = this.catalog.recentIds()[0];
-    // The brief Cursor catalog may omit the last used variant while offering an older recent pick.
-    const remembered = preview.agent === 'cursor' ? preview.model ?? recent : recent ?? preview.model;
-    return this.modelChoice() ?? remembered ?? '';
+    const picked = this.modelChoice();
+    if (picked !== null) return picked;
+    const { agent, model } = this.preview();
+    // The preview is newer than the cached shortcuts. Cursor may need to probe for the saved variant.
+    if (model && (agent === 'cursor' || this.catalog.loading() || this.catalog.options().some(m => m.id === model))) {
+      return model;
+    }
+    return this.catalog.recentIds()[0] ?? '';
   });
   protected readonly waitingForModel = computed(() =>
     this.catalog.loading() && !!(this.modelChoice() ?? this.preview().model) ||
@@ -185,7 +188,8 @@ export class GwRunStart {
     }
     return this.catalog.options().some(m => m.id === chosen) ? chosen : '';
   });
-  protected readonly effort = this.reviewChoice(p => p.effort ?? '');
+  protected readonly effortChoice = this.reviewChoice<string | null>(() => null);
+  protected readonly effort = computed(() => this.effortChoice() ?? this.preview().effort ?? '');
   protected readonly ultraChoice = this.reviewChoice<boolean | null>(() => null);
   protected readonly fastChoice = this.reviewChoice<boolean | null>(() => null);
   protected readonly nativeModes = computed(() => this.catalog.nativeModes(
@@ -461,6 +465,7 @@ export class GwRunStart {
     this.starting.set(true);
     const p = this.preview();
     const modes = this.nativeModes();
+    const model = this.model();
     const issue = this.issueKey();
     const submitted = this.startDrafts.texts().get(issue);
     const extra = submitted?.text.trim();
@@ -473,7 +478,7 @@ export class GwRunStart {
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),
-        ...(this.model() || this.modelChoice() === '' ? { model: this.model() } : {}),
+        ...(model || this.modelChoice() === '' ? { model } : {}),
         ...(this.effort() || p.effort ? { effort: this.effort() } : {}),
         ...(this.ultraChoice() !== null && modes.ultra !== null ? { ultraMode: modes.ultra } : {}),
         ...(this.fastChoice() !== null && modes.fast !== null ? { fastMode: modes.fast } : {}),
@@ -498,7 +503,7 @@ export class GwRunStart {
           title: `${p.key}: not everything was done`,
           body: sent.warnings.join(' '),
         });
-      if (p.accountId) this.modelStore.rememberModel(p.accountId, this.model());
+      if (p.accountId) this.modelStore.rememberModel(p.accountId, model);
       if (current) this.started.emit(sent.run);
     } catch (err) {
       if (this.lifetime.destroyed) {

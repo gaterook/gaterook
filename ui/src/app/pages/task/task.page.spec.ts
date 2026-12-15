@@ -2889,7 +2889,7 @@ describe('Task: not started', () => {
     expect(api['rememberRunMode']).toHaveBeenCalledExactlyOnceWith('bypass');
   });
 
-  it('shows the chosen agent at once while the new preview is still loading', async () => {
+  it('shows the chosen agent at once and takes the model and effort from its own preview', async () => {
     let finish!: (value: ReturnType<typeof preview>) => void;
     api['agents'].mockResolvedValue([
       AGENTS[0],
@@ -2898,13 +2898,19 @@ describe('Task: not started', () => {
         accounts: [{ ...AGENTS[1].accounts[0], signIn: 'signedIn', signedInAs: 'alex@acme.example' }],
       },
     ]);
+    api['accountModels'].mockResolvedValue({
+      models: [{ id: 'old', label: 'Old model' }, { id: 'astra', label: 'Astra' }],
+      recentModelIds: ['old'], message: null,
+    });
     api['previewRun']
-      .mockResolvedValueOnce(preview({ key: 'ORD-485' }))
+      .mockResolvedValueOnce(preview({ key: 'ORD-485', model: 'old', effort: 'low' }))
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const { el, harness, settle, squash } = await open('/tasks/task?connection=tc_1&key=ORD-485');
     const trigger = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!
       .querySelector<HTMLButtonElement>('[aria-haspopup]')!;
     const box = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    const model = () => el.querySelector('#tk-model')!.getAttribute('aria-label');
+    expect(model()).toBe('Model: Old model, Effort: Low');
     expect(squash(trigger.textContent)).toContain('Claude Code · Work');
     expect(box.placeholder).toBe('Add instructions for Claude Code (optional)');
 
@@ -2917,12 +2923,15 @@ describe('Task: not started', () => {
 
     expect(squash(trigger.textContent)).toContain('Codex · Work');
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
+    expect(model()).toContain('Default effort');
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined, 'pv_1');
 
     finish(preview({
       key: 'ORD-485', agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1', accountName: 'Work',
+      model: 'astra', effort: 'max',
     }));
     await settle();
+    expect(model()).toBe('Model: Astra, Effort: Max');
     expect(squash(trigger.textContent)).toContain('Codex · Work');
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
   });

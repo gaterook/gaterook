@@ -347,6 +347,7 @@ export interface StartChoice {
   readonly agentName: string;
   readonly accountId: string;
   readonly accountName: string;
+  readonly lastUsed?: boolean;
   readonly note: string;
   readonly unavailable: boolean;
   /** At its usage limit until this time ("16:00"). */
@@ -374,6 +375,7 @@ export function startChoices(
             agentName: agentName(a),
             accountId: acc.id,
             accountName: acc.name,
+            lastUsed: acc.lastUsed,
             unavailable: limited || signedOut,
             back: limited ? clock(acc.limitedUntil!) : null,
             note: signedOut

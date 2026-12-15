@@ -117,6 +117,28 @@ class DevelopmentAgentsTest {
   }
 
   @Test
+  void aSignedOutAccountIsNotSuggestedForTheNextTask() {
+    var spec = AgentCatalog.find("codex").orElseThrow();
+    var detector = mock(AgentDetector.class);
+    when(detector.detect(spec)).thenReturn(new AgentDetector.Detection(spec, AgentDetector.State.READY,
+        dir.resolve("codex"), "1"));
+    var account = new AgentAccounts.Account("cx_1", "codex", "Usual", null, true, true,
+        null, null, null, Instant.EPOCH, 1, true);
+    var accounts = mock(AgentAccounts.class);
+    when(accounts.lastUsed()).thenReturn(Optional.of(account));
+    when(accounts.get(account.id())).thenReturn(account);
+    var status = mock(AccountStatus.class);
+    when(status.check(any(), any(), any())).thenReturn(
+        new AccountStatus.Result(AccountStatus.State.NOT_SIGNED_IN, null, Instant.EPOCH));
+    try (var service = new DevelopmentAgents(detector, accounts, status, null, null, null, null, Map::of, dir,
+        (id, removal) -> removal.run(), null)) {
+      assertThat(service.lastUsedAccount()).contains(account);
+      service.checkSignIn(account.id());
+      assertThat(service.lastUsedAccount()).isEmpty();
+    }
+  }
+
+  @Test
   void onlyTheUsualCursorAccountChecksAFreshIdentityForDesktopPreferences() throws Exception {
     var spec = AgentCatalog.find("cursor").orElseThrow();
     var program = dir.resolve("cursor-agent");

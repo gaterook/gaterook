@@ -98,7 +98,7 @@ class RunServiceTest {
   }
 
   private static RunService service(List<AgentSession.Factory> factories, SettingStore settings) {
-    return new RunService(null, null, null, null, null, factories, null, null, null, null, null, null,
+    return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null,
         settings, null, null, null, null, null, null, null, null, null, WINDOW, null, null);
   }
 
@@ -458,7 +458,7 @@ class RunServiceTest {
   }
 
   private RunService service(RunRows rows, TaskUsageLedger ledger) {
-    return new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
+    return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, null, null, null, mock(RunTickets.class),
         null, null, null, mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
   }
@@ -468,7 +468,7 @@ class RunServiceTest {
     SettingStore settings = mock(SettingStore.class);
     when(settings.find("development")).thenReturn(Optional.of(new SettingStore.Setting("development",
         JsonNodeFactory.instance.objectNode().put("runsPerAccount", perAccount), 1, Instant.EPOCH)));
-    return new RunService(null, null, null, null, null, SESSIONS, rows, null, null, null, mock(RunTickets.class),
+    return new RunService(null, null, null, null, null, null, SESSIONS, rows, null, null, null, mock(RunTickets.class),
         null, settings, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null,
         WINDOW, null, null);
   }
@@ -728,7 +728,7 @@ class RunServiceTest {
     RowMac mac = mock(RowMac.class);
     when(mac.fields()).thenAnswer(a -> JsonNodeFactory.instance.objectNode());
     when(mac.verify(any(), any(), anyLong(), any(), any())).thenReturn(true);
-    RunService service = new RunService(null, null, null, null, null, List.of(factory("claude-stream"),
+    RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null,
@@ -841,7 +841,7 @@ class RunServiceTest {
         };
       }
     };
-    RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null,
+    RunService service = new RunService(null, null, accounts, null, new RunPrograms(null, Map.of("codex", codex)), null,
         List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items,
             mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class),

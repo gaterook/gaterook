@@ -93,13 +93,21 @@ class AgentAccountsIT {
         }
       }
       assertThat(accounts.recentModels(account.id())).containsExactly("alpha", "beta");
-      accounts.rememberModel(account.id(), "gamma");
-      accounts.rememberModel(account.id(), null);
-      accounts.rememberModel(account.id(), "alpha");
-      accounts.rememberModel(account.id(), "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+      accounts.rememberSelection(account.id(), "gamma", "high");
+      accounts.rememberSelection(account.id(), null, "low");
+      assertThat(accounts.lastSelection(account.id())).isEqualTo(new AgentAccounts.Selection(null, "low"));
+      accounts.rememberSelection(account.id(), "alpha", "max");
+      accounts.rememberSelection(account.id(), "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "low");
+      assertThat(accounts.lastUsed().map(AgentAccounts.Account::id)).contains(account.id());
       assertThat(accounts.recentModels(account.id())).containsExactly("alpha", "", "gamma");
+      assertThat(accounts.lastSelection(account.id())).isEqualTo(new AgentAccounts.Selection("alpha", "max"));
       assertThat(accounts.get(account.id()).version()).isEqualTo(account.version());
       assertThat(accounts.recentModels(other.id())).isEmpty();
+      assertThat(accounts.lastSelection(other.id())).isEqualTo(new AgentAccounts.Selection(null, null));
+      core.jdbc().update("UPDATE agent_account SET recent_effort='low' WHERE id=?", account.id());
+      assertThat(kind(() -> accounts.lastSelection(account.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
+      assertThat(accounts.lastUsed()).isEmpty();
+      core.jdbc().update("UPDATE agent_account SET recent_effort='max' WHERE id=?", account.id());
       core.jdbc().update("UPDATE agent_account SET recent_models=? WHERE id=?", "forged", account.id());
       assertThat(kind(() -> accounts.recentModels(account.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
     } finally {

@@ -569,6 +569,28 @@ describe('Start review', () => {
     expect(api.startRun.mock.lastCall?.[0].model).toBe(latest.id);
   });
 
+  it('submits the saved model and effort and keeps explicit defaults through a preview refresh', async () => {
+    const { el, fixture, host, submit } = await render(preview({ model: 'sonnet', effort: 'xhigh' }));
+    const button = el.querySelector<HTMLButtonElement>('#tk-model')!;
+    expect(button.getAttribute('aria-label')).toBe('Model: Account Sonnet, Effort: Extra high');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ model: 'sonnet', effort: 'xhigh' });
+
+    button.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('#tk-model-options [data-value=""]')!.click();
+    button.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('#tk-model-effort [data-value=""]')!.click();
+    host.preview.set(preview({ previewId: 'pv_next', model: 'sonnet', effort: 'max' }));
+    await fixture.whenStable();
+    expect(button.getAttribute('aria-label')).toBe('Model: Default, Effort: Default effort');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ previewId: 'pv_next', model: '', effort: '' });
+  });
+
   it('starts with the last used model and keeps a newer family shortcut after the preview refreshes', async () => {
     api.accountModels.mockResolvedValue({
       models: [
@@ -577,7 +599,7 @@ describe('Start review', () => {
       ],
       recentModelIds: ['retired', 'claude-sonnet-4-6'], message: null,
     });
-    const { el, text, fixture, submit, host } = await render();
+    const { el, text, fixture, submit, host } = await render(preview({ model: 'retired' }));
     const account = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!;
     expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
     expect(text('#tk-model')).toContain('Sonnet 4.6');

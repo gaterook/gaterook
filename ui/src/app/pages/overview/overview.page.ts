@@ -277,7 +277,7 @@ export class OverviewPage {
   /** No project is chosen while projects are read: its default account isn't known, so none is guessed meanwhile. */
   protected readonly agentPending = computed(() => !this.destination() && this.destinations().some(group => group.loading) &&
     !this.choices().some(c => !c.unavailable && `${c.agent}:${c.accountId}` === this.chosenAgent()));
-  /** The account the task's page opens with: the one picked here, else the project's default. */
+  /** The drafting account carries into the task, so use the same defaults as the start form. */
   protected readonly agent = computed(() => {
     const scope = this.destination()?.scope;
     const usable = this.choices().filter((c) => !c.unavailable);
@@ -285,6 +285,7 @@ export class OverviewPage {
     if (chosen || this.agentPending()) return chosen ?? null;
     return (
       usable.find((c) => c.agent === scope?.defaultAgent && c.accountId === scope?.defaultAccountId) ??
+      usable.find((c) => c.lastUsed) ??
       usable.at(0) ?? null
     );
   });

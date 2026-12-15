@@ -623,6 +623,23 @@ describe('Overview', () => {
     expect(navigate).toHaveBeenCalledWith(['/tasks/draft']);
   });
 
+  it('suggests the last drafting account without overriding a project preset or a manual choice', async () => {
+    const { el, click, fixture, text } = await render();
+    TestBed.inject(DevelopmentStore).agents.set([
+      AGENTS[0],
+      { ...AGENTS[1], accounts: [{ ...AGENTS[1].accounts[0], signIn: 'signedIn', lastUsed: true }] },
+    ]);
+    await settle(fixture);
+    const selected = () => text('[aria-controls="ov-new-agent"]');
+    expect(selected()).toContain('Claude Code · Personal');
+    await click(el.querySelector('[aria-controls="ov-new-project"]'));
+    await click(el.querySelector('#ov-new-project [data-value*=ORD]'));
+    expect(selected()).toContain('Codex · Work');
+    await click(el.querySelector('[aria-controls="ov-new-agent"]'));
+    await click(el.querySelector('#ov-new-agent [data-value="claude-code:ac_cc_1"]'));
+    expect(selected()).toContain('Claude Code · Work');
+  });
+
   it('distinguishes pending projects from an empty project list and offers a setup path', async () => {
     let finish!: (projects: readonly TrackerScope[]) => void;
     const { el, text, fixture } = await render({ scopes: () => new Promise(resolve => { finish = resolve; }) });

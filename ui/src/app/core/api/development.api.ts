@@ -450,6 +450,8 @@ export interface AgentAccount {
   readonly signInCheckedAt?: Iso | null;
   readonly usual: boolean;
   readonly isDefault: boolean;
+  /** The last account used for a task, if still available. */
+  readonly lastUsed?: boolean;
   readonly signedInAs: string | null;
   readonly signedInAsVerified: boolean;
   readonly plan: string | null;

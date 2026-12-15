@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -101,6 +102,23 @@ public class AgentAccounts {
     return tx.execute(s -> recentModels(trusted(id)));
   }
 
+  public record Selection(String model, String effort) {}
+
+  /** The agent and account used most recently, if the row still verifies. */
+  public Optional<Account> lastUsed() {
+    return tx.execute(s -> repository.findFirstByLastUsedAtIsNotNullOrderByLastUsedAtDescIdAsc()
+        .filter(this::verified).map(this::view));
+  }
+
+  /** Read both defaults from the same verified account snapshot. */
+  public Selection lastSelection(String id) {
+    return tx.execute(s -> {
+      AgentAccountEntity row = trusted(id);
+      String model = recentModels(row).stream().findFirst().filter(value -> !value.isEmpty()).orElse(null);
+      return new Selection(model, row.getRecentEffort());
+    });
+  }
+
   private List<String> recentModels(AgentAccountEntity row) {
     String saved = row.getRecentModels();
     List<String> models = saved == null ? runs.recentModels(row.getId()) : List.of(saved.split("\n", -1));
@@ -111,8 +129,8 @@ public class AgentAccounts {
     return model.isEmpty() || AgentModelCatalog.validModel(model) && masker.looksLikeSecret(model).isEmpty();
   }
 
-  /** Called inside the transaction recording an accepted model selection on a run. */
-  public void rememberModel(String accountId, String model) {
+  /** Called inside the transaction recording an opened session or an accepted model or effort change. */
+  public void rememberSelection(String accountId, String model, String effort) {
     String id = Objects.requireNonNullElse(model, "");
     if (!safeHistoryModel(id)) return;
     tx.executeWithoutResult(s -> {
@@ -120,11 +138,10 @@ public class AgentAccounts {
       var recent = new LinkedHashSet<String>();
       recent.add(id);
       recent.addAll(recentModels(row));
-      String saved = String.join("\n", recent.stream().limit(3).toList());
-      if (!saved.equals(row.getRecentModels())) {
-        row.setRecentModels(saved);
-        saveSigned(row);
-      }
+      row.setRecentModels(String.join("\n", recent.stream().limit(3).toList()));
+      row.setRecentEffort(effort);
+      row.setLastUsedAt(clock.instant());
+      saveSigned(row);
     });
   }
 
@@ -375,6 +392,8 @@ public class AgentAccounts {
     f.put("default", row.isDefault());
     f.put("createdAt", row.getCreatedAt().toEpochMilli());
     if (row.getRecentModels() != null) f.put("recentModels", row.getRecentModels());
+    if (row.getRecentEffort() != null) f.put("recentEffort", row.getRecentEffort());
+    if (row.getLastUsedAt() != null) f.put("lastUsedAt", row.getLastUsedAt().toEpochMilli());
     return f;
   }
 
