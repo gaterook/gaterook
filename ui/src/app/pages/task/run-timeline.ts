@@ -3,12 +3,16 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   TemplateRef,
+  afterNextRender,
   computed,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { ApprovalItem } from '../../core/api/approvals.api';
@@ -25,8 +29,8 @@ import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
-import { RunMessageDrafts } from './run-message-drafts';
-import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, trackerName, trackerWhere } from './task.data';
+import { ChatAnswerStep, RunMessageDrafts } from './run-message-drafts';
+import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, sameChatQuestions, trackerName, trackerWhere } from './task.data';
 
 @Component({
   selector: 'ol[gwRunTimeline]',
@@ -60,6 +64,7 @@ import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choice
       height: auto; min-height: var(--gw-size-control-sm); max-width: 100%;
       white-space: pre-wrap; overflow-wrap: anywhere; text-align: start;
     }
+    .chat-answer-input { margin-block-start: var(--gw-space-2); }
     .message-controls { display: grid; justify-items: end; align-self: start; }
     .copy-action { position: relative; display: flex; }
     .copy-action .gw-tooltip__bubble {
@@ -105,7 +110,7 @@ import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choice
       --gw-color-bg-hover: transparent;
       --gw-color-bg-active: transparent;
     }
-    .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .gw-timeline__diagnostic, .chat-answer-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
   `,
 })
 export class GwRunTimeline {
@@ -113,6 +118,7 @@ export class GwRunTimeline {
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   private readonly owner = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private readonly drafts = inject(RunMessageDrafts);
   protected readonly time = inject(TimeService);
 
@@ -134,7 +140,7 @@ export class GwRunTimeline {
   readonly finishedActions = input<TemplateRef<unknown>>();
   /** The worktree has changes: a turn that waits for a reply offers them with its last message. */
   readonly changed = input(false);
-  readonly pickAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
+  readonly pickAnswer = output<{ from: ChatQuestions; option?: string }>();
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly reply = output<string>();
   /** View diff of a step that changed files. */
@@ -151,6 +157,54 @@ export class GwRunTimeline {
   readonly viewBrowser = output<{ tabId: string; url?: string }>();
   private readonly draft = computed(() => this.drafts.for(this.run()));
   protected readonly sending = computed(() => this.draft().sending());
+  private readonly customAnswer = viewChild<ElementRef<HTMLTextAreaElement>>('customAnswer');
+  private readonly stepTitle = viewChild<ElementRef<HTMLElement>>('stepTitle');
+  protected readonly chatStep = computed<ChatAnswerStep | null>(() => {
+    const from = this.chatQuestions();
+    if (!from) return null;
+    const saved = this.draft().chatStep();
+    if (saved && sameChatQuestions(saved.from, from)) return { ...saved, from };
+    return { from, index: 0, answers: from.questions.map(q => ({ text: '', custom: !q.options.length })) };
+  });
+
+  /** Several input events can arrive before the view renders the latest answer. */
+  private currentStep(shown: ChatAnswerStep): ChatAnswerStep | null {
+    const step = this.chatStep();
+    return !this.sending() && step?.from === shown.from && step.index === shown.index ? step : null;
+  }
+
+  protected writeCustom(shown: ChatAnswerStep, text: string): void {
+    const step = this.currentStep(shown);
+    if (!step) return;
+    const answers = [...step.answers];
+    answers[step.index] = { text, custom: true };
+    this.draft().chatStep.set({ ...step, answers });
+    if (!step.answers[step.index].custom) this.focusStep();
+  }
+
+  protected advance(shown: ChatAnswerStep, option?: string): void {
+    const step = this.currentStep(shown);
+    if (!step) return;
+    const question = step.from.questions[step.index];
+    const text = option ?? step.answers[step.index].text.trim();
+    if (!text || (option !== undefined && !question.options.includes(option))) return;
+    const answers = [...step.answers];
+    answers[step.index] = { text, custom: option === undefined };
+    this.draft().chatStep.set({ ...step, answers, index: step.index + 1 });
+    this.focusStep();
+  }
+
+  protected previous(shown: ChatAnswerStep): void {
+    const step = this.currentStep(shown);
+    if (!step?.index) return;
+    this.draft().chatStep.set({ ...step, index: step.index - 1 });
+    this.focusStep();
+  }
+
+  private focusStep(): void {
+    afterNextRender(() => (this.customAnswer() ?? this.stepTitle())?.nativeElement.focus(), { injector: this.injector });
+  }
+
   protected readonly queueAction = computed(() => this.draft().pendingQueueItem());
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {

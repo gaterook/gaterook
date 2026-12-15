@@ -166,29 +166,10 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
-  /** Send just the selected answer, leaving any unfinished message and its file grants alone. */
+  /** Send just the answers, leaving any unfinished message and its file grants alone. */
   sendSuggestion(itemId: string, text: string, isCurrent: () => boolean): void {
     if (this.replyItem() || this.sending()) return;
     void this.send(false, { itemId, text, isCurrent });
-  }
-
-  /** Picking another option replaces our own insertion only while the draft still matches it. */
-  draftAnswer(itemId: string, index: number, answer: string): void {
-    if (this.replyItem() || this.sending()) return;
-    const draft = this.text();
-    const owner = this.draft();
-    let group = owner.suggestion;
-    if (!group || group.itemId !== itemId || group.draft !== draft) {
-      owner.suggestion = group = { itemId, base: draft, answers: new Map(), draft };
-    }
-    group.answers.set(index, answer);
-    group.draft = [group.base, ...group.answers.values()].filter(Boolean).join('\n\n');
-    this.writeDraft(group.draft);
-    this.focus();
-  }
-
-  replyToBrief(question: string): void {
-    this.appendPrompt(question.split('\n').map(line => '> ' + line).join('\n') + '\n\n');
   }
 
   appendPrompt(prompt: string): void {
@@ -267,7 +248,10 @@ export class GwRunComposer {
         );
         if (!continuing) this.followUp.emit(request);
         const sent = await request;
-        if (suggestion && !sent.queued) owner.answeredChatItem.set(suggestion.itemId);
+        if (suggestion) {
+          if (!sent.queued) owner.answeredChatItem.set(suggestion.itemId);
+          if (owner.chatStep()?.from.itemId === suggestion.itemId) owner.chatStep.set(null);
+        }
         if (stillHere() && this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }

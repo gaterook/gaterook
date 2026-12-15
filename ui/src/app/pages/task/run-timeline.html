@@ -425,31 +425,69 @@
   }
 }
 <ng-template #chatAnswers>
-  @if (chatQuestions(); as from) {
+  @if (chatStep(); as step) {
+    @let from = step.from;
     @let single = from.questions.length === 1;
+    @let finished = step.index === from.questions.length;
+    @let answer = step.answers[step.index];
+    @let custom = !single && !finished && answer.custom;
     <div class="gw-stack gw-stack--sm">
       @if (from.body) { <gw-chat-markdown [text]="from.body" [run]="run()" /> }
-      @for (q of from.questions; track $index; let index = $index) {
-        <div class="gw-alert gw-alert--brand">
-          <svg lucideIcon="message-circle-question" class="gw-icon gw-alert__icon" aria-hidden="true"></svg>
-          <div class="gw-alert__content">
-            <p class="gw-alert__title gw-wrap-anywhere">{{ q.title }}</p>
-            <div class="gw-alert__actions chat-answer-options" role="group" [attr.aria-label]="q.title">
-              @for (option of q.options; track $index) {
-                <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm"
-                  [attr.aria-label]="(single ? 'Send answer: ' : 'Add to reply: ') + option"
-                  [title]="single ? 'Send answer' : 'Add to reply'" [attr.aria-disabled]="sending() ? 'true' : null"
-                  (click)="pickAnswer.emit({ from, index, option })">
-                  <span>{{ option }}</span>
-                  @if (single) { <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-brand" aria-hidden="true"></svg> }
-                </button>
+      <div class="gw-alert gw-alert--brand">
+        <svg lucideIcon="message-circle-question" class="gw-icon gw-alert__icon" aria-hidden="true"></svg>
+        <div class="gw-alert__content">
+          @if (from.questions[step.index]; as q) {
+            @if (!single) {
+              <p class="gw-text-caption gw-fg-muted" role="status">Question {{ step.index + 1 }} of {{ from.questions.length }}</p>
+            }
+            <p #stepTitle tabindex="-1" class="gw-alert__title gw-wrap-anywhere">{{ q.title }}</p>
+            @if (q.options.length || single) {
+              <div class="gw-alert__actions chat-answer-options" role="group" [attr.aria-label]="q.title">
+                @for (option of q.options; track $index) {
+                  <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm"
+                    [attr.aria-label]="(single ? 'Send answer: ' : 'Select answer: ') + option"
+                    [attr.aria-pressed]="single ? null : !answer.custom && answer.text === option"
+                    [title]="single ? 'Send answer' : 'Select answer and continue'" [attr.aria-disabled]="sending() ? 'true' : null"
+                    (click)="single ? pickAnswer.emit({ from, option }) : advance(step, option)">
+                    <span>{{ option }}</span>
+                    @if (single) { <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-brand" aria-hidden="true"></svg> }
+                  </button>
+                }
+                @if (!custom) {
+                  <button type="button" class="gw-btn gw-btn--link gw-btn--sm" [attr.aria-controls]="single ? 'tk-reply-text' : null"
+                    [attr.aria-disabled]="sending() ? 'true' : null"
+                    (click)="single ? pickAnswer.emit({ from }) : writeCustom(step, '')">Write your own answer</button>
+                }
+              </div>
+            }
+            @if (custom) {
+              <textarea #customAnswer class="gw-textarea chat-answer-input" rows="3" maxlength="10000" placeholder="Your answer"
+                [attr.aria-label]="'Your answer to ' + q.title" [value]="answer.text" [readOnly]="sending()"
+                (input)="writeCustom(step, customAnswer.value)"></textarea>
+            }
+          } @else {
+            <p #stepTitle tabindex="-1" class="gw-alert__title">{{ step.answers.length }} answers ready</p>
+            @for (saved of step.answers; track $index) {
+              <p class="gw-alert__body chat-answer-preview">{{ $index + 1 }}. {{ saved.text }}</p>
+            }
+          }
+          @if (step.index > 0 || custom) {
+            <div class="gw-alert__actions">
+              @if (step.index) {
+                <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm" [attr.aria-disabled]="sending() ? 'true' : null"
+                  (click)="previous(step)">Back</button>
               }
-              <button type="button" class="gw-btn gw-btn--link gw-btn--sm" aria-controls="tk-reply-text"
-                [attr.aria-disabled]="sending() ? 'true' : null" (click)="pickAnswer.emit({ from, index })">Write your own answer</button>
+              @if (finished) {
+                <button type="button" class="gw-btn gw-btn--primary gw-btn--sm" [attr.aria-disabled]="sending() ? 'true' : null"
+                  (click)="pickAnswer.emit({ from })">Send All</button>
+              } @else if (custom) {
+                <button type="button" class="gw-btn gw-btn--primary gw-btn--sm"
+                  [disabled]="!answer.text.trim() || sending()" (click)="advance(step)">Next</button>
+              }
             </div>
-          </div>
+          }
         </div>
-      }
+      </div>
     </div>
   }
 </ng-template>

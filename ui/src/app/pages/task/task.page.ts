@@ -64,7 +64,7 @@ import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwIssueFieldEditor } from './issue-field-editor';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
-import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, inBackground, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, inBackground, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, quotedQuestion, resumable, runStatus, runsOfIssue, sameChatQuestions, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -732,23 +732,26 @@ export class TaskPage {
     if (this.workspace() && this.canGuideReview()) this.arrive('tk-staging');
   }
 
-  protected pickAnswer(pick: { from: ChatQuestions; index: number; option?: string }): void {
-    const current = this.chatQuestions();
-    if (!current || pick.from !== current) return;
-    const question = current.questions[pick.index];
-    const option = pick.option;
-    if (!question || (option !== undefined && !question.options.includes(option))) return;
-    if (option !== undefined && current.questions.length === 1) {
-      this.composer()?.sendSuggestion(current.itemId, option, () => {
-        // Saving a setting can refresh the run or leave a different question waiting.
-        const latest = this.chatQuestions();
-        return latest?.itemId === current.itemId && latest.questions.length === 1 &&
-          latest.questions[0].title === question.title && latest.questions[0].options.includes(option);
-      });
-      return;
+  protected pickAnswer({ from, option }: { from: ChatQuestions; option?: string }): void {
+    const run = this.suggestionRun();
+    if (!run || from !== this.chatQuestions()) return;
+    let text: string;
+    if (from.questions.length === 1) {
+      const question = from.questions[0];
+      if (option === undefined) {
+        this.composer()?.appendPrompt(quotedQuestion(question.title));
+        return;
+      }
+      if (!question.options.includes(option)) return;
+      text = option;
+    } else {
+      const step = this.messageDrafts.for(run).chatStep();
+      if (!step || step.index !== from.questions.length || !sameChatQuestions(step.from, from) ||
+          step.answers.length !== from.questions.length || step.answers.some(answer => !answer.text.trim())) return;
+      text = from.questions.map((q, i) => quotedQuestion(q.title) + step.answers[i].text).join('\n\n');
     }
-    const quote = question.title.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
-    this.composer()?.draftAnswer(current.itemId, pick.index, quote + (option ?? ''));
+    // Saving a setting can refresh the run or leave a different set of questions waiting.
+    this.composer()?.sendSuggestion(from.itemId, text, () => sameChatQuestions(from, this.chatQuestions()));
   }
   protected readonly usage = computed(() => runUsage(this.agentItems(), this.run()?.agentGeneration ?? 0, this.time.minute()));
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
