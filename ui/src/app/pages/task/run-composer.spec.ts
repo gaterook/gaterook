@@ -105,8 +105,7 @@ function paste(box: HTMLTextAreaElement, ...files: File[]): Event {
 
 describe('Message box', () => {
   it.each([
-    ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'],
-    ['copilot', 'GitHub Copilot'], ['antigravity', 'Antigravity'],
+    ['claude-code', 'Claude Code'], ['codex', 'Codex'],
   ])('keeps %s usage controls available when either reading is missing', async (agent, name) => {
     const { el, host, click, settle } = await render(h => {
       h.run.set(run({ agent }));
@@ -140,6 +139,54 @@ describe('Message box', () => {
     await settle();
     expect(context.getAttribute('aria-label')).not.toContain('50,000');
     expect(plan.getAttribute('aria-label')).not.toContain('88%');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cursor', 'Cursor'], ['copilot', 'GitHub Copilot'], ['antigravity', 'Antigravity'],
+  ])('hides %s usage controls until that agent reports a reading, and shows them again for an agent that reports', async (agent, name) => {
+    const { el, host, settle } = await render(h => {
+      h.run.set(run({ agent }));
+      h.agent.set(name);
+    });
+    const options = el.querySelector('.gw-composer__options')!;
+    const toolbar = options.querySelector('.gw-toolbar')!;
+    const contextButton = () => el.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-context"]');
+    const limitsButton = () => el.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-limits"]');
+    expect(toolbar.getAttribute('aria-label')).toBe('Model');
+    expect([...toolbar.children].map(child => child.tagName)).toEqual(['GW-MODEL-PICKER']);
+    expect(contextButton()).toBeNull();
+    expect(limitsButton()).toBeNull();
+    expect(options.querySelectorAll(':scope > .gw-menu-host')).toHaveLength(1);
+    expect(options.querySelector('rect[stroke-dasharray], svg[lucideIcon="circle-dashed"]')).toBeNull();
+
+    const reading = item(1, 'usage', { agentGeneration: 0, contextUsed: 0, contextWindow: 50000 });
+    const quota = item(2, 'usage', { agentGeneration: 0, windows: [{ label: 'Weekly limit', usedPercent: 88 }] });
+    host.usage.set(runUsage([reading], 0, Date.now()));
+    await settle();
+    expect(contextButton()?.querySelector('[role="meter"], .gw-progress')).not.toBeNull();
+    expect(limitsButton()).toBeNull();
+    expect(toolbar.querySelector(':scope > .gw-menu-host')).not.toBeNull();
+    host.usage.set(runUsage([reading, quota], 0, Date.now()));
+    await settle();
+    expect(limitsButton()?.querySelector('circle[stroke-dasharray]')?.getAttribute('stroke-dasharray')).toBe('0.88 1');
+    expect(options.querySelectorAll(':scope > .gw-menu-host')).toHaveLength(2);
+
+    host.usage.set(null);
+    host.run.set(run({ agent: 'claude-code' }));
+    host.agent.set('Claude Code');
+    await settle();
+    expect(contextButton()?.querySelector('rect[stroke-dasharray]')).not.toBeNull();
+    expect(limitsButton()?.querySelector('svg[lucideIcon="circle-dashed"]')).not.toBeNull();
+    expect(toolbar.getAttribute('aria-label')).toBe('Model and context');
+
+    host.run.set(run({ agent }));
+    host.agent.set(name);
+    await settle();
+    expect(contextButton()).toBeNull();
+    expect(limitsButton()).toBeNull();
+    expect([...toolbar.children].map(child => child.tagName)).toEqual(['GW-MODEL-PICKER']);
+    expect(options.querySelectorAll(':scope > .gw-menu-host')).toHaveLength(1);
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 

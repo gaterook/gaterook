@@ -394,7 +394,7 @@ The conversation stays open on the task page during work and review. Discarding 
 
 Under the message box, the short bar beside the model shows how full the conversation's **Context window** is. Select it to see how many tokens remain and how many are in use. The ring on the right shows the **Plan usage limit** with the highest percentage used. Select it to see all reported limits and their reset times in local time. Expired limits disappear until the agent reports them again.
 
-Both buttons stay available for every agent. A dashed outline means a measurement is missing. Select it to see what the agent reported, such as a token count without a window size. A solid, empty track means the agent reported zero usage.
+Claude Code and Codex keep both controls on the toolbar. A dashed outline means a measurement is still missing. Select it to see what the agent reported, such as a token count without a window size. A solid, empty track means the agent reported zero usage. Cursor, GitHub Copilot and Antigravity show a control only after that agent reports the reading. Until then the toolbar leaves the control out, placeholder included, and keeps no gap for it. Switching agents shows or hides the controls according to the agent.
 
 GateRook asks Claude Code for context and plan usage when opening a session and refreshes the readings as you work. Codex provides the account limits and reports context with the thread's token updates. Cursor, GitHub Copilot and Antigravity can report context and quotas through ACP. Availability depends on the installed agent and account. GateRook uses the current agent's readings and keeps cumulative task costs separate.
 
