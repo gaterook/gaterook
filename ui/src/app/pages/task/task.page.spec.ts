@@ -2762,6 +2762,46 @@ describe('Task: not started', () => {
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
   });
 
+  it('keeps the mode you picked when you then choose another agent, and starts the run in it', async () => {
+    let finish!: (value: ReturnType<typeof preview>) => void;
+    api['agents'].mockResolvedValue([
+      AGENTS[0],
+      { ...AGENTS[1], accounts: [{ ...AGENTS[1].accounts[0], signIn: 'signedIn', signedInAs: 'alex@acme.example' }] },
+    ]);
+    api['previewRun']
+      .mockResolvedValueOnce(preview({ key: 'ORD-485', mode: 'bypass' }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+    const { el, harness, settle } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+    const trigger = (menu: string) =>
+      el.querySelector(`#${menu}`)!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
+    const mode = () => el.querySelector('#tk-mode [aria-selected="true"]')?.getAttribute('data-value');
+    expect(mode()).toBe('bypass');
+    trigger('tk-mode').click();
+    el.querySelector<HTMLElement>('#tk-mode [data-value="ask"]')!.click();
+    await settle();
+    expect(api['rememberRunMode']).toHaveBeenCalledExactlyOnceWith('ask');
+
+    trigger('tk-agent').click();
+    await settle();
+    el.querySelector<HTMLElement>('#tk-agent [data-value="codex:ac_cx_1"]')!.click();
+    harness.fixture.detectChanges();
+    await Promise.resolve();
+    harness.fixture.detectChanges();
+    // Codex shows at once on the preview on screen, read while Bypass was the mode chosen last.
+    expect(mode()).toBe('ask');
+
+    finish(preview({
+      key: 'ORD-485', previewId: 'pv_codex', agent: 'codex', agentName: 'Codex', accountId: 'ac_cx_1',
+      accountName: 'Work', mode: 'ask',
+    }));
+    await settle();
+    expect(mode()).toBe('ask');
+    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previewId: 'pv_codex', mode: 'ask' }));
+  });
+
   describe('while the run is prepared again for a changed choice', () => {
     const folder = preview().folders[0];
     const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'master' };

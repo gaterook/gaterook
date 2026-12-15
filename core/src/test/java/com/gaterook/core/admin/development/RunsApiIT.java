@@ -1225,6 +1225,37 @@ class RunsApiIT {
   }
 
   @Test
+  void aStartThatNamesNoModeTakesThePreviewsAndBypassStillNeedsItsConfirmation() throws Exception {
+    api.expect(200, HttpMethod.PUT, "/api/development/runs/mode", Map.of("mode", "ask"));
+    JsonNode asked = preview();
+    assertThat(asked.path("mode").asString()).isEqualTo("ask");
+    JsonNode started = api.expect(201, HttpMethod.POST, "/api/development/runs",
+        Map.of("previewId", asked.path("previewId").asString(), "message", "say ready"));
+    assertThat(started.at("/run/mode").asString()).isEqualTo("ask");
+    String id = started.at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+
+    api.expect(200, HttpMethod.PUT, "/api/development/runs/mode",
+        Map.of("mode", "bypass", "confirm", "bypass-permissions"));
+    JsonNode bypass = preview();
+    assertThat(bypass.path("mode").asString()).isEqualTo("bypass");
+    JsonNode refused = api.expect(422, HttpMethod.POST, "/api/development/runs",
+        Map.of("previewId", bypass.path("previewId").asString(), "message", "say ready"));
+    assertThat(refused.path("title").asString()).isEqualTo("Confirm Bypass permissions");
+    assertThat(refused.path("detail").asString()).contains("this preview's mode");
+    // The preview starts as it was shown, whatever mode was chosen since; the refusal left it unused.
+    api.expect(200, HttpMethod.PUT, "/api/development/runs/mode", Map.of("mode", "edit"));
+    JsonNode bypassed = api.expect(201, HttpMethod.POST, "/api/development/runs", Map.of("previewId",
+        bypass.path("previewId").asString(), "message", "say ready", "confirm", "bypass-permissions"));
+    assertThat(bypassed.at("/run/mode").asString()).isEqualTo("bypass");
+    assertThat(preview().path("mode").asString()).as("the mode the last task started in").isEqualTo("bypass");
+    String other = bypassed.at("/run/id").asString();
+    awaitRun(other, RunsApiIT::idle, "the turn to end");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + other + "/stop", null);
+  }
+
+  @Test
   void aRunRejectsPlanOnlyAndStartsWithoutStages() throws Exception {
     api.expect(422, HttpMethod.POST, "/api/development/runs", Map.of("previewId", preview().get("previewId").asString(),
         "mode", "plan"));
