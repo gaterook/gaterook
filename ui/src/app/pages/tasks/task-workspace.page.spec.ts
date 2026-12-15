@@ -937,3 +937,26 @@ it('opens the section of a link from before the sections', async () => {
   await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311&status=progress', TaskWorkspacePage);
   await vi.waitFor(() => expect(view(harness.routeNativeElement!, 'work').getAttribute('aria-pressed')).toBe('true'));
 });
+
+it('leaves a task in review in In review without Needs you once its work is finished, while a question still needs you', async () => {
+  const reviewed = { ...ISSUE, key: 'PAY-320', title: 'Handed off and in review', status: 'In Review' };
+  const finished = run({ id: 'run_320', key: reviewed.key, title: reviewed.title, state: 'ready', plan: { done: 4, total: 4, current: null } });
+  api.runs.mockResolvedValue([run({ waiting: 'question', plan: { done: 2, total: 4, current: 'Choose a retry limit' } }), finished]);
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([]) : page([ISSUE, reviewed]));
+  const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const row = (title: string) => rows().find(button => button.title === title)!;
+  expect(sections(root).map(section => [section.id, section.titles])).toEqual([['work', [ISSUE.title]], ['review', [reviewed.title]]]);
+  expect(row(reviewed.title).querySelector('[data-attention-icon]')).toBeNull();
+  expect(text(root.querySelector('#work-section-work')!)).toContain('1 needs you');
+  await needsYouOnly(root, harness, true);
+  expect(rows().map(button => button.title)).toEqual([ISSUE.title]);
+  await needsYouOnly(root, harness, false);
+  // An agent that asks something stops until it is answered, whatever the status: the task is in work again.
+  api.runs.mockResolvedValue([run({ waiting: 'question', plan: { done: 2, total: 4, current: 'Choose a retry limit' } }),
+    { ...finished, state: 'working', waiting: 'question' }]);
+  await TestBed.inject(DevelopmentStore).refreshRuns();
+  await harness.fixture.whenStable();
+  expect(sections(root).map(section => [section.id, section.titles])).toEqual([['work', [ISSUE.title, reviewed.title]]]);
+  expect(row(reviewed.title).querySelector('[data-attention-icon]')?.getAttribute('title')).toBe('Claude Code · Asked a question');
+});
