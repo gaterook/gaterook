@@ -5,9 +5,11 @@ import {
   ElementRef,
   Injector,
   afterNextRender,
+  afterRenderEffect,
   computed,
   inject,
   output,
+  resource,
   signal,
   viewChild,
 } from '@angular/core';
@@ -23,6 +25,7 @@ import { isApiError } from '../../core/api/api-error';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
+import { MenuService } from '../../kit/menu.service';
 import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from '../task/draft-attachments';
@@ -164,6 +167,18 @@ export class GwNewIssue {
   private readonly caps = computed(
     () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
   );
+  // Sprints change during a session. A new destination drops the previous list and any late response.
+  protected readonly sprints = resource({
+    params: computed(
+      () => this.shown() && this.manualStarted() && this.caps()?.sprints ? this.destination() : undefined,
+      { equal: (a, b) => a?.value === b?.value && a?.tracker.c.version === b?.tracker.c.version },
+    ),
+    loader: ({ params }) => this.api.createSprints(params.tracker.c.id, params.scope.key),
+  });
+  protected readonly sprintError = computed(() => {
+    const error = this.sprints.error();
+    return error ? problem(error, 'Couldn’t load sprints').detail : null;
+  });
   protected readonly withImages = computed(() => !!this.caps()?.attachments);
   protected readonly draftDestination = computed(() => {
     const target = this.destination();
@@ -220,7 +235,8 @@ export class GwNewIssue {
         });
       return out;
     }
-    if (caps.sprints)
+    if (caps.sprints) {
+      const sprints = this.sprints.hasValue() ? this.sprints.value() : [];
       out.push({
         id: 'sprint',
         field: 'sprint',
@@ -228,11 +244,14 @@ export class GwNewIssue {
         icon: 'iteration-cw',
         multi: false,
         options: [
-          ...meta.sprints.map((s) => ({ value: s.id, label: s.name })),
+          ...sprints.map((s) => ({ value: s.id, label: s.name })),
           { value: '', label: 'Backlog' },
         ],
-        note: meta.sprints.length ? `${this.scopeKey()}'s sprints` : 'No active or future sprints available',
+        note: this.sprints.isLoading() ? 'Loading sprints…'
+          : this.sprints.error() ? 'Couldn’t load sprints'
+          : sprints.length ? `${this.scopeKey()}'s sprints` : 'No active or future sprints available',
       });
+    }
     if (caps.assignee) {
       const me = meta.assignees.find((a) => a.name === where.c.accountName);
       out.push({
@@ -296,9 +315,18 @@ export class GwNewIssue {
       title.length <= this.titleLimit() &&
       !!this.destination() &&
       !!this.type() &&
+      !(this.picks()['sprint'] && this.sprints.isLoading()) &&
       !this.busy()
     );
   });
+
+  constructor() {
+    const menus = inject(MenuService);
+    // The menu can already be open when the sprint list grows beyond the space under the button.
+    afterRenderEffect(() => {
+      if (menus.current?.panel.id === 'tk-new-sprint' && !this.sprints.isLoading()) menus.place();
+    });
+  }
 
   /** A task filter or deep link can supply the initial tracker connection. */
   open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null,

@@ -61,7 +61,7 @@ class TicketFieldWarmup implements ApplicationListener<ApplicationReadyEvent> {
     for (Trackers.ScopeView scope : scopes) {
       workers.add(Thread.ofVirtual().name("ticket-fields").start(() -> {
         try {
-          trackers.createMeta(connectionId, scope.key());
+          trackers.createFields(connectionId, scope.key());
         } catch (RuntimeException e) {
           log.warn("Ticket fields were not cached ({}, {}): {}", connectionId, scope.key(),
               e.getClass().getSimpleName());

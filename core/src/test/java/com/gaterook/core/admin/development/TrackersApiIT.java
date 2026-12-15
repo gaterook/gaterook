@@ -1390,6 +1390,39 @@ class TrackersApiIT {
 
   // ── Create ──────────────────────────────────────────────────────────────────────────────────────────────────
 
+  @Test
+  void newTicketReadsCurrentSprintsWithoutReloadingTypesOrAssignees() {
+    String id = connectJira("work-jira").path("id").asString();
+    String meta = "/api/development/create-meta?connection=" + id + "&scope=PAY";
+    String sprints = "/api/development/create-meta/sprints?connection=" + id + "&scope=";
+    String types = "/rest/api/2/issue/createmeta/PAY/issuetypes";
+    String users = "/rest/api/2/user/assignable/search";
+    jira.json("GET", types, 200, "{\"values\":[]}");
+    jira.json("GET", users, 200, "[]");
+    jira.json("GET", "/rest/api/2/field", 200, """
+        [{"id":"customfield_321","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]
+        """);
+    jira.on("GET", "/rest/agile/1.0/board", r -> TrackerServer.json(200,
+        "PAY".equals(r.getUrl().queryParameter("projectKeyOrId")) ? "{\"values\":[{\"id\":7}]}" : "{\"values\":[]}"));
+    AtomicInteger sprint = new AtomicInteger(41);
+    jira.on("GET", "/rest/agile/1.0/board/7/sprint", r -> TrackerServer.json(200,
+        "{\"values\":[{\"id\":" + sprint.get() + ",\"name\":\"Current\",\"state\":\"active\"}]}"));
+
+    assertThat(api.ok(meta + "&includeSprints=false").path("sprints")).isEmpty();
+    assertThat(jira.to("GET", "/rest/agile/")).isEmpty();
+    assertThat(api.ok(meta).at("/sprints/0/id").asString()).isEqualTo("41");
+    assertThat(api.ok(sprints + "ORD")).isEmpty();
+    sprint.set(42);
+    assertThat(api.ok(sprints + "PAY").at("/0/id").asString()).isEqualTo("42");
+    assertThat(api.ok(meta).at("/sprints/0/id").asString()).isEqualTo("42");
+    assertThat(jira.to("GET", types)).hasSize(1);
+    assertThat(jira.to("GET", users)).hasSize(1);
+
+    int before = jira.requests().size();
+    assertThat(api.get(sprints + "PAY%26other").status()).isEqualTo(422);
+    assertThat(jira.requests()).hasSize(before);
+  }
+
   private static String image(byte[] bytes, String mime) {
     return "{\"mimeType\":\"" + mime + "\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes) + "\"}";
   }

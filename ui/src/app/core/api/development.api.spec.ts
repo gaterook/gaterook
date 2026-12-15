@@ -110,13 +110,15 @@ describe('DevelopmentApi', () => {
     await api.issues({ scope: 'mine' });
     await api.issues({ connection: 'tc_1', scope: 'all', q: 'refund', cursor: 'c.1' });
     await api.createMeta('tc_1', 'PAY');
+    await api.createSprints('tc_2', 'ORD');
     expect(http.get.mock.calls).toEqual([
       [
         '/api/development/issues',
         { connection: undefined, scope: 'mine', q: undefined, cursor: undefined },
       ],
       ['/api/development/issues', { connection: 'tc_1', scope: 'all', q: 'refund', cursor: 'c.1' }],
-      ['/api/development/create-meta', { connection: 'tc_1', scope: 'PAY' }],
+      ['/api/development/create-meta', { connection: 'tc_1', scope: 'PAY', includeSprints: false }],
+      ['/api/development/create-meta/sprints', { connection: 'tc_2', scope: 'ORD' }],
     ]);
     const request = {
       connection: 'tc_1',

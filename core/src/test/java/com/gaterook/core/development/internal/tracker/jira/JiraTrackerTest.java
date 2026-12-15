@@ -686,10 +686,31 @@ class JiraTrackerTest {
   }
 
   @Test
+  void newTicketDistinguishesFailedSprintReadsFromAnEmptyProjectAndCanRetry() {
+    AtomicBoolean fieldsDown = new AtomicBoolean(true);
+    AtomicBoolean boardsDenied = new AtomicBoolean(true);
+    AtomicBoolean sprintsLimited = new AtomicBoolean(true);
+    server.on("GET", "/rest/api/2/field", r -> fieldsDown.getAndSet(false)
+        ? TrackerServer.json(503, "{}")
+        : TrackerServer.json(200, """
+            [{"id":"customfield_321","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]
+            """));
+    server.on("GET", "/rest/agile/1.0/board", r -> boardsDenied.getAndSet(false)
+        ? TrackerServer.json(403, "{}") : TrackerServer.json(200, "{\"values\":[{\"id\":7}]}"));
+    server.on("GET", "/rest/agile/1.0/board/7/sprint", r -> sprintsLimited.getAndSet(false)
+        ? TrackerServer.json(429, "{}") : TrackerServer.json(200, "{\"values\":[]}"));
+
+    Link site = cloud(EMAIL);
+    for (Kind failure : List.of(Kind.UNAVAILABLE, Kind.REJECTED, Kind.LIMITED)) {
+      assertThatThrownBy(() -> jira.sprints(site, "PAY"))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(failure));
+    }
+    assertThat(jira.sprints(site, "PAY")).isEmpty();
+  }
+
+  @Test
   void newIssueFindsSprintsBeyondTheFirstBoardPageAndSkipsInaccessibleBoards() {
-    createRoutes();
-    server.json("GET", "/rest/api/2/issue/createmeta/PAY/issuetypes", 200, "{\"values\":[]}");
-    server.json("GET", "/rest/api/2/user/assignable/search", 200, "[]");
+    sprintField();
     server.on("GET", "/rest/agile/1.0/board", r -> TrackerServer.json(200,
         "3".equals(r.getUrl().queryParameter("startAt"))
             ? "{\"values\":[{\"id\":4}],\"isLast\":true}"
@@ -701,7 +722,7 @@ class JiraTrackerTest {
         {"values":[{"id":42,"name":"Next","state":"future"}]}
         """);
 
-    assertThat(jira.createMeta(cloud(EMAIL), "PAY").sprints()).containsExactly(new CreateMeta.Option("42", "Next"));
+    assertThat(jira.sprints(cloud(EMAIL), "PAY")).containsExactly(new CreateMeta.Option("42", "Next"));
   }
 
   @Test
@@ -736,7 +757,8 @@ class JiraTrackerTest {
       assertThat(t.fields().get(2).options()).extracting(CreateMeta.Option::name).containsExactly("Gold");
     });
     assertThat(meta.assignees()).extracting(CreateMeta.Option::id).containsExactly("5b10a2");
-    assertThat(meta.sprints()).extracting(CreateMeta.Option::name).containsExactly("Sprint 42");
+    assertThat(server.to("GET", "/rest/agile/")).isEmpty();
+    assertThat(jira.sprints(cloud(EMAIL), "PAY")).extracting(CreateMeta.Option::name).containsExactly("Sprint 42");
     assertThat(server.to("GET", "/rest/agile/1.0/board/7/sprint").getFirst().getUrl().queryParameter("state"))
         .isEqualTo("active,future");
   }

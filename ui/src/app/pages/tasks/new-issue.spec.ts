@@ -183,6 +183,8 @@ beforeEach(() => {
       ),
     ),
     createMeta: vi.fn((id: string) => Promise.resolve(id === 'tc_1' ? JIRA_META : GITHUB_META)),
+    createSprints: vi.fn((_id: string, project: string) =>
+      Promise.resolve([opt('14', project + ' Sprint 14'), opt('15', project + ' Sprint 15')])),
     createIssue: vi.fn().mockResolvedValue(created('PAY-319')),
   };
   TestBed.configureTestingModule({
@@ -245,11 +247,14 @@ async function open(where: string | null = null, draft: AgentIssueDraft | null =
   };
   const destination = dialog.querySelector<HTMLSelectElement>('#tk-new-destination')!;
   const selectedDestination = () => destination.selectedOptions[0]?.textContent?.trim();
-  const chooseDestination = async (label: RegExp) => {
+  const selectDestination = (label: RegExp) => {
     const option = Array.from(destination.options).find((o) => label.test(o.textContent ?? ''));
     expect(option, `A destination matching ${label}`).toBeDefined();
     destination.value = option!.value;
     destination.dispatchEvent(new Event('change'));
+  };
+  const chooseDestination = async (label: RegExp) => {
+    selectDestination(label);
     await settle(fixture);
   };
   const create = () => dialog.querySelector<HTMLButtonElement>('#tk-new-create')!;
@@ -267,6 +272,7 @@ async function open(where: string | null = null, draft: AgentIssueDraft | null =
     type,
     destination,
     selectedDestination,
+    selectDestination,
     chooseDestination,
     create,
     submit,
@@ -397,7 +403,7 @@ describe('New ticket: Create with AI', () => {
 
 describe('New ticket: Jira', () => {
   it('keeps Sprint available with only Backlog when Jira returns no sprints', async () => {
-    api['createMeta'].mockResolvedValue({ ...JIRA_META, sprints: [] });
+    api['createSprints'].mockResolvedValue([]);
     const { text, shows, pick, type, submit } = await open('jira');
     expect(shows('tk-new-sprint')).toBe('Sprint');
     expect(text('#tk-new-sprint .gw-menu__note')).toBe('No active or future sprints available');
@@ -405,6 +411,30 @@ describe('New ticket: Jira', () => {
     await type('#tk-new-title', 'Backlog task');
     await submit();
     expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({ fields: {} }));
+  });
+
+  it('retries a failed sprint read for the current project without losing edits or reloading other fields', async () => {
+    const ui = await open('jira');
+    await ui.pick('tk-new-sprint', 'PAY Sprint 14');
+    await ui.type('#tk-new-title', 'Trace refund');
+    api['createSprints'].mockRejectedValueOnce(new ApiError('server', 503, { detail: 'Jira is offline.' }));
+    await ui.chooseDestination(/Jira.*ORD/);
+    expect(ui.text('#tk-new-sprint .gw-menu__note')).toBe('Couldn’t load sprints');
+    expect(ui.dialog.textContent).toContain('Jira is offline.');
+    expect(ui.text('#tk-new-sprint')).not.toContain('PAY Sprint');
+    expect(ui.text('#tk-new-sprint')).toContain('Backlog');
+    expect(ui.create().getAttribute('aria-disabled')).toBeNull();
+    api['createMeta'].mockClear();
+    const retry = Array.from(ui.dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Try again');
+    retry!.click();
+    await settle(ui.fixture);
+    expect(api['createSprints']).toHaveBeenLastCalledWith(JIRA.id, 'ORD');
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    await ui.pick('tk-new-sprint', 'ORD Sprint 15');
+    await ui.submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({
+      connection: JIRA.id, scope: 'ORD', summary: 'Trace refund', fields: { sprint: '15' },
+    }));
   });
 
   it.each([
@@ -534,7 +564,7 @@ describe('New ticket: Jira', () => {
     const img = editor.querySelector('img[alt^="Screenshot"]')!;
     expect(img.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
     expect(img.getAttribute('alt')).toBe('Screenshot 1');
-    await pick('tk-new-sprint', 'PAY Sprint 15');
+    await pick('tk-new-sprint', 'ORD Sprint 15');
     await pick('tk-new-assignee', 'Assign to me');
     await pick('tk-new-priority', 'High');
     await pick('tk-new-components', 'Refunds');
@@ -750,6 +780,55 @@ describe('New ticket destination', () => {
         summary: 'Trace refund',
       }),
     );
+  });
+
+  it('refreshes sprints when switching Jira connections even with matching project keys and sprint ids', async () => {
+    const partner = { ...JIRA, id: 'tc_partner', baseUrl: 'https://partner.atlassian.net' };
+    api['connections'].mockResolvedValue([JIRA, partner]);
+    api['scopes'].mockResolvedValue([scope('PAY', 'Payments')]);
+    api['createMeta'].mockResolvedValue({ ...JIRA_META, sprints: [] });
+    const cache = TestBed.inject(TicketFieldCache);
+    await Promise.all([cache.meta(JIRA.id, 'PAY'), cache.meta(partner.id, 'PAY')]);
+    api['createMeta'].mockClear();
+    api['createSprints'].mockResolvedValueOnce([opt('14', 'Acme sprint')])
+      .mockResolvedValueOnce([opt('14', 'Partner sprint')]);
+
+    const ui = await open(JIRA.id);
+    await ui.pick('tk-new-sprint', 'Acme sprint');
+    await ui.type('#tk-new-title', 'Trace refund');
+    await ui.chooseDestination(/partner\.atlassian/);
+    expect(ui.shows('tk-new-sprint')).toBe('Sprint');
+    expect(ui.text('#tk-new-sprint')).toContain('Partner sprint');
+    expect(ui.text('#tk-new-sprint')).not.toContain('Acme sprint');
+    expect(api['createSprints'].mock.calls).toEqual([[JIRA.id, 'PAY'], [partner.id, 'PAY']]);
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    await ui.submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({
+      connection: partner.id, scope: 'PAY', fields: {},
+    }));
+  });
+
+  it('clears stale sprints while loading and ignores a late list after switching back', async () => {
+    await TestBed.inject(TicketFieldCache).meta(JIRA.id, 'ORD');
+    let finish!: (sprints: CreateMeta['sprints']) => void;
+    const late = new Promise<CreateMeta['sprints']>((resolve) => (finish = resolve));
+    api['createSprints'].mockResolvedValueOnce([opt('14', 'Old sprint')])
+      .mockReturnValueOnce(late).mockResolvedValueOnce([opt('16', 'New sprint')]);
+    const ui = await open('jira');
+    await ui.pick('tk-new-sprint', 'Old sprint');
+    ui.selectDestination(/Jira.*ORD/);
+    ui.fixture.detectChanges();
+    expect(ui.text('#tk-new-sprint')).not.toContain('Old sprint');
+    expect(ui.text('#tk-new-sprint .gw-menu__note')).toBe('Loading sprints…');
+    await ui.chooseDestination(/Jira.*PAY/);
+    finish([opt('15', 'Orders sprint')]);
+    await settle(ui.fixture);
+    expect(ui.text('#tk-new-sprint')).toContain('New sprint');
+    expect(ui.text('#tk-new-sprint')).not.toContain('Orders sprint');
+    expect(api['createSprints'].mock.calls).toEqual([[JIRA.id, 'PAY'], [JIRA.id, 'ORD'], [JIRA.id, 'PAY']]);
+    await ui.chooseDestination(/GitHub.*acme\/web/);
+    expect(ui.shows('tk-new-sprint')).toBeNull();
+    expect(api['createSprints']).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the draft and asks to remove Jira screenshots before submitting to GitHub', async () => {

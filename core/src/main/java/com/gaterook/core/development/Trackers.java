@@ -793,9 +793,19 @@ public class Trackers {
    * Issue types, their fields and assignable users for one project. The first read in this core run asks the tracker;
    * a later read of the same connection and project returns that result.
    */
-  public CreateMeta createMeta(String connectionId, String scope) {
+  public CreateMeta createFields(String connectionId, String scope) {
     return ticketFields.get(connectionId, scope,
         () -> call(connectionId, (tracker, link) -> tracker.createMeta(link, scope)));
+  }
+
+  /** Active and future sprints can change while the app is running, even for a previously empty project. */
+  public List<CreateMeta.Option> createSprints(String connectionId, String scope) {
+    return call(connectionId, (tracker, link) -> tracker.sprints(link, scope));
+  }
+
+  public CreateMeta createMeta(String connectionId, String scope) {
+    CreateMeta fields = createFields(connectionId, scope);
+    return new CreateMeta(fields.scope(), fields.types(), fields.assignees(), createSprints(connectionId, scope));
   }
 
   /**
