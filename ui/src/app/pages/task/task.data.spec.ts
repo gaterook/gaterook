@@ -132,6 +132,20 @@ describe('a run’s status', () => {
     expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
   });
 
+  it('replaces only the finished review prompt when the issue is done', () => {
+    for (const state of ['idle', 'ready'] as const) {
+      const finished = run({ state });
+      expect(runStatus(finished, true)).toMatchObject({ label: 'Completed', settled: true, badge: false, fragment: null });
+      expect(runStatus(finished, false)).toMatchObject({ label: 'Ready for review', fragment: 'tk-review' });
+    }
+    for (const other of [
+      run(), run({ waiting: 'question' }), run({ waiting: 'permission' }), run({ approvals: 1 }),
+      run({ state: 'idle', background: 1 }), run({ state: 'idle', needsContext: true }),
+      run({ state: 'ready', plan: { done: 1, total: 2, current: 'Confirm' } }),
+      run({ state: 'idle', replySolved: true }), run({ state: 'failed' }), run({ state: 'stopped' }),
+    ]) expect(runStatus(other, true)).toEqual(runStatus(other));
+  });
+
   it('needs you only while one step of yours is pending, never for an issue’s status alone', () => {
     const review = run({ state: 'ready' });
     const asked = run({ waiting: 'question' });

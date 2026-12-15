@@ -54,7 +54,7 @@
           </div>
         }
         @if (r) {
-          @let st = runStatus(r);
+          @let st = runStatus(r, issueDone());
           <span class="work-source gw-text-small" [class.gw-fg-warning]="st.tone === 'warning'">
             <span class="gw-fg-muted">Agent</span>
             <svg [lucideIcon]="st.icon ?? 'activity'" class="gw-icon gw-icon--sm" aria-hidden="true"></svg> {{ st.label }}

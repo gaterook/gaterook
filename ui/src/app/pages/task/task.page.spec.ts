@@ -3764,7 +3764,7 @@ describe('Task: not started', () => {
 describe('Task workspace', () => {
   const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
 
-  it('refreshes Jira on return without changing a finished run, its draft or Jira itself', async () => {
+  it('updates the finished agent on Jira closure and reopening without changing the draft or Jira itself', async () => {
     api['runs'].mockResolvedValue([run({ state: 'idle', plan: null })]);
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: completedRetryItems, seq: 6, more: false });
     const { el, text, settle } = await open(page + ISSUE.key + '&tab=issue');
@@ -3781,8 +3781,36 @@ describe('Task workspace', () => {
     expect(text('.work-status-line')).toContain('Jira');
     expect(text('.work-status-line')).toContain('Agent');
     expect(text('.work-status-line')).toContain('Ready for review');
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'Done', statusCategory: 'done' });
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(badge()).toBe('Done');
+    expect(text('.work-status-line .work-source')).toBe('Agent Completed');
+    expect(text('#tk-run-run_1')).toContain('Completed');
+    expect(el.textContent).not.toContain('Ready for review');
+    api['issue'].mockResolvedValue(ISSUE);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(badge()).toBe('In Progress');
+    expect(text('.work-status-line .work-source')).toBe('Agent Ready for review');
+    expect(text('#tk-run-run_1')).toContain('Ready for review');
     expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('Keep this draft');
     expect(api['transitionIssue']).not.toHaveBeenCalled();
+  });
+
+  it('shows Completed only for finished runs when the person closes the issue from the header', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready' }), run({ id: 'other', state: 'working' })]);
+    const closed = { id: '11', label: 'Resolve', status: 'Delivered', statusCategory: 'done' };
+    api['issueTransitions'].mockResolvedValue([closed]);
+    api['transitionIssue'].mockResolvedValue(closed);
+    const { el, text, click } = await open(page + ISSUE.key + '&run=run_1');
+    await click(el.querySelector('.work-status-line gw-issue-status button'));
+    await click(document.querySelector('#tk-status-menu [data-value="11"]'));
+    expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith(JIRA.id, ISSUE.key, '11', 'In Progress', 'Delivered');
+    expect(text('.work-status-line gw-issue-status button')).toBe('Delivered');
+    expect(text('.work-status-line .work-source')).toBe('Agent Completed');
+    expect(text('#tk-run-run_1')).toContain('Completed');
+    expect(text('#tk-run-other')).toContain('Working');
   });
 
   it('coalesces focus reads and ignores a late Jira response after switching tasks', async () => {

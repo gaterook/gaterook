@@ -21,7 +21,6 @@ import {
   IssuePage,
   IssueQuery,
   IssueSort,
-  Run,
   TrackerConnection,
   TrackerScope,
   trackerHost,
@@ -43,7 +42,7 @@ import {
   waitsForYou,
 } from '../task/task.data';
 import { GwAgentsAtWork, RunCard, planLine, runCard } from './agents-at-work';
-import { groupIssues, inTaskList, issueKind, priorityMark, statusTone } from './issues.data';
+import { groupIssues, inTaskList, issueKind, priorityMark, statusGroup, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { EventStream } from '../../core/events/event-stream';
 import { GwIssueAssignee } from './issue-assignee';
@@ -369,10 +368,6 @@ export class TasksPage {
     void this.load(this.request());
   }
 
-  private runCard(run: Run): RunCard {
-    return runCard(run, this.store.agents(), this.store.runs());
-  }
-
   /** Start agent: the project's default agent and account first; a Jira project without a folder can't start yet. */
   private startOf(issue: Issue, c: TrackerConnection | undefined): IssueRow['start'] {
     if (issue.statusCategory === 'done') return null;
@@ -410,7 +405,7 @@ export class TasksPage {
       },
       where: kind?.kind === 'github' ? 'on GitHub' : 'in Jira',
       link: { connection: issue.connectionId, key: issue.key },
-      run: run ? this.runCard(run) : null,
+      run: run ? runCard(run, this.store.agents(), this.store.runs(), statusGroup(issue) === 'done') : null,
       start: run ? null : this.startOf(issue, c),
     };
   }

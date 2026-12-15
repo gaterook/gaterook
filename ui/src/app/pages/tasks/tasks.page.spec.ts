@@ -541,15 +541,19 @@ describe('Tasks: tickets', () => {
   });
 
   it('refreshes Jira statuses in the catalog without dropping previously loaded pages', async () => {
+    api['runs'].mockResolvedValue([run(ORD.key, { state: 'ready' }), run(PAY.key, { state: 'idle' })]);
     api['issues'].mockResolvedValueOnce(page([ORD], 'next')).mockResolvedValueOnce(page([PAY]));
     const { fixture, rows, text, click, button } = await render();
     await click(button('Load more tickets'));
     expect(rows()).toHaveLength(2);
-    api['issues'].mockResolvedValueOnce(page([ORD], 'fresh'))
+    expect(text('td:nth-child(4)', rows()[0])).toContain('Ready for review');
+    api['issues'].mockResolvedValueOnce(page([{ ...ORD, status: 'Resolved', statusCategory: 'done' }], 'fresh'))
       .mockResolvedValueOnce(page([{ ...PAY, status: 'In Review', statusCategory: 'indeterminate' }]));
     window.dispatchEvent(new Event('focus'));
     await settle(fixture);
     expect(rows()).toHaveLength(2);
+    expect(text('td:nth-child(4)', rows()[0])).toBe('CC Claude Code · Work Completed');
+    expect(text('td:nth-child(4)', rows()[1])).toContain('Ready for review');
     expect(text('td .gw-badge', rows()[1])).toBe('In Review');
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'fresh' });
   });
