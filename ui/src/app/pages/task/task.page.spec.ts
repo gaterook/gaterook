@@ -15,6 +15,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { selectFromFragment } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
+import { RunMessageDrafts } from './run-message-drafts';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { TaskPage } from './task.page';
 import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
@@ -695,40 +696,38 @@ describe('Task: the agent at work', () => {
     expect(el.querySelector('#tk-reply-text')).not.toBeNull();
   });
 
-  it('drafts the saved Codex async choices after loading a working conversation with later tools', async () => {
+  it('sends a saved Codex choice immediately without sending or clearing the draft and its files', async () => {
     const title = 'Do you approve implementing shared memory through the managed task agents’ MCP server, with access scoped to the run’s project and selected repositories?';
     const choices = ['Approve the plan', 'Revise the plan or access scope'];
-    const question = { ...item(1, 'text', { text: [title, ...choices.map(s => '- ' + s)].join('\n') }), itemId: 'call_test' };
-    const items = [question, item(2, 'tool', { kind: 'execute', command: 'npm test' }), item(3, 'text', { text: 'Checking the tests.' })];
-    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 3 });
+    const question = { ...item(2, 'text', { text: [title, ...choices.map(s => '- ' + s)].join('\n') }), itemId: 'call_test' };
+    const items = [ITEMS[0], question, item(3, 'tool', { kind: 'execute', command: 'npm test' }), item(4, 'text', { text: 'Checking the tests.' })];
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 4 });
     api['runs'].mockResolvedValue([current]);
     api['runItems'].mockImplementation(async (id: string, after: number) =>
       ({ runId: id, seq: items.at(-1)!.seq, items: items.filter(i => i.seq > after), more: false }));
     api['sendMessage'].mockImplementation(async (_id: string, text: string) => {
-      items.push(item(4, 'user', { text }));
-      return { run: { ...current, seq: 4 }, queued: false };
+      items.push(item(5, 'user', { text }));
+      return { run: { ...current, seq: 5 }, queued: false };
     });
-    const { el, button, click, settle } = await open();
+    desktop['agentFilesPickerAvailable'] = true;
+    desktop['chooseAgentFiles'] = vi.fn().mockResolvedValue([{ token: 'gr_1', display: 'notes.md' }]);
+    const { el, button, click, text } = await open();
     const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     box.value = 'Keep the existing tests.';
     box.dispatchEvent(new Event('input'));
-    await settle();
+    await click(el.querySelector('#tk-reply-add [role=menuitem]'));
+    expect(text('#tk-reply .gw-tag__label')).toBe('notes.md');
     await click(button(choices[0]));
-    expect(box.value).toBe('Keep the existing tests.\n\nApprove the plan');
-    await click(button(choices[1]));
-    expect(box.value).toBe('Keep the existing tests.\n\nRevise the plan or access scope');
-    expect(document.activeElement).toBe(box);
-    expect(api['sendMessage']).not.toHaveBeenCalled();
-    expect(el.querySelector('#tk-waiting')).toBeNull();
-    const draft = box.value;
-    await click(el.querySelector('#tk-reply button[type=submit]'));
-    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, draft, [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, choices[0], [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(api['answer']).not.toHaveBeenCalled();
     expect(api['decide']).not.toHaveBeenCalled();
+    expect(box.value).toBe('Keep the existing tests.');
+    expect(text('#tk-reply .gw-tag__label')).toBe('notes.md');
+    expect(text('.gw-timeline__item--outgoing gw-chat-markdown')).toBe(choices[0]);
     expect(button(choices[0])).toBeNull();
   });
 
-  it('offers clickable choices for a Cursor question written as numbered options in chat', async () => {
+  it('sends a numbered Cursor choice as a normal message and shows it in the queue', async () => {
     const title = 'Which local base should I use?';
     const choices = ['`develop` (recommended)', '`main`'];
     const text = [title, '1. ' + choices[0], '2. ' + choices[1], '', 'Reply with **1** or **2**.'].join('\n');
@@ -739,10 +738,75 @@ describe('Task: the agent at work', () => {
     ]);
     api['runs'].mockResolvedValue([current]);
     api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [item(1, 'text', { text })], more: false });
+    api['sendMessage'].mockResolvedValue({ run: { ...current, queue: [waiting('q1', choices[0])] }, queued: true });
     const { el, button, click } = await open();
     expect(el.querySelector('.chat-answer-options')?.getAttribute('aria-label')).toBe(title);
     await click(button(choices[0]));
-    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe(choices[0]);
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, choices[0], [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('');
+    expect(el.querySelector('.queued-actions')).not.toBeNull();
+    expect(button(choices[0])).toBeNull();
+  });
+
+  it.each(['idle', 'ready'] as const)('sends a single highlighted choice once from the %s summary and allows retry on failure', async state => {
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', agentGeneration: 2, seq: 1, state });
+    const question = { title: 'Which scope?', options: ['Project', 'Repository'] };
+    const prompt = { ...item(1, 'text', { text: 'Which scope?\n- Project\n- Repository', questions: [question] }), itemId: '2@call_scope' };
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [prompt], more: false });
+    let fail!: () => void;
+    api['sendMessage'].mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error()); }))
+      .mockResolvedValue({ run: { ...current, state: 'working', seq: 2 }, queued: false });
+    const { el, button, click, settle, lastToast } = await open();
+    const summary = el.querySelector('#tk-summary')!;
+    const choice = button('Project', summary)!;
+    choice.click();
+    button('Repository', summary)!.click();
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, 'Project', [], 2, { onlyAfterSwitch: false, resumeIfNeeded: state === 'ready' });
+    expect(choice.closest('.gw-alert--brand')).not.toBeNull();
+    expect(choice.getAttribute('aria-label')).toBe('Send answer: Project');
+    expect(choice.getAttribute('aria-disabled')).toBe('true');
+    fail();
+    await settle();
+    expect(lastToast()?.tone).toBe('danger');
+    await click(button('Repository', summary));
+    expect(api['sendMessage']).toHaveBeenCalledTimes(2);
+    expect(button('Project')).toBeNull();
+  });
+
+  it('drops a stale chat suggestion if another question arrives while a setting saves', async () => {
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 1 });
+    const prompt = item(1, 'text', { text: 'Which scope?', questions: [{ title: 'Which scope?', options: ['Project'] }] });
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [prompt], more: false });
+    const { button, click, emit, settle } = await open();
+    const draft = TestBed.inject(RunMessageDrafts).for(current);
+    let save!: (run: Run) => void;
+    draft.saveSetting('model', 'new-model', () => new Promise(resolve => { save = resolve; }));
+    await click(button('Project'));
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    const next = item(2, 'text', { text: 'Which checks?', questions: [{ title: 'Which checks?', options: ['Lint'] }] });
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 2, items: [next], more: false });
+    emit('development.run', { runId: current.id, state: current.state, waiting: null, seq: 2 });
+    await settle();
+    expect(button('Lint')).not.toBeNull();
+    save(current);
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(button('Lint')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('focuses the composer for a custom chat answer without sending', async () => {
+    const current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 1 });
+    const prompt = item(1, 'text', { text: 'Which scope?\n- Project', questions: [{ title: 'Which scope?', options: ['Project'] }] });
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [prompt], more: false });
+    const { el, button, click } = await open();
+    await click(button('Write your own answer'));
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe('> Which scope?\n\n');
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 
@@ -756,12 +820,19 @@ describe('Task: the agent at work', () => {
     const { el, click, button } = await open();
     const summary = el.querySelector('#tk-summary')!;
     expect(summary.textContent?.match(/Which scope\?/g)).toHaveLength(1);
+    await click(button('Project', summary));
     await click(button('Repository', summary));
     await click(button('Write your own answer', summary.querySelector('[aria-label="Which checks?"]')!));
     const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     expect(box.value).toBe('> Which scope?\n\nRepository\n\n> Which checks?\n\n');
     expect(document.activeElement).toBe(box);
     expect(api['sendMessage']).not.toHaveBeenCalled();
+    box.value += 'Lint';
+    box.dispatchEvent(new Event('input'));
+    api['sendMessage'].mockResolvedValue({ run: current, queued: false });
+    await click(el.querySelector('#tk-reply button[type=submit]'));
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, '> Which scope?\n\nRepository\n\n> Which checks?\n\nLint',
+      [], 0, { onlyAfterSwitch: false, resumeIfNeeded: state === 'ready' });
   });
 
   it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {

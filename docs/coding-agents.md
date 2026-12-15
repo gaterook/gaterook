@@ -378,7 +378,7 @@ The conversation stays open on the task page during work and review. Discarding 
 
 The conversation is a list of items: the person's messages, the agent's text, tool calls, plans, permission requests, questions and notices. It is stored one row per item, updated in place while an item streams, and each change takes the run's next sequence number. The run's writer keeps what streams in memory and writes it at most every 250 milliseconds and at each turn's end, in a transaction of its own, never inside another; it first reads the highest stored number again, so that what the run's previous program stored as it ended comes first. `items?after=<seq>` answers the items changed since that sequence number, at most 500 at a time, with `more`.
 
-Codex can ask a question while it continues working. The conversation shows its suggested answers beside the question. Select a suggestion to put it in the message composer, or type your own answer. Send the message when it is ready. A question that pauses the agent has its own answer form.
+Codex and Cursor can suggest answers in the conversation. For a single question, select a suggestion to send it immediately. Any text and attachments in the message box stay there. Choose **Write your own answer** to draft a reply instead. When several questions appear together, your selections go into the message box so you can review and send all your answers together. A question that pauses the agent has its own answer form.
 
 During a run, each follow-up appears as your message in the conversation. While it waits, **Queued** appears below it alongside **Send now** and **Remove**, and **Edit** for a message without attachments. The message keeps its ID and its place in the conversation when the agent receives it.
 

@@ -425,16 +425,27 @@
 }
 <ng-template #chatAnswers>
   @if (chatQuestions(); as from) {
+    @let single = from.questions.length === 1;
     <div class="gw-stack gw-stack--sm">
       @if (from.body) { <gw-chat-markdown [text]="from.body" [run]="run()" /> }
       @for (q of from.questions; track $index; let index = $index) {
-        <div class="gw-stack gw-stack--sm">
-          <p class="gw-wrap-anywhere">{{ q.title }}</p>
-          <div class="chat-answer-options" role="group" [attr.aria-label]="q.title">
-            @for (option of q.options; track $index) {
-              <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm" (click)="draftAnswer.emit({ from, index, option })">{{ option }}</button>
-            }
-            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="draftAnswer.emit({ from, index })">Write your own answer</button>
+        <div class="gw-alert gw-alert--brand">
+          <svg lucideIcon="message-circle-question" class="gw-icon gw-alert__icon" aria-hidden="true"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__title gw-wrap-anywhere">{{ q.title }}</p>
+            <div class="gw-alert__actions chat-answer-options" role="group" [attr.aria-label]="q.title">
+              @for (option of q.options; track $index) {
+                <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm"
+                  [attr.aria-label]="(single ? 'Send answer: ' : 'Add to reply: ') + option"
+                  [title]="single ? 'Send answer' : 'Add to reply'" [attr.aria-disabled]="sending() ? 'true' : null"
+                  (click)="pickAnswer.emit({ from, index, option })">
+                  <span>{{ option }}</span>
+                  @if (single) { <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-brand" aria-hidden="true"></svg> }
+                </button>
+              }
+              <button type="button" class="gw-btn gw-btn--link gw-btn--sm" aria-controls="tk-reply-text"
+                [attr.aria-disabled]="sending() ? 'true' : null" (click)="pickAnswer.emit({ from, index })">Write your own answer</button>
+            </div>
           </div>
         </div>
       }

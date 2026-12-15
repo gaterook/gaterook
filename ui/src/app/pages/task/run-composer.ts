@@ -162,6 +162,12 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
+  /** Send just the selected answer, leaving any unfinished message and its file grants alone. */
+  sendSuggestion(itemId: string, text: string, isCurrent: () => boolean): void {
+    if (this.replyItem() || this.sending()) return;
+    void this.send(false, { itemId, text, isCurrent });
+  }
+
   /** Picking another option replaces our own insertion only while the draft still matches it. */
   draftAnswer(itemId: string, index: number, answer: string): void {
     if (this.replyItem() || this.sending()) return;
@@ -213,7 +219,7 @@ export class GwRunComposer {
   protected key(e: KeyboardEvent): void {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
-    void this.submit(e, (e.metaKey || e.ctrlKey) && this.canWait());
+    this.submit(e, (e.metaKey || e.ctrlKey) && this.canWait());
   }
 
   protected paste(event: ClipboardEvent): void {
@@ -221,23 +227,27 @@ export class GwRunComposer {
   }
 
   /** `later`: the message waits for the end of the agent's turn in progress. */
-  protected async submit(e: Event, later = false): Promise<void> {
+  protected submit(e: Event, later = false): void {
     e.preventDefault();
-    if (this.blocked()) return;
-    const continuing = this.offerContinuation();
+    if (!this.blocked()) void this.send(later);
+  }
+
+  private async send(later: boolean, suggestion?: { itemId: string; text: string; isCurrent: () => boolean }): Promise<void> {
+    const continuing = !suggestion && this.offerContinuation();
     const run = this.run();
     const owner = this.draft();
     const stillHere = () => !this.owner.destroyed && this.draft() === owner;
     const question = this.question();
     const refusal = this.refusing();
     const item = this.replyItem();
-    const entry = owner.texts().get(item);
-    const draft = entry?.text.trim() ?? '';
-    const added = this.attachments();
+    const entry = suggestion ? undefined : owner.texts().get(item);
+    const draft = suggestion?.text ?? entry?.text.trim() ?? '';
+    const added = suggestion ? [] : this.attachments();
     owner.sending.set(true);
     try {
       const settings = owner.pendingSettings();
       if (settings.length && (!(await Promise.all(settings)).every(Boolean) || !stillHere())) return;
+      if (suggestion && !suggestion.isCurrent()) return;
       // What was sent shows in the conversation, so only a failure gets a toast.
       let updated: Run;
       if (question) {
@@ -251,6 +261,7 @@ export class GwRunComposer {
           run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
           { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run), ...(later ? { later } : {}) },
         );
+        if (suggestion && !sent.queued) owner.answeredChatItem.set(suggestion.itemId);
         if (stillHere() && this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }

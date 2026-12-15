@@ -22,6 +22,8 @@ export type ComposerSetting = 'model' | 'effort' | 'mode' | NativeMode;
 export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly attachments = signal<readonly DraftAttachment[]>([]);
   readonly sending = signal(false);
+  /** A delivered choice must not be sent twice while the conversation is catching up. */
+  readonly answeredChatItem = signal<string | null>(null);
   readonly pendingQueueItem = signal<string | null>(null);
   suggestion?: { itemId: string; base: string; answers: Map<number, string>; draft: string };
   private readonly picks = signal<Partial<Record<ComposerSetting, { value: string | boolean; saved: Promise<boolean> }>>>({});
