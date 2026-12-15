@@ -5,7 +5,7 @@ import { GwTicketDescription, TicketPicture } from './ticket-description';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
 
-async function render(text: string, picture?: TicketPicture) {
+async function render(text: string, picture?: TicketPicture, { pictureNames = false } = {}) {
   TestBed.configureTestingModule({
     providers: [provideKitIcons(), { provide: DesktopBridge, useValue: { openTrackerLink: vi.fn() } }],
   });
@@ -14,6 +14,7 @@ async function render(text: string, picture?: TicketPicture) {
   fixture.componentRef.setInput('jira', true);
   fixture.componentRef.setInput('rich', true);
   if (picture) fixture.componentRef.setInput('picture', picture);
+  if (pictureNames) fixture.componentRef.setInput('pictureNames', true);
   fixture.detectChanges();
   await fixture.whenStable();
   return fixture.nativeElement as HTMLElement;
@@ -54,5 +55,14 @@ describe('A Jira text as the issue tab reads it', () => {
 
     expect(host.querySelector('img')).toBeNull();
     expect(host.textContent).toContain('!screenshot-1.png|thumbnail!Text');
+  });
+
+  it('names a picture it doesn’t have instead of showing its markup, where asked to (GR-62)', async () => {
+    const host = await render('!missing.png|thumbnail!Text and !screenshot-1.png!', pictures, { pictureNames: true });
+
+    expect(host.querySelector('.picture-name')?.textContent).toBe('Picture: missing.png');
+    expect(host.textContent).not.toContain('!missing.png');
+    expect(host.querySelector('gw-attachment-image img')?.getAttribute('src')).toBe(PNG);
+    expect(host.textContent).toContain('Text and');
   });
 });

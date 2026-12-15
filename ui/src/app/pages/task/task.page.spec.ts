@@ -2949,7 +2949,7 @@ describe('Task workspace', () => {
     await click(el.querySelector('#tk-run-new'));
     resolve([]);
     await settle();
-    expect(el.querySelector('#work-chat .gw-empty__title')?.textContent).toContain('Start the first run');
+    expect(el.querySelector('#work-chat .work-start-issue')?.textContent).toContain('Retry them a few times.');
     expect(api['previewRun']).toHaveBeenCalledWith('tc_1', ISSUE.key, 'codex', 'ac_work', undefined, undefined, undefined);
     const prompt = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
     prompt.value = 'Check webhook retries first';
@@ -2958,6 +2958,134 @@ describe('Task workspace', () => {
     await click(el.querySelector('#tk-run-new'));
     expect(el.querySelector<HTMLTextAreaElement>('#tk-start-text')?.value).toBe('Check webhook retries first');
     expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  describe('a task without a run (GR-62)', () => {
+    /** An answer of the core that comes only when the test says so. */
+    const later = <T,>() => {
+      let answer!: { resolve: (value: T) => void; reject: (e: Error) => void };
+      const promise = new Promise<T>((resolve, reject) => { answer = { resolve, reject }; });
+      return { promise, ...answer };
+    };
+    beforeEach(() => api['runs'].mockResolvedValue([]));
+
+    it('opens on its description and a start box that doesn’t wait for the run to be prepared', async () => {
+      const first = later<ReturnType<typeof preview>>();
+      api['previewRun'].mockReturnValue(first.promise);
+      api['startRun'].mockResolvedValue({ run: run({ id: 'run_9' }), masked: 0, warnings: [] });
+      const { el, click, settle, text } = await open(page + ISSUE.key);
+      expect(text('.work-start-issue h3')).toBe('Description');
+      expect(el.querySelectorAll('.work-start-issue gw-ticket-description p')).toHaveLength(2);
+      expect(text('.work-start-issue')).toContain('Refund webhooks that fail are lost.');
+      expect(text('.work-start-issue')).toContain('Retry them a few times.');
+      expect(el.textContent).not.toContain('Preparing the run');
+      expect(el.querySelector('#work-chat .gw-spinner, #work-chat .gw-empty')).toBeNull();
+      // The box is where the message box will be, under the issue, and takes instructions at once.
+      const form = el.querySelector<HTMLFormElement>('#work-chat > .work-composition > form#tk-start')!;
+      const start = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      const instructions = form.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+      expect(el.querySelector('.work-thread form')).toBeNull();
+      expect(instructions.disabled).toBe(false);
+      expect(instructions.placeholder).toBe('Add instructions for the agent (optional)');
+      expect(start.getAttribute('aria-disabled')).toBeNull();
+      // The run's choices and its card come with the core's preview: none shows a value it may not have.
+      expect(form.querySelector('#tk-agent, #tk-model, #tk-mode, #tk-repositories-button')).toBeNull();
+      expect(el.querySelector('#tk-setup-t, #tk-options')).toBeNull();
+      instructions.value = 'Check the retry limit first.';
+      instructions.dispatchEvent(new Event('input', { bubbles: true }));
+      await click(start);
+      // Held as a start is until the preview is in.
+      expect(api['startRun']).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBe('true');
+      first.resolve(preview());
+      await settle();
+      expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        previewId: 'pv_1', mode: 'edit', message: 'Work on PAY-311: Retry failed refund webhooks.\n\nCheck the retry limit first.',
+      }));
+    });
+
+    it('keeps the instructions and the focus where they are when the run’s choices come in', async () => {
+      const first = later<ReturnType<typeof preview>>();
+      api['previewRun'].mockReturnValue(first.promise);
+      const { el, settle, text, squash } = await open(page + ISSUE.key);
+      const instructions = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+      instructions.focus();
+      instructions.value = 'Check the retry limit first.';
+      instructions.dispatchEvent(new Event('input', { bubbles: true }));
+      first.resolve(preview());
+      await settle();
+      expect(el.querySelector('#tk-start-text')).toBe(instructions);
+      expect(document.activeElement).toBe(instructions);
+      expect(instructions.value).toBe('Check the retry limit first.');
+      expect(instructions.placeholder).toBe('Add instructions for Claude Code (optional)');
+      const agent = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!;
+      expect(squash(agent.textContent)).toContain('Claude Code · Work');
+      expect(text('#tk-setup-t')).toBe('Run');
+      expect(api['startRun']).not.toHaveBeenCalled();
+    });
+
+    it('reads an issue opened for the first time beside the box, and shows one read before at once', async () => {
+      const reading = later<typeof ISSUE>();
+      api['issue'].mockReturnValueOnce(reading.promise);
+      const { harness, el, settle, text } = await open(page + ISSUE.key);
+      expect(text('.work-start-issue [role="status"]')).toBe('Reading PAY-311…');
+      expect(el.querySelector('#tk-start-text')).not.toBeNull();
+      reading.resolve(ISSUE);
+      await settle();
+      expect(text('.work-start-issue')).toContain('Retry them a few times.');
+
+      await harness.navigateByUrl(page + 'ORD-485', TaskPage);
+      await settle();
+      api['issue'].mockReturnValue(new Promise(() => undefined));
+      await harness.navigateByUrl(page + ISSUE.key, TaskPage);
+      await settle();
+      expect(text('.work-start-issue')).toContain('Retry them a few times.');
+      expect(el.querySelector('.work-start-issue [role="status"]')).toBeNull();
+    });
+
+    it('names the description’s pictures until the run’s preview brings them, never their markup', async () => {
+      api['issue'].mockResolvedValue({ ...ISSUE, description: '!shot.png|thumbnail!Retry them a few times.' });
+      const first = later<ReturnType<typeof preview>>();
+      api['previewRun'].mockReturnValue(first.promise);
+      const { el, settle, text } = await open(page + ISSUE.key);
+      const description = () => el.querySelector<HTMLElement>('.work-start-issue gw-ticket-description')!;
+      expect(text('.picture-name', description())).toBe('Picture: shot.png');
+      expect(description().textContent).not.toContain('!shot.png');
+      first.resolve(preview({ images: [{ id: 'att_1', name: 'shot.png', mimeType: 'image/png', size: 4, data: 'iVBORw==' }] }));
+      await settle();
+      expect(description().querySelector('.picture-name')).toBeNull();
+      expect(description().querySelector('gw-attachment-image img')?.getAttribute('src')).toBe('data:image/png;base64,iVBORw==');
+    });
+
+    it('drops a start pressed before the run is prepared when the core can’t prepare it, and says why by the box', async () => {
+      const first = later<ReturnType<typeof preview>>();
+      api['previewRun'].mockReturnValueOnce(first.promise).mockResolvedValueOnce(preview());
+      const { el, click, settle, button, text } = await open(page + ISSUE.key);
+      const footer = el.querySelector<HTMLElement>('#work-chat > .work-composition')!;
+      const start = footer.querySelector<HTMLButtonElement>('form#tk-start [type="submit"]')!;
+      await click(start);
+      first.reject(new ApiError('server', 500, { title: 'The core didn’t answer', detail: 'Try again.' }));
+      await settle();
+      expect(api['startRun']).not.toHaveBeenCalled();
+      expect(start.getAttribute('aria-busy')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBe('true');
+      expect(text('[role="alert"] .gw-alert__title', footer)).toBe('The core didn’t answer');
+      await click(button('Try again', footer));
+      expect(api['previewRun']).toHaveBeenCalledTimes(2);
+      expect(footer.querySelector('[role="alert"]')).toBeNull();
+      expect(start.getAttribute('aria-disabled')).toBeNull();
+      expect(api['startRun']).not.toHaveBeenCalled();
+    });
+
+    it('says when the issue couldn’t be read, and reads it again', async () => {
+      api['issue'].mockRejectedValueOnce(new ApiError('server', 502, { title: 'Jira didn’t answer', detail: 'Try again later.' }));
+      const { el, click, text } = await open(page + ISSUE.key);
+      const section = el.querySelector<HTMLElement>('.work-start-issue')!;
+      expect(text('[role="alert"] .gw-alert__title', section)).toBe('Jira didn’t answer');
+      expect(el.querySelector('#tk-start-text')).not.toBeNull();
+      await click(section.querySelector('button'));
+      expect(text('.work-start-issue')).toContain('Retry them a few times.');
+    });
   });
 
   it('places the review controls on the conversation surface and associates the recipient with the composer', async () => {
@@ -3093,20 +3221,20 @@ describe('Task workspace', () => {
     expect(thread.scrollTop).toBe(220);
   });
 
-  it('lands on the archived conversation above the next run’s setup', async () => {
+  it('lands at the end of the archived conversation, with the next run’s setup where the message box goes', async () => {
     api['runs'].mockResolvedValue([run({ state: 'discarded' })]);
     let finish!: (page: unknown) => void;
     api['runItems'].mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const { el, settle } = await open(page + ISSUE.key);
     const thread = el.querySelector<HTMLElement>('.work-thread')!;
     Object.defineProperties(thread, { clientHeight: { value: 300 }, scrollHeight: { value: 1700 } });
-    const transcript = thread.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
-    thread.getBoundingClientRect = () => ({ bottom: 300 }) as DOMRect;
-    transcript.getBoundingClientRect = () => ({ bottom: 1050 - thread.scrollTop }) as DOMRect;
     finish({ runId: 'run_1', items: [item(1, 'text', { text: 'Archived message' })], seq: 1, more: false });
     await settle();
-    expect(thread.querySelector('form#tk-start')).not.toBeNull();
-    expect(thread.scrollTop).toBe(750);
+    expect(thread.textContent).toContain('Archived message');
+    // The archived conversation takes the description's place.
+    expect(thread.querySelector('.work-start-issue, form#tk-start')).toBeNull();
+    expect(el.querySelector('#work-chat > .work-composition > form#tk-start')).not.toBeNull();
+    expect(thread.scrollTop).toBe(1400);
   });
 
   it('keeps an explicit conversation destination in focus when the initial history arrives', async () => {
@@ -3142,7 +3270,7 @@ describe('Task workspace', () => {
     await settle();
     expect(text('#work-title')).toBe(unstarted.title);
     expect(text('#work-details-title')).toBe('Run setup');
-    expect(text('#work-chat')).toContain('Start the first run');
+    expect(text('#work-chat .work-start-issue')).toContain('Retry them a few times.');
     expect(text('#tk-start-t')).toContain(unstarted.key);
     expect(el.querySelector<HTMLTextAreaElement>('#tk-start-text')?.value).toBe('');
     expect(el.querySelector('#tk-reply-text, ol[gwRunTimeline], gw-task-delivery')).toBeNull();

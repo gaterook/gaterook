@@ -30,6 +30,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -43,8 +44,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -117,9 +123,16 @@ public class JiraTracker implements IssueTracker {
       "You are working on Jira issue {key}: {summary}.\n{description}\n{acceptance criteria}\n{comments}\n"
           + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true), "In Progress");
 
+  /** How long a site's field ids serve again ({@link #fieldIds}). */
+  static final Duration FIELD_IDS_FRESH = Duration.ofMinutes(10);
+  /** A read made beside another, on a virtual thread of its own. */
+  private static final Executor BESIDE = task -> Thread.ofVirtual().name("jira-read").start(task);
+
   private final TrackerHttp http;
   private final TrackerCursors cursors;
   private final JsonMapper json;
+  /** The sites' field ids, by connection, API address and login. */
+  private final Map<String, FieldIds> fieldIds = new ConcurrentHashMap<>();
 
   public JiraTracker(TrackerHttp http, TrackerCursors cursors, JsonMapper json) {
     this.http = http;
@@ -619,19 +632,46 @@ public class JiraTracker implements IssueTracker {
 
   /** The id of the field that holds a sprint ({@code customfield_10020}); it differs from site to site. */
   private Optional<String> sprintField(Link link) {
+    return fieldIds(link).sprint();
+  }
+
+  /**
+   * The site's Sprint and "Acceptance criteria" fields, which differ from site to site: read from {@code /field} once
+   * for {@link #FIELD_IDS_FRESH}, so an issue read doesn't ask Jira for them every time. A connection's other site or
+   * account reads them again; a failed read is never kept.
+   */
+  private FieldIds fieldIds(Link link) {
+    String site = link.connectionId() + "\n" + link.apiUrl() + "\n" + Objects.toString(link.login(), "");
+    long now = System.nanoTime();
+    FieldIds known = fieldIds.get(site);
+    if (known != null && now - known.at() < FIELD_IDS_FRESH.toNanos()) {
+      return known;
+    }
     Reply reply = send(link, "GET", "/rest/api/2/field", null, null, true);
     if (reply.status() < 200 || reply.status() >= 300) {
-      return Optional.empty();
+      return new FieldIds(Optional.empty(), Optional.empty(), now);
     }
+    String sprint = null;
+    String criteria = null;
     for (JsonNode f : http.tree(reply)) {
       String id = f.path("id").asString("");
-      if ("com.pyxis.greenhopper.jira:gh-sprint".equals(f.path("schema").path("custom").asString(""))
-          && CUSTOM_FIELD.matcher(id).matches()) {
-        return Optional.of(id);
+      if (!CUSTOM_FIELD.matcher(id).matches()) {
+        continue;
+      }
+      if (sprint == null && SPRINT_FIELD.equals(f.path("schema").path("custom").asString(""))) {
+        sprint = id;
+      }
+      if (criteria == null && "acceptance criteria".equalsIgnoreCase(f.path("name").asString("").strip())) {
+        criteria = id;
       }
     }
-    return Optional.empty();
+    FieldIds read = new FieldIds(Optional.ofNullable(sprint), Optional.ofNullable(criteria), now);
+    fieldIds.put(site, read);
+    return read;
   }
+
+  /** The site's Sprint and "Acceptance criteria" field ids, when it has them, as read at {@code at} (nanoseconds). */
+  private record FieldIds(Optional<String> sprint, Optional<String> criteria, long at) {}
 
   // ── Create and comment ───────────────────────────────────────────────────────────────────────────────
 
@@ -1245,6 +1285,10 @@ public class JiraTracker implements IssueTracker {
   @Override
   public IssueContext context(Link link, String key, Set<String> parts) {
     String checked = key(key);
+    // The comments are read beside the issue's other parts: neither waits for the other.
+    CompletableFuture<List<IssueContext.Comment>> comments = parts.contains(RunOptions.COMMENTS)
+        ? CompletableFuture.supplyAsync(() -> comments(link, checked), BESIDE)
+        : CompletableFuture.completedFuture(List.of());
     String criteriaField = parts.contains(RunOptions.ACCEPTANCE_CRITERIA) ? criteriaField(link).orElse(null) : null;
     List<String> fields = new ArrayList<>();
     if (criteriaField != null) {
@@ -1273,8 +1317,19 @@ public class JiraTracker implements IssueTracker {
         images = images(link, f.path("attachment"), leftOut);
       }
     }
-    List<IssueContext.Comment> comments = parts.contains(RunOptions.COMMENTS) ? comments(link, checked) : List.of();
-    return new IssueContext(criteria, comments, List.of(), linked, images, leftOut);
+    return new IssueContext(criteria, joined(comments), List.of(), linked, images, leftOut);
+  }
+
+  /** What a read made beside this one answered; its failure is this one's. */
+  private static <T> T joined(CompletableFuture<T> read) {
+    try {
+      return read.join();
+    } catch (CompletionException e) {
+      if (e.getCause() instanceof RuntimeException failure) {
+        throw failure;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -1320,18 +1375,7 @@ public class JiraTracker implements IssueTracker {
 
   /** The id of the site's field named "Acceptance criteria", if it has one; it differs from site to site. */
   private Optional<String> criteriaField(Link link) {
-    Reply reply = send(link, "GET", "/rest/api/2/field", null, null, true);
-    if (reply.status() < 200 || reply.status() >= 300) {
-      return Optional.empty();
-    }
-    for (JsonNode f : http.tree(reply)) {
-      String id = f.path("id").asString("");
-      if ("acceptance criteria".equalsIgnoreCase(f.path("name").asString("").strip())
-          && CUSTOM_FIELD.matcher(id).matches()) {
-        return Optional.of(id);
-      }
-    }
-    return Optional.empty();
+    return fieldIds(link).criteria();
   }
 
   /** The 5 newest comments, asked newest first; kept oldest first, as they were written. */

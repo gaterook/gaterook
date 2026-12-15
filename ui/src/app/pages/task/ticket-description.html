@@ -21,7 +21,7 @@
       @case ('strong') {<strong><ng-container *ngTemplateOutlet="inline; context: { $implicit: part.children }" /></strong>}
       @case ('em') {<em><ng-container *ngTemplateOutlet="inline; context: { $implicit: part.children }" /></em>}
       @case ('link') {<a class="gw-link" [href]="part.href" (click)="openLink($event, part.href)">{{ part.text }}</a>}
-      @case ('image') {@if (pictureOf(part.name); as pic) {<gw-attachment-image picture [src]="pic.url" [name]="pic.alt" />} @else {{{ part.wiki }}}}
+      @case ('image') {@if (pictureOf(part.name); as pic) {<gw-attachment-image picture [src]="pic.url" [name]="pic.alt" />} @else if (pictureNames()) {<span class="picture-name gw-text-caption gw-fg-muted">Picture: {{ part.name }}</span>} @else {{{ part.wiki }}}}
     }
   }
 </ng-template>

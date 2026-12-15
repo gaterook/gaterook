@@ -27,6 +27,10 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import mockwebserver3.MockResponse;
 import mockwebserver3.RecordedRequest;
 import org.junit.jupiter.api.AfterEach;
@@ -1027,6 +1031,61 @@ class JiraTrackerTest {
     RecordedRequest comments = server.to("GET", "/rest/api/2/issue/PAY-1/comment").getFirst();
     assertThat(comments.getUrl().queryParameter("orderBy")).isEqualTo("-created");
     assertThat(comments.getUrl().queryParameter("maxResults")).isEqualTo("5");
+  }
+
+  @Test
+  void theSitesFieldIdsAreReadOnceForItsIssuesWhileAReadJiraRefusedIsAskedForAgain() {
+    cloudSite();
+    AtomicInteger listed = new AtomicInteger();
+    server.on("GET", "/rest/api/2/field", r -> listed.incrementAndGet() == 1
+        ? TrackerServer.json(500, "{\"message\":\"Try again later\"}")
+        : asCloud(r, "[{\"id\":\"customfield_10042\",\"name\":\"Acceptance criteria\"}]"));
+    server.on("GET", "/rest/api/2/issue/PAY-1", r -> asCloud(r, "{\"fields\":{\"customfield_10042\":\"Round half "
+        + "up.\"}}"));
+    Set<String> criteria = Set.of(RunOptions.ACCEPTANCE_CRITERIA);
+
+    assertThat(jira.context(cloud(EMAIL), "PAY-1", criteria)).isEqualTo(IssueContext.NONE);
+    assertThat(jira.context(cloud(EMAIL), "PAY-1", criteria).acceptanceCriteria()).isEqualTo("Round half up.");
+    assertThat(jira.context(cloud(EMAIL), "PAY-1", criteria).acceptanceCriteria()).isEqualTo("Round half up.");
+
+    assertThat(server.to("GET", "/rest/api/2/field")).hasSize(2);
+    assertThat(server.to("GET", "/rest/api/2/issue/PAY-1")).hasSize(2);
+  }
+
+  @Test
+  void theCommentsAreReadBesideTheIssuesOtherParts() {
+    cloudSite();
+    CountDownLatch askedForComments = new CountDownLatch(1);
+    AtomicBoolean beside = new AtomicBoolean();
+    // The issue's other parts answer once the comments are asked for, which a read after them never is.
+    server.on("GET", "/rest/api/2/issue/PAY-1", r -> {
+      try {
+        beside.set(askedForComments.await(5, TimeUnit.SECONDS));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return asCloud(r, "{\"fields\":{\"attachment\":[]}}");
+    });
+    server.on("GET", "/rest/api/2/issue/PAY-1/comment", r -> {
+      askedForComments.countDown();
+      return asCloud(r, "{\"comments\":[{\"author\":{\"displayName\":\"Ada\"},\"created\":"
+          + "\"2026-11-29T10:00:00.000+0000\",\"body\":\"Keep the event ID.\"}]}");
+    });
+
+    IssueContext got = jira.context(cloud(EMAIL), "PAY-1", Set.of(RunOptions.IMAGES, RunOptions.COMMENTS));
+
+    assertThat(beside).isTrue();
+    assertThat(got.comments()).extracting(IssueContext.Comment::body).containsExactly("Keep the event ID.");
+    assertThat(got.images()).isEmpty();
+  }
+
+  @Test
+  void commentsJiraDidntGiveFailTheRead() {
+    cloudSite();
+    server.on("GET", "/rest/api/2/issue/PAY-1/comment", r -> TrackerServer.json(500, "{\"message\":\"Down\"}"));
+
+    assertThatThrownBy(() -> jira.context(cloud(EMAIL), "PAY-1", Set.of(RunOptions.COMMENTS)))
+        .isInstanceOf(TrackerException.class);
   }
 
   @Test

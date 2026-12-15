@@ -43,7 +43,9 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import mockwebserver3.MockResponse;
@@ -626,6 +628,37 @@ class RunsApiIT {
     }
     // Only a preview's ID names it.
     api.expect(422, HttpMethod.POST, previews, "{\"connection\":\"" + connection + "\",\"key\":\"PAY-311\",\"from\":42}");
+  }
+
+  @Test
+  void aPreviewReadsTheIssuesOtherPartsBesideTheIssueItself() {
+    CountDownLatch askedForComments = new CountDownLatch(1);
+    AtomicBoolean beside = new AtomicBoolean();
+    // The issue answers once its comments are asked for, which a preview reading one part after another never does.
+    jira.on("GET", "/rest/api/2/issue/PAY-314", r -> {
+      if (!String.valueOf(r.getUrl().queryParameter("fields")).contains("description")) {
+        return TrackerServer.json(200, "{\"fields\":{}}");
+      }
+      try {
+        beside.set(askedForComments.await(5, TimeUnit.SECONDS));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return TrackerServer.json(200, "{\"id\":\"10014\",\"key\":\"PAY-314\",\"fields\":{\"project\":{\"key\":\"PAY\"},"
+          + "\"summary\":\"Refund e-mails go out twice\",\"status\":{\"name\":\"Open\"},\"description\":\"Twice.\"}}");
+    });
+    jira.on("GET", "/rest/api/2/issue/PAY-314/comment", r -> {
+      askedForComments.countDown();
+      return TrackerServer.json(200, "{\"comments\":[{\"author\":{\"displayName\":\"Grace\"},\"created\":"
+          + "\"2026-12-14T09:00:00.000+0000\",\"body\":\"Seen on Monday.\"}]}");
+    });
+
+    JsonNode p = preview("PAY-314");
+
+    assertThat(beside).isTrue();
+    assertThat(p.get("title").asString()).isEqualTo("Refund e-mails go out twice");
+    assertThat(p.get("message").asString()).contains("Twice.", "Seen on Monday.");
+    assertThat(p.get("warnings")).isEmpty();
   }
 
   /** How often Jira was asked for PAY-311 itself or its comments. */

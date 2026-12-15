@@ -25,13 +25,17 @@
     }
     <label class="gw-sr-only" for="tk-start-text">Instructions for the agent, added to the first message</label>
     @for (issue of [issueKey()]; track issue) {
-      <textarea #instructionsField class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
+      <textarea #instructionsField class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="p.agentName ? 'Add instructions for ' + p.agentName + ' (optional)' : 'Add instructions for the agent (optional)'"
         aria-describedby="tk-start-keys" [value]="instructions()" (input)="writeInstructions(issue, $any($event.target).value)" (keydown)="key($event)"></textarea>
     }
     <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null"
       [attr.aria-describedby]="why() ? why() + ' tk-start-keys' : 'tk-start-keys'">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
   </div>
 </div>
+@if (placeholder()) {
+  <!-- Its place, until the first preview names the repository, agent, model and mode: nothing moves when they show. -->
+  <div class="gw-composer__options start-pending" aria-hidden="true"></div>
+} @else {
 <div class="gw-composer__options" role="group" aria-label="Who works on it and how">
   @if (repositories().length) {
     <div class="gw-menu-host repository-picker">
@@ -108,6 +112,7 @@
   }
   -->
 </div>
+}
 <!--
 @if (supportsTurbo() && turboCode()) {
   <div class="gw-field turbo-options">
@@ -129,8 +134,10 @@
 <p class="gw-sr-only" id="tk-start-keys">Enter starts the agent, Shift+Enter starts a new line. The instructions are optional: the agent gets the {{ p.trackerKind === 'github' ? 'issue' : 'ticket' }} either way.</p>
 
 <!-- The run as it will start, one line each, and the options for this run: the page shows them beside the box.
-     It reads the preview itself: the page can draw its second column before this form. -->
+     It reads the preview itself: the page can draw its second column before this form. Nothing before the first
+     preview is in. -->
 <ng-template #aside>
+  @if (!placeholder()) {
   @let pv = preview();
   <section class="gw-card" aria-labelledby="tk-setup-t">
     <header class="gw-card__header">
@@ -382,4 +389,5 @@
       <button class="gw-btn gw-btn--primary" type="button" gwDialogClose>Done</button>
     </footer>
   </dialog>
+  }
 </ng-template>

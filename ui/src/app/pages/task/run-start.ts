@@ -50,12 +50,26 @@ export function worktreeOf(folder: string, branch: string): string {
 }
 
 /**
+ * What the start box has of a run before the core's first preview of the issue is in: the issue alone, no choices.
+ * Pass it with `placeholder`: none of its empty values is shown, kept as a choice or sent.
+ */
+export function placeholderPreview(connectionId: string, key: string, trackerKind: string): RunPreview {
+  return {
+    previewId: '', connectionId, trackerKind, key, title: key, url: null, scope: null, folder: null, folderDisplay: null,
+    folders: [], folderId: null, folderIds: [], remoteBranches: [], folderSource: null, baseBranch: null, branch: '',
+    agent: '', agentName: '', accountId: '', accountName: '', mode: 'ask', model: null, effort: null, message: '',
+    masked: 0, endpoints: [], problems: [], expiresAt: '', startStatus: null, warnings: [], images: [], skills: [],
+  };
+}
+
+/**
  * The box that starts a run on a ticket (kit task.html, `#tk-start`): optional instructions, the agent and account,
  * model, effort and mode under it. `aside` is the run as it will start, one line each, with Options for this run (where
  * it works, the endpoints it may use, its skills and first message), exactly as the core previewed them; the page shows
  * it beside the box. Choosing another account, repository or base branch asks the core for a new preview; the message
  * the person edited stays as they wrote it. Nothing waits for that preview: the choices stay open, a later one replaces
- * it, and Start agent pressed meanwhile starts once it is in.
+ * it, and Start agent pressed meanwhile starts once it is in. The box shows before the first preview too
+ * (`placeholder`): the instructions and Start agent work at once, and the choices show when the preview is in.
  */
 @Component({
   selector: 'form[gwRunStart]',
@@ -87,6 +101,11 @@ export class GwRunStart {
   protected readonly time = inject(TimeService);
 
   readonly preview = input.required<RunPreview>();
+  /**
+   * `preview` is {@link placeholderPreview}: the core's first preview of the issue isn't in yet. The box takes
+   * instructions, files and a Start agent that waits for that preview; nothing of the run is shown until it is in.
+   */
+  readonly placeholder = input(false);
   readonly compact = input(false);
   protected readonly issueKey = computed(() => JSON.stringify([this.preview().connectionId, this.preview().key]));
   protected readonly files = new AttachmentDraft(
@@ -214,6 +233,8 @@ export class GwRunStart {
   protected readonly editedBranch = this.issueDraft<string>();
   protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
   protected readonly branchError = computed(() => {
+    // The branch comes with the first preview.
+    if (this.placeholder()) return null;
     const branch = this.branch();
     if (!branch) return 'Enter a new branch name.';
     if (!/^[A-Za-z0-9._/-]{1,255}$/.test(branch)) return 'Use up to 255 letters, numbers, dots, underscores, slashes or hyphens.';
@@ -237,10 +258,14 @@ export class GwRunStart {
   protected readonly starting = signal(false);
   /** A newer choice wins when two saves overlap. */
   private modeSave = 0;
-  /** Start agent was pressed while the run was prepared for a changed choice: it starts once that is done. */
+  /** Start agent was pressed while the run was prepared, first or for a changed choice: it starts once that is done. */
   private readonly queued = signal(false);
-  /** The preview of the latest choices or the account's models are on their way; nothing else waits for them. */
-  private readonly preparing = computed(() => this.reading() || this.waitingForModel());
+  /**
+   * The first preview, the preview of the latest choices or the account's models are on their way; nothing else waits
+   * for them. A first preview that failed isn't on its way: a start held for it is dropped.
+   */
+  private readonly preparing = computed(() =>
+    (this.placeholder() && !this.previewFailed()) || this.reading() || this.waitingForModel());
   /** Start agent can't be pressed: a start is under way, or waiting for the run to be prepared wouldn't help. */
   protected readonly blocked = computed(
     () =>
@@ -253,7 +278,7 @@ export class GwRunStart {
       this.invalidTurboLimit() ||
       !!this.branchError() ||
       // A preview on its way replaces this one's folders, problems and message: they count once it is in.
-      (!this.reading() && (
+      (!this.reading() && !this.placeholder() && (
         this.folderIds().length !== this.preview().folderIds.length ||
         this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
         this.preview().problems.length > 0 ||
