@@ -197,7 +197,7 @@ A sign-in or an installer runs as a job (`Jobs`), kept in memory with its state 
 
 ### 6.1 Preview and start
 
-In **Overview** or **New ticket → Create with AI**, describe the task in your own language and press **Enter** to prepare it with the selected Codex or Claude Code account. When the request and its pictures show what the issue is about, the agent drafts it at once, however short the request, and doesn't ask you to confirm what they already show. It asks a question first only when information the issue depends on is missing, such as which of several things to change, and at most three times; details that don't change the issue become open points in the description. To answer, type your answer and press **Shift+Enter** or choose **Send answer**. In the answer box, **Enter** starts a new line.
+In **New ticket → Create with AI**, on Overview or Tasks, describe the task in your own language and press **Enter** to prepare it with the selected Codex or Claude Code account. When the request and its pictures show what the issue is about, the agent drafts it at once, however short the request, and doesn't ask you to confirm what they already show. It asks a question first only when information the issue depends on is missing, such as which of several things to change, and at most three times; details that don't change the issue become open points in the description. To answer, type your answer and press **Shift+Enter** or choose **Send answer**. In the answer box, **Enter** starts a new line.
 
 When the draft is ready, GateRook opens the issue editor with the proposed title and description. Review the attachments and ticket fields, make any edits, then choose **Create** to file the issue in the selected Jira project or GitHub repository. GateRook opens the task page after the tracker confirms creation.
 
@@ -219,7 +219,7 @@ The start form and reply composer load the selected account’s available models
 
 When you open the Codex model menu in either form, it shows the selected account's cached choices immediately. If the catalog was last checked at least a minute ago, GateRook refreshes it in the background. A temporary failure leaves the previous choices available.
 
-When you open a new task without choosing an agent and the project has no preset, GateRook suggests the last AI IDE and account you used if they’re still available. **Overview** also suggests this account when it can draft issues. Choosing an account for a task leaves the project’s settings unchanged.
+When you open a new task without choosing an agent and the project has no preset, GateRook suggests the last AI IDE and account you used if they’re still available. **New ticket → Create with AI** also suggests this account when it can draft issues. Choosing an account for a task leaves the project’s settings unchanged.
 
 The model picker restores the account’s most recent available model and effort, including **Default**. GateRook remembers these choices when a new agent session opens and when you change the model or effort in a running or paused conversation. Opening a preview alone leaves the saved choices unchanged. During a run, the button below the message box shows the model and effort for the next turn. Open **Effort** in the model menu to change the level.
 

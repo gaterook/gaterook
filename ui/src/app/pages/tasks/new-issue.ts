@@ -337,7 +337,7 @@ export class GwNewIssue {
     const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
     this.initialTracker.set(draft ? where ?? '' : preferred?.c.id ?? '');
     this.agentDraft.set(draft);
-    // Overview's More fields and an AI-generated draft open directly in the review form.
+    // An AI-generated draft opens directly in the review form.
     this.ai.set(!draft);
     this.manualStarted.set(!!draft);
     this.initialReview.set(review);

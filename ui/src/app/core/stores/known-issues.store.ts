@@ -26,8 +26,8 @@ const LIMIT = 300;
 const readId = (ref: IssueRef): string => JSON.stringify([ref.connectionId, ref.key]);
 
 /**
- * Issues read one by one: those of runs that the issue lists leave out, and the ones opened on a task page. Overview,
- * Tasks and the task page share them, so a page that opens again shows the last read at once while a read that is no
+ * Issues read one by one: those of runs that the issue lists leave out, and the ones opened on a task page. The task
+ * workspace and the task page share them, so a page that opens again shows the last read at once while a read that is no
  * longer current runs in the background. A read counts only while its connection is connected with the version it was
  * read under, and a read that fails forgets the issue.
  */

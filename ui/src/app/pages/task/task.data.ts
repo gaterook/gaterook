@@ -198,7 +198,7 @@ export function runsNow(n: number): string {
 
 export interface RunStatus {
   readonly label: string;
-  /** This turn no longer belongs in Agents at work or Overview's open queues. */
+  /** This turn no longer belongs in Agents at work. */
   readonly settled?: boolean;
   readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info' | 'brand';
   readonly icon: string | null;

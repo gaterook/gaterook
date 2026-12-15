@@ -32,7 +32,7 @@ function pending<T>() {
   return { promise, resolve };
 }
 
-describe('Preparing a task from Overview', () => {
+describe('Preparing a task from New ticket', () => {
   // Warm the lazy editor before timing the actual dialog interactions.
   beforeAll(() => import('../tasks/issue-description'), 60000);
   let api: Record<'draftIssue' | 'createMeta' | 'createIssue' | 'scopes', ReturnType<typeof vi.fn>>;
@@ -345,6 +345,8 @@ describe('Preparing a task from Overview', () => {
     TestBed.inject(TaskDraftStore).clear();
     const el = await show(fixture());
     expect(el.textContent).toContain('No task draft in this window');
+    // Overview has no prompt of its own: a task is described in its New ticket, as on Tasks.
+    expect(el.querySelector('.gw-empty__text')?.textContent).toBe('Describe a task in New ticket to prepare a new issue.');
     expect(el.querySelector('.gw-empty a')?.getAttribute('href')).toBe('/overview');
     expect(api.draftIssue).not.toHaveBeenCalled();
   });

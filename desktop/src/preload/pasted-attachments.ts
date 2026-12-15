@@ -3,11 +3,11 @@ import type { GrantedPath } from '../shared/contract.ts';
 type Screenshot = { readonly clipboardPng: string };
 export type PastedAttachment = GrantedPath | Screenshot;
 
-/** Only chat and the AI prompts in Overview and New ticket can receive files from a user's paste. */
+/** Only the task chat and New ticket's AI prompt can receive files from a user's paste. */
 export function isAgentFilePaste(event: ClipboardEvent): boolean {
   const target = event.target;
   return event.isTrusted && target instanceof HTMLTextAreaElement
-    && (target.id === 'tk-reply-text' || target.id === 'ov-new-text' || target.id === 'tk-new-text')
+    && (target.id === 'tk-reply-text' || target.id === 'tk-new-text')
     && !!event.clipboardData?.files.length;
 }
 

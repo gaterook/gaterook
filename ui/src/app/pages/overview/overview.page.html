@@ -1,312 +1,62 @@
-<!-- The page's one stage: the question and the box that answers it, or the first step while no ticket system is connected. -->
-<section class="gw-stage gw-stack" [class.gw-stage--compact]="inUse()" [class.gw-stack--sm]="inUse()"
-  aria-labelledby="ov-new-t" [attr.aria-busy]="trackers() === null && !loadError() ? 'true' : null">
-  <header class="gw-page-header">
-    <div class="gw-page-header__row">
-      <div class="gw-page-header__heading">
-        <h1 class="gw-page-header__title" id="ov-new-t">
-          @if (showConnectionSetup()) {Connect a service or ticket system}
-          @else if (noTracker()) {Start with your tasks}
-          @else {What needs doing?}
-        </h1>
-        @if (noTracker() && !showConnectionSetup()) {
-          <p class="gw-page-header__description">Connect Jira or GitHub and your issues show up here. Pick one or describe a new task, an AI agent starts on it, and you follow its progress.</p>
+<!-- Tasks as it is, under the start page's own block: what agents can use, and the requests that wait for you. -->
+<gw-tasks-page [dialog]="dialog()" [where]="where()">
+  <!-- The connections, by name, mark and status. No heading here: Tasks' h1 stays the page's first heading. -->
+  <section class="gw-stack gw-stack--sm" id="ov-connections" aria-labelledby="ov-connections-t">
+    @let count = connectionCount();
+    <header class="gw-toolbar">
+      <div class="gw-toolbar__start">
+        <p class="gw-text-ui" id="ov-connections-t"><a class="gw-link" routerLink="/connections/map" title="Open connection map">
+          @if (count === null) {Connections} @else if (count === 0) {No connections yet} @else {{{ count }} {{ count === 1 ? 'connection' : 'connections' }}}
+        </a></p>
+        @if (count && endpointCount() !== null) {
+          <span class="gw-text-caption gw-fg-muted">· {{ endpointCount() }} {{ endpointCount() === 1 ? 'endpoint' : 'endpoints' }}</span>
+        }
+        @if (unreachable()) {<span class="gw-text-caption gw-fg-danger">{{ unreachable() }} unreachable</span>}
+      </div>
+      <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add connection</a>
+    </header>
+    @if (connections.error()) {
+      <p class="gw-text-caption" role="status">Connection statuses couldn’t be refreshed.@if (count) { Showing the last known statuses.}
+        <button type="button" class="gw-btn gw-btn--link" [disabled]="connections.loading()" (click)="connections.load()">Try again</button>
+      </p>
+    } @else if (count === null) {
+      <p class="gw-text-caption gw-fg-muted" role="status">Loading connections…</p>
+    }
+    @if (visibleConnections().length) {
+      <div class="gw-toolbar">
+        <ul class="gw-tag-list" id="ov-connection-list" role="list" aria-label="Connection statuses">
+          @for (c of visibleConnections(); track c.name) {
+            <li class="gw-badge gw-badge--neutral gw-badge--sm gw-badge--wrap" [title]="c.type">
+              @if (c.mark) {
+                <span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--mark"><img [src]="c.mark" [alt]="c.type"></span>
+              } @else {
+                <svg [lucideIcon]="c.icon" class="gw-icon gw-icon--sm" aria-hidden="true"></svg><span class="gw-sr-only">{{ c.type }}</span>
+              }
+              <span>{{ c.name }}</span>
+              <span [class]="'gw-status gw-status--' + c.state.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ c.state.label }}</span></span>
+            </li>
+          }
+        </ul>
+        @if (moreConnections(); as more) {
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-controls="ov-connection-list" [attr.aria-expanded]="connectionsExpanded()" (click)="connectionsExpanded.set(!connectionsExpanded())">
+            @if (connectionsExpanded()) {Show fewer<span class="gw-sr-only"> connections</span>} @else {+{{ more }} more<span class="gw-sr-only"> {{ more === 1 ? 'connection' : 'connections' }}</span>}
+          </button>
         }
       </div>
-    </div>
-  </header>
-
-  @if (loadError(); as failure) {
-    <div class="gw-alert gw-alert--danger" role="alert">
-      <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-      <div class="gw-alert__content">
-        <p class="gw-alert__title">{{ failure.title }}</p>
-        <p class="gw-alert__body">{{ failure.detail }}</p>
-        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retry()">Try again</button></div>
-      </div>
-    </div>
-  } @else if (inUse()) {
-    <!-- Keep the prompt and attachments together as the selected agent prepares the task. -->
-    <form class="gw-composer" id="ov-new" aria-labelledby="ov-new-t" (submit)="composer.prepare($event)">
-      <gw-task-composer #composer [destination]="destination()" [loadingProjects]="loadingProjects()">
-        <div class="gw-menu-host" projectPicker>
-          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" #projectTrigger aria-haspopup="listbox" [gwMenuTrigger]="projectMenu" [attr.aria-disabled]="composer.busy() || !availableGroups().length ? 'true' : null" [attr.aria-describedby]="projectNotices().length ? 'ov-project-status' : null"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Project: </span><span id="ov-project-label" class="gw-truncate">{{ destination()?.label ?? projectPlaceholder() }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-          <div class="gw-menu gw-menu--wide" gwMenu #projectMenu="gwMenu" id="ov-new-project" role="listbox" aria-label="Project or repository" hidden (picked)="pickDestination($event.value); composer.projectChanged()">
-            @for (group of availableGroups(); track group.tracker.id) {
-              @if (!$first) {<div class="gw-menu__divider" role="separator"></div>}
-              <p class="gw-menu__note">{{ group.note }}</p>
-              @for (d of group.items; track d.value) {
-                <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.data-value]="d.value" [attr.aria-selected]="d.value === destination()?.value"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ d.label }}</span></button>
-              }
-            }
-          </div>
-        </div>
-        <button #more class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog"
-          [disabled]="composer.busy() || composer.files.tooMany()" (click)="moreFields(more, composer)"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</button>
-      </gw-task-composer>
-      @if (projectNotices().length) {
-        <div class="gw-stack gw-stack--sm" id="ov-project-status" role="status">
-          @for (group of projectNotices(); track group.tracker.id) {
-            <p class="gw-text-small">
-              {{ group.note }} ·
-              @if (group.failure; as failure) {
-                @if (failure.denied) {
-                  Project access denied. Check this account in <a class="gw-link" routerLink="/tasks/trackers">Ticket system settings</a>.
-                } @else {
-                  {{ failure.detail }}
-                  <button class="gw-btn gw-btn--sm" type="button" (click)="loadScopes(group.tracker); projectTrigger.focus()">Retry<span class="gw-sr-only"> loading projects for {{ group.note }}</span></button>
-                }
-              } @else {
-                @if (group.tracker.kind === 'github') {Create a repository in GitHub or give this account access to one.}
-                @else {Create a project in Jira or give this account access to one.}
-                <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket system settings</a>
-              }
-            </p>
-          }
-        </div>
-      }
-    </form>
-    <ng-container #issueDialog />
-  } @else if (noTracker()) {
-    <div class="gw-stack">
-      @if (showConnectionSetup()) {
-        <div class="gw-card gw-card--interactive gw-status-tile" id="ov-first-connection">
-          <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="waypoints" class="gw-icon"></svg></span>
-          <div class="gw-status-tile__main">
-            <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/connections/new">Add connection</a></h2>
-            <p class="gw-text-caption gw-fg-muted">Connect a database, log source, cloud service or MCP server. Credentials stay in GateRook.</p>
-          </div>
-          <ul class="gw-toolbar" role="list" aria-label="Some of the services you can connect">
-            @for (m of serviceMarks; track m.name) {
-              <li><span class="gw-icon-tile gw-icon-tile--mark" [attr.title]="m.name"><img [src]="m.src" [alt]="m.name"></span></li>
-            }
-          </ul>
-        </div>
-      }
-      <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
-        <li class="gw-card gw-card--interactive gw-status-tile">
-          <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg lucideIcon="cloud" class="gw-icon"></svg></span>
-          <div class="gw-status-tile__main">
-            <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/tasks/trackers" [queryParams]="{ connect: 'jira-cloud' }">Connect Jira</a></h2>
-            <p class="gw-text-caption gw-fg-muted">Cloud, Data Center or Server</p>
-          </div>
-          <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted" aria-hidden="true"></svg>
-        </li>
-        <li class="gw-card gw-card--interactive gw-status-tile">
-          <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg lucideIcon="circle-dot" class="gw-icon"></svg></span>
-          <div class="gw-status-tile__main">
-            <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/tasks/trackers" [queryParams]="{ connect: 'github' }">Connect GitHub</a></h2>
-            <p class="gw-text-caption gw-fg-muted">github.com or Enterprise Server</p>
-          </div>
-          <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted" aria-hidden="true"></svg>
-        </li>
-      </ul>
-      <p class="gw-text-caption gw-fg-muted">Your sign-in or token stays encrypted on this computer and never reaches an agent. Your agent can apply the status changes you select for a task.</p>
-    </div>
-  } @else {
-    <div class="gw-stack" aria-hidden="true">
-      <span class="gw-skeleton gw-skeleton--text"></span><span class="gw-skeleton gw-skeleton--text"></span>
-    </div>
-  }
-
-  @let count = connectionCount();
-  @if (inUse() || (count !== null && !firstRun())) {
-    <section class="gw-stack gw-stack--sm" id="ov-connections" aria-labelledby="ov-connections-t">
-      <header class="gw-toolbar">
-        <div class="gw-toolbar__start">
-          <h2 class="gw-text-ui" id="ov-connections-t"><a class="gw-link" routerLink="/connections/map" title="Open connection map">
-            @if (count === null) {Connections} @else if (count === 0) {No connections yet} @else {{{ count }} {{ count === 1 ? 'connection' : 'connections' }}}
-          </a></h2>
-          @if (count && endpointCount() !== null) {
-            <span class="gw-text-caption gw-fg-muted">· {{ endpointCount() }} {{ endpointCount() === 1 ? 'endpoint' : 'endpoints' }}</span>
-          }
-          @if (unreachable()) {<span class="gw-text-caption gw-fg-danger">{{ unreachable() }} unreachable</span>}
-        </div>
-        <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add connection</a>
-      </header>
-      @if (connections.error()) {
-        <p class="gw-text-caption" role="status">Connection statuses couldn’t be refreshed.@if (count) { Showing the last known statuses.}
-          <button type="button" class="gw-btn gw-btn--link" [disabled]="connections.loading()" (click)="connections.load()">Try again</button>
-        </p>
-      } @else if (count === null) {
-        <p class="gw-text-caption gw-fg-muted" role="status">Loading connections…</p>
-      }
-      @if (visibleConnections().length) {
-        <div class="gw-toolbar">
-          <ul class="gw-tag-list" id="ov-connection-list" role="list" aria-label="Connection statuses">
-            @for (c of visibleConnections(); track c.name) {
-              <li class="gw-badge gw-badge--neutral gw-badge--sm gw-badge--wrap" [title]="c.type">
-                @if (c.mark) {
-                  <span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--mark"><img [src]="c.mark" [alt]="c.type"></span>
-                } @else {
-                  <svg [lucideIcon]="c.icon" class="gw-icon gw-icon--sm" aria-hidden="true"></svg><span class="gw-sr-only">{{ c.type }}</span>
-                }
-                <span>{{ c.name }}</span>
-                <span [class]="'gw-status gw-status--' + c.state.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ c.state.label }}</span></span>
-              </li>
-            }
-          </ul>
-          @if (moreConnections(); as more) {
-            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-controls="ov-connection-list" [attr.aria-expanded]="connectionsExpanded()" (click)="connectionsExpanded.set(!connectionsExpanded())">
-              @if (connectionsExpanded()) {Show fewer<span class="gw-sr-only"> connections</span>} @else {+{{ more }} more<span class="gw-sr-only"> {{ more === 1 ? 'connection' : 'connections' }}</span>}
-            </button>
-          }
-        </div>
-      }
-    </section>
-  }
-</section>
-
-<!-- The only thing here that is not a task or a connection: a request stops its agent or AI app until the person decides. -->
-@if (pending()) {
-  <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-approvals">
-    <svg lucideIcon="user-check" class="gw-icon gw-alert__icon"></svg>
-    <div class="gw-alert__content">
-      <p class="gw-alert__title">{{ pending() }} {{ pending() === 1 ? 'request needs' : 'requests need' }} your approval</p>
-      <p class="gw-alert__body">Agents and AI apps are waiting before they change anything.</p>
-    </div>
-    <div class="gw-alert__actions">
-      <a class="gw-btn gw-btn--sm" routerLink="/approvals">Review requests<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg></a>
-    </div>
-  </div>
-}
-
-@if (inUse()) {
-  <!-- Tasks by whose turn it is. Every row has the one action that moves its task on; the rest is on its page. -->
-  <section class="gw-section" aria-labelledby="ov-tasks-t">
-    <header class="gw-section__header">
-      <h2 class="gw-section__title" id="ov-tasks-t">Tasks</h2>
-      <div class="gw-section__actions">
-        <div class="gw-toolbar">
-          <div class="gw-toolbar__start" role="search" aria-label="Find a task" [hidden]="!tabs().length">
-            <div class="gw-search gw-search--sm">
-              <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
-              <input class="gw-search__input" type="search" id="ov-find" #q placeholder="Find a task" aria-label="Find a task by key or title" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" maxlength="200" [value]="query()" (input)="find(q.value)">
-              <button class="gw-search__clear" type="button" aria-label="Clear search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
-              <kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
-            </div>
-          </div>
-          <div class="gw-toolbar__end"><a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks">All tasks <svg lucideIcon="arrow-right" class="gw-icon gw-icon--sm"></svg></a></div>
-        </div>
-      </div>
-    </header>
-    <p class="gw-sr-only" role="status" id="ov-find-live">{{ found() }}</p>
-    @if (runsError(); as failure) {
-      <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-runs-error" role="status">
-        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content">
-          <p class="gw-alert__title">{{ failure.title }}</p>
-          <p class="gw-alert__body">{{ failure.detail }}@if (tabs().length) { Showing the last known task statuses.}</p>
-        </div>
-        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="retryingRuns() ? 'true' : null" (click)="retryRuns()">{{ retryingRuns() ? 'Checking…' : 'Try again' }}</button></div>
-      </div>
-    } @else if (!tabs().length && !issuesError()) {
-      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Checking task status…</span></p>
     }
-    @if (issuesError(); as failure) {
-      <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-issues-error" role="status">
-        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content">
-          <p class="gw-alert__title">{{ failure.title }}</p>
-          <p class="gw-alert__body">{{ failure.detail }}</p>
-        </div>
-        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadIssues()">Try again</button></div>
-      </div>
-    }
-    <div class="gw-tabs" [hidden]="!tabs().length">
-      @if (tabs().length) {
-        <div class="gw-tabs__list" role="tablist" aria-labelledby="ov-tasks-t" gwTabs [gwTabsSelected]="'ov-tab-' + tab()" (selectedChange)="onTab($event)">
-          @for (t of tabs(); track t.id) {
-            <button class="gw-tabs__tab" type="button" role="tab" [id]="'ov-tab-' + t.id" [attr.aria-selected]="t.id === tab()" [attr.aria-controls]="'ov-' + t.id" [attr.tabindex]="t.id === tab() ? null : -1">{{ t.label }} @if (!taskStatusUncertain()) {<span class="gw-tabs__count">{{ t.hits }}<span class="gw-sr-only"> {{ t.hits === 1 ? 'task' : 'tasks' }}</span></span>}</button>
-          }
-        </div>
-      }
-      @for (t of tabs(); track t.id) {
-        <div class="gw-tabs__panel" role="tabpanel" [id]="'ov-' + t.id" [attr.aria-labelledby]="'ov-tab-' + t.id" [hidden]="t.id !== tab()">
-          @if (t.rows.length) {
-            <ul class="gw-card" role="list" [attr.aria-label]="t.list">
-              @for (row of t.rows; track row.id) {
-                <li>
-                  @if (!$first) {<hr class="gw-divider" aria-hidden="true">}
-                  <div class="gw-client-card__row">
-                    @if (row.run; as w) {
-                      <span [gwClientMark]="w.run.agent"></span>
-                    } @else {
-                      <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg lucideIcon="circle-dashed" class="gw-icon"></svg></span>
-                    }
-                    <div class="gw-client-card__main">
-                      <div class="gw-toolbar">
-                        <h3 class="gw-text-h3"><a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="row.link">{{ row.key }}</a> {{ row.title }}</h3>
-                        @if (row.showsState && row.run; as w) {
-                          @if (w.status.badge) {
-                            <span [class]="'gw-badge gw-badge--sm gw-badge--' + w.status.tone">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-badge__icon"></svg>}{{ w.status.label }}</span>
-                          } @else {
-                            <span [class]="'gw-status gw-status--' + w.status.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ w.status.label }}</span></span>
-                          }
-                        }
-                      </div>
-                      @if (row.run; as w) {
-                        @let m = moment(w.run, w.status.fragment === 'tk-review');
-                        @let step = plan(w.run);
-                        <p class="gw-text-caption gw-fg-muted">@if (row.caption) {{{ row.caption }} · }@if (step) {{{ step }} · }{{ w.agent }}@if (w.account) { · {{ w.account }}} · {{ m.verb }} <time [attr.datetime]="time.iso(m.at)" [attr.title]="time.absolute(m.at)">{{ time.relative(m.at) }}</time>@if (w.of) { · {{ w.of }}}</p>
-                      } @else {
-                        <p class="gw-text-caption gw-fg-muted">{{ row.caption }}</p>
-                      }
-                    </div>
-                    <div class="gw-client-card__actions">
-                      @if (row.run; as w) {
-                        @if (w.action; as a) {
-                          <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link" [fragment]="w.status.fragment ?? undefined">{{ a.label }}<span class="gw-sr-only">{{ a.sr }}</span></a>
-                        } @else {
-                          <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link">Open task<span class="gw-sr-only"> {{ row.key }}</span></a>
-                        }
-                      } @else {
-                        <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="row.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> {{ t.id === 'done' ? 'Open task' : 'Start agent' }}<span class="gw-sr-only"> on {{ row.key }}</span></a>
-                      }
-                    </div>
-                  </div>
-                </li>
-              }
-            </ul>
-            @if (t.hits > t.rows.length) {
-              <div class="gw-paginator">
-                <p class="gw-paginator__info">{{ t.range }}</p>
-                <div class="gw-paginator__controls">
-                  <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Previous tasks" title="Previous tasks" [attr.aria-disabled]="t.page === 0 ? 'true' : null" (click)="step(t, -1)"><svg lucideIcon="chevron-left" class="gw-icon gw-icon--sm"></svg></button>
-                  <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Next tasks" title="Next tasks" [attr.aria-disabled]="t.page === t.last ? 'true' : null" (click)="step(t, 1)"><svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg></button>
-                </div>
-              </div>
-            }
-          } @else if (issuesError()) {
-            <p class="gw-text-caption gw-fg-muted">Task statuses couldn’t be confirmed.</p>
-          } @else if (t.total) {
-            <p class="gw-text-caption gw-fg-muted">No task in this list matches. <a class="gw-link" routerLink="/tasks">Search all issues</a></p>
-          } @else if (runsError()) {
-            <p class="gw-text-caption gw-fg-muted">No tasks in this list at the last update.</p>
-          } @else {
-            <div class="gw-card">
-              <div class="gw-empty gw-empty--compact">
-                <span class="gw-empty__icon" [class.gw-icon-tile--success]="t.id === 'you'"><svg [lucideIcon]="t.icon" class="gw-icon"></svg></span>
-                <h3 class="gw-empty__title">{{ t.none }}</h3>
-                <p class="gw-empty__text">@if (t.id === 'you' && working()) {{{ working() }} {{ working() === 1 ? 'agent is' : 'agents are' }} working. }{{ t.why }}</p>
-              </div>
-            </div>
-          }
-        </div>
-      }
-    </div>
   </section>
-}
 
-@if (firstRun()) {
-  <div class="gw-card gw-status-tile" id="ov-first-agents">
-    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="bot" class="gw-icon"></svg></span>
-    <div class="gw-status-tile__main">
-      <h2 class="gw-status-tile__title gw-text-ui">AI agents</h2>
-      <p class="gw-text-caption gw-fg-muted">@if (foundAgents().length) {{{ foundNames() }} on this computer.} @else {Install Claude Code, Codex or Cursor, and GateRook finds it.}</p>
+  <!-- While requests wait: a request stops its agent or AI app until you decide, whether or not it belongs to a task. -->
+  @if (pending()) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-approvals">
+      <svg lucideIcon="user-check" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ pending() }} {{ pending() === 1 ? 'request needs' : 'requests need' }} your approval</p>
+        <p class="gw-alert__body">Agents and AI apps are waiting before they change anything.</p>
+      </div>
+      <div class="gw-alert__actions">
+        <a class="gw-btn gw-btn--sm" routerLink="/approvals">Review requests<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg></a>
+      </div>
     </div>
-    <div class="gw-status-tile__end">
-      <a class="gw-btn gw-btn--sm" routerLink="/clients"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add an account</a>
-    </div>
-  </div>
-}
+  }
+</gw-tasks-page>
