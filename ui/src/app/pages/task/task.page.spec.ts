@@ -8,6 +8,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { KnownIssues } from '../../core/stores/known-issues.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { ClipboardWriter } from '../../kit/clipboard';
@@ -765,6 +766,8 @@ describe('Task: the agent at work', () => {
   });
 
   it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'In Review' });
+    api['issueTransitions'] = vi.fn();
     const permission = item(8, 'permission', {
       kind: 'execute', command: 'npm test', state: 'waiting',
       options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }],
@@ -812,6 +815,7 @@ describe('Task: the agent at work', () => {
     expect(box.value).toBe('Lint');
     await send();
     expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'it_9', 'Lint');
+    expect(api['issueTransitions']).not.toHaveBeenCalled();
   });
 
   it('shows a waiting question, the agent plan, the run and the answer box', async () => {
@@ -1655,6 +1659,8 @@ describe('Task: completed agent turn', () => {
   });
 
   it.each(['merge', 'pr'] as const)('asks the current agent for the %s action into the branch confirmed in its chooser', async action => {
+    api['issue'].mockResolvedValue({ ...ISSUE, key: 'ORD-482', status: 'In Review' });
+    api['issueTransitions'] = vi.fn();
     api['publishWithAgent'].mockResolvedValue({ run: idle(), warnings: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { trigger, panel, fields, confirm } = branchAction(page.el, action);
@@ -1675,6 +1681,7 @@ describe('Task: completed agent turn', () => {
       agentGeneration: idle().agentGeneration ?? 0,
     });
     expect(panel.hidden).toBe(true);
+    expect(api['issueTransitions']).not.toHaveBeenCalled();
   });
 
   it('sends the branch chosen in the chooser at its tip, once the search names a branch', async () => {
@@ -1812,6 +1819,117 @@ describe('Task: completed agent turn', () => {
     await click(pr.trigger);
     expect(pr.panel.hidden).toBe(false);
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  describe('follow-up messages', () => {
+    const ticket = { ...ISSUE, key: 'ORD-482', status: 'In Review' };
+    const progress = { id: '21', label: 'Resume work', status: 'In progress', statusCategory: 'indeterminate' };
+    const header = '.gw-page-header__meta .gw-badge';
+
+    beforeEach(() => {
+      api['issue'].mockResolvedValue(ticket);
+      api['issueTransitions'] = vi.fn().mockResolvedValue([progress]);
+      api['transitionIssue'] = vi.fn().mockResolvedValue(progress);
+      api['sendMessage'].mockResolvedValue({ run: idle({ state: 'working' }), queued: false });
+    });
+
+    async function followUp() {
+      const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const box = page.el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      box.value = 'Please check the retry cap.';
+      box.dispatchEvent(new Event('input'));
+      await page.settle();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await page.settle();
+      expect(api['sendMessage']).toHaveBeenCalledOnce();
+      return { ...page, draft: () => page.el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value };
+    }
+
+    it.each([
+      ['idle', 'In Review'], ['working', 'Ready for QA'], ['ready', 'Code review'],
+    ] as const)('moves the reviewed ticket only after the %s run accepts a follow-up', async (state, status) => {
+      api['runs'].mockResolvedValue([idle({ state })]);
+      api['issue'].mockResolvedValue({ ...ticket, status });
+      let accept!: () => void;
+      api['sendMessage'].mockReturnValue(new Promise(resolve => {
+        accept = () => resolve({ run: idle({ state: 'working' }), queued: state !== 'idle' });
+      }));
+      const { text, settle, draft } = await followUp();
+      expect(api['issueTransitions']).not.toHaveBeenCalled();
+      accept();
+      await settle();
+      expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith('tc_1', ticket.key, '21', status, 'In progress');
+      expect(text(header)).toBe('In progress');
+      expect(draft()).toBe('');
+    });
+
+    it('checks the run’s own ticket if the first issue read is still pending', async () => {
+      api['issue'].mockReturnValueOnce(new Promise(() => undefined)).mockResolvedValueOnce(ticket)
+        .mockResolvedValue({ ...ticket, status: 'In Progress' });
+      const move = { ...progress, status: 'In Progress' };
+      api['issueTransitions'].mockResolvedValue([move]);
+      api['transitionIssue'].mockResolvedValue(move);
+      const { text } = await followUp();
+      expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith('tc_1', ticket.key, '21', ticket.status, move.status);
+      expect(text(header)).toBe(move.status);
+    });
+
+    it('uses the fresh status when a cached ticket is refreshed during send', async () => {
+      TestBed.inject(DevelopmentStore).connections.set([JIRA]);
+      TestBed.inject(KnownIssues).remember({ ...ticket, status: 'In Progress' });
+      let read!: (issue: typeof ticket) => void;
+      let accept!: (result: unknown) => void;
+      api['issue'].mockReturnValueOnce(new Promise(resolve => { read = resolve; }));
+      api['sendMessage'].mockReturnValue(new Promise(resolve => { accept = resolve; }));
+      const { text, settle } = await followUp();
+      expect(text(header)).toBe('In Progress');
+      read(ticket);
+      await settle();
+      expect(text(header)).toBe('In Review');
+      accept({ run: idle({ state: 'working' }), queued: false });
+      await settle();
+      expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith('tc_1', ticket.key, '21', ticket.status, progress.status);
+    });
+
+    it('keeps a rejected message in the draft and leaves the ticket alone', async () => {
+      api['sendMessage'].mockRejectedValue(new Error('Not accepted'));
+      const { draft } = await followUp();
+      expect(draft()).toBe('Please check the retry cap.');
+      expect(api['issueTransitions']).not.toHaveBeenCalled();
+    });
+
+    it.each([{ status: 'In Progress', statusCategory: 'indeterminate' }, { status: 'QA complete', statusCategory: 'done' }])(
+      'leaves a ticket in $status alone even when the run is ready for review', async issue => {
+        api['issue'].mockResolvedValue({ ...ticket, ...issue });
+        await followUp();
+        expect(api['issueTransitions']).not.toHaveBeenCalled();
+      });
+
+    it.each(['unavailable', 'changed'])('keeps the message sent when the transition is %s', async reason => {
+      if (reason === 'unavailable') {
+        api['issueTransitions'].mockResolvedValue([{ ...progress, label: 'In progress', status: 'Blocked' }]);
+      } else {
+        api['transitionIssue'].mockRejectedValue(new ApiError('conflict', 409, { detail: 'The status changed.' }));
+      }
+      const { draft, lastToast, text } = await followUp();
+      expect(api['transitionIssue']).toHaveBeenCalledTimes(reason === 'unavailable' ? 0 : 1);
+      expect(draft()).toBe('');
+      expect(text(header)).toBe(ticket.status);
+      expect(lastToast()).toMatchObject({ tone: 'warning', title: expect.stringContaining(ticket.key) });
+    });
+
+    it('keeps the transition with the original ticket across navigation during send', async () => {
+      let accept!: (result: unknown) => void;
+      api['sendMessage'].mockReturnValue(new Promise(resolve => { accept = resolve; }));
+      const { harness, settle, text } = await followUp();
+      api['issue'].mockResolvedValue({ ...ticket, key: 'ORD-483', status: 'Open', statusCategory: 'new' });
+      await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-483', TaskPage);
+      await settle();
+      accept({ run: idle({ state: 'working' }), queued: false });
+      await settle();
+      expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith('tc_1', ticket.key, '21', ticket.status, 'In progress');
+      expect(text(header)).toBe('Open');
+    });
   });
 
   it.each(['quick actions', 'header without a run'])('changes the Jira status directly from the %s', async entry => {
@@ -2032,6 +2150,8 @@ describe('Task: a run that ended', () => {
   });
 
   it('offers to switch after a reported limit and keeps the original conversation attributed to its author', async () => {
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'In Review' });
+    api['issueTransitions'] = vi.fn();
     const source = run({ state: 'failed' });
     const summary = 'The refund test fails.\nNext step: check rounding in the webhook.';
     api['switchContext'].mockResolvedValue({ text: summary, digest: 'previewed-summary' });
@@ -2088,6 +2208,7 @@ describe('Task: a run that ended', () => {
     api['runs'].mockResolvedValue([continued]);
     await click(button('Continue in Codex?', composer));
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(target.id, expect.any(String), [], 1, { onlyAfterSwitch: true, resumeIfNeeded: false });
+    expect(api['issueTransitions']).not.toHaveBeenCalled();
     await TestBed.inject(DevelopmentStore).refreshRuns();
     await settle();
     expect(button('Continue in Codex?')).toBeNull();

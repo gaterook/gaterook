@@ -323,7 +323,8 @@
     <form gwRunComposer [run]="r" [agent]="agentName()" [sticky]="!workspace()" [attr.aria-describedby]="workspace() ? 'tk-reply-recipient' : null"
       [question]="target?.refusal ? null : target?.itemId ?? null"
       [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
-      [review]="ph === 'review'" [asked]="retryShown() ? 'usage-limit' : null" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
+      [review]="ph === 'review'" [asked]="retryShown() ? 'usage-limit' : null" [confirmBypass]="confirmBypass"
+      (followUp)="followUp($event)" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
       <gw-agent-account-picker controlId="tk-reply-agent" [agent]="r.agent" [agentName]="agentName()"
         [accountId]="r.accountId" [accountName]="runAccount()?.name ?? ''" [choices]="choices()"
         [disabled]="!canSwitch() || !!busy()" [note]="agentPickerNote()"

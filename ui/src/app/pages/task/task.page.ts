@@ -21,7 +21,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import { DevelopmentApi, RunActions, Issue, Run, RunApproval, RunDiff, RunItem, RunPreview, SwitchContext } from '../../core/api/development.api';
+import { DevelopmentApi, RunActions, Issue, Run, RunApproval, RunDiff, RunItem, RunPreview, RunSent, SwitchContext } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
@@ -40,7 +40,7 @@ import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { runCard } from '../tasks/agents-at-work';
 import { GwIssueStatus } from '../tasks/issue-status';
-import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
+import { issueKind, priorityMark, statusGroup, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwAgentAccountPicker } from './agent-account-picker';
 import { GwBranchBadge } from './branch-badge';
@@ -945,6 +945,42 @@ export class TaskPage {
       main.removeEventListener('scroll', scrolled);
       for (const event of interactions) main.removeEventListener(event, interacted);
     });
+  }
+
+  /** A follow-up resumes work on a ticket in review, regardless of the run's own phase. */
+  protected async followUp(request: Promise<RunSent>): Promise<void> {
+    if (this.statusChange()) return;
+    const original = this.seeded ? null : this.issue();
+    const sent = await request.catch(() => null); // The composer handles a failed send.
+    if (!sent) return;
+    const { connectionId, key } = sent.run;
+    const here = () => !this.destroyRef.destroyed && this.connection() === connectionId && this.key() === key;
+    // The fresh read can replace a cached ticket while sending. Never decide from a list or cache entry alone.
+    const current = here() && !this.seeded ? this.issue() : original;
+    const issue = current ?? await this.api.issue(connectionId, key).catch(() => null);
+    if (!issue || issue.connectionId !== connectionId || issue.key !== key || statusGroup(issue) !== 'review') return;
+
+    if (here() && this.statusChange()) return;
+    const change = this.moveToProgress(issue);
+    if (here()) await this.ticketStatusChanged(change);
+  }
+
+  private async moveToProgress(issue: Issue): Promise<Issue | null> {
+    const { connectionId, key, status } = issue;
+    const title = `Message sent, but ${key} couldn’t move to In progress`;
+    try {
+      const choices = await this.api.issueTransitions(connectionId, key);
+      const move = choices.find(t => t.status.toLowerCase() === 'in progress' && statusGroup(t) === 'progress');
+      if (!move) {
+        this.toasts.show({ tone: 'warning', title, body: `No transition from ${status} to In progress is available.` });
+        return null;
+      }
+      const moved = await this.api.transitionIssue(connectionId, key, move.id, status, move.status);
+      return { ...issue, status: moved.status, statusCategory: moved.statusCategory };
+    } catch (error) {
+      this.toasts.show({ tone: 'warning', title, body: problem(error, title).detail });
+      return null;
+    }
   }
 
   protected async ticketStatusChanged(change: Promise<Issue | null>): Promise<void> {

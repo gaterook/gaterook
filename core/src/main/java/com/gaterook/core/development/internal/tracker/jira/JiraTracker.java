@@ -941,7 +941,8 @@ public class JiraTracker implements IssueTracker {
     for (JsonNode t : body.path("transitions")) {
       String id = t.path("id").asString("");
       String label = t.path("name").asString("");
-      String status = cut(t.path("to").path("name").asString(label), 64);
+      // A workflow action's label alone cannot establish where it moves the issue.
+      String status = cut(t.path("to").path("name").asString(""), 64);
       String category = t.at("/to/statusCategory/key").asString("");
       if (DIGITS.matcher(id).matches() && !status.isBlank() && t.path("isAvailable").asBoolean(true)) {
         choices.add(new IssueTransition(id, label.isBlank() ? status : cut(label, 128), status,

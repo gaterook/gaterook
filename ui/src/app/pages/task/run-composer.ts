@@ -11,7 +11,7 @@ import {
   output,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Run } from '../../core/api/development.api';
+import { DevelopmentApi, Run, RunSent } from '../../core/api/development.api';
 import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
@@ -78,6 +78,8 @@ export class GwRunComposer {
   readonly replyContext = input('');
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
+  /** The page can follow a message to acceptance even when navigation removes this composer. */
+  readonly followUp = output<Promise<RunSent>>();
   readonly sent = output<Run>();
   readonly refreshRun = output<void>();
 
@@ -247,10 +249,12 @@ export class GwRunComposer {
       } else {
         const attachments = added.map(a => a.attachment);
         const generation = run.agentGeneration ?? 0;
-        const sent = await this.api.sendMessage(
+        const request = this.api.sendMessage(
           run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
           { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run), ...(later ? { later } : {}) },
         );
+        if (!continuing) this.followUp.emit(request);
+        const sent = await request;
         if (stillHere() && this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }
