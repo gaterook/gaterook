@@ -25,7 +25,7 @@ import { DevelopmentApi, RunActions, Issue, Run, RunApproval, RunDiff, RunItem, 
 import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
-import { DevelopmentStore } from '../../core/stores/development.store';
+import { DevelopmentStore, canSolveReply } from '../../core/stores/development.store';
 import { KnownIssues } from '../../core/stores/known-issues.store';
 import { RunDiffs } from '../../core/stores/run-diffs.store';
 import { TimeService } from '../../core/time/time.service';
@@ -424,8 +424,26 @@ export class TaskPage {
   protected readonly turnOpen = computed(() => {
     const r = this.run();
     return !!r && r.id === this.conversationRun()?.id && (r.state === 'idle' || r.state === 'ready')
-      && !r.waiting && !this.awaitingMessage() && !inBackground(r) && this.phase() === 'work';
+      && !r.replySolved && !r.waiting && !this.awaitingMessage() && !inBackground(r) && this.phase() === 'work';
   });
+  protected readonly canToggleReply = computed(() => {
+    const run = this.run();
+    return !!run && canSolveReply(run) && !this.awaitingMessage() && this.phase() === 'work'
+      && !this.waitingQuestion() && !this.approvals();
+  });
+
+  protected toggleReply(run: Run): void {
+    if (this.busy() || !this.canToggleReply() || this.run() !== run) return;
+    // Changing the priority of the default run must not switch conversations under the person.
+    if (this.several() && this.chosen() !== run.id) {
+      this.chosen.set(run.id);
+      void this.router.navigate([], {
+        relativeTo: this.route, queryParams: { run: run.id }, queryParamsHandling: 'merge', replaceUrl: true,
+      });
+    }
+    this.store.setReplySolved(run, !run.replySolved);
+  }
+
   /** The agent's turn ended while work it left running in the background goes on: it goes on by itself after it. */
   protected readonly backgroundWork = computed(() => {
     const r = this.run();
@@ -513,14 +531,15 @@ export class TaskPage {
   /** Steps done and in all, and the 1-based number of the step in progress (null between steps). */
   protected readonly progress = computed(() => {
     const steps = this.planned();
-    const summary = this.run()?.plan;
+    const run = this.run();
+    const summary = run?.plan;
     if (steps?.steps.length) {
-      const at = steps.steps.findIndex(step => step.status === 'current');
+      const at = run?.replySolved ? -1 : steps.steps.findIndex(step => step.status === 'current');
       return { done: steps.done, total: steps.steps.length, step: at < 0 ? null : at + 1 };
     }
     // The summary names the step in progress but not where it is: it follows the ones done.
     return summary?.total
-      ? { done: summary.done, total: summary.total, step: summary.current ? Math.min(summary.done + 1, summary.total) : null }
+      ? { done: summary.done, total: summary.total, step: summary.current && !run?.replySolved ? Math.min(summary.done + 1, summary.total) : null }
       : null;
   });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));

@@ -16,7 +16,7 @@ import { GwTabs } from '../../kit/tabs';
 import { agentName } from '../agents/agents.data';
 import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
 import { TaskDraftStore } from '../task/task-draft.store';
-import { StartChoice, atWork, awaitsReview, byUrgency, inProgress, openingRun, runsOfIssue, startChoices, waitsForYou } from '../task/task.data';
+import { StartChoice, atWork, byUrgency, inProgress, openingRun, runsOfIssue, settled, startChoices, waitsForYou } from '../task/task.data';
 import { EventStream } from '../../core/events/event-stream';
 import { RunCard, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
@@ -62,21 +62,21 @@ export function taskLists(
   const lists: Record<TabId, TaskRow[]> = { you: [], todo: [], work: [], done: [] };
   const byIssue = new Map(issues.map(i => [taskId(i.connectionId, i.key), i]));
   const shown = new Map<string, { readonly run: Run; readonly opening: Run }>();
-  const inReview = new Set<string>();
+  const settledIssues = new Set<string>();
   for (const r of runs) {
     const id = taskId(r.connectionId, r.key);
-    if (shown.has(id) || inReview.has(id)) continue;
+    if (shown.has(id) || settledIssues.has(id)) continue;
     const all = runsOfIssue(runs, r.connectionId, r.key);
     const opening = openingRun(all);
     if (!opening) continue;
-    if (byIssue.get(id)?.statusCategory === 'done' || !awaitsReview(opening)) {
+    if (byIssue.get(id)?.statusCategory === 'done' || !settled(opening)) {
       shown.set(id, { run: opening, opening });
       continue;
     }
-    // The run its page opens with finished and waits for a review. Another of its runs may still work.
-    const other = openingRun(all.filter((x) => !awaitsReview(x)));
-    if (other && atWork(other)) shown.set(id, { run: other, opening });
-    else inReview.add(id);
+    // The run its page opens with is settled. Another of its runs may still work.
+    const other = openingRun(all.filter(atWork));
+    if (other) shown.set(id, { run: other, opening });
+    else settledIssues.add(id);
   }
   for (const { run, opening } of [...shown.values()].sort((a, b) => byUrgency(a.run, b.run))) {
     const issue = byIssue.get(taskId(run.connectionId, run.key));
@@ -84,21 +84,21 @@ export function taskLists(
     const tab = done ? 'done' : waitsForYou(run) ? 'you' : inProgress(run) ? 'work' : 'todo';
     const card = runCard(run, agents, runs);
     // A done task's finished work waits for no review: the row says neither Ready for review nor Review changes.
-    const settled = done && awaitsReview(run);
+    const hideState = done && settled(run);
     lists[tab].push({
       id: taskId(run.connectionId, run.key),
       key: run.key,
       title: run.title,
       link: run === opening ? { connection: run.connectionId, key: run.key } : { connection: run.connectionId, key: run.key, run: run.id },
-      run: settled ? { ...card, action: null } : card,
-      showsState: !settled,
+      run: hideState ? { ...card, action: null } : card,
+      showsState: !hideState,
       caption: issue?.status ?? '',
     });
   }
   lists.done.sort((a, b) => ended(b.run!.run).localeCompare(ended(a.run!.run)));
   for (const issue of issues) {
     const id = taskId(issue.connectionId, issue.key);
-    if (shown.has(id) || inReview.has(id) || !inTaskList(issue, 'mine')) continue;
+    if (shown.has(id) || settledIssues.has(id) || !inTaskList(issue, 'mine')) continue;
     lists[issue.statusCategory === 'done' ? 'done' : 'todo'].push({
       id,
       key: issue.key,

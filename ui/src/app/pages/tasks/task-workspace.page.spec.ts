@@ -384,6 +384,24 @@ it('keeps a long filter label from wrapping under the pointer before the remove 
   expect(document.activeElement).toBe(get('#work-search'));
 });
 
+it('removes a solved reply from Needs you until a new turn needs attention', async () => {
+  const reply = run({ state: 'ready', plan: { done: 2, total: 4, current: 'Choose a retry limit' } });
+  api.runs.mockResolvedValue([reply]);
+  const { root, rows, harness, pane } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  await needsYouOnly(root, harness, true);
+  expect(rows().map(row => row.title)).toEqual([ISSUE.title]);
+  const store = TestBed.inject(DevelopmentStore);
+  store.setReplySolved(reply, true);
+  await harness.fixture.whenStable();
+  expect(rows()).toHaveLength(0);
+  expect(pane()?.key()).toBe(ISSUE.key);
+  api.runs.mockResolvedValue([{ ...reply, seq: reply.seq + 1 }]);
+  await store.refreshRuns();
+  await harness.fixture.whenStable();
+  expect(rows().map(row => row.title)).toEqual([ISSUE.title]);
+});
+
 it('filters by attention, status view and type while the selected conversation stays open', async () => {
   const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
   await vi.waitFor(() => expect(rows()).toHaveLength(3));

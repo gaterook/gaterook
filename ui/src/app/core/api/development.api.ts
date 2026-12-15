@@ -689,6 +689,10 @@ export interface Run {
   readonly error: string | null;
   /** The agent's latest reported progress, with its current step when one remains. */
   readonly plan?: RunPlan | null;
+  /** Latest work on an unfinished plan's turn, excluding program notices and usage updates. */
+  readonly replySeq?: number | null;
+  /** Local to the desktop. DevelopmentStore sets this only for the reply wait the person marked solved. */
+  readonly replySolved?: boolean;
   /** The person's messages awaiting delivery to this agent, in dispatch order. */
   readonly queue?: readonly QueuedMessage[];
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */

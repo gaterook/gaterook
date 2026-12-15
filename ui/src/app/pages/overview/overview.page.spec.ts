@@ -125,6 +125,21 @@ describe('taskLists', () => {
     expect(lists.done[0].run!.action).toBeNull();
     expect(lists.done[0].link).toEqual({ connection: 'tc_1', key: 'GR-7' });
   });
+
+  it('keeps solved waits out of the queues without hiding another run or changing a ticket to Done', () => {
+    const solved = run({ state: 'ready', replySolved: true, plan: { done: 1, total: 2, current: 'Confirm' } });
+    const lists = taskLists([
+      solved,
+      { ...solved, key: 'OPEN-2', id: 'solved' },
+      { ...solved, key: 'DONE-3', id: 'closed' },
+      run({ key: 'OPEN-2', id: 'other', waiting: 'question' }),
+    ], [issue(solved.key, 'Still open'), issue('DONE-3', 'Delivered', { statusCategory: 'done' })], AGENTS);
+    expect(lists.you.map(row => row.run?.run.id)).toEqual(['other']);
+    expect(lists.work).toEqual([]);
+    expect(lists.todo).toEqual([]);
+    expect(keys(lists.done)).toEqual(['DONE-3']);
+    expect(lists.done[0].run?.action).toBeNull();
+  });
 });
 
 describe('Overview', () => {

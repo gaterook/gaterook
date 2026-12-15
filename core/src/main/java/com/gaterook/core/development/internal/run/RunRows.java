@@ -87,6 +87,10 @@ public final class RunRows {
     return readTx.execute(s -> items.maxSeq(id));
   }
 
+  public long replySeq(String id) {
+    return readTx.execute(s -> items.replySeq(id));
+  }
+
   /** The current agent's latest item of this kind. Earlier agents' plans stay in the transcript. */
   public Optional<DevelopmentRunItemEntity> lastItem(String id, String kind) {
     return readTx.execute(s -> items.findFirstByRunIdAndKindInOrderByPositionDesc(id, List.of(kind, "agent-switch"))

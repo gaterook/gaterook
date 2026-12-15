@@ -19,6 +19,13 @@ public interface DevelopmentRunItemRepository
   @Query("select coalesce(max(i.seq), 0) from DevelopmentRunItemEntity i where i.runId = :runId")
   long maxSeq(@Param("runId") String runId);
 
+  /** A mode change, an idle program closing or a usage report does not start a new reply wait. */
+  @Query("""
+      select coalesce(max(i.seq), 0) from DevelopmentRunItemEntity i
+      where i.runId = :runId and i.kind not in ('notice', 'usage')
+      """)
+  long replySeq(@Param("runId") String runId);
+
   /** Items of these kinds still open: a permission request or a question that waits. */
   List<DevelopmentRunItemEntity> findByRunIdAndKindInAndDoneFalse(String runId, Collection<String> kinds);
 

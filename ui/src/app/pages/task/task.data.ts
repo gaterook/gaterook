@@ -130,7 +130,7 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan' | 'background'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan' | 'background' | 'replySolved'> & { readonly approvals?: number };
 
 /**
  * Whether the agent's turn ended while work it left running in the background goes on: its program goes on by itself
@@ -156,12 +156,17 @@ export function needsYouOn(run: RunState, issueDone: boolean): boolean {
   if (active(run) && (run.waiting !== null || !!run.approvals)) return true;
   // An agent with work running in the background goes on by itself when it ends.
   if (inBackground(run)) return false;
-  return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !issueDone;
+  return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !run.replySolved && !issueDone;
 }
 
 /** Whether the agent finished and its work waits for a review: Ready for review. */
 export function awaitsReview(run: RunState): boolean {
   return runStatus(run).fragment === 'tk-review';
+}
+
+/** The ticket tracks finished work and replies the person has already dealt with. */
+export function settled(run: RunState): boolean {
+  return !!runStatus(run).settled;
 }
 
 /**
@@ -174,7 +179,7 @@ export function waitsForYou(run: RunState): boolean {
 
 /** Whether the run waits for the person or its agent works: the runs Agents at work lists. */
 export function atWork(run: RunState): boolean {
-  return inProgress(run) && !awaitsReview(run);
+  return inProgress(run) && !settled(run);
 }
 
 /** The runs keeping this account busy. An idle chat can stay open after its work ends. */
@@ -193,6 +198,8 @@ export function runsNow(n: number): string {
 
 export interface RunStatus {
   readonly label: string;
+  /** This turn no longer belongs in Agents at work or Overview's open queues. */
+  readonly settled?: boolean;
   readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info' | 'brand';
   readonly icon: string | null;
   /** A badge for what waits for the person; a status dot for the rest. */
@@ -235,10 +242,13 @@ export function runStatus(run: RunState): RunStatus {
   switch (run.state) {
     case 'idle':
     case 'ready':
+      if (run.replySolved)
+        return { label: 'Solved', tone: 'success', icon: 'circle-check', badge: false, fragment: null, rank: 4, settled: true };
       if (phaseOf(run) === 'work')
         return { label: 'Waiting for your reply', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
       return {
         label: 'Ready for review',
+        settled: true,
         tone: 'success',
         icon: 'circle-check',
         badge: true,
