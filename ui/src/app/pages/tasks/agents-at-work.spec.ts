@@ -53,12 +53,35 @@ describe('Agents at work', () => {
     expect(host.querySelector('li .gw-text-small')!.textContent).toBe('Step 3 of 5: Run the web tests');
   });
 
-  it('keeps a finished conversation available for review after the agent exits', () => {
-    const host = mount([run({ state: 'ready' })]);
-    expect(host.querySelector('.gw-counter')?.textContent).toContain('1 need you');
-    expect(host.querySelector('li .gw-badge')?.textContent).toContain('Ready for review');
-    expect(host.querySelector('.gw-client-card__actions a')?.getAttribute('href')).toContain('#tk-review');
-    expect(host.querySelector('li .gw-text-caption')?.textContent).toContain('finished');
+  it('leaves finished work that waits for a review to its ticket and counts only what waits for you', () => {
+    const host = mount([
+      run({ id: 'review', key: 'GR-66', state: 'ready', plan: { done: 4, total: 4, current: null } }),
+      run({ id: 'finished', key: 'GR-65', state: 'idle' }),
+      run({ id: 'working', key: 'GR-67', state: 'working' }),
+    ]);
+    expect([...host.querySelectorAll('li h3 a')].map((a) => a.textContent)).toEqual(['GR-67']);
+    expect(host.querySelector('.gw-counter')).toBeNull();
+    expect(host.querySelector('ul')!.getAttribute('aria-label')).toBe('Runs, 1');
+    expect(host.textContent).not.toContain('Ready for review');
+  });
+
+  it('is left out while every run finished and waits for a review', () => {
+    const host = mount([run({ state: 'ready' }), run({ id: 'run_2', key: 'PAY-312', state: 'idle' })]);
+    expect(host.querySelector('section')).toBeNull();
+  });
+
+  it('keeps a run whose agent waits for your reply after it exits, first and counted', () => {
+    const host = mount([
+      run({ id: 'working', key: 'GR-67', state: 'working' }),
+      run({ id: 'reply', key: 'GR-24', state: 'ready', endedAt: '2026-10-22T13:00:00Z',
+        plan: { done: 4, total: 5, current: 'Confirm the commit message' } }),
+    ]);
+    expect(host.querySelector('#tk-runs-t')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Agents at work , 1 need you');
+    expect([...host.querySelectorAll('li h3 a')].map((a) => a.textContent)).toEqual(['GR-24', 'GR-67']);
+    expect(host.querySelector('li .gw-badge')?.textContent).toContain('Waiting for your reply');
+    expect(host.querySelector('.gw-client-card__actions a')?.textContent).toContain('Answer');
+    expect(host.querySelector('.gw-client-card__actions a')?.getAttribute('href')).toContain('#tk-reply');
+    expect(host.querySelector('li .gw-text-caption')?.textContent).toContain('started 2 min ago');
   });
 
   it('is left out while no agent is at work', () => {

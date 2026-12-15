@@ -659,17 +659,18 @@ describe('Tasks: tickets', () => {
       run('WEB-90', { state: 'stopped' }),
     ]);
     const { el, text, rows, href } = await render();
+    // ORD-482's finished work waits for a review, which its ticket keeps track of: the header and the section leave it out.
     expect(text('.gw-page-header__meta')).toBe(
-      '1 ticket system connected Synced 2 min ago Ticket systems 4 runs, 3 need you AI apps and accounts',
+      '1 ticket system connected Synced 2 min ago Ticket systems 3 runs, 2 need you AI apps and accounts',
     );
-    expect(text('#tk-runs-t')).toBe('Agents at work , 3 need you');
+    expect(text('#tk-runs-t')).toBe('Agents at work , 2 need you');
     const section = el.querySelector('[aria-labelledby="tk-runs-t"]')!;
     expect(text('.gw-section__description', section)).toBe(
       "An agent that asks something stops until you answer. Those come first; the others keep working while you're away.",
     );
     expect(href('.gw-section__actions a', section)).toBe('/activity?q=client:claude-code');
     expect(section.querySelector('ul')!.getAttribute('aria-label')).toBe(
-      'Runs, 4, the 3 that need you first',
+      'Runs, 3, the 2 that need you first',
     );
     // One compact row per run: the key and title, its status, where it is in its plan, who runs it, one action.
     const cards = Array.from(section.querySelectorAll('li')).map((c) => ({
@@ -701,15 +702,6 @@ describe('Tasks: tickets', () => {
         to: '/tasks/task?connection=tc_1&key=PAY-311#tk-reply',
       },
       {
-        key: 'ORD-482',
-        link: '/tasks/task?connection=tc_1&key=ORD-482',
-        status: 'Ready for review',
-        plan: 'All 5 steps done',
-        description: 'Claude Code · Work · here in GateRook · finished 2 min ago',
-        action: 'Review changes of ORD-482',
-        to: '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
-      },
-      {
         key: 'ORD-477',
         link: '/tasks/task?connection=tc_1&key=ORD-477',
         status: 'Working',
@@ -720,7 +712,7 @@ describe('Tasks: tickets', () => {
       },
     ]);
 
-    // The issues with a run say whose it is and what it waits for, and open its task.
+    // The issues with a run say whose it is and what it waits for, a review included, and open its task.
     const [ord, pay] = rows();
     expect(text('td:nth-child(4)', ord)).toBe('CC Claude Code · Work Ready for review');
     expect(ord.querySelector('td:nth-child(4) .gw-text-caption > span')!.className).toContain('gw-fg-success');
@@ -730,20 +722,19 @@ describe('Tasks: tickets', () => {
     expect(pay.querySelector('td:nth-child(4) .gw-text-caption > span')!.className).toContain('gw-fg-warning');
   });
 
-  it('says which of a task’s runs each row of Agents at work is and opens it, and the issue on the run that needs you', async () => {
+  it('says which of a task’s runs each row of Agents at work is and opens it, and the issue on the run its page opens with', async () => {
     api['runs'].mockResolvedValue([
       run('ORD-482', { id: 'run_a', state: 'idle', createdAt: '2026-10-22T12:00:00Z' }),
       run('ORD-482', { id: 'run_b', createdAt: '2026-10-22T12:10:00Z' }),
       run('ORD-482', { id: 'run_c', state: 'stopped', createdAt: '2026-10-22T12:20:00Z' }),
     ]);
     const { el, text, rows, href } = await render();
-    // A stopped run has no row; it still counts among the task's runs.
+    // Neither the finished run nor the stopped one has a row; both still count among the task's runs.
     const section = el.querySelector('[aria-labelledby="tk-runs-t"]')!;
     expect(Array.from(section.querySelectorAll('li')).map((c) => [text('.gw-client-card__main .gw-text-caption', c), href('h3 a', c)])).toEqual([
-      ['Claude Code · Work · here in GateRook · finished 2 min ago · 1 of 3 runs', '/tasks/task?connection=tc_1&key=ORD-482&run=run_a'],
       ['Claude Code · Work · here in GateRook · started 2 min ago · 2 of 3 runs', '/tasks/task?connection=tc_1&key=ORD-482&run=run_b'],
     ]);
-    expect(href('.gw-client-card__actions .gw-btn', section)).toBe('/tasks/task?connection=tc_1&key=ORD-482&run=run_a#tk-review');
+    expect(href('.gw-client-card__actions .gw-btn', section)).toBe('/tasks/task?connection=tc_1&key=ORD-482&run=run_b');
     // The issue shows the run its page opens with and how many there are, and opens the page as it is.
     const ord = rows().find((r) => text('th .gw-mono', r) === 'ORD-482')!;
     expect(text('td:nth-child(4)', ord)).toBe('CC Claude Code · Work Ready for review · 1 of 3 runs');

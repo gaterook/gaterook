@@ -89,6 +89,42 @@ describe('taskLists', () => {
     expect(keys(lists.work)).toEqual(['PAY-1']);
     expect(lists.done).toEqual([]);
   });
+
+  it('leaves an open task’s finished work to its ticket and shows another of its runs that still works', () => {
+    const lists = taskLists(
+      [
+        run({ id: 'review', key: 'GR-66', state: 'ready', plan: { done: 4, total: 4, current: null } }),
+        run({ id: 'reply', key: 'GR-24', state: 'ready', plan: { done: 4, total: 5, current: 'Confirm the commit message' } }),
+        run({ id: 'finished', key: 'GR-65', state: 'idle', createdAt: '2026-10-22T09:00:00Z' }),
+        run({ id: 'second', key: 'GR-65', state: 'working', createdAt: '2026-10-22T10:00:00Z' }),
+        run({ id: 'ended', key: 'GR-64', state: 'idle', createdAt: '2026-10-22T09:00:00Z' }),
+        run({ id: 'stopped', key: 'GR-64', state: 'stopped', createdAt: '2026-10-22T10:00:00Z', endedAt: '2026-10-22T10:30:00Z' }),
+      ],
+      // GR-66 is yours and open: its finished work still keeps it off To do.
+      [issue('GR-66', 'Make Jira title editable', { status: 'In Progress' })],
+      AGENTS,
+    );
+    expect(keys(lists.you)).toEqual(['GR-24']);
+    expect(lists.you[0].run!.status.label).toBe('Waiting for your reply');
+    expect(keys(lists.work)).toEqual(['GR-65']);
+    // Its page would open with the finished run, so the row opens the run it shows.
+    expect(lists.work[0].link).toEqual({ connection: 'tc_1', key: 'GR-65', run: 'second' });
+    // A stopped run beside finished work doesn't make the task one to do.
+    expect(keys(lists.todo)).toEqual([]);
+    expect(keys(lists.done)).toEqual([]);
+  });
+
+  it('shows a done task’s finished work under Done without asking for a review', () => {
+    const lists = taskLists(
+      [run({ key: 'GR-7', state: 'ready', plan: { done: 3, total: 3, current: null }, endedAt: '2026-10-22T13:00:00Z' })],
+      [issue('GR-7', 'Startup copy', { status: 'Done', statusCategory: 'done' })],
+      AGENTS,
+    );
+    expect(keys(lists.done)).toEqual(['GR-7']);
+    expect(lists.done[0].showsState).toBe(false);
+    expect(lists.done[0].run!.action).toBeNull();
+    expect(lists.done[0].link).toEqual({ connection: 'tc_1', key: 'GR-7' });
+  });
 });
 
 describe('Overview', () => {
@@ -342,16 +378,21 @@ describe('Overview', () => {
   it('reads the issue of work that neither list has before it shows the first lists', async () => {
     const finished = run({ key: 'GR-24', title: 'Fix the login', state: 'ready', endedAt: '2026-10-22T10:00:00Z' });
     let answer!: (value: Issue) => void;
-    const { el, fixture, rows, counts } = await render({ runs: [finished], readIssue: () => new Promise(resolve => { answer = resolve; }) });
+    const { el, fixture, rows, counts, text } = await render({ runs: [finished], readIssue: () => new Promise(resolve => { answer = resolve; }) });
     expect(api.issue).toHaveBeenCalledExactlyOnceWith('tc_1', 'GR-24');
     expect(el.querySelector('.gw-status--checking')).not.toBeNull();
     expect(counts()).toEqual([]);
     answer(issue('GR-24', 'Fix the login', { status: 'Done', statusCategory: 'done' }));
     await settle(fixture);
-    // A done issue's finished work waits for nobody, as Tasks says.
+    // A done issue's finished work waits for nobody, as Tasks says: its row names no review and only opens the task.
     expect(rows('you')).toEqual([]);
     expect(rows('done')).toEqual(['GR-24']);
     expect(counts()).toEqual(['0', '1', '0', '1']);
+    expect(el.querySelector('#ov-done .gw-toolbar .gw-badge, #ov-done .gw-toolbar .gw-status')).toBeNull();
+    expect(el.querySelector('#ov-done')!.textContent).not.toContain('Ready for review');
+    expect(text('#ov-done .gw-client-card__main p')).toBe('Done · Claude Code · Personal · finished 6 min ago');
+    expect(text('#ov-done .gw-client-card__actions a')).toBe('Open task GR-24');
+    expect(el.querySelector('#ov-done .gw-client-card__actions a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=GR-24');
   });
 
   it('shows the last task lists and projects at once when Overview opens again and refreshes them in the background', async () => {
@@ -417,7 +458,8 @@ describe('Overview', () => {
   });
 
   it('keeps the previous task lists through a failed status refresh and applies the retry together', async () => {
-    const { el, fixture, rows, click } = await render({ runs: [run({ key: 'ORD-470', state: 'idle' })] });
+    const reply = run({ key: 'ORD-470', state: 'idle', plan: { done: 1, total: 2, current: 'Page the orders API' } });
+    const { el, fixture, rows, click } = await render({ runs: [reply] });
     expect(rows('done')).toEqual(['ORD-470']);
     const assigned = issue('PAY-312', 'Review the next refund');
     let fail!: (reason: Error) => void;
@@ -477,7 +519,9 @@ describe('Overview', () => {
     const { el, text } = await render({ pending: 0, runs: [RUNS[1]] });
     expect(el.querySelector('#ov-approvals')).toBeNull();
     expect(text('#ov-you .gw-empty__title')).toBe('No task needs you');
-    expect(text('#ov-you .gw-empty__text')).toContain('1 agent is working.');
+    expect(text('#ov-you .gw-empty__text')).toBe(
+      '1 agent is working. A task comes back here when its agent asks something or waits for an approval.',
+    );
   });
 
   it('waits for run status before classifying issues or declaring that nothing needs attention', async () => {
@@ -518,15 +562,15 @@ describe('Overview', () => {
   it('says how many runs a task has and still opens its task page without naming a run', async () => {
     const { el, text } = await render({
       runs: [
-        run({ id: 'r1', key: 'ORD-482', state: 'idle', createdAt: '2026-10-22T09:00:00Z' }),
+        run({ id: 'r1', key: 'ORD-482', state: 'idle', waiting: 'question', createdAt: '2026-10-22T09:00:00Z' }),
         run({ id: 'r2', key: 'ORD-482', state: 'stopped', createdAt: '2026-10-22T10:00:00Z', endedAt: '2026-10-22T10:30:00Z' }),
         run({ id: 'r3', key: 'PAY-318' }),
       ],
     });
-    // The row shows the run its page opens with, the one that waits for a review, and how many runs there are.
-    expect(text('#ov-you .gw-client-card__main p')).toMatch(/ · finished 6 min ago · 1 of 2 runs$/);
+    // The row shows the run its page opens with, the one that asked a question, and how many runs there are.
+    expect(text('#ov-you .gw-client-card__main p')).toMatch(/ · started 6 min ago · 1 of 2 runs$/);
     expect(el.querySelector('#ov-you h3 a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(el.querySelector('#ov-you .gw-client-card__actions a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=ORD-482#tk-review');
+    expect(el.querySelector('#ov-you .gw-client-card__actions a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=ORD-482#tk-reply');
     // A task with one run says nothing of runs.
     expect(text('#ov-work .gw-client-card__main p')).toMatch(/ · started 6 min ago$/);
   });

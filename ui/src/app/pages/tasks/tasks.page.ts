@@ -37,10 +37,10 @@ import { ToastService } from '../../kit/toast.service';
 import { agentName, agentStatus } from '../agents/agents.data';
 import {
   StartChoice,
-  inProgress,
-  needsYou,
+  atWork,
   runOfIssue,
   startChoices,
+  waitsForYou,
 } from '../task/task.data';
 import { GwAgentsAtWork, RunCard, planLine, runCard } from './agents-at-work';
 import { groupIssues, inTaskList, issueKind, priorityMark, statusTone } from './issues.data';
@@ -286,8 +286,8 @@ export class TasksPage {
     startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute()),
   );
   /** The header counts the runs shown in Agents at work. */
-  protected readonly working = computed(() => (this.store.runs() ?? []).filter(inProgress));
-  protected readonly needYou = computed(() => this.working().filter(needsYou).length);
+  protected readonly working = computed(() => (this.store.runs() ?? []).filter(atWork));
+  protected readonly needYou = computed(() => this.working().filter(waitsForYou).length);
   /** "3 runs, 2 need you". */
   protected readonly runsText = computed(() => {
     const n = this.working().length;

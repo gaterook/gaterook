@@ -6,7 +6,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
-import { RunStatus, accountOf, byUrgency, inProgress, needsYou, runPosition, runStatus } from '../task/task.data';
+import { RunStatus, accountOf, atWork, byUrgency, runPosition, runStatus, waitsForYou } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
 export interface RunCard {
@@ -60,9 +60,10 @@ export function runMoment(run: Run, review: boolean): { readonly verb: string; r
 }
 
 /**
- * Agents at work (kit tasks.html): one compact row per run whose agent still runs, those that wait for the person
- * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity. A task
- * with several runs says how many on each of its rows, and each row opens its own run.
+ * Agents at work (kit tasks.html): one compact row per run whose agent works or waits for the person, those that wait
+ * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity. Finished
+ * work that waits for a review has no row: its ticket keeps track of it. A task with several runs says how many on
+ * each of its rows, and each row opens its own run.
  */
 @Component({
   selector: 'gw-agents-at-work',
@@ -80,8 +81,7 @@ export function runMoment(run: Run, review: boolean): { readonly verb: string; r
         </header>
         <ul class="gw-card" role="list" [attr.aria-label]="'Runs, ' + working().length + (needYou() ? ', the ' + needYou() + ' that need you first' : '')">
           @for (w of working(); track w.run.id) {
-            @let finished = w.status.fragment === 'tk-review';
-            @let at = finished ? (w.run.endedAt ?? w.run.updatedAt) : w.run.createdAt;
+            @let at = w.run.createdAt;
             <li>
               @if (!$first) {<hr class="gw-divider" aria-hidden="true">}
               <div class="gw-client-card__row">
@@ -96,7 +96,7 @@ export function runMoment(run: Run, review: boolean): { readonly verb: string; r
                     }
                   </div>
                   @if (plan(w.run); as step) {<p class="gw-text-small gw-fg-secondary">{{ step }}</p>}
-                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ finished ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
+                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · started <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
                 </div>
                 <div class="gw-client-card__actions">
                   @if (w.action; as a) {
@@ -121,11 +121,12 @@ export class GwAgentsAtWork {
 
   protected readonly working = computed(() =>
     (this.store.runs() ?? [])
-      .filter(inProgress)
+      .filter(atWork)
       .sort(byUrgency)
       .map((r) => runCard(r, this.store.agents(), this.store.runs())),
   );
-  protected readonly needYou = computed(() => this.working().filter((w) => needsYou(w.run)).length);
+  /** The counter: the runs that stop until the person answers. */
+  protected readonly needYou = computed(() => this.working().filter((w) => waitsForYou(w.run)).length);
   /** Their calls in Activity: of every agent at work. */
   protected readonly activityQuery = computed(() =>
     [...new Set(this.working().map((w) => `client:${w.run.agent}`))].join(' '),

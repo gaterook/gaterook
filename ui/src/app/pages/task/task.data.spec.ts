@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, phaseOf, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, workingOf } from './task.data';
+import { atWork, awaitsReview, byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, phaseOf, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, waitsForYou, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -132,6 +132,24 @@ describe('a run’s status', () => {
     // A new agent waiting for its first message waits for nothing in particular.
     expect(needsYou(run({ state: 'idle', needsContext: true }))).toBe(false);
     expect(runStatus(run({ state: 'idle', needsContext: true }))).toMatchObject({ label: 'Ready for your message' });
+  });
+
+  it('waits for you on an approval, a question or a reply, and leaves finished work to its ticket', () => {
+    const plan = { done: 4, total: 5, current: 'Confirm the commit message' };
+    const request = run({ approvals: 1 });
+    const asked = run({ waiting: 'question' });
+    // Its agent ended its turn with steps of its plan left: it waits for your reply, whether its program ended or not.
+    const reply = run({ state: 'ready', plan });
+    const review = run({ state: 'ready', plan: { ...plan, done: 5 } });
+    const finished = run({ state: 'idle' });
+    const working = run();
+    const message = run({ state: 'idle', needsContext: true });
+    const stopped = run({ state: 'stopped' });
+    const all = [request, asked, reply, review, finished, working, message, stopped];
+    expect(all.map(awaitsReview)).toEqual([false, false, false, true, true, false, false, false]);
+    expect(all.map(waitsForYou)).toEqual([true, true, true, false, false, false, false, false]);
+    // Agents at work lists those that wait for you and those at work, a new agent waiting for its first message too.
+    expect(all.map(atWork)).toEqual([true, true, true, false, false, true, true, false]);
   });
 
   it('works in the background while its agent has work running there, and waits for you once it ended', () => {
