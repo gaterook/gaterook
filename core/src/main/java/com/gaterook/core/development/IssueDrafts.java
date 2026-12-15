@@ -16,6 +16,10 @@ import tools.jackson.databind.json.JsonMapper;
 /** One tool-free drafting turn with the pictures the person supplied. The caller owns the conversation and decides whether to file the proposed issue. */
 public final class IssueDrafts {
   public static final int MAX_CLARIFICATIONS = 3;
+  private static final int MAX_ATTEMPTS = 3;
+  private static final Duration ATTEMPT_TIMEOUT = Duration.ofSeconds(45);
+  // Leave time for a full attempt and cleanup before the desktop proxy's 120-second idle timeout.
+  private static final Duration RETRY_WINDOW = Duration.ofSeconds(110).minus(ATTEMPT_TIMEOUT);
   private static final JsonMapper JSON = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
       .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).build();
   static final String INSTRUCTIONS = """
@@ -40,7 +44,8 @@ public final class IssueDrafts {
       Use only supplied facts. Do not invent implementation details, requirements, or claims of completed work.
       Name details that remain open as open points in the description. When mayAsk is false, draft with the
       available details even if information is missing.
-      Keep the title under 256 characters and the description under 8001. Return just the JSON object.""";
+      Keep the title under 256 characters and the description under 8001. Return exactly one JSON object with
+      only the fields shown. Escape quotes and line breaks in strings. Do not add Markdown fences or commentary.""";
 
   public record Clarification(String question, String answer) {}
   public sealed interface Reply permits Question, Proposal {}
@@ -53,12 +58,13 @@ public final class IssueDrafts {
 
   public IssueDrafts(RunService runs, AgentProcessLauncher launcher, Path tmp, Masker masker) {
     this.runs = runs;
-    this.inference = new ToolFreeAgent(launcher, tmp, Duration.ofSeconds(45));
+    this.inference = new ToolFreeAgent(launcher, tmp, ATTEMPT_TIMEOUT);
     this.masker = masker;
   }
 
   public Reply draft(String agent, String accountId, String prompt, List<Clarification> clarifications,
       List<Trackers.ImageInput> images) {
+    long started = System.nanoTime();
     if (!ToolFreeAgent.supports(agent) || accountId == null || accountId.isBlank() || accountId.length() > 128) {
       throw ProblemException.unprocessable("Drafting account", "Choose a signed-in Codex or Claude Code account.", "/accountId");
     }
@@ -74,14 +80,19 @@ public final class IssueDrafts {
           .put("answer", input(turn.answer(), 4_000, "/clarifications/answer"));
     }
     var pictures = Trackers.pictures(images, true);
-    var launch = runs.draftLaunch(agent, accountId);
     // Send text on stdin and escape the CLI's file-mention introducer while preserving its JSON value.
-    String reply = inference.complete(agent, launch, null, false, INSTRUCTIONS,
-        packet.toString().replace("@", "\\u0040"), 40_000, pictures);
-    if (reply == null) {
-      throw ProblemException.conflict("Draft unavailable", "Check that the selected account is signed in and try drafting again.");
+    String request = packet.toString().replace("@", "\\u0040");
+    for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      if (attempt > 1 && System.nanoTime() - started > RETRY_WINDOW.toNanos()) break;
+      var launch = runs.draftLaunch(agent, accountId);
+      String reply = inference.complete(agent, launch, null, false, INSTRUCTIONS, request, 40_000, pictures);
+      if (reply == null) {
+        throw ProblemException.conflict("Draft unavailable", "Check that the selected account is signed in and try drafting again.");
+      }
+      Reply draft = tryDecode(reply, mayAsk);
+      if (draft != null) return draft;
     }
-    return decode(reply, mayAsk);
+    throw ProblemException.conflict("Invalid draft", "The agent did not return a usable question or issue. Try drafting again.");
   }
 
   private String input(String value, int max, String field) {
@@ -91,9 +102,9 @@ public final class IssueDrafts {
     return masked(value.strip());
   }
 
-  Reply decode(String reply, boolean canAsk) {
+  Reply tryDecode(String reply, boolean canAsk) {
     try {
-      JsonNode result = JSON.readTree(reply);
+      JsonNode result = JSON.readTree(withoutFence(reply));
       if (result != null && result.isObject()) {
         String question = value(result, "question", 1_000);
         if (canAsk && result.size() == 1 && question != null) return new Question(question);
@@ -106,7 +117,17 @@ public final class IssueDrafts {
     } catch (JacksonException ignored) {
       // CLI diagnostics or malformed JSON are never presented as an issue.
     }
-    throw ProblemException.conflict("Invalid draft", "The agent did not return a usable question or issue. Try drafting again.");
+    return null;
+  }
+
+  // Unwrap only a complete code block. The entire body still has to be a single, valid JSON object.
+  private static String withoutFence(String reply) {
+    String text = reply.strip();
+    if (!text.startsWith("```") || !text.endsWith("\n```")) return reply;
+    int newline = text.indexOf('\n');
+    String opening = text.substring(0, newline).stripTrailing();
+    if (!opening.equals("```") && !opening.equalsIgnoreCase("```json")) return reply;
+    return text.substring(newline + 1, text.length() - 3);
   }
 
   private String value(JsonNode node, String field, int limit) {

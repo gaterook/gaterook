@@ -2,22 +2,31 @@ package com.gaterook.core.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.internal.agents.AgentCatalog.Launch;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.PipedProcess;
 import com.gaterook.core.development.internal.process.ProcessReaper;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -31,6 +40,78 @@ class IssueDraftsTest {
       new Trackers.ImageInput("image/gif", "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
   @TempDir Path dir;
   private final RunService runs = mock(RunService.class);
+  private final Launch claude = new Launch(Path.of("claude"), List.of(), Map.of("CLAUDE_CONFIG_DIR", "selected"));
+  private final List<ByteArrayOutputStream> prompts = new ArrayList<>();
+
+  @Test
+  void aSingleJsonBlockIsAUsableDraftOnTheFirstAttempt() throws Exception {
+    var drafts = claudeWithPictures("```json\r\n{\"summary\":\"Fix totals\",\"description\":\"Include tax.\"}\r\n```");
+    assertThat(drafts.draft("claude-code", "ac_test", "Fix totals", List.of(), PICTURES))
+        .isEqualTo(new IssueDrafts.Proposal("Fix totals", "Include tax."));
+    assertThat(prompts).hasSize(1);
+  }
+
+  @Test
+  void invalidFirstReplyRetriesWithTheSameMaskedRequestAndPicturesAndStopsAtAQuestion() throws Exception {
+    var drafts = claudeWithPictures("Not JSON", "{\"question\":\"Which total?\"}");
+    String secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    assertThat(drafts.draft("claude-code", "ac_test", "Fix totals @file " + secret, List.of(), PICTURES))
+        .isEqualTo(new IssueDrafts.Question("Which total?"));
+    assertThat(prompts).hasSize(2);
+    String first = prompts.getFirst().toString(StandardCharsets.UTF_8);
+    assertThat(first).contains(Masker.MASK, PICTURES.getFirst().data(), PICTURES.getLast().data())
+        .doesNotContain(secret, "@file");
+    assertThat(prompts.getLast().toString(StandardCharsets.UTF_8)).isEqualTo(first);
+  }
+
+  @Test
+  void theThirdAttemptCanRecoverWithoutAskingAfterThreeAnswers() throws Exception {
+    var drafts = claudeWithPictures("{\"summary\":\"Missing description\"}", "{\"question\":\"More?\"}",
+        "{\"summary\":\"Fix totals\",\"description\":\"Include tax.\"}");
+    var turns = Collections.nCopies(3, new IssueDrafts.Clarification("Which total?", "Invoice"));
+    assertThat(drafts.draft("claude-code", "ac_test", "Fix totals", turns, PICTURES))
+        .isEqualTo(new IssueDrafts.Proposal("Fix totals", "Include tax."));
+    assertThat(prompts).hasSize(3);
+    String first = prompts.getFirst().toString(StandardCharsets.UTF_8);
+    assertThat(first).contains("Invoice");
+    assertThat(prompts).allSatisfy(p -> assertThat(p.toString(StandardCharsets.UTF_8)).isEqualTo(first));
+  }
+
+  @Test
+  void invalidDraftIsReportedOnlyAfterThreeAttemptsInTotal() throws Exception {
+    var drafts = claudeWithPictures("", "{}", "{\"question\":\"A?\",\"extra\":true}");
+    assertThatThrownBy(() -> drafts.draft("claude-code", "ac_test", "Fix totals", List.of(), PICTURES))
+        .isInstanceOfSatisfying(ProblemException.class, e -> assertThat(e.title()).isEqualTo("Invalid draft"));
+    assertThat(prompts).hasSize(3);
+  }
+
+  @Test
+  void aRevokedAccountStopsTheRetryBeforeSendingThePicturesAgain() throws Exception {
+    var drafts = claudeWithPictures("{}");
+    var revoked = ProblemException.unprocessable("Account", "Choose an account.", "/accountId");
+    when(runs.draftLaunch("claude-code", "ac_test")).thenReturn(claude).thenThrow(revoked);
+    assertThatThrownBy(() -> drafts.draft("claude-code", "ac_test", "Fix totals", List.of(), PICTURES))
+        .isSameAs(revoked);
+    assertThat(prompts).hasSize(1);
+  }
+
+  private IssueDrafts claudeWithPictures(String... replies) throws IOException {
+    when(runs.draftLaunch("claude-code", "ac_test")).thenReturn(claude);
+    var launcher = mock(AgentProcessLauncher.class);
+    when(launcher.startPiped(eq(claude.program()), any(), any(), eq(claude.env()))).thenAnswer(call -> {
+      String reply = replies[prompts.size()];
+      var frame = JSON.createObjectNode().put("type", "result").put("subtype", "success")
+          .put("is_error", false).put("result", reply);
+      var process = mock(PipedProcess.class);
+      var prompt = new ByteArrayOutputStream();
+      prompts.add(prompt);
+      when(process.stdin()).thenReturn(prompt);
+      when(process.stdout()).thenReturn(new ByteArrayInputStream((frame + "\n").getBytes(StandardCharsets.UTF_8)));
+      when(process.exited()).thenReturn(CompletableFuture.completedFuture(0));
+      return process;
+    });
+    return new IssueDrafts(runs, launcher, dir, Masker.standard());
+  }
 
   @Test
   void onlyOneBoundedQuestionOrACompleteDraftCanReturn() {
@@ -38,12 +119,16 @@ class IssueDraftsTest {
     for (String invalid : List.of("{}", "{\"summary\":\"Title\"}", "{\"question\":\" \"}",
         "{\"question\":\"A?\",\"question\":\"B?\"}", "{\"question\":\"A?\",\"extra\":true}",
         "{\"question\":\"A?\"} ignored", "{\"summary\":\"Title\\nMore\",\"description\":\"Details\"}",
+        "Here:\n```json\n{\"question\":\"A?\"}\n```", "```json\n{\"question\":\"A?\"}\n``` ignored",
+        "```json\n{\"question\":\"A?\",\"question\":\"B?\"}\n```", "```\n{\"question\":\"A?\"} {}\n```",
         "{\"summary\":\"" + "x".repeat(256) + "\",\"description\":\"Details\"}")) {
-      assertThatThrownBy(() -> drafts.decode(invalid, true)).isInstanceOf(ProblemException.class);
+      assertThat(drafts.tryDecode(invalid, true)).isNull();
     }
-    assertThatThrownBy(() -> drafts.decode("{\"question\":\"Another?\"}", false)).isInstanceOf(ProblemException.class);
+    String question = "```\n{\"question\":\"Another?\"}\n```";
+    assertThat(drafts.tryDecode(question, true)).isEqualTo(new IssueDrafts.Question("Another?"));
+    assertThat(drafts.tryDecode(question, false)).isNull();
     String secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-    assertThat(drafts.decode("{\"summary\":\"Rotate token\",\"description\":\"" + secret + "\"}", false))
+    assertThat(drafts.tryDecode("{\"summary\":\"Rotate token\",\"description\":\"" + secret + "\"}", false))
         .isEqualTo(new IssueDrafts.Proposal("Rotate token", Masker.MASK));
   }
 
@@ -147,6 +232,7 @@ class IssueDraftsTest {
   void claudeReceivesBothImagesAsOrderedContentOnInitialAndClarificationTurns() throws Exception {
     var program = Files.writeString(dir.resolve("cli"), """
         #!/bin/sh
+        echo call >> ../calls
         printf '%s\\n' "$@" > ../args
         cat > ../prompt
         echo '{"type":"system","subtype":"init"}'
@@ -180,7 +266,8 @@ class IssueDraftsTest {
         "--strict-mcp-config", "--no-session-persistence").doesNotContain(request, PICTURES.getFirst().data());
     Files.writeString(dir.resolve("response"), "{\"type\":\"control_request\"}\n");
     assertThatThrownBy(() -> drafts.draft("claude-code", "ac_test", request, List.of(), PICTURES))
-        .isInstanceOf(ProblemException.class);
+        .isInstanceOfSatisfying(ProblemException.class, e -> assertThat(e.title()).isEqualTo("Draft unavailable"));
+    assertThat(Files.readAllLines(dir.resolve("calls"))).hasSize(3);
   }
 
   @Test
