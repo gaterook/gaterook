@@ -645,10 +645,12 @@ export type Entry =
   | (Base & {
       readonly kind: 'permission';
       readonly itemId: string;
-            readonly action: string;
+      readonly action: string;
       readonly title: string;
       readonly mcpAction: string;
       readonly command: string;
+      /** Cursor can describe an action in the permission title alone, even for "other" tools. */
+      readonly fallbackTitle: string;
       readonly paths: readonly string[];
       /** What a file change would write, numbered from the change, not the file; null when the agent didn't say. */
       readonly change: FileDiff | null;
@@ -1070,6 +1072,8 @@ export function conversation(
       case 'permission': {
         const state = !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state');
         const action = str(p, 'kind');
+        const title = str(p, 'title');
+        const command = str(p, 'command');
         const paths = strs(p, 'paths');
         out.push({
           ...base,
@@ -1077,8 +1081,9 @@ export function conversation(
           itemId: item.itemId,
           action,
           title: permissionTitle(action, state === 'waiting', mode),
-          mcpAction: action === 'mcp' ? str(p, 'title') : '',
-          command: str(p, 'command'),
+          mcpAction: action === 'mcp' ? title : '',
+          command,
+          fallbackTitle: action !== 'mcp' && !command ? title : '',
           paths,
           change: changeOf(str(p, 'detail'), paths[0] ?? ''),
           options: Array.isArray(p['options'])

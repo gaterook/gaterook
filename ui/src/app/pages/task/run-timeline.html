@@ -168,10 +168,8 @@
             @if (e.mcpAction) {
               <p class="gw-text-body">{{ e.mcpAction }}</p>
             }
-            @if (e.mcpAction && e.command) {
-              <gw-code-block wrap [copy]="false" [text]="e.command" regionLabel="Requested action" />
-            } @else if (e.command) {
-              <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
+            @if (e.command || e.fallbackTitle; as requested) {
+              <gw-code-block wrap [copy]="false" [text]="requested" regionLabel="Requested action" />
             }
             @if (e.change) {
               <div gwRunDiff [file]="e.change" [numbered]="false"></div>
