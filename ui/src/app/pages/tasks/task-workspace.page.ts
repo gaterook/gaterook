@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Issue, Run, trackerHost } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -233,9 +233,22 @@ export class TaskWorkspacePage {
       return matches(issue, !!run && needsYouOn(run, view === 'done'));
     });
   });
-  protected readonly filters = computed(() => [this.attentionOnly() ? 'Needs you' : '',
-    this.siteFilter() ? this.sources()[0]?.name : '', this.typeFilter()].filter(Boolean).join(' · '));
-  protected readonly narrowing = computed(() => !!(this.query().trim() || this.filters()));
+  protected readonly filterTags = computed(() => {
+    const tags = [];
+    if (this.attentionOnly()) tags.push({ key: 'attention', label: 'Needs you',
+      removeLabel: 'Remove Needs you filter', clear: () => this.attentionOnly.set(false) });
+    const site = this.siteFilter() && this.sources()[0];
+    if (site) tags.push({ key: 'site', label: site.name,
+      removeLabel: `Remove ticket system filter: ${site.name}`, clear: () => this.siteFilter.set('') });
+    const type = this.typeFilter();
+    if (type) tags.push({ key: 'type', label: type,
+      removeLabel: `Remove issue type filter: ${type}`, clear: () => this.typeFilter.set('') });
+    return tags;
+  });
+  private readonly removeButtons = viewChildren<ElementRef<HTMLButtonElement>>('removeFilterButton');
+  protected readonly filterLabel = computed(() => this.filterTags().length
+    ? 'Filter tasks, ' + this.filterTags().map(tag => tag.label).join(' · ') : 'Filter tasks');
+  protected readonly narrowing = computed(() => !!(this.query().trim() || this.filterTags().length));
   protected readonly emptyView = computed(() => STATUS_VIEWS.find(view => view.id === this.statusView())!.empty);
   /** The opened issue as the list has it: the task page's header shows it until the issue is read. */
   protected readonly listedIssue = computed(() => {
@@ -375,6 +388,12 @@ export class TaskWorkspacePage {
     if (view === this.statusView()) return;
     void this.router.navigate([], { relativeTo: this.route, replaceUrl: true, queryParamsHandling: 'merge',
       queryParams: { status: view === 'open' ? null : view }, preserveFragment: true });
+  }
+
+  protected removeFilter(index: number, search: HTMLInputElement): void {
+    const buttons = this.removeButtons();
+    this.filterTags()[index].clear();
+    (buttons[index + 1]?.nativeElement ?? buttons[index - 1]?.nativeElement ?? search).focus();
   }
 
   /** Clear search and filters: back to All, the view Tasks opens on. */

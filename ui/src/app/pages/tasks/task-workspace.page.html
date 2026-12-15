@@ -21,11 +21,27 @@
               <kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
             </div>
             <button #filterButton class="gw-btn gw-btn--icon" type="button" aria-haspopup="dialog" aria-controls="work-filters" title="Filter tasks"
-              [attr.aria-label]="filters() ? 'Filter tasks, ' + filters() : 'Filter tasks'"
+              [attr.aria-label]="filterLabel()"
               (click)="site.value = siteFilter(); attention.checked = attentionOnly(); type.value = typeFilter(); filtersDialog.open(filterButton)">
               <svg lucideIcon="list-filter" class="gw-icon"></svg>
             </button>
           </div>
+          @if (filterTags().length) {
+            <!-- Changing focus wraps or collapses long tags. Keep the target still until the click moves focus. -->
+            <div class="gw-tag-list" role="group" aria-label="Applied filters">
+              @for (tag of filterTags(); track tag.key) {
+                <span class="gw-tag gw-tag--brand">
+                  <span class="gw-tag__label" [title]="tag.label">{{ tag.label }}</span>
+                  <button #removeFilterButton type="button" class="gw-tag__remove" [attr.aria-label]="tag.removeLabel"
+                    (mousedown)="$event.preventDefault()" (click)="removeFilter($index, search)"><svg lucideIcon="x" class="gw-icon"></svg></button>
+                </span>
+              }
+              @if (filterTags().length > 1 || query().trim() || statusView() !== 'open') {
+                <button type="button" class="gw-btn gw-btn--link gw-btn--sm" title="Reset search, filters and status"
+                  (mousedown)="$event.preventDefault()" (click)="clearFilters()">Clear all</button>
+              }
+            </div>
+          }
           <!-- All, every task that isn't done, is where Tasks opens; done tasks show only under Done. Both are under
                More views, after the To do, In progress and In review toggles; a toggle that doesn't fit the line moves
                there too. Whether a task needs you is its badge and a filter, never a view. -->
@@ -54,9 +70,6 @@
               </div>
             </div>
           </div>
-          @if (filters()) {
-            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="clearFilters()">Clear · {{ filters() }}</button>
-          }
         </header>
         <div class="work-queue">
           @if (connectionError(); as error) {
