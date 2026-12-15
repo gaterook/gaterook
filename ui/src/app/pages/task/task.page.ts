@@ -67,7 +67,7 @@ import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwIssueFieldEditor } from './issue-field-editor';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
-import { ChatQuestions, MODES, NextStep, NextSteps, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, choiceOf, conversation, filesOf, inBackground, matchingFiles, modelLine, nextSteps, openingRun, othersStay, phaseOf, planOf, quotedQuestion, resumable, runStatus, runsOfIssue, sameChatQuestions, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, NextStep, NextSteps, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, choiceOf, conversation, filesOf, inBackground, matchingFiles, modelLine, nextSteps, openingRun, othersStay, phaseOf, planOf, quotedQuestion, resumable, runStatus, runsOfIssue, sameChatQuestions, startChoices, took, trackerName, trackerWhere, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -130,6 +130,7 @@ interface ReplyTarget {
   templateUrl: './task.page.html',
   styles: `
     :host(.tk-workspace) { display: contents; }
+    .work-identity .gw-link { min-height: var(--gw-size-target-min); }
     #work-title button { cursor: pointer; text-align: start; }
     #work-title button:is(:hover, :focus-visible) { background: var(--gw-color-bg-hover); }
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
@@ -390,6 +391,7 @@ export class TaskPage {
       'jira',
   );
   protected readonly tracker = computed(() => trackerName(this.trackerKind()));
+  protected readonly where = computed(() => trackerWhere(this.trackerKind()));
   /** The issue's tracker lets a person change its fields in the issue tab. */
   protected readonly issueEditing = computed(
     () => !!this.store.kinds()?.find((k) => k.kind === this.trackerKind())?.capabilities.editing,

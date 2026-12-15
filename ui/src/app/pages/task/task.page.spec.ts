@@ -4003,6 +4003,17 @@ describe('Task: not started', () => {
 describe('Task workspace', () => {
   const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
 
+  it('opens the Jira issue from the key in the workspace header during a run', async () => {
+    const { el, click } = await open(page + ISSUE.key);
+    const link = el.querySelector<HTMLAnchorElement>('.work-identity a.gw-link')!;
+    expect(link?.textContent?.trim()).toBe(ISSUE.key);
+    expect(link.href).toBe(ISSUE.url);
+    expect(link.getAttribute('aria-label')).toBe('Open PAY-311 in Jira (opens in your browser)');
+    expect(link.querySelector('svg[lucideIcon="external-link"]')).not.toBeNull();
+    await click(link);
+    expect(desktop['openTrackerLink']).toHaveBeenCalledExactlyOnceWith(ISSUE.connectionId, ISSUE.url);
+  });
+
   it('refreshes Jira on return without changing a finished run, its draft or Jira itself', async () => {
     api['runs'].mockResolvedValue([run({ state: 'idle', plan: null })]);
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: completedRetryItems, seq: 6, more: false });
@@ -4136,6 +4147,27 @@ describe('Task workspace', () => {
       return { promise, ...answer };
     };
     beforeEach(() => api['runs'].mockResolvedValue([]));
+
+    it('keeps the new key as plain text until its own URL is known in the workspace header', async () => {
+      api['previewRun'].mockReturnValue(new Promise(() => undefined));
+      const { harness, el, settle, text, click } = await open(page + ISSUE.key);
+      const link = () => el.querySelector<HTMLAnchorElement>('.work-identity a');
+      expect(link()?.href).toBe(ISSUE.url);
+
+      const next = { ...ISSUE, key: 'PAY-312', url: 'https://acme.atlassian.net/browse/PAY-312' };
+      const reading = later<typeof ISSUE>();
+      api['issue'].mockReturnValueOnce(reading.promise);
+      await harness.navigateByUrl(page + next.key, TaskPage);
+      await settle();
+      expect(text('.work-identity')).toContain(next.key);
+      expect(link()).toBeNull();
+
+      reading.resolve(next);
+      await settle();
+      expect(link()?.href).toBe(next.url);
+      await click(link());
+      expect(desktop['openTrackerLink']).toHaveBeenCalledExactlyOnceWith(next.connectionId, next.url);
+    });
 
     it('opens on its description and a start box that doesn’t wait for the run to be prepared', async () => {
       const first = later<ReturnType<typeof preview>>();
