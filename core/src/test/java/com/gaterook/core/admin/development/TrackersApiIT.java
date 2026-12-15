@@ -1013,6 +1013,7 @@ class TrackersApiIT {
         """;
     String actions = """
         {"transitions":[{"id":"21","name":"Publish","to":{"name":"Released","statusCategory":{"key":"done"}}},
+          {"id":"23","name":"In Progress"},
           {"id":"22","name":"Blocked","isAvailable":false,"to":{"name":"Blocked"}}]}
         """;
     jira.json("GET", "/rest/api/2/issue/PAY-2", 200, issue);
@@ -1042,7 +1043,8 @@ class TrackersApiIT {
     Trackers trackers = core.bean(Trackers.class);
     for (String[] invalid : List.of(new String[] {"PAY-5", "21", "Open", "Released"},
         new String[] {"OLD-1", "21", "Open", "Released"}, new String[] {"PAY-2", "21", "In progress", "Released"},
-        new String[] {"PAY-2", "22", "Open", "Blocked"}, new String[] {"PAY-2", "21", "Open", "In Review"})) {
+        new String[] {"PAY-2", "22", "Open", "Blocked"}, new String[] {"PAY-2", "21", "Open", "In Review"},
+        new String[] {"PAY-2", "23", "Open", "In Progress"})) {
       assertThat(api.post(path, Map.of("connection", connection, "key", invalid[0], "id", invalid[1],
           "fromStatus", invalid[2], "toStatus", invalid[3])).status()).isIn(404, 409, 422);
     }
