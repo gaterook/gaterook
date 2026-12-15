@@ -13,7 +13,7 @@ import { GwSearchClearButton } from '../../kit/search';
 import { TaskWorkspaceResize } from '../task/task-workspace-resize';
 import { inBackground, needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
 import { TaskPage } from '../task/task.page';
-import { compareSprints, inTaskList, statusGroup, statusTone } from './issues.data';
+import { StatusGroup, compareSprints, inTaskList, statusGroup, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { TasksPage } from './tasks.page';
 import { OPEN_SECTIONS, SECTION_VIEWS, SectionView, TaskSection, TaskSectionFolds, openSprint, sectionMeta, sectionOf, sectionView,
@@ -23,6 +23,14 @@ import { DoneWorkspaceIssues, WorkspaceIssues, issueId } from './workspace-issue
 
 type Pane = 'list' | 'chat' | 'details';
 type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
+
+/**
+ * An issue in review or done: its run's finished work no longer waits for the person, who handed it on. A question or
+ * an approval still stops the run until it is answered.
+ */
+function settledGroup(group: StatusGroup): boolean {
+  return group === 'review' || group === 'done';
+}
 
 /** Whether an issue is in the sprints a Sprint filter keeps: `current`, `none` or one sprint's id. */
 function inSprint(issue: Issue, filter: string): boolean {
@@ -183,8 +191,8 @@ export class TaskWorkspacePage {
       const opening = openingRun(runs);
       const state = opening && runStatus(opening);
       const group = issue.status === 'Unavailable' ? 'progress' : statusGroup(issue);
-      // The status is never a reason by itself: a done issue's finished work waits for nothing.
-      const attention = opening && needsYouOn(opening, group === 'done') ? state : null;
+      // The status is never a reason by itself: finished work on an issue in review or done waits for nothing.
+      const attention = opening && needsYouOn(opening, settledGroup(group)) ? state : null;
       const working = !attention && !!opening && (opening.state === 'working' || opening.state === 'starting'
         || inBackground(opening));
       const activityLabel = opening && state ? `${clientName(opening.agent)} · ${state.label}` : '';
@@ -220,7 +228,7 @@ export class TaskWorkspacePage {
   /** A buffered issue's section, as its row will have it. */
   private bufferedSection(issue: Issue): TaskSection {
     const run = openingRun(this.runsByIssue().get(issueId(issue)) ?? []);
-    const active = !!run && (needsYouOn(run, statusGroup(issue) === 'done') || run.state === 'working' ||
+    const active = !!run && (needsYouOn(run, settledGroup(statusGroup(issue))) || run.state === 'working' ||
       run.state === 'starting' || inBackground(run));
     return sectionOf(issue, active, this.planned());
   }
@@ -361,7 +369,7 @@ export class TaskWorkspacePage {
       const id = issueId(issue);
       if (shown.has(id)) return false;
       const run = openingRun(this.runsByIssue().get(id) ?? []);
-      return matches(issue, !!run && needsYouOn(run, view === 'done'));
+      return matches(issue, !!run && needsYouOn(run, settledGroup(statusGroup(issue))));
     });
   });
   protected readonly filterTags = computed(() => {
