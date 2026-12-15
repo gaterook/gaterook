@@ -1,15 +1,16 @@
 @let u = gwRunUsage();
 @let id = 'tk-reply-' + u.kind;
+@let tone = u.indicator.level === 'critical' ? 'danger' : u.indicator.level === 'warn' ? 'warning' : 'brand';
 <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" aria-haspopup="dialog" [gwMenuTrigger]="usagePanel"
   [attr.aria-label]="u.title + ' · ' + u.summary" [attr.title]="u.title">
   @if (u.kind === 'context') {
-    <span class="gw-progress gw-progress--lg" [style.--gw-progress]="u.fraction" aria-hidden="true">
+    <span class="gw-progress gw-progress--lg gw-progress--{{ tone }}" [style.--gw-progress]="u.indicator.fraction" aria-hidden="true">
       <span class="gw-progress__bar"></span>
     </span>
   } @else {
-    <svg class="gw-icon gw-fg-brand" viewBox="0 0 16 16" aria-hidden="true">
+    <svg class="gw-icon gw-fg-{{ tone }}" viewBox="0 0 16 16" aria-hidden="true">
       <circle cx="8" cy="8" r="6" class="gw-fg-muted" stroke="currentColor" stroke-opacity=".35" />
-      <circle cx="8" cy="8" r="6" pathLength="1" [attr.stroke-dasharray]="u.fraction + ' 1'" transform="rotate(-90 8 8)" />
+      <circle cx="8" cy="8" r="6" pathLength="1" [attr.stroke-dasharray]="u.indicator.fraction + ' 1'" transform="rotate(-90 8 8)" />
     </svg>
   }
 </button>
@@ -24,7 +25,7 @@
       <div class="gw-stack gw-stack--sm">
         <div class="gw-meter" role="meter" [attr.aria-labelledby]="id + '-' + $index" aria-valuemin="0"
           [attr.aria-valuemax]="m.max" [attr.aria-valuenow]="m.used" [attr.aria-valuetext]="m.value"
-          [style.--gw-meter]="m.used / m.max" [attr.data-level]="m.used >= m.max ? 'critical' : m.used >= m.max * 0.9 ? 'warn' : null">
+          [style.--gw-meter]="m.fraction" [attr.data-level]="m.level">
           <span class="gw-meter__label" [id]="id + '-' + $index">{{ m.label }}</span>
           <span class="gw-meter__value">{{ m.value }}</span>
           <span class="gw-meter__track"><span class="gw-meter__fill"></span></span>

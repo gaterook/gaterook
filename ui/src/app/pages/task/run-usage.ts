@@ -11,13 +11,15 @@ interface UsageMeter {
   max: number;
   value: string;
   detail: string;
+  fraction: number;
+  level: 'warn' | 'critical' | null;
 }
 
 interface UsagePanel {
   kind: 'context' | 'limits';
   title: string;
   summary: string;
-  fraction: number;
+  indicator: UsageMeter;
   meters: UsageMeter[];
 }
 
@@ -34,6 +36,11 @@ function percentage(value: number): string {
   return percent.format(value) + '%';
 }
 
+function meter(reading: Omit<UsageMeter, 'fraction' | 'level'>): UsageMeter {
+  const fraction = reading.used / reading.max;
+  return { ...reading, fraction, level: fraction >= 1 ? 'critical' : fraction >= 0.9 ? 'warn' : null };
+}
+
 function contextPanel(payload?: RunItem['payload']): UsagePanel | null {
   const used = payload?.['contextUsed'];
   const size = payload?.['contextWindow'];
@@ -41,13 +48,11 @@ function contextPanel(payload?: RunItem['payload']): UsagePanel | null {
       typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return null;
   const left = Math.max(0, size - used);
   const value = left === 1 ? '1 token left' : formatCount(left) + ' tokens left';
-  return {
-    kind: 'context', title: 'Context window', summary: value, fraction: Math.min(1, used / size),
-    meters: [{
-      label: 'Context', used: Math.min(used, size), max: size, value,
-      detail: formatCount(used) + ' of ' + formatCount(size) + ' tokens used',
-    }],
-  };
+  const context = meter({
+    label: 'Context', used: Math.min(used, size), max: size, value,
+    detail: formatCount(used) + ' of ' + formatCount(size) + ' tokens used',
+  });
+  return { kind: 'context', title: 'Context window', summary: value, indicator: context, meters: [context] };
 }
 
 function limitsPanel(now: number, payload?: RunItem['payload']): UsagePanel | null {
@@ -65,14 +70,14 @@ function limitsPanel(now: number, payload?: RunItem['payload']): UsagePanel | nu
       const day = shortDate(reset, now);
       detail += ' · Resets ' + (day === 'Today' ? 'today' : day) + ' at ' + clockTime(reset, false);
     }
-    meters.push({ label, used: usedPercent, max: 100, value: percentage(usedPercent) + ' used', detail });
+    meters.push(meter({ label, used: usedPercent, max: 100, value: percentage(usedPercent) + ' used', detail }));
   }
   if (!meters.length) return null;
   const plan = payload?.['plan'];
   const fullest = meters.reduce((a, b) => a.used >= b.used ? a : b);
   return {
     kind: 'limits', title: 'Plan usage limits' + (typeof plan === 'string' && plan ? ' · ' + plan : ''),
-    summary: fullest.label + ' · ' + fullest.value, fraction: fullest.used / 100, meters,
+    summary: fullest.label + ' · ' + fullest.value, indicator: fullest, meters,
   };
 }
 
