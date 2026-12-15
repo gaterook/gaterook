@@ -99,7 +99,7 @@
               @if (where()) {
                 @defer (on immediate) {
                   <gw-issue-description #descriptionEditor [allowImages]="withImages()" [initialText]="agentDraft()?.description ?? ''"
-                    [initialDraft]="initialReview()?.editor ?? null" />
+                    [initialDraft]="initialEditor()" />
                 } @loading (after 200ms) {
                   <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading the description editor…</p>
                 } @error {

@@ -45,6 +45,7 @@ export interface AgentIssueDraft {
   readonly scope: string;
   readonly summary: string;
   readonly description: string;
+  readonly editor?: IssueEditorDraft | null;
   readonly files: readonly DraftAttachment[];
 }
 
@@ -122,6 +123,7 @@ export class GwNewIssue {
   protected readonly initialTracker = signal('');
   protected readonly agentDraft = signal<AgentIssueDraft | null>(null);
   protected readonly initialReview = signal<IssueReviewFields | null>(null);
+  protected readonly initialEditor = computed(() => this.initialReview()?.editor ?? this.agentDraft()?.editor ?? null);
   protected readonly meta = signal<CreateMeta | null>(null);
   protected readonly loadError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
@@ -363,7 +365,7 @@ export class GwNewIssue {
     const draft = this.agentDraft();
     if (!draft) return null;
     const destination = this.destination();
-    const editor = this.editor()?.snapshot() ?? this.initialReview()?.editor ?? null;
+    const editor = this.editor()?.snapshot() ?? this.initialEditor();
     return {
       connection: destination?.tracker.c.id ?? this.initialTracker(), scope: destination?.scope.key ?? draft.scope,
       projectLabel: destination?.label ?? this.initialReview()?.projectLabel ?? null,
