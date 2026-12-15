@@ -441,6 +441,47 @@ describe('Task: the agent at work', () => {
     expect(api['runDiff']).toHaveBeenCalledTimes(3);
   });
 
+  it('updates usage below the input and returns focus on Escape without sending a message', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const context = item(1, 'usage', { agentGeneration: 0, contextUsed: 72000, contextWindow: 200000 });
+    const quota = item(2, 'usage', { agentGeneration: 0, windows: [{ label: 'Weekly limit', usedPercent: 71 }] });
+    api['runItems'].mockResolvedValue({ items: [context, quota], seq: 2, more: false });
+    const { el, click, text, emit, settle } = await open();
+    const limits = el.querySelector<HTMLButtonElement>('.gw-composer__options > :last-child > [aria-controls="tk-reply-limits"]')!;
+    const trigger = el.querySelector<HTMLButtonElement>('gw-model-picker + .gw-menu-host > [aria-controls="tk-reply-context"]')!;
+    expect(limits.textContent?.trim()).toBe('');
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(trigger.getAttribute('aria-label')).toContain('128,000 tokens left');
+    const ring = limits.querySelector('circle[stroke-dasharray]')!;
+    const bar = trigger.querySelector<HTMLElement>('.gw-progress')!;
+    expect(ring.getAttribute('stroke-dasharray')).toBe('0.71 1');
+    expect(bar.style.getPropertyValue('--gw-progress')).toBe('0.36');
+    await click(limits);
+    expect(text('#tk-reply-limits')).toContain('71% used');
+    expect(text('#tk-reply-limits')).not.toContain('tokens');
+    expect(el.querySelector('#tk-usage-limit')).toBeNull();
+    await click(trigger);
+    expect(limits.getAttribute('aria-expanded')).toBe('false');
+    const panel = el.querySelector<HTMLElement>('#tk-reply-context')!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelectorAll('[role="meter"]')).toHaveLength(1);
+
+    api['runItems'].mockResolvedValue({ items: [{ ...context, seq: 3, payload: { ...context.payload, contextUsed: 1000 } }],
+      seq: 3, more: false });
+    emit('development.run', { runId: 'run_1', seq: 3 });
+    await settle();
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(ring.getAttribute('stroke-dasharray')).toBe('0.71 1');
+    expect(bar.style.getPropertyValue('--gw-progress')).toBe('0.005');
+    expect(text('#tk-reply-context')).toContain('199,000 tokens left');
+    expect(text('#tk-reply-context')).toContain('1,000 of 200,000 tokens used');
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });

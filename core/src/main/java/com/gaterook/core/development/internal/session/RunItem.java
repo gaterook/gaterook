@@ -92,9 +92,27 @@ public sealed interface RunItem {
     }
   }
 
+  /** Last main conversation context, independent of cumulative spend and account limits. */
+  record Context(Long used, Long size) implements RunItem {
+    @Override public String itemId() { return "context-usage"; }
+  }
+
+  /** Percentages and reset times (Unix seconds) are reported even before a limit is reached. */
+  record Window(String label, double usedPercent, Long resetsAt) {}
+
+  record Quota(String plan, List<Window> windows) {
+    public Quota {
+      windows = List.copyOf(windows);
+    }
+  }
+
   /** Tokens, cost and limit information. A count or a display label alone gives no limit status. */
-  record Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status)
-      implements RunItem {
+  record Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status,
+      Quota quota) implements RunItem {
+
+    public Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status) {
+      this(itemId, inputTokens, outputTokens, costUsd, limit, status, null);
+    }
 
     public Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit) {
       this(itemId, inputTokens, outputTokens, costUsd, limit, null);

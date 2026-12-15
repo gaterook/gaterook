@@ -225,7 +225,8 @@ class CodexAppServerSessionTest {
         note("thread/tokenUsage/updated", "'turnId':'old-turn','tokenUsage':{'total':{'inputTokens':999999}}"),
         child("thread/tokenUsage/updated", "'turnId':'other','tokenUsage':{'total':{'inputTokens':999999}}"),
         note("model/rerouted", "'turnId':'tu-1','toModel':'gpt-6.1-sol'"),
-        note("thread/tokenUsage/updated", "'turnId':'tu-1','tokenUsage':{'last':{'inputTokens':900,"
+        note("thread/tokenUsage/updated", "'turnId':'tu-1','tokenUsage':{'modelContextWindow':200000,'last':{"
+            + "'inputTokens':900,"
             + "'outputTokens':80,'cachedInputTokens':0,'reasoningOutputTokens':10,'totalTokens':980},'total':"
             + "{'inputTokens':1500,'outputTokens':180,'cachedInputTokens':1200,'cacheWriteInputTokens':100,"
             + "'reasoningOutputTokens':10,'totalTokens':1680}}"),
@@ -252,6 +253,7 @@ class CodexAppServerSessionTest {
     assertThat(turn.at("/approvalsReviewer").asString()).isEqualTo("user");
 
     assertThat(end.stopReason()).isEqualTo("end_turn");
+    assertThat(sink.items(RunItem.Context.class)).containsExactly(new RunItem.Context(980L, 200000L));
     assertThat(end.usage().inputTokens()).isEqualTo(900L);
     assertThat(end.usage().outputTokens()).isEqualTo(80L);
     assertThat(end.usage().limit()).contains("42%");
@@ -399,6 +401,22 @@ class CodexAppServerSessionTest {
     assertThat(sink.awaitTurnEnd(1).stopReason()).isEqualTo("usage_limit");
     session.prompt(new Prompt("Second", List.of()));
     assertThat(sink.awaitTurnEnd(2).stopReason()).isEqualTo("error");
+  }
+
+  @Test
+  void accountUsageKeepsBothWindowsBeforeExhaustionAndOnlyKnownPlanNames() {
+    var usage = CodexAppServerSession.accountUsage(GppJson.MAPPER.readTree("""
+        {"planType":"pro","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1900000000},
+          "secondary":{"usedPercent":71,"windowDurationMins":10080,"resetsAt":1900500000}}
+        """), null);
+    assertThat(usage.status()).isEqualTo(new RunItem.Limit(false, null));
+    assertThat(usage.quota()).isEqualTo(new RunItem.Quota("Pro", List.of(
+        new RunItem.Window("5-hour limit", 0, 1900000000L), new RunItem.Window("Weekly limit", 71, 1900500000L))));
+    var invalid = CodexAppServerSession.accountUsage(GppJson.MAPPER.readTree("""
+        {"planType":"private-name","primary":{"usedPercent":-1},"secondary":{"usedPercent":99.8,"resetsAt":-1}}
+        """), null);
+    assertThat(invalid.quota()).isEqualTo(new RunItem.Quota(null,
+        List.of(new RunItem.Window("Secondary limit", 99.8, null))));
   }
 
   @Test
