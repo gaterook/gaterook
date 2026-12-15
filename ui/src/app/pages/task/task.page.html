@@ -574,7 +574,7 @@
           }
         } @else { <p class="gw-text-small" role="status">Loading branches…</p> }
         @if (issue(); as ticket) {
-          <gw-issue-status [issue]="ticket" menuId="tk-quick-status" actionLabel="Change task status"
+          <gw-issue-status [issue]="ticket" menuId="tk-quick-status" [quickAction]="true"
             [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
         }
       </div>

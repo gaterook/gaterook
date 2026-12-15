@@ -93,6 +93,7 @@ beforeEach(() => {
     runs: vi.fn().mockResolvedValue([run({ waiting: 'question' })]),
     summary: vi.fn().mockResolvedValue({ attention: 1 }),
     issue: vi.fn().mockResolvedValue(ISSUE),
+    issueTransitions: vi.fn().mockResolvedValue([]),
     issueDetails: vi.fn().mockResolvedValue({ acceptanceCriteria: 'Retry at most three times.',
       comments: [{ author: 'Sam Rivera', at: '2026-10-22T11:00:00Z', body: 'Keep the original event ID.' }],
       images: [], leftOut: [] }),
@@ -1889,29 +1890,43 @@ describe('Task: completed agent turn', () => {
     const ticket = { ...ISSUE, key: 'ORD-482' };
     const move = { id: '31', label: 'Send for review', status: 'Peer Review', statusCategory: 'indeterminate' };
     api['issue'].mockResolvedValue(ticket);
-    api['issueTransitions'] = vi.fn().mockResolvedValue([move]);
+    const done = { id: '11', label: 'Resolve', status: 'Done', statusCategory: 'done' };
+    api['issueTransitions'].mockResolvedValue([done, move]);
     let accept!: (result: typeof move) => void;
     api['transitionIssue'] = vi.fn(() => new Promise(resolve => { accept = resolve; }));
     if (entry === 'header without a run') api['runs'].mockResolvedValue([]);
 
     const { el, text, click, button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const header = '.gw-page-header__meta .gw-badge';
-    const trigger = entry === 'quick actions' ? button('Change task status', el.querySelector('#tk-review')!) : el.querySelector(header);
     expect(text(header)).toBe('In Progress');
-    await click(trigger);
+    if (entry === 'quick actions') {
+      const quick = el.querySelector('#tk-review')!;
+      const next = button('Move to Peer Review', quick);
+      expect(next).toBeTruthy();
+      expect(api['transitionIssue']).not.toHaveBeenCalled();
+      await click(next);
+      expect(next?.getAttribute('aria-disabled')).toBe('true');
+      await click(next);
+      await click(quick.querySelector('[aria-controls="tk-quick-status"]'));
+    } else {
+      expect(api['issueTransitions']).not.toHaveBeenCalled();
+      await click(el.querySelector(header));
+      const option = document.querySelector<HTMLElement>('[role="menuitem"][data-value="31"]');
+      expect(option?.textContent).toContain(move.status);
+      await click(option);
+    }
     expect(api['issueTransitions']).toHaveBeenCalledExactlyOnceWith(ticket.connectionId, ticket.key);
-    const option = document.querySelector<HTMLElement>('[role="menuitem"][data-value="31"]');
-    expect(option?.textContent).toContain(move.status);
-    await click(option);
 
     expect(api['transitionIssue']).toHaveBeenCalledExactlyOnceWith(ticket.connectionId, ticket.key, '31', 'In Progress', 'Peer Review');
     expect(text(header)).toBe('In Progress');
     await click(el.querySelector(header));
     expect(api['issueTransitions']).toHaveBeenCalledOnce();
     api['issue'].mockResolvedValue({ ...ticket, status: move.status, statusCategory: move.statusCategory });
+    api['issueTransitions'].mockResolvedValue([done]);
     accept(move);
     await settle();
     expect(text(header)).toBe(move.status);
+    if (entry === 'quick actions') expect(button('Move to Done', el.querySelector('#tk-review')!)).toBeTruthy();
     expect(api['startRun']).not.toHaveBeenCalled();
     expect(api['resumeRun']).not.toHaveBeenCalled();
     expect(api['sendMessage']).not.toHaveBeenCalled();
