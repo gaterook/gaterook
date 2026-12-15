@@ -173,8 +173,16 @@ class IssuesController {
   }
 
   @GetMapping("/api/development/create-meta")
-  CreateMeta createMeta(@RequestParam("connection") String connection, @RequestParam("scope") String scope) {
-    return trackers.createMeta(connection, scope);
+  ResponseEntity<CreateMeta> createMeta(@RequestParam("connection") String connection, @RequestParam("scope") String scope,
+      @RequestParam(name = "includeSprints", defaultValue = "true") boolean includeSprints) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+        includeSprints ? trackers.createMeta(connection, scope) : trackers.createFields(connection, scope));
+  }
+
+  @GetMapping("/api/development/create-meta/sprints")
+  ResponseEntity<List<CreateMeta.Option>> createSprints(@RequestParam("connection") String connection,
+      @RequestParam("scope") String scope) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(trackers.createSprints(connection, scope));
   }
 
   @PostMapping("/api/development/issues")

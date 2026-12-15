@@ -541,7 +541,7 @@ public class JiraTracker implements IssueTracker {
       out.add(new CreateMeta.IssueType(id, cut(type.path("name").asString(id), 64), fields,
           level.isInt() ? level.intValue() : null));
     }
-    return new CreateMeta(project, out, assignable(link, project), sprints(link, project));
+    return new CreateMeta(project, out, assignable(link, project), List.of());
   }
 
   private List<CreateMeta.FieldMeta> fieldsOf(Link link, String project, String typeId) {
@@ -602,31 +602,43 @@ public class JiraTracker implements IssueTracker {
   }
 
   /** Open and future sprints of the project's Scrum boards; empty for a site without Jira Software or a Kanban-only project. */
-  private List<CreateMeta.Option> sprints(Link link, String project) {
-    if (sprintField(link).isEmpty()) {
+  @Override
+  public List<CreateMeta.Option> sprints(Link link, String scopeKey) {
+    return sprints(link, project(scopeKey), true);
+  }
+
+  /** A dedicated sprint read can report a failure. An issue's other edit fields must still be available. */
+  private List<CreateMeta.Option> sprints(Link link, String project, boolean reportFailure) {
+    if (fieldIds(link, reportFailure).sprint().isEmpty()) {
       return List.of();
     }
     Map<String, CreateMeta.Option> out = new LinkedHashMap<>();
-    for (String boardId : scrumBoards(link, project)) {
+    Reply refused = null;
+    for (String boardId : scrumBoards(link, project, reportFailure)) {
       if (out.size() >= MAX_CHOICES) {
         break;
       }
       Reply sprints = send(link, "GET", "/rest/agile/1.0/board/" + boardId + "/sprint?state=active,future"
           + "&maxResults=50", null, null, true);
-      if (sprints.status() >= 200 && sprints.status() < 300) {
-        for (JsonNode s : http.tree(sprints).path("values")) {
-          String id = s.path("id").asString(Long.toString(s.path("id").asLong(-1)));
-          if (DIGITS.matcher(id).matches() && out.size() < MAX_CHOICES) {
-            out.putIfAbsent(id, new CreateMeta.Option(id, cut(s.path("name").asString(id), 128)));
-          }
+      if (sprints.status() < 200 || sprints.status() >= 300) {
+        refused = sprints;
+        continue;
+      }
+      for (JsonNode s : http.tree(sprints).path("values")) {
+        String id = s.path("id").asString(Long.toString(s.path("id").asLong(-1)));
+        if (DIGITS.matcher(id).matches() && out.size() < MAX_CHOICES) {
+          out.putIfAbsent(id, new CreateMeta.Option(id, cut(s.path("name").asString(id), 128)));
         }
       }
+    }
+    if (reportFailure && out.isEmpty() && refused != null) {
+      throw http.failure(refused, "read sprints");
     }
     return List.copyOf(out.values());
   }
 
   /** Bound both board discovery and the number of per-board sprint requests while opening the dialog. */
-  private Set<String> scrumBoards(Link link, String project) {
+  private Set<String> scrumBoards(Link link, String project, boolean reportFailure) {
     Set<String> ids = new LinkedHashSet<>();
     int start = 0;
     while (start < MAX_SCRUM_BOARDS) {
@@ -634,6 +646,9 @@ public class JiraTracker implements IssueTracker {
       Reply reply = send(link, "GET", "/rest/agile/1.0/board?projectKeyOrId=" + project
           + "&type=scrum&maxResults=" + remaining + "&startAt=" + start, null, null, true);
       if (reply.status() < 200 || reply.status() >= 300) {
+        if (reportFailure && ids.isEmpty()) {
+          throw http.failure(reply, "read Scrum boards");
+        }
         break;
       }
       JsonNode page = http.tree(reply);
@@ -659,7 +674,7 @@ public class JiraTracker implements IssueTracker {
 
   /** The id of the field that holds a sprint ({@code customfield_10020}); it differs from site to site. */
   private Optional<String> sprintField(Link link) {
-    return fieldIds(link).sprint();
+    return fieldIds(link, false).sprint();
   }
 
   /**
@@ -667,7 +682,7 @@ public class JiraTracker implements IssueTracker {
    * for {@link #FIELD_IDS_FRESH}, so an issue read doesn't ask Jira for them every time. A connection's other site or
    * account reads them again; a failed read is never kept.
    */
-  private FieldIds fieldIds(Link link) {
+  private FieldIds fieldIds(Link link, boolean reportFailure) {
     String site = link.connectionId() + "\n" + link.apiUrl() + "\n" + Objects.toString(link.login(), "");
     long now = System.nanoTime();
     FieldIds known = fieldIds.get(site);
@@ -676,6 +691,9 @@ public class JiraTracker implements IssueTracker {
     }
     Reply reply = send(link, "GET", "/rest/api/2/field", null, null, true);
     if (reply.status() < 200 || reply.status() >= 300) {
+      if (reportFailure) {
+        throw http.failure(reply, "read the sprint field");
+      }
       return new FieldIds(Optional.empty(), Optional.empty(), now);
     }
     String sprint = null;
@@ -1044,7 +1062,7 @@ public class JiraTracker implements IssueTracker {
         kind = "readonly";
       }
     } else if (kind.equals("sprint")) {
-      options = sprints(link, project(scopeOf(key))).stream().map(s -> new IssueFields.Option(s.id(), s.name()))
+      options = sprints(link, project(scopeOf(key)), false).stream().map(s -> new IssueFields.Option(s.id(), s.name()))
           .toList();
     }
     // A change sets the whole field, so a value GateRook can't name (a user name it can't send, more than it reads)
@@ -1403,7 +1421,7 @@ public class JiraTracker implements IssueTracker {
 
   /** The id of the site's field named "Acceptance criteria", if it has one; it differs from site to site. */
   private Optional<String> criteriaField(Link link) {
-    return fieldIds(link).criteria();
+    return fieldIds(link, false).criteria();
   }
 
   /** The 5 newest comments, asked newest first; kept oldest first, as they were written. */

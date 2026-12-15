@@ -1132,7 +1132,11 @@ export class DevelopmentApi {
   }
 
   createMeta(connection: string, scope: string): Promise<CreateMeta> {
-    return this.api.get('/api/development/create-meta', { connection, scope });
+    return this.api.get('/api/development/create-meta', { connection, scope, includeSprints: false });
+  }
+
+  createSprints(connection: string, scope: string): Promise<readonly MetaOption[]> {
+    return this.api.get('/api/development/create-meta/sprints', { connection, scope });
   }
 
   createIssue(request: CreateIssue): Promise<CreatedIssue> {

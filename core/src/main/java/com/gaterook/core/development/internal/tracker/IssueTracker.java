@@ -138,7 +138,12 @@ public interface IssueTracker {
     return null;
   }
 
+  /** Cacheable fields of a new issue. Sprint choices are read separately when the person chooses a project. */
   CreateMeta createMeta(Link link, String scopeKey);
+
+  default List<CreateMeta.Option> sprints(Link link, String scopeKey) {
+    return List.of();
+  }
 
   /**
    * Makes the issue. {@code request} has been masked; its pictures were checked. A provider that can't take pictures
