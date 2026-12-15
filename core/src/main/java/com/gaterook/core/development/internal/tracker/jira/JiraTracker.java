@@ -79,6 +79,7 @@ public class JiraTracker implements IssueTracker {
   private static final int PAGE = 25;
   private static final int MAX_SUMMARY = 255;
   private static final int MAX_TEXT = 32_000;
+  private static final int MAX_SCRUM_BOARDS = 10;
   private static final int MAX_TYPES_WITH_FIELDS = 10;
   private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,created,project,issuetype,resolution";
   private static final Set<String> STATUS_CATEGORIES = Set.of("new", "indeterminate", "done");
@@ -605,29 +606,55 @@ public class JiraTracker implements IssueTracker {
     if (sprintField(link).isEmpty()) {
       return List.of();
     }
-    Reply boards = send(link, "GET", "/rest/agile/1.0/board?projectKeyOrId=" + project + "&type=scrum&maxResults=3",
-        null, null, true);
-    if (boards.status() < 200 || boards.status() >= 300) {
-      return List.of();
-    }
     Map<String, CreateMeta.Option> out = new LinkedHashMap<>();
-    for (JsonNode board : http.tree(boards).path("values")) {
-      String boardId = board.path("id").asString(Long.toString(board.path("id").asLong(-1)));
-      if (!DIGITS.matcher(boardId).matches()) {
-        continue;
+    for (String boardId : scrumBoards(link, project)) {
+      if (out.size() >= MAX_CHOICES) {
+        break;
       }
       Reply sprints = send(link, "GET", "/rest/agile/1.0/board/" + boardId + "/sprint?state=active,future"
           + "&maxResults=50", null, null, true);
       if (sprints.status() >= 200 && sprints.status() < 300) {
         for (JsonNode s : http.tree(sprints).path("values")) {
           String id = s.path("id").asString(Long.toString(s.path("id").asLong(-1)));
-          if (DIGITS.matcher(id).matches() && out.size() < 100) {
+          if (DIGITS.matcher(id).matches() && out.size() < MAX_CHOICES) {
             out.putIfAbsent(id, new CreateMeta.Option(id, cut(s.path("name").asString(id), 128)));
           }
         }
       }
     }
     return List.copyOf(out.values());
+  }
+
+  /** Bound both board discovery and the number of per-board sprint requests while opening the dialog. */
+  private Set<String> scrumBoards(Link link, String project) {
+    Set<String> ids = new LinkedHashSet<>();
+    int start = 0;
+    while (start < MAX_SCRUM_BOARDS) {
+      int remaining = MAX_SCRUM_BOARDS - start;
+      Reply reply = send(link, "GET", "/rest/agile/1.0/board?projectKeyOrId=" + project
+          + "&type=scrum&maxResults=" + remaining + "&startAt=" + start, null, null, true);
+      if (reply.status() < 200 || reply.status() >= 300) {
+        break;
+      }
+      JsonNode page = http.tree(reply);
+      JsonNode boards = page.path("values");
+      if (!boards.isArray() || boards.isEmpty()) {
+        break;
+      }
+      for (JsonNode board : boards) {
+        String id = board.path("id").asString(Long.toString(board.path("id").asLong(-1)));
+        if (DIGITS.matcher(id).matches()) {
+          ids.add(id);
+        }
+        if (++start >= MAX_SCRUM_BOARDS) {
+          break;
+        }
+      }
+      if (page.path("isLast").asBoolean(start >= page.path("total").asInt(0))) {
+        break;
+      }
+    }
+    return ids;
   }
 
   /** The id of the field that holds a sprint ({@code customfield_10020}); it differs from site to site. */

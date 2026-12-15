@@ -287,6 +287,17 @@ const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
 describe('New ticket: Jira', () => {
+  it('keeps Sprint available with only Backlog when Jira returns no sprints', async () => {
+    api['createMeta'].mockResolvedValue({ ...JIRA_META, sprints: [] });
+    const { text, shows, pick, type, submit } = await open('jira');
+    expect(shows('tk-new-sprint')).toBe('Sprint');
+    expect(text('#tk-new-sprint .gw-menu__note')).toBe('No active or future sprints available');
+    await pick('tk-new-sprint', 'Backlog');
+    await type('#tk-new-title', 'Backlog task');
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({ fields: {} }));
+  });
+
   it.each([
     { unconfirmedImageIndexes: [0], keepOverviewPicture: false },
     { unconfirmedImageIndexes: [1], keepOverviewPicture: true },
