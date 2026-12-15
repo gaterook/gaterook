@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import type { Run } from '../../core/api/development.api';
+import type { PullMode, Run } from '../../core/api/development.api';
 import type { DraftAttachment } from './draft-attachments';
 import type { ChatQuestions } from './task.data';
 
@@ -32,6 +32,8 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly sending = signal(false);
   /** A delivered choice must not be sent twice while the conversation is catching up. */
   readonly answeredChatItem = signal<string | null>(null);
+  /** A PR request can finish while another task is in view. Keep it until GitHub answers for this tree. */
+  readonly pendingPulls = new Map<string, { mode: PullMode; tree: string }>();
   readonly pendingQueueItem = signal<string | null>(null);
   readonly chatStep = signal<ChatAnswerStep | null>(null);
   private readonly picks = signal<Partial<Record<ComposerSetting, { value: string | boolean; saved: Promise<boolean> }>>>({});

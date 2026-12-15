@@ -2,6 +2,7 @@ package com.gaterook.core.development.internal.run;
 
 import com.gaterook.core.development.internal.agents.AgentDetector;
 import com.gaterook.core.development.internal.agents.AgentSpec;
+import com.gaterook.core.development.internal.git.GitRunner;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +27,12 @@ public final class RunPrograms {
   public RunPrograms(AgentDetector detector, Map<String, Path> overrides) {
     this.detector = detector;
     this.overrides = Map.copyOf(overrides);
+  }
+
+  /** Use the local GitHub CLI account, never a ticket system's token. */
+  public GitRunner gitHubCli() {
+    Path override = overrides.get("gh");
+    return override == null ? GitRunner.forProgram("gh").orElse(null) : new GitRunner(override, System::getenv);
   }
 
   public AgentDetector.Detection find(AgentSpec agent) {

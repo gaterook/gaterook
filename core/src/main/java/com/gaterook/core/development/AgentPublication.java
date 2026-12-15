@@ -28,7 +28,14 @@ final class AgentPublication {
   private AgentPublication() {}
 
   static String message(String issueKey, List<Repository> repositories) {
-    StringBuilder text = new StringBuilder(LEAD).append(quote(issueKey))
+    return message(issueKey, repositories, null);
+  }
+
+  /** A mode belongs to the one repository chosen in Changes. Quick actions keep their bulk instruction. */
+  static String message(String issueKey, List<Repository> repositories, String mode) {
+    boolean manual = "manual".equals(mode);
+    String lead = manual ? "Publish the task branch for manual PR creation. I selected this action for " : LEAD;
+    StringBuilder text = new StringBuilder(lead).append(quote(issueKey))
         .append(". Execute it now in this task chat within the run's permissions.")
         .append("\n\nVerify each worktree, its reviewed HEAD and its complete tree, including uncommitted changes. ")
         .append("Resolve the listed worktrees relative to the task working directory. ")
@@ -51,10 +58,17 @@ final class AgentPublication {
           .append("\nTarget branch ").append(quote(repository.target()))
           .append(" at ").append(quote(repository.targetSha()));
     }
-    return text.append("\n\nApply only the reviewed delta from the run base to the reviewed tree. Preserve unrelated ")
+    text.append("\n\nApply only the reviewed delta from the run base to the reviewed tree. Preserve unrelated ")
         .append("commits, tags, staged changes and uncommitted work. Exclude hooks inside the agent worktree. ")
         .append("Use explicit branch refs and never force-push. Push only the reviewed task branch to its listed ")
-        .append("origin push destination. Open or reuse a pull request in the named PR base repository for that ")
+        .append("origin push destination. ");
+    if (mode != null) text.append("Do not change any other repository. ");
+    if (manual) {
+      return text.append("Do not create a pull request or open a browser. GateRook will open the form after it ")
+          .append("verifies the published commit. Report the push result in this chat.").toString();
+    }
+    return text.append("Open or reuse a ").append(mode == null ? "" : mode + " ")
+        .append("pull request in the named PR base repository for that ")
         .append("exact head and target. Verify the pull request URL, head and base ")
         .append("and report the result in this chat for each repository, including any unfinished work.").toString();
   }

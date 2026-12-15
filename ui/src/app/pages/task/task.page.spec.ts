@@ -109,6 +109,8 @@ beforeEach(() => {
     runApprovals: vi.fn().mockResolvedValue([]),
     runActions: vi.fn().mockResolvedValue(PLAN),
     publishWithAgent: vi.fn(),
+    repositoryPull: vi.fn().mockResolvedValue({ pull: null, compareUrl: null }),
+    mergePull: vi.fn(),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
@@ -136,6 +138,7 @@ beforeEach(() => {
       { id: 'cursor', name: 'Cursor' },
       { id: 'terminal', name: 'Terminal' },
     ]),
+    openChatLink: vi.fn().mockResolvedValue(undefined),
     openWorktree: vi.fn().mockResolvedValue(undefined),
     openTrackerLink: vi.fn().mockResolvedValue(undefined),
     onRunBrowserState: vi.fn(() => () => undefined),
@@ -1913,6 +1916,163 @@ describe('Task: completed agent turn', () => {
     api['runs'].mockResolvedValue([idle()]);
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: finished, seq: 9, more: false });
     api['runDiff'].mockResolvedValue(DIFF);
+  });
+
+  const workspace = '/tasks/task?workspace=true&connection=tc_1&key=ORD-482';
+  const repositories = ['app', 'web'].map(id => ({
+    id, folder: '/projects/' + id, worktree: '/tasks/' + id, branch: 'gaterook/ord-482',
+    baseBranch: 'develop', baseSha: 'base',
+  }));
+  const plans = repositories.map(repo => ({
+    ...PLAN.repositories[0], ...repo, folderDisplay: repo.id,
+    pr: { headSha: 'head-' + repo.id, treeSha: 'tree-' + repo.id, repository: 'github.com/acme/' + repo.id, problem: null },
+  }));
+  const pull = { number: 42, url: 'https://github.com/acme/web/pull/42', base: 'develop',
+    headSha: 'b'.repeat(40), draft: false, state: 'open' };
+  const setupRepos = () => {
+    api['runs'].mockResolvedValue([idle({ repositories })]);
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: plans });
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories, state: 'working' }), warnings: [] });
+  };
+
+  it.each(['regular', 'draft', 'manual'] as const)('requests a %s PR for only the chosen Changes repository', async mode => {
+    setupRepos();
+    const { el, click, text, settle } = await open(workspace);
+    const rows = el.querySelectorAll('[aria-labelledby="tk-changes-t"] gw-repository-pr');
+    expect(rows.length).toBe(2);
+    const primary = '.gw-btn-group button:first-child';
+    const labels = ['Create PR', 'Create draft PR', 'Manually create PR'];
+    const index = ['regular', 'draft', 'manual'].indexOf(mode);
+    const web = rows[1];
+    await click(web.querySelector('[aria-haspopup="menu"]'));
+    const options = [...web.querySelectorAll('[role="menuitemradio"]')];
+    expect(options.map(item => item.textContent?.trim())).toEqual(labels);
+    await click(options[index]);
+    expect(options.filter(item => item.getAttribute('aria-checked') === 'true')).toEqual([options[index]]);
+    expect(text(primary, rows[0])).toBe('Create PR');
+    expect(text(primary, web)).toBe(labels[index]);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    await click(web.querySelector(primary));
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'pr', prMode: mode, agentGeneration: 0, headSha: 'head-web', treeSha: 'tree-web',
+      targets: { web: { branch: 'develop', sha: 'remote-tip' } },
+    });
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+    const compareUrl = 'https://github.com/acme/web/compare/develop...gaterook/ord-482?expand=1';
+    api['repositoryPull'].mockImplementation(async (_id, repo, manualTree) => ({
+      pull: repo === 'web' && mode !== 'manual' ? { ...pull, draft: mode === 'draft' } : null,
+      compareUrl: repo === 'web' && manualTree === 'tree-web' ? compareUrl : null,
+    }));
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 3, seq: 15 }));
+    await settle();
+    if (mode === 'manual') {
+      expect(desktop['openChatLink']).toHaveBeenCalledExactlyOnceWith(compareUrl);
+      api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? pull : null }));
+      window.dispatchEvent(new Event('focus'));
+      await settle();
+      expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
+    }
+    expect(web.textContent).toContain('#42');
+    expect(web.textContent).toContain(mode === 'draft' ? 'Draft' : 'Open');
+    expect(rows[0].textContent).not.toContain('#42');
+    expect(text(primary, rows[0])).toBe('Create PR');
+  });
+
+  it('colors the added and removed line totals in Changes and the diff', async () => {
+    setupRepos();
+    const { el, click, button, text } = await open(workspace);
+    const section = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
+    expect(text('summary .gw-fg-success', section)).toBe('+14');
+    expect(text('summary .gw-fg-danger', section)).toBe('−3');
+    await click(button('View diff', section));
+    expect(text('#tk-diff .gw-dialog__description .gw-fg-success')).toBe('+14');
+    expect(text('#tk-diff .gw-dialog__description .gw-fg-danger')).toBe('−3');
+    expect(text('#tk-diff .gw-diff__summary .gw-fg-success')).toBe('+12');
+    expect(text('#tk-diff .gw-diff__summary .gw-fg-danger')).toBe('−2');
+  });
+
+  it('rejects a PR from a different origin even when the branch and number match', async () => {
+    setupRepos();
+    api['repositoryPull'].mockResolvedValue({ pull });
+    const { el, button } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    expect(app.querySelector('a')).toBeNull();
+    expect(button('Merge PR', app)).toBeNull();
+    expect(button('Merge PR', web)).not.toBeNull();
+  });
+
+  it('retries manual verification without another push and only opens a matching GitHub form once', async () => {
+    setupRepos();
+    const { el, click, settle } = await open(workspace);
+    const web = el.querySelectorAll('gw-repository-pr')[1];
+    await click(web.querySelector('[aria-haspopup="menu"]'));
+    await click(web.querySelector('[data-value="manual"]'));
+    await click(web.querySelector('.gw-btn-group button'));
+    const compareUrl = 'https://github.com/acme/web/compare/develop...gaterook/ord-482?expand=1';
+    api['repositoryPull'].mockImplementation(async (_id, repo) => {
+      if (repo === 'web') throw new ApiError('conflict', 409, { title: 'Check the push' });
+      return { pull: null };
+    });
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 5, seq: 22 }));
+    await settle();
+    expect(web.textContent).toContain('Check the push');
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+    api['repositoryPull'].mockResolvedValue({ pull: null, compareUrl });
+    await click(web.querySelector('button[aria-label^="Refresh"]'));
+    expect(api['repositoryPull']).toHaveBeenLastCalledWith('run_1', 'web', 'tree-web');
+    expect(desktop['openChatLink']).toHaveBeenCalledExactlyOnceWith(compareUrl);
+    expect(api['publishWithAgent']).toHaveBeenCalledTimes(1);
+    // Publishing another repository must not discard the form the person has yet to submit.
+    api['repositoryPull'].mockResolvedValue({ pull: null, compareUrl: null });
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories, state: 'working', version: 6, seq: 23 }), warnings: [] });
+    await click(el.querySelector('gw-repository-pr .gw-btn-group button'));
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 7, seq: 25 }));
+    await settle();
+    expect(web.querySelector('a')?.getAttribute('href')).toBe(compareUrl);
+    expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms only the displayed PR and refreshes only its row after merge', async () => {
+    setupRepos();
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? pull : null }));
+    api['mergePull'].mockResolvedValue({ ...pull, state: 'merged' });
+    const { el, click, button } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    await click(web.querySelector('a'));
+    expect(desktop['openChatLink']).toHaveBeenCalledWith(pull.url);
+    await click(button('Merge PR', web));
+    const dialog = el.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('acme/web');
+    expect(dialog.textContent).toContain('develop');
+    expect(api['mergePull']).not.toHaveBeenCalled();
+    await click(button('Cancel', dialog));
+    expect(api['mergePull']).not.toHaveBeenCalled();
+    await click(button('Merge PR', web));
+    await click(dialog.querySelector('.gw-btn--danger'));
+    expect(api['mergePull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', {
+      agentGeneration: 0, number: 42, url: pull.url, headSha: pull.headSha, base: 'develop',
+    });
+    expect(web.textContent).toContain('Merged');
+    expect(button('Merge PR', web)).toBeNull();
+    expect(button('Create PR', app)).not.toBeNull();
+  });
+
+  it('keeps a draft and a failed status read separate and retries just the failed row', async () => {
+    setupRepos();
+    api['repositoryPull'].mockImplementation(async (_id, repo) => {
+      if (repo === 'app') throw new ApiError('conflict', 409, { title: 'Sign in to GitHub' });
+      return { pull: { ...pull, draft: true } };
+    });
+    const { el, click, button } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    expect(web.textContent).toContain('Draft');
+    expect(button('Merge PR', web)).toBeNull();
+    expect(app.textContent).toContain('Sign in to GitHub');
+    api['repositoryPull'].mockClear().mockResolvedValue({ pull: null });
+    await click(app.querySelector('button[aria-label^="Refresh"]'));
+    expect(api['repositoryPull']).toHaveBeenCalledTimes(1);
+    expect(app.textContent).not.toContain('Sign in');
+    expect(web.textContent).toContain('Draft');
   });
 
   it.each(['merge', 'pr'] as const)('offers %s under the finished chat and waits for confirmation there', async action => {

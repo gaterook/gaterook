@@ -13,6 +13,8 @@ import com.gaterook.core.development.internal.git.Changes;
 import com.gaterook.core.development.internal.git.GitRemotes;
 import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
+import com.gaterook.core.development.internal.git.PullRequestHost;
+import com.gaterook.core.development.internal.git.PullState;
 import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.git.TurboWorktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
@@ -238,9 +240,15 @@ public class RunService {
   public record ActionChoices(String runId, String headSha, String treeSha, String localMergeHeadSha,
       List<String> problems, List<String> localMergeProblems, List<String> warnings, List<RepositoryPlan> repositories) {}
 
+  /** The fingerprints and GitHub destination of a single-repository action in Changes. */
+  public record PullReview(String headSha, String treeSha, String repository, String problem) {}
+
+  public record PullView(String url, int number, String state, String base, String headSha, boolean draft) {}
+  public record PullStatus(PullView pull, String compareUrl) {}
+
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, boolean changed,
       boolean localMergeChanged, Map<String, String> targetBranches, Map<String, String> localTargetBranches,
-      String defaultTarget, List<String> pushDestinations) {
+      String defaultTarget, List<String> pushDestinations, PullReview pr) {
     // Expose the display order as arrays because JSON object keys can be reordered by clients.
     public List<String> getTargetBranchOrder() {
       return List.copyOf(targetBranches.keySet());
@@ -2577,12 +2585,114 @@ public class RunService {
     List<Reviewed> out = new ArrayList<>();
     Scope scope = wholeWorkspace ? Scope.ENTIRE_WORKSPACE : Scope.RECORDED_REPOSITORIES;
     for (RunRepository repo : repos) {
-      Changes.Review r = review(row, repo, null, scope);
-      Path worktree = Path.of(repo.worktree());
-      out.add(new Reviewed(repo, r, pushTarget(worktree),
-          new GitRemotes(git).origin(worktree).orElse(null)));
+      out.add(reviewed(row, repo, scope));
     }
     return out;
+  }
+
+  private Reviewed reviewed(DevelopmentRunEntity row, RunRepository repo, Scope scope) {
+    Changes.Review r = review(row, repo, null, scope);
+    Path worktree = Path.of(repo.worktree());
+    return new Reviewed(repo, r, pushTarget(worktree), new GitRemotes(git).origin(worktree).orElse(null));
+  }
+
+  private RunRepository repository(DevelopmentRunEntity row, String key) {
+    return repositories(row).stream().filter(repo -> repo.id().equals(key)).findFirst().orElseThrow(RunService::stale);
+  }
+
+  /** Keep the origin, base and complete tree bound across the agent's commit for the manual form. */
+  private static String pullTree(Reviewed t) {
+    return digest(List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(), revision(t, false),
+        Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), "")));
+  }
+
+  private boolean github(GitRemotes.Remote origin) {
+    return origin != null && (origin.host().equals("github.com") || trackers.connections().stream()
+        .anyMatch(c -> "github".equals(c.kind()) && "connected".equals(c.state())
+            && origin.host().equals(GitRemotes.gitHubHost(c.baseUrl()))));
+  }
+
+  private static boolean sameDestination(GitRemotes.Remote origin, String push) {
+    return push != null && push.lines().count() == 1 &&
+        GitRemotes.parse(push).filter(r -> r.is(origin.host(), origin.owner() + "/" + origin.repo())).isPresent();
+  }
+
+  /** A fork can have another open PR with the same branch name. Only a matching origin identifies this task's PR. */
+  private PullReview pullReview(Reviewed t, Map<String, String> tips, String problem) {
+    String repository = null;
+    if (!github(t.origin())) {
+      problem = "Use a GitHub origin or connect its GitHub Enterprise Server.";
+    } else if (!sameDestination(t.origin(), t.pushTarget())) {
+      problem = "Set one push destination matching the GitHub origin.";
+    } else {
+      repository = t.baseRepository();
+      if (!t.hasReviewedDelta()) problem = "No changes to publish.";
+      else if (problem == null && !tips.containsKey(t.repo().baseBranch())) {
+        problem = "Fetch the task base from origin before creating a PR.";
+      }
+    }
+    return new PullReview(publicationHead(List.of(t)), pullTree(t), repository, problem);
+  }
+
+  /** Find only pull requests of the run's own branch. A manual request also needs the published, reviewed tree. */
+  public PullStatus repositoryPull(String id, String key, String manualTree) {
+    DevelopmentRunEntity row = mergeable(id);
+    RunRepository repo = repository(row, key);
+    try {
+      checkRepository(row, repo, Scope.RECORDED_REPOSITORIES);
+      Path tree = Path.of(repo.worktree());
+      GitRemotes.Remote origin = new GitRemotes(git).origin(tree).orElse(null);
+      if (!github(origin) || !sameDestination(origin, pushTarget(tree))) {
+        throw ProblemException.conflict("GitHub unavailable", "Check this repository's origin and push destination.");
+      }
+      PullRequestHost host = new PullRequestHost(programs.gitHubCli());
+      var pr = host.find(paths.tmp(), origin, repo.branch(), repo.baseBranch()).orElse(null);
+      if (manualTree != null && (pr == null || !PullState.OPEN.equals(pr.state()))) {
+        requireIdle(row, active.get(id));
+        checkedGitWorktree(scratchOf(id), repositories(row), repo);
+        Reviewed t = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
+        if (!origin.equals(t.origin()) || !manualTree.equals(pullTree(t)) || t.changes().uncommitted()
+            || branchActionProblem(t) != null) throw stale();
+        return new PullStatus(null, host.compare(paths.tmp(), origin, repo.branch(), repo.baseBranch(),
+            t.changes().headSha()));
+      }
+      return new PullStatus(pr == null ? null :
+          new PullView(pr.url(), pr.number(), pr.state(), pr.base(), pr.headSha(), pr.draft()), null);
+    } catch (GitException e) {
+      throw ProblemException.conflict("Could not check the pull request", shown(e.getMessage()));
+    }
+  }
+
+  /** Merge the confirmed GitHub pull, never a local branch or a URL supplied as a command argument. */
+  public PullView mergePull(String id, String key, long generation, long number, String url, String base, String headSha) {
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      if (generation != row.getAgentGeneration()) throw recipientChanged();
+      requirePublicationMode(row);
+      requireIdle(row, active.get(id));
+      row = refreshLocalBases(row);
+      RunRepository repo = repository(row, key);
+      try {
+        checkedGitWorktree(scratchOf(id), repositories(row), repo);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+      }
+      Reviewed t = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
+      if (!github(t.origin()) || !sameDestination(t.origin(), t.pushTarget()) || !repo.baseBranch().equals(base)
+          || number < 1 || number > Integer.MAX_VALUE ||
+          !url.equals("https://" + t.baseRepository() + "/pull/" + number) || !Worktrees.validBranch(base)
+          || !headSha.equals(t.changes().headSha()) || t.changes().uncommitted() || branchActionProblem(t) != null) {
+        throw ProblemException.conflict("Pull request changed",
+            "Refresh the pull request. Commit and publish any outstanding changes before merging.");
+      }
+      try {
+        var expected = new PullRequestHost.Pull(url, (int) number, PullState.OPEN, base, headSha, false);
+        new PullRequestHost(programs.gitHubCli()).merge(paths.tmp(), t.origin(), repo.branch(), expected);
+        return new PullView(url, (int) number, PullState.MERGED, base, headSha, false);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Could not merge the pull request", shown(e.getMessage()));
+      }
+    }
   }
 
   /** Coalesce command completions. A command that finishes during a check schedules another pass. */
@@ -2705,7 +2815,8 @@ public class RunService {
       if (problem != null) prProblems.add(problem);
       if (changed && remote.isEmpty()) prProblems.add("No pull request targets available for " + display(repo.folder()) + ".");
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(), changed,
-          localMergeChanged, remote, local, repo.baseBranch(), pushDestinations(target)));
+          localMergeChanged, remote, local, repo.baseBranch(), pushDestinations(target),
+          pullReview(target, remote, problem)));
     }
     if (plans.stream().noneMatch(RepositoryPlan::localMergeChanged)) {
       localProblems.add("There are no changes to merge.");
@@ -2781,8 +2892,13 @@ public class RunService {
 
   /** Start an ordinary conversation turn with the selected Git action, bound to this review. */
   public Sent publishWithAgent(String id, String action, long generation, String headSha, String treeSha,
-      Map<String, BranchTip> targets) {
+      Map<String, BranchTip> targets, String prMode) {
     boolean local = "merge".equals(action);
+    if (prMode != null && (!"pr".equals(action) || targets.size() != 1 ||
+        !Set.of("regular", "draft", "manual").contains(prMode))) {
+      throw ProblemException.unprocessable("Pull request mode",
+          "Select one repository and a regular, draft or manual pull request.", "/prMode");
+    }
     if (!local && !"pr".equals(action)) {
       throw ProblemException.unprocessable("Publication action", "Choose merge or pr.", "/action");
     }
@@ -2792,8 +2908,17 @@ public class RunService {
       requirePublicationMode(row);
       ActiveRun run = active.get(id);
       requireIdle(row, run);
-      List<Reviewed> checked = reviewed(row, true);
-      if (!(local ? localFingerprint(checked, true) : publicationHead(checked)).equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) throw stale();
+      List<Reviewed> checked;
+      if (prMode != null) {
+        row = refreshLocalBases(row);
+        RunRepository repo = repository(row, targets.keySet().iterator().next());
+        checked = List.of(reviewed(row, repo, Scope.ENTIRE_WORKSPACE));
+      } else {
+        checked = reviewed(row, true);
+      }
+      String head = local ? localFingerprint(checked, true) : publicationHead(checked);
+      String tree = prMode == null ? localFingerprint(checked, false) : pullTree(checked.getFirst());
+      if (!head.equals(headSha) || !tree.equals(treeSha)) throw stale();
       List<AgentPublication.Repository> selected = new ArrayList<>();
       for (Reviewed t : checked) {
         if (!t.hasReviewedDelta()) continue;
@@ -2802,20 +2927,24 @@ public class RunService {
         BranchTip target = movedOn(t, targets.get(repo.id()), tips);
         if (local && !needsLocalMerge(t, target == null ? tips.get(repo.baseBranch()) : target.sha())) continue;
         String problem = branchActionProblem(t);
+        if (prMode != null) {
+          if (target == null || !repo.baseBranch().equals(target.branch())) throw stale();
+          problem = pullReview(t, tips, problem).problem();
+        }
         if (problem != null) throw ProblemException.conflict("Branch action unavailable", problem);
         if (target == null || !target.sha().equals(tips.get(target.branch()))) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh the changes and choose a current target for each repository.");
         }
         AgentPublication.PullRequestRemote remote = local ? null : new AgentPublication.PullRequestRemote(
             mask(pushDestinations(t).getFirst()).text(), t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8)));
-        String folder = checked.size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
+        String folder = repositories(row).size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
         selected.add(new AgentPublication.Repository(folder, repo.branch(), t.changes().baseSha(),
             t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), remote));
       }
       if (selected.isEmpty() || selected.size() != targets.size()) {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
       }
-      String instruction = local ? AgentPublication.merge(row.getIssueKey(), selected) : AgentPublication.message(row.getIssueKey(), selected);
+      String instruction = local ? AgentPublication.merge(row.getIssueKey(), selected) : AgentPublication.message(row.getIssueKey(), selected, prMode);
       Masker.MaskedText masked = mask(instruction);
       if (!instruction.equals(masked.text())) {
         throw ProblemException.conflict("Publication details masked", "A repository name, path or branch contains sensitive data. Review its configuration before publishing.");
@@ -3403,7 +3532,7 @@ public class RunService {
       for (RunRepository repo : repos) {
         Path tree = Path.of(repo.worktree());
         try {
-          checkedGitWorktree(run, repos, repo);
+          checkedGitWorktree(run.broker().paths().scratch(), repos, repo);
           result.addAll(WorktreeGit.commands(tree, new Worktrees(git).localReviewBranches(tree, repo.branch()).keySet()));
         } catch (GitException e) {
           // A missing, detached or redirected repository supplies no out-of-sandbox commands.
@@ -3413,12 +3542,11 @@ public class RunService {
     }
   }
 
-  private void checkedGitWorktree(ActiveRun run, List<RunRepository> repos, RunRepository repo) throws GitException {
+  private void checkedGitWorktree(Path scratch, List<RunRepository> repos, RunRepository repo) throws GitException {
     RunWorkspace.checkLayout(repos, Scope.RECORDED_REPOSITORIES);
     RunWorkspace.check(new Worktrees(git), repo, repos.size() > 1 ? RunWorkspace.workingDirectory(repos) : null,
         Checkout.RUN_BRANCH);
     List<Path> writable = new ArrayList<>(repos.stream().map(r -> Path.of(r.worktree())).toList());
-    Path scratch = run.broker().paths().scratch();
     if (scratch != null) writable.add(scratch);
     changes.checkNativeGit(Path.of(repo.worktree()), writable);
   }
@@ -3435,7 +3563,7 @@ public class RunService {
         Mode mode = Mode.of(row.getMode());
         if (repo == null || mode == null || mode != run.broker().mode()
             || !mask(invocation.command()).text().equals(invocation.command())) return "";
-        checkedGitWorktree(run, repos, repo);
+        checkedGitWorktree(run.broker().paths().scratch(), repos, repo);
         String target = invocation.target();
         Path tree = invocation.tree();
         String tip = target == null ? "" : new Worktrees(git).localReviewBranches(tree, repo.branch()).get(target);
@@ -3467,7 +3595,7 @@ public class RunService {
       for (AgentPublication.Repository selection : request.selections()) {
         RunRepository repo = repos.size() == 1 ? repos.getFirst() : repos.stream()
             .filter(r -> Path.of(r.worktree()).getFileName().toString().equals(selection.worktree())).findFirst().orElseThrow();
-        checkedGitWorktree(run, repos, repo);
+        checkedGitWorktree(run.broker().paths().scratch(), repos, repo);
         Changes.Review review = review(row, repo, null, Scope.ENTIRE_WORKSPACE);
         Path tree = Path.of(repo.worktree());
         if (!repo.branch().equals(selection.branch()) || !selection.reviewedTree().equals(review.treeSha())

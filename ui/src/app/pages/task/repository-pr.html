@@ -1,0 +1,102 @@
+@let pr = pull();
+@let review = target()?.pr;
+<div class="gw-toolbar">
+  <strong class="work-source gw-text-small">
+    <svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>
+    <span [title]="name()">{{ origin()?.replace('github.com/', '') ?? name() }}</span>
+  </strong>
+  <div class="gw-toolbar__end">
+    @if (!pr || pr.state !== 'open') {
+      <div class="gw-menu-host">
+        <div class="gw-btn-group" role="group" [attr.aria-label]="'Pull request for ' + name()">
+          <button type="button" class="gw-btn gw-btn--sm" [attr.aria-disabled]="blocked() || null"
+            [attr.aria-busy]="sending() || null" (click)="create()">
+            @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+            {{ mode().label }}
+          </button>
+          <button type="button" class="gw-btn gw-btn--sm gw-btn--icon" aria-haspopup="menu"
+            [attr.aria-label]="'Choose how to create a PR for ' + name()" [gwMenuTrigger]="menu">
+            <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+          </button>
+        </div>
+        <div class="gw-menu gw-menu--right" gwMenu #menu="gwMenu" [id]="id() + '-options'" hidden
+          role="menu" [attr.aria-label]="'Create a pull request for ' + name()" (picked)="choose($event.value)">
+          @for (choice of modes; track choice.id) {
+            @if (choice.id === 'manual') {<div class="gw-menu__divider" role="separator"></div>}
+            <button type="button" role="menuitemradio" class="gw-menu__item" tabindex="-1"
+              [attr.data-value]="choice.id" [attr.aria-checked]="mode().id === choice.id">
+              <span class="gw-menu__label">{{ choice.label }}</span>
+              <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
+            </button>
+          }
+        </div>
+      </div>
+    }
+  </div>
+</div>
+<div class="gw-toolbar gw-text-caption">
+  <gw-branch-badge [branch]="repo().branch" />
+  <span>into <span class="gw-mono">{{ pr?.base ?? repo().baseBranch }}</span></span>
+</div>
+@if (origin(); as repository) {
+  <div class="gw-toolbar gw-text-small">
+    @if (pr) {
+      <a class="gw-link" [href]="pr.url" target="_blank" rel="noopener noreferrer"
+        [attr.aria-label]="'Open ' + repository + ' PR #' + pr.number" (click)="open(pr.url, $event)"
+        (auxclick)="open(pr.url, $event)">#{{ pr.number }}</a>
+      <span class="gw-badge gw-badge--sm" role="status"
+        [class.gw-badge--success]="pr.state === 'merged'"
+        [class.gw-badge--info]="pr.state === 'open' && !pr.draft"
+        [class.gw-badge--neutral]="pr.state === 'closed' || pr.draft">
+        {{ pr.state === 'merged' ? 'Merged' : pr.state === 'closed' ? 'Closed' : pr.draft ? 'Draft' : 'Open' }}
+      </span>
+    } @else if (compare(); as url) {
+      <a class="gw-link" [href]="url" target="_blank" rel="noopener noreferrer"
+        (click)="open(url, $event)" (auxclick)="open(url, $event)">Open GitHub form</a>
+    } @else {
+      <span class="gw-text-caption gw-fg-muted gw-wrap-anywhere">{{ repository.split('/')[0] }}</span>
+    }
+    <div class="gw-toolbar__end">
+      <button class="gw-btn gw-btn--sm gw-btn--icon gw-btn--ghost" type="button"
+        [attr.aria-label]="'Refresh PR for ' + name()" title="Refresh PR" [attr.aria-disabled]="disabled() || null"
+        [attr.aria-busy]="checking() || null" (click)="refresh()">
+        @if (checking()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+        @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}
+      </button>
+      @if (pr && pr.state === 'open' && !pr.draft) {
+        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" [attr.aria-controls]="id() + '-merge'"
+          [attr.aria-disabled]="disabled() || null" [attr.aria-busy]="merging() || null" (click)="ask(pr, $any($event.currentTarget))">
+          @if (merging()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+          Merge PR
+        </button>
+      }
+    </div>
+  </div>
+}
+@if (error()) {
+  <p class="gw-text-caption gw-fg-danger" role="alert">{{ error() }}</p>
+} @else if (!idle()) {
+  <p class="gw-text-caption gw-fg-muted">Wait for the agent to finish its turn.</p>
+} @else if (review?.problem && !pr) {
+  <p class="gw-text-caption gw-fg-muted">{{ review?.problem }}</p>
+}
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #confirmation="gwDialog"
+  [id]="id() + '-merge'" [attr.aria-labelledby]="id() + '-title'" [attr.aria-describedby]="id() + '-description'"
+  (closed)="confirming.set(null)">
+  @if (confirming(); as selected) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="git-merge" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" [id]="id() + '-title'">Merge PR #{{ selected.number }}?</h2>
+      <p class="gw-dialog__description gw-wrap-anywhere" [id]="id() + '-description'">
+        Merge <span class="gw-mono">{{ repo().branch }}</span> at <span class="gw-mono">{{ selected.headSha.slice(0, 12) }}</span>
+        into <span class="gw-mono">{{ selected.base }}</span> on {{ origin() }}. Local branches stay as they are.
+      </p>
+    </header>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+      <button class="gw-btn gw-btn--danger" type="button" (click)="merge(selected)"
+        [attr.aria-disabled]="disabled() || selected !== pr || null">Merge PR #{{ selected.number }}</button>
+    </footer>
+  }
+</dialog>
