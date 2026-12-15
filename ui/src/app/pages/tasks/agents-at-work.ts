@@ -29,10 +29,10 @@ const ACTIONS: Readonly<Partial<Record<NonNullable<RunStatus['fragment']>, (key:
 };
 
 /** `runs`, every run there is, counts the issue's others; without it the card says nothing of them. */
-export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, runs: readonly Run[] | null = null): RunCard {
+export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, runs: readonly Run[] | null = null, issueDone = false): RunCard {
   const known = agents?.find((x) => x.id === run.agent);
   const agent = agentName(known ?? { id: run.agent, name: run.agent });
-  const status = runStatus(run);
+  const status = runStatus(run, issueDone);
   const of = runPosition(runs, run);
   return {
     run,

@@ -190,8 +190,8 @@ export class TaskWorkspacePage {
       const runs = this.runsByIssue().get(id) ?? [];
       // Activity represents the whole issue. An explicitly selected run still owns the plan readout.
       const opening = openingRun(runs);
-      const state = opening && runStatus(opening);
       const group = issue.status === 'Unavailable' ? 'progress' : statusGroup(issue);
+      const state = opening && runStatus(opening, group === 'done');
       // The status is never a reason by itself: finished work on an issue in review or done waits for nothing.
       const attention = opening && needsYouOn(opening, settledGroup(group)) ? state : null;
       const working = !attention && !!opening && (opening.state === 'working' || opening.state === 'starting'

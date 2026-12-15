@@ -209,7 +209,7 @@ export interface RunStatus {
   readonly rank: number;
 }
 
-export function runStatus(run: RunState): RunStatus {
+export function runStatus(run: RunState, issueDone = false): RunStatus {
   if (active(run) && (run.waiting === 'permission' || (!run.waiting && !!run.approvals)))
     return {
       label: 'Waiting for approval',
@@ -246,6 +246,8 @@ export function runStatus(run: RunState): RunStatus {
         return { label: 'Solved', tone: 'success', icon: 'circle-check', badge: false, fragment: null, rank: 4, settled: true };
       if (phaseOf(run) === 'work')
         return { label: 'Waiting for your reply', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
+      if (issueDone)
+        return { label: 'Completed', tone: 'success', icon: 'circle-check', badge: false, fragment: null, rank: 4, settled: true };
       return {
         label: 'Ready for review',
         settled: true,

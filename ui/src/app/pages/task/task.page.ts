@@ -246,6 +246,10 @@ export class TaskPage {
     return this.issue() ?? (!this.issueError() && listed?.connectionId === this.connection() && listed?.key === this.key() ? listed : null);
   });
   protected readonly issueError = signal<{ readonly title: string; readonly detail: string } | null>(null);
+  protected readonly issueDone = computed(() => {
+    const issue = this.shownIssue();
+    return !!issue && statusGroup(issue) === 'done';
+  });
   protected readonly runStatus = runStatus;
   protected readonly statusChange = signal<Promise<Issue | null> | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
@@ -352,7 +356,7 @@ export class TaskPage {
     const runs = this.runs();
     if (!runs.length && !this.workspace()) return null;
     return runs.map((r) => {
-      const card = runCard(r, this.store.agents());
+      const card = runCard(r, this.store.agents(), null, this.issueDone());
       return { id: `tk-run-${r.id}`, card, ended: card.status.rank === 5 ? (r.endedAt ?? r.updatedAt) : null };
     });
   });
