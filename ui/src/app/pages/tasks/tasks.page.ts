@@ -47,6 +47,7 @@ import { groupIssues, inTaskList, issueKind, priorityMark, statusTone } from './
 import { GwNewIssue } from './new-issue';
 import { EventStream } from '../../core/events/event-stream';
 import { GwIssueAssignee } from './issue-assignee';
+import { onJiraRefresh, readIssuePages } from './issue-refresh';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 import { appAnchor } from '../clients/clients-view';
 
@@ -304,6 +305,12 @@ export class TasksPage {
   );
 
   constructor() {
+    onJiraRefresh(() => {
+      if (this.loading() || this.loadingMore() || this.syncing()) return;
+      const request = this.request();
+      if (this.connections().some(c => c.kind === 'jira' && c.state === 'connected' &&
+        (!request.connection || c.id === request.connection))) void this.load(request);
+    });
     for (const type of ['development.issue-status', 'development.issue-changed'] as const) {
       this.destroy.onDestroy(inject(EventStream).on(type, event => {
         const connection = this.connectionId();
@@ -430,8 +437,9 @@ export class TasksPage {
       if (read !== this.reads) return null;
     }
     try {
-      const page = await this.api.issues(request);
-      if (read !== this.reads) return null;
+      const page = await readIssuePages(this.api, request, preview ? 0 : this.page()?.items.length ?? 0,
+        () => read === this.reads);
+      if (!page || read !== this.reads) return null;
       this.page.set(page);
       this.pageSearch.set(request.q?.toLowerCase() ?? '');
       if (!page.failed.length) this.syncedAt.set(new Date(this.time.now()).toISOString());

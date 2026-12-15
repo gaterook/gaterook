@@ -11,7 +11,8 @@ import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
 import { TaskWorkspacePage } from './task-workspace.page';
-import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
+import { LIST_FRESH_MS } from './issue-refresh';
+import { WorkspaceIssues } from './workspace-issues';
 
 @Component({ selector: 'gw-task-page', template: `
   <h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>
@@ -183,6 +184,56 @@ it('shows the last lists at once when Tasks opens again and swaps in the synced 
   await vi.waitFor(() => expect(titles()).toEqual([ISSUE.title, second.title].sort()));
   expect(footer()).toContain('Synced at');
   expect(views(root).map(text)).toEqual(['To do 1', 'In progress 1', 'In review 0']);
+});
+
+it('syncs the Jira list and counts on return without losing the search or repeating pending reads', async () => {
+  api.connections.mockResolvedValue([JIRA, github]);
+  const { rows, root, get, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const search = get<HTMLInputElement>('#work-search');
+  search.value = 'stock';
+  search.dispatchEvent(new Event('input'));
+  await harness.fixture.whenStable();
+  let release!: (value: IssuePage) => void;
+  api.issues.mockClear().mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  window.dispatchEvent(new Event('focus'));
+  window.dispatchEvent(new Event('focus'));
+  expect(api.issues).toHaveBeenCalledExactlyOnceWith({ connection: JIRA.id, scope: 'mine' });
+  release(page([ISSUE, { ...stock, status: 'In Review', statusCategory: 'indeterminate' }]));
+  await vi.waitFor(() => expect(views(root).map(text)).toEqual(['To do 0', 'In progress 1', 'In review 1']));
+  expect(rows()).toHaveLength(1);
+  expect(text(rows()[0])).toContain('In Review');
+  expect(search.value).toBe('stock');
+  await harness.navigateByUrl('/elsewhere');
+  window.dispatchEvent(new Event('focus'));
+  expect(api.issues).toHaveBeenCalledOnce();
+});
+
+it('polls visible Jira lists including Done and skips hidden windows', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  try {
+    api.connections.mockResolvedValue([JIRA]);
+    api.issues.mockImplementation(async q => page(q.scope === 'done' ? [] : [ISSUE]));
+    const { harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=done');
+    await harness.fixture.whenStable();
+    api.issues.mockClear();
+    hidden.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(LIST_FRESH_MS);
+    expect(api.issues).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await harness.fixture.whenStable();
+    expect(api.issues.mock.calls.map(([q]) => q.scope).sort()).toEqual(['done', 'mine']);
+    await vi.advanceTimersByTimeAsync(LIST_FRESH_MS);
+    expect(api.issues).toHaveBeenCalledTimes(4);
+    await harness.navigateByUrl('/elsewhere');
+    await vi.advanceTimersByTimeAsync(LIST_FRESH_MS);
+    expect(api.issues).toHaveBeenCalledTimes(4);
+  } finally {
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 it('leaves active work out of the counts until its issue is read, then counts it under its status', async () => {

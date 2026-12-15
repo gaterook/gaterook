@@ -16,7 +16,8 @@ import { STATUS_VIEWS, StatusView, inTaskList, statusGroup, statusTone } from '.
 import { GwNewIssue } from './new-issue';
 import { TasksPage } from './tasks.page';
 import { problem } from './trackers.data';
-import { DoneWorkspaceIssues, WorkspaceIssues, issueId } from './workspace-issues';
+import { issueId, onJiraRefresh } from './issue-refresh';
+import { DoneWorkspaceIssues, WorkspaceIssues } from './workspace-issues';
 
 type Pane = 'list' | 'chat' | 'details';
 type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
@@ -280,6 +281,10 @@ export class TaskWorkspacePage {
     // The lists outlive the page. While it is open, an issue changed through GateRook syncs them at once.
     this.destroy.onDestroy(this.listing.attach());
     this.destroy.onDestroy(this.doneListing.attach());
+    onJiraRefresh(() => {
+      this.listing.refreshJira();
+      this.doneListing.refreshJira();
+    });
     effect(() => {
       const sources = this.catalog() ? [] : this.sources();
       untracked(() => this.listing.connect(sources));

@@ -40,6 +40,7 @@ import { GwSearchClearButton } from '../../kit/search';
 import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { runCard } from '../tasks/agents-at-work';
+import { onJiraRefresh } from '../tasks/issue-refresh';
 import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusGroup, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
@@ -133,6 +134,7 @@ interface ReplyTarget {
     .work-inspector.work-inspector--browser { overflow: hidden; }
     .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
+    :host .work-status-line { column-gap: var(--gw-space-4); }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     #tk-chat-actions { align-items: flex-start; margin-block-start: var(--gw-space-2); }
     .diff-tools { display: flex; align-items: center; gap: var(--gw-space-2); margin: 0 var(--gw-space-5) var(--gw-space-2); }
@@ -237,7 +239,7 @@ export class TaskPage {
   /** The header's issue: the one read, else the list's while it is read. */
   protected readonly shownIssue = computed(() => {
     const listed = this.listedIssue();
-    return this.issue() ?? (listed?.connectionId === this.connection() && listed?.key === this.key() ? listed : null);
+    return this.issue() ?? (!this.issueError() && listed?.connectionId === this.connection() && listed?.key === this.key() ? listed : null);
   });
   protected readonly issueError = signal<{ readonly title: string; readonly detail: string } | null>(null);
   protected readonly runStatus = runStatus;
@@ -287,6 +289,7 @@ export class TaskPage {
   /** The opening review already covers edits in this part of the conversation history. */
   private initialSeq = 0;
   private issueReads = 0;
+  private pendingIssueRead: number | null = null;
   /** The issue shown is an earlier read from {@link KnownIssues}, not yet confirmed by this page's own read. */
   private seeded = false;
   private following: string | null = null;
@@ -887,6 +890,12 @@ export class TaskPage {
         if (planChanged && actionsAvailable(r)) void this.readPlan(r.id);
       });
     });
+    onJiraRefresh(() => {
+      const site = this.connectionInfo();
+      if (site?.kind === 'jira' && site.state === 'connected' && !this.statusChange() && this.pendingIssueRead !== this.issueReads) {
+        void this.readIssue(site.id, this.key(), true);
+      }
+    });
     const offs = [
       this.events.on('development.issue-status', e => {
         if (e.connectionId === this.connection() && e.key === this.key()) void this.readIssue(e.connectionId, e.key);
@@ -1079,14 +1088,21 @@ export class TaskPage {
     }
   }
 
-  private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {
+  private async readIssue(connection: string | undefined, key: string | undefined, refresh = false): Promise<void> {
     const read = ++this.issueReads;
     if (!connection || !key) return;
+    this.pendingIssueRead = read;
+    const site = this.connectionInfo();
+    const current = () => !this.destroyRef.destroyed && read === this.issueReads && connection === this.connection()
+      && key === this.key() && (!site || (site.version === this.connectionInfo()?.version && site.state === this.connectionInfo()?.state));
     try {
       const issue = await this.api.issue(connection, key);
       // The last read wins: another ticket opened, or a start moved this one, while it was read.
-      if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
-        this.issue.set(issue);
+      if (current()) {
+        const previous = this.issue();
+        // Leave the status menu and its workflow choices alone when Jira has no changes.
+        if (!refresh || !previous || previous.updatedAt !== issue.updatedAt ||
+          previous.status !== issue.status || previous.statusCategory !== issue.statusCategory) this.issue.set(issue);
         this.seeded = false;
         this.known.remember(issue);
         this.issueError.set(null);
@@ -1094,16 +1110,18 @@ export class TaskPage {
         this.issueReadAt.set(new Date(this.time.now()).toISOString());
       }
     } catch (error) {
-      if (!this.destroyRef.destroyed && read === this.issueReads && connection === this.connection() && key === this.key()) {
+      if (current()) {
         this.known.forget({ connectionId: connection, key });
         // An earlier read that this one could not confirm is not shown any longer.
-        if (this.seeded) {
+        if (this.seeded || (isApiError(error) && [401, 403, 404, 422].includes(error.status))) {
           this.issue.set(null);
           this.issueReadAt.set(null);
           this.seeded = false;
         }
         this.issueError.set(problem(error, 'The issue didn’t load'));
       }
+    } finally {
+      if (this.pendingIssueRead === read) this.pendingIssueRead = null;
     }
   }
 

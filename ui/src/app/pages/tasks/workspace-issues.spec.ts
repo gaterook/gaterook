@@ -3,7 +3,8 @@ import { ApiError } from '../../core/api/api-error';
 import { CachedIssues, DevelopmentApi, Issue, IssuePage, IssueQuery, TrackerConnection } from '../../core/api/development.api';
 import { EventStream } from '../../core/events/event-stream';
 import { TimeService } from '../../core/time/time.service';
-import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
+import { LIST_FRESH_MS } from './issue-refresh';
+import { WorkspaceIssues } from './workspace-issues';
 
 const JIRA = { id: 'tc_1', kind: 'jira', state: 'connected', version: 1, baseUrl: 'https://acme.atlassian.net', settings: {} } as unknown as TrackerConnection;
 const issue = (key: string) => ({ connectionId: 'tc_1', key, title: key, status: 'To Do' }) as Issue;
@@ -54,6 +55,17 @@ describe('WorkspaceIssues', () => {
     await vi.waitFor(() => expect(keys()).toEqual(['PAY-3', 'PAY-2']));
     expect(site().refreshing).toBe(false);
     expect(site().next).toBeNull();
+  });
+
+  it('keeps the detail status when an earlier list read arrives after it', async () => {
+    let release!: (result: IssuePage) => void;
+    api.issues.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    listing.refresh();
+    listing.updateIssue({ ...issue('PAY-1'), status: 'In Review', statusCategory: 'indeterminate' });
+    release(page([issue('PAY-1'), issue('PAY-3')]));
+    await vi.waitFor(() => expect(site().refreshing).toBe(false));
+    expect(keys()).toEqual(['PAY-1', 'PAY-3']);
+    expect(listing.shownIssues()[0].status).toBe('In Review');
   });
 
   it('syncs a list shown again once it is old or GateRook changed an issue while Tasks was closed', async () => {

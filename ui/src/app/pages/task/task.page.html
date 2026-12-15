@@ -48,14 +48,21 @@
       }
       <div class="work-status-line">
         @if (shownIssue(); as ticket) {
-          <gw-issue-status [issue]="ticket" menuId="tk-status-menu" [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
-          <span class="gw-divider gw-divider--vertical" aria-hidden="true"></span>
+          <div class="work-identity">
+            <span class="gw-text-small gw-fg-muted">{{ tracker() }}</span>
+            <gw-issue-status [issue]="ticket" menuId="tk-status-menu" [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
+          </div>
         }
         @if (r) {
           @let st = runStatus(r);
-          <span class="work-source gw-text-small" [class.gw-fg-warning]="st.tone === 'warning'"><svg [lucideIcon]="st.icon ?? 'activity'" class="gw-icon gw-icon--sm"></svg> {{ st.label }}</span>
+          <span class="work-source gw-text-small" [class.gw-fg-warning]="st.tone === 'warning'">
+            <span class="gw-fg-muted">Agent</span>
+            <svg [lucideIcon]="st.icon ?? 'activity'" class="gw-icon gw-icon--sm" aria-hidden="true"></svg> {{ st.label }}
+          </span>
         } @else if (ph === 'start') {
-          <span class="work-source gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ anotherRun() ? 'New run' : 'Not started' }}</span>
+          <span class="work-source gw-text-small gw-fg-muted">
+            Agent <svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm" aria-hidden="true"></svg> {{ anotherRun() ? 'New run' : 'Not started' }}
+          </span>
         }
         <ng-container [ngTemplateOutlet]="runActions" />
       </div>

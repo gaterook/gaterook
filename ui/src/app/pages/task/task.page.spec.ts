@@ -3764,6 +3764,66 @@ describe('Task: not started', () => {
 describe('Task workspace', () => {
   const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
 
+  it('refreshes Jira on return without changing a finished run, its draft or Jira itself', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', plan: null })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: completedRetryItems, seq: 6, more: false });
+    const { el, text, settle } = await open(page + ISSUE.key + '&tab=issue');
+    const badge = () => text('.work-status-line gw-issue-status button');
+    const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    draft.value = 'Keep this draft';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(badge()).toBe('In Progress');
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'In Review' });
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(badge()).toBe('In Review');
+    expect(text('#work-issue-reader')).toContain('In Review');
+    expect(text('.work-status-line')).toContain('Jira');
+    expect(text('.work-status-line')).toContain('Agent');
+    expect(text('.work-status-line')).toContain('Ready for review');
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('Keep this draft');
+    expect(api['transitionIssue']).not.toHaveBeenCalled();
+  });
+
+  it('coalesces focus reads and ignores a late Jira response after switching tasks', async () => {
+    const { harness, text, settle } = await open(page + ISSUE.key);
+    let release!: (ticket: typeof ISSUE) => void;
+    api['issue'].mockClear().mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    expect(api['issue']).toHaveBeenCalledExactlyOnceWith(JIRA.id, ISSUE.key);
+    api['issue'].mockResolvedValue({ ...ISSUE, key: 'ORD-485', status: 'To Do' });
+    await harness.navigateByUrl(page + 'ORD-485', TaskPage);
+    await settle();
+    release({ ...ISSUE, status: 'Done' });
+    await settle();
+    expect(text('.work-status-line gw-issue-status button')).toBe('To Do');
+  });
+
+  it('drops a refused Jira status and recovers on the next refresh without applying a transition', async () => {
+    const { el, text, settle } = await open(page + ISSUE.key);
+    api['issue'].mockRejectedValueOnce(new ApiError('not-found', 404, { detail: 'Issue unavailable' }));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(el.querySelector('.work-status-line gw-issue-status')).toBeNull();
+    expect(TestBed.inject(KnownIssues).issue(ISSUE)).toBeNull();
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'Done', statusCategory: 'done' });
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(text('.work-status-line gw-issue-status button')).toBe('Done');
+    expect(api['transitionIssue']).not.toHaveBeenCalled();
+  });
+
+  it('does not poll GitHub issues on window focus', async () => {
+    api['connections'].mockResolvedValue([{ ...JIRA, kind: 'github', label: 'GitHub' }]);
+    api['runs'].mockResolvedValue([run({ trackerKind: 'github' })]);
+    const { settle } = await open(page + ISSUE.key);
+    api['issue'].mockClear();
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['issue']).not.toHaveBeenCalled();
+  });
+
   it('opens the fragment’s run after a cold load, preserves the recipient for reply anchors, and opens New run from its anchor', async () => {
     let resolve!: (runs: Run[]) => void;
     api['runs'].mockReturnValue(new Promise(done => { resolve = done; }));
