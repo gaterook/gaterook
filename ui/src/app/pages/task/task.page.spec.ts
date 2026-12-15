@@ -1559,6 +1559,37 @@ describe('Task: scrolling', () => {
     };
   }
 
+  it('reveals Staging only inside the inspector and keeps the chat pinned', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready' })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: completedRetryItems, seq: 9, more: false });
+    const { el, click, button } = await open('/tasks/task?workspace=true&connection=tc_1&key=PAY-311');
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    const content = { height: 1800 };
+    layout(thread, content);
+    resize(thread);
+    const inspector = el.querySelector<HTMLElement>('#work-inspector')!;
+    const row = el.querySelector<HTMLElement>('#tk-staging')!;
+    layout(inspector, { height: 2000 });
+    inspector.getBoundingClientRect = () => new DOMRect(0, 72, 360, 800);
+    row.getBoundingClientRect = () => new DOMRect(0, 280 - inspector.scrollTop, 360, 28);
+    row.scrollIntoView = vi.fn();
+    const staging = button('Staging options');
+    await click(staging);
+    expect(row.scrollIntoView).not.toHaveBeenCalled();
+    expect(inspector.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(row);
+    inspector.scrollTop = 700;
+    await click(staging);
+    expect(inspector.scrollTop).toBe(208);
+    row.getBoundingClientRect = () => new DOMRect(0, 1000 - inspector.scrollTop, 360, 160);
+    await click(staging);
+    expect(inspector.scrollTop).toBe(288);
+    expect(thread.scrollTop).toBe(1000);
+    content.height += 100;
+    resize(thread);
+    expect(thread.scrollTop).toBe(1100);
+  });
+
   it('keeps a workspace conversation pinned when browser scroll anchoring runs before ResizeObserver', async () => {
     api['runs'].mockResolvedValue([run({ state: 'ready' })]);
     const { el, click } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=PAY-311');

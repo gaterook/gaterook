@@ -1843,7 +1843,7 @@ export class TaskPage {
   /** Explicit destinations take keyboard focus. Default review positioning only scrolls. */
   private arrive(id: string, focus = true): void {
     if (this.workspace()) {
-      if (id !== 'tk-reply') this.workspacePinned = false;
+      if (id !== 'tk-reply' && id !== 'tk-staging') this.workspacePinned = false;
       this.showIssue(false);
       this.paneChange.emit(id === 'tk-review' || id === 'tk-staging' ? 'details' : 'chat');
     }
@@ -1861,12 +1861,23 @@ export class TaskPage {
               ? this.doc.getElementById('tk-review-t')
               : this.doc.getElementById(id);
         if (!target) return;
-        if (id === 'tk-review' && !this.workspace()) this.positionReview(this.doc.getElementById('tk-summary') ?? target, focus);
+        if (id === 'tk-staging') this.revealInInspector(target);
+        else if (id === 'tk-review' && !this.workspace()) this.positionReview(this.doc.getElementById('tk-summary') ?? target, focus);
         else target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
         if (focus) target.focus({ preventScroll: true });
       },
       { injector: this.injector },
     );
+  }
+
+  /** scrollIntoView can move the entire workspace even when the row is already visible. */
+  private revealInInspector(target: HTMLElement): void {
+    const inspector = target.closest<HTMLElement>('.work-inspector');
+    if (!inspector) return;
+    const pane = inspector.getBoundingClientRect();
+    const row = target.getBoundingClientRect();
+    if (row.top < pane.top || row.height > pane.height) inspector.scrollTop += row.top - pane.top;
+    else if (row.bottom > pane.bottom) inspector.scrollTop += row.bottom - pane.bottom;
   }
 
   private positionReview(summary: HTMLElement, focusSummary: boolean): void {
