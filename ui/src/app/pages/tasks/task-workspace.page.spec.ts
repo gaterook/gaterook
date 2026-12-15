@@ -320,11 +320,76 @@ it('reveals additional Done tasks without paging the open list', async () => {
   expect(api.issues.mock.calls.filter(([q]) => q.cursor).map(([q]) => q.scope)).toEqual(['done']);
 });
 
+it('shows applied filters under search and removes each without changing the query, view or conversation', async () => {
+  const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485&status=todo');
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const search = get<HTMLInputElement>('#work-search');
+  search.value = 'refund';
+  search.dispatchEvent(new Event('input'));
+  const trigger = get<HTMLButtonElement>('[aria-controls="work-filters"]');
+  const [site, type] = root.querySelectorAll<HTMLSelectElement>('#work-filters select');
+  const labels = () => [...root.querySelectorAll('.work-search + .gw-tag-list .gw-tag__label')].map(text);
+  const remove = () => [...root.querySelectorAll<HTMLButtonElement>('.work-list-head .gw-tag__remove')];
+  site.value = other.id;
+  type.value = 'Bug';
+  expect(root.querySelector('.work-list-head .gw-tag-list')).toBeNull();
+  await needsYouOnly(root, harness, true);
+  expect(labels()).toEqual(['Needs you', other.name, 'Bug']);
+  expect(remove().map(button => button.getAttribute('aria-label'))).toEqual([
+    'Remove Needs you filter', 'Remove ticket system filter: other', 'Remove issue type filter: Bug',
+  ]);
+  expect(rows()).toHaveLength(0);
+
+  remove()[0].click();
+  await harness.fixture.whenStable();
+  expect(labels()).toEqual([other.name, 'Bug']);
+  expect(document.activeElement).toBe(remove()[0]);
+  expect(rows().map(row => row.title)).toEqual([second.title]);
+  remove()[0].click();
+  await harness.fixture.whenStable();
+  expect(labels()).toEqual(['Bug']);
+  expect(trigger.getAttribute('aria-label')).toBe('Filter tasks, Bug');
+  remove()[0].click();
+  await harness.fixture.whenStable();
+  expect(root.querySelector('.work-list-head .gw-tag-list')).toBeNull();
+  expect(trigger.getAttribute('aria-label')).toBe('Filter tasks');
+  expect(document.activeElement).toBe(search);
+  expect(search.value).toBe('refund');
+  expect(view(root, 'todo').getAttribute('aria-pressed')).toBe('true');
+  expect(rows().map(row => row.title)).toEqual([second.title]);
+  expect(pane()?.key()).toBe(stock.key);
+  trigger.click();
+  expect(site.value).toBe('');
+  expect(type.value).toBe('');
+  expect(get<HTMLInputElement>('#work-filters input[type="checkbox"]').checked).toBe(false);
+});
+
+it('keeps a long filter label from wrapping under the pointer before the remove click', async () => {
+  const name = 'international-customer-success-and-platform-engineering-atlassian-net';
+  api.connections.mockResolvedValue([JIRA, { ...other, name }]);
+  const { rows, get, harness } = await open('/tasks?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  get<HTMLSelectElement>('#work-filters select').value = other.id;
+  get('#work-filters form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await harness.fixture.whenStable();
+  expect(get('.work-list-head .gw-tag__label').title).toBe(name);
+  const remove = get<HTMLButtonElement>('.work-list-head .gw-tag__remove');
+  expect(remove.getAttribute('aria-label')).toContain(name);
+  // The kit expands a focused tag. Letting mousedown focus it can move the button before mouseup.
+  const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  remove.dispatchEvent(down);
+  expect(down.defaultPrevented).toBe(true);
+  remove.click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(document.activeElement).toBe(get('#work-search'));
+});
+
 it('filters by attention, status view and type while the selected conversation stays open', async () => {
-  const { root, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+  const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   await needsYouOnly(root, harness, true);
   expect(rows().map(row => row.title)).toEqual([ISSUE.title]);
+  expect(text(get('.work-list-head .gw-tag-list'))).toBe('Needs you');
   expect(pane()?.key()).toBe(stock.key);
   await needsYouOnly(root, harness, false);
   view(root, 'todo').click();
@@ -336,8 +401,17 @@ it('filters by attention, status view and type while the selected conversation s
   await harness.fixture.whenStable();
   expect(rows().map(row => row.title)).toEqual([second.title]);
   expect(pane()?.key()).toBe(stock.key);
-  [...root.querySelectorAll('button')].find(button => button.textContent.includes('Clear ·'))!.click();
+  const search = get<HTMLInputElement>('#work-search');
+  search.value = 'refund';
+  search.dispatchEvent(new Event('input'));
+  await harness.fixture.whenStable();
+  const clear = get<HTMLButtonElement>('.work-list-head .gw-btn--link');
+  expect(text(clear)).toBe('Clear all');
+  clear.click();
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(root.querySelector('.work-list-head .gw-tag-list')).toBeNull();
+  expect(search.value).toBe('');
+  expect(document.activeElement).toBe(search);
   expect(view(root, 'open').getAttribute('aria-checked')).toBe('true');
   expect(moreViews(root).getAttribute('aria-pressed')).toBe('true');
 });
