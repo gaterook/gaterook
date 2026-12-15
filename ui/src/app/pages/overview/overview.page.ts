@@ -16,7 +16,7 @@ import { GwTabs } from '../../kit/tabs';
 import { agentName } from '../agents/agents.data';
 import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
 import { TaskDraftStore } from '../task/task-draft.store';
-import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
+import { StartChoice, atWork, awaitsReview, byUrgency, inProgress, openingRun, runsOfIssue, startChoices, waitsForYou } from '../task/task.data';
 import { EventStream } from '../../core/events/event-stream';
 import { RunCard, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
@@ -26,13 +26,16 @@ import { connectionBadges } from './overview-view';
 
 export type TabId = 'you' | 'todo' | 'work' | 'done';
 
-/** A task as a row of Overview: an issue, with the run its task page opens with if an agent ever started on it. */
+/** A task as a row of Overview: an issue, with the run it shows if an agent ever started on it. */
 export interface TaskRow {
   readonly id: string;
   readonly key: string;
   readonly title: string;
-  readonly link: { readonly connection: string; readonly key: string };
+  /** Its task page, on the run the row shows when the page would open with another. */
+  readonly link: { readonly connection: string; readonly key: string; readonly run?: string };
   readonly run: RunCard | null;
+  /** Whether the row shows its run's state. A done task's finished work waits for no review, so its row doesn't. */
+  readonly showsState: boolean;
   /** What an issue without a run is: its project, type and priority. */
   readonly caption: string;
 }
@@ -46,6 +49,11 @@ export const DESTINATION_STORAGE_KEY = 'gw-overview-destination';
 const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
 
+/**
+ * Every task in one list by whose turn it is, with the run its page opens with. While its ticket isn't done, finished
+ * work that waits for a review isn't shown, since its ticket keeps track of the review: the task shows another of its
+ * runs that still works, or no list has it.
+ */
 export function taskLists(
   runs: readonly Run[],
   issues: readonly Issue[],
@@ -53,34 +61,51 @@ export function taskLists(
 ): Readonly<Record<TabId, readonly TaskRow[]>> {
   const lists: Record<TabId, TaskRow[]> = { you: [], todo: [], work: [], done: [] };
   const byIssue = new Map(issues.map(i => [taskId(i.connectionId, i.key), i]));
-  const latest = new Map<string, Run>();
+  const shown = new Map<string, { readonly run: Run; readonly opening: Run }>();
+  const inReview = new Set<string>();
   for (const r of runs) {
     const id = taskId(r.connectionId, r.key);
-    const run = latest.has(id) ? null : runOfIssue(runs, r.connectionId, r.key);
-    if (run) latest.set(id, run);
+    if (shown.has(id) || inReview.has(id)) continue;
+    const all = runsOfIssue(runs, r.connectionId, r.key);
+    const opening = openingRun(all);
+    if (!opening) continue;
+    if (byIssue.get(id)?.statusCategory === 'done' || !awaitsReview(opening)) {
+      shown.set(id, { run: opening, opening });
+      continue;
+    }
+    // The run its page opens with finished and waits for a review. Another of its runs may still work.
+    const other = openingRun(all.filter((x) => !awaitsReview(x)));
+    if (other && atWork(other)) shown.set(id, { run: other, opening });
+    else inReview.add(id);
   }
-  for (const run of [...latest.values()].sort(byUrgency)) {
+  for (const { run, opening } of [...shown.values()].sort((a, b) => byUrgency(a.run, b.run))) {
     const issue = byIssue.get(taskId(run.connectionId, run.key));
-    const tab = issue?.statusCategory === 'done' ? 'done' : needsYou(run) ? 'you' : inProgress(run) ? 'work' : 'todo';
+    const done = issue?.statusCategory === 'done';
+    const tab = done ? 'done' : waitsForYou(run) ? 'you' : inProgress(run) ? 'work' : 'todo';
+    const card = runCard(run, agents, runs);
+    // A done task's finished work waits for no review: the row says neither Ready for review nor Review changes.
+    const settled = done && awaitsReview(run);
     lists[tab].push({
       id: taskId(run.connectionId, run.key),
       key: run.key,
       title: run.title,
-      link: { connection: run.connectionId, key: run.key },
-      run: runCard(run, agents, runs),
+      link: run === opening ? { connection: run.connectionId, key: run.key } : { connection: run.connectionId, key: run.key, run: run.id },
+      run: settled ? { ...card, action: null } : card,
+      showsState: !settled,
       caption: issue?.status ?? '',
     });
   }
   lists.done.sort((a, b) => ended(b.run!.run).localeCompare(ended(a.run!.run)));
   for (const issue of issues) {
     const id = taskId(issue.connectionId, issue.key);
-    if (latest.has(id) || !inTaskList(issue, 'mine')) continue;
+    if (shown.has(id) || inReview.has(id) || !inTaskList(issue, 'mine')) continue;
     lists[issue.statusCategory === 'done' ? 'done' : 'todo'].push({
       id,
       key: issue.key,
       title: issue.title,
       link: { connection: issue.connectionId, key: issue.key },
       run: null,
+      showsState: false,
       caption: [issue.status, issueKind(issue), issue.priority].filter(Boolean).join(' · '),
     });
   }
@@ -101,7 +126,7 @@ const TABS: readonly {
     list: 'Tasks that need you',
     icon: 'circle-check',
     none: 'No task needs you',
-    why: 'A task comes back here when its agent asks something, waits for an approval or finishes.',
+    why: 'A task comes back here when its agent asks something or waits for an approval.',
   },
   {
     id: 'todo',

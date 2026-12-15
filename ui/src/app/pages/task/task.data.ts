@@ -159,6 +159,24 @@ export function needsYouOn(run: RunState, issueDone: boolean): boolean {
   return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !issueDone;
 }
 
+/** Whether the agent finished and its work waits for a review: Ready for review. */
+export function awaitsReview(run: RunState): boolean {
+  return runStatus(run).fragment === 'tk-review';
+}
+
+/**
+ * Whether the run stops until the person answers it: an approval, a question, or the reply its agent waits for with
+ * steps of its plan left. Finished work waiting for a review doesn't count, since its ticket keeps track of it.
+ */
+export function waitsForYou(run: RunState): boolean {
+  return needsYou(run) && !awaitsReview(run);
+}
+
+/** Whether the run waits for the person or its agent works: the runs Agents at work lists. */
+export function atWork(run: RunState): boolean {
+  return inProgress(run) && !awaitsReview(run);
+}
+
 /** The runs keeping this account busy. An idle chat can stay open after its work ends. */
 export function runsOn(runs: readonly Run[] | null, accountId: string): readonly Run[] {
   return (runs ?? []).filter((r) => {

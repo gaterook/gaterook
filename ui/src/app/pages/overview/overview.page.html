@@ -289,7 +289,7 @@
                     <div class="gw-client-card__main">
                       <div class="gw-toolbar">
                         <h3 class="gw-text-h3"><a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="row.link">{{ row.key }}</a> {{ row.title }}</h3>
-                        @if (row.run; as w) {
+                        @if (row.showsState && row.run; as w) {
                           @if (w.status.badge) {
                             <span [class]="'gw-badge gw-badge--sm gw-badge--' + w.status.tone">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-badge__icon"></svg>}{{ w.status.label }}</span>
                           } @else {
