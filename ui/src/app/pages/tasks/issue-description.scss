@@ -21,6 +21,12 @@ gw-issue-description {
     --ds-border-focused: var(--gw-color-border-focus);
     color: var(--gw-color-text-primary);
     background: var(--gw-color-bg-field);
+
+    // Enter creates a paragraph. Leave extra space only for blank lines the author inserts.
+    .ProseMirror p {
+      margin-block: 0;
+      line-height: var(--gw-font-line-height-md);
+    }
   }
   // Formatting announcements remain available to screen readers.
   .assistive[aria-live] {
@@ -42,8 +48,7 @@ gw-issue-description {
     ol {
       list-style: decimal;
     }
-    ul,
-    ol {
+    :is(ul, ol) {
       padding-inline-start: var(--gw-space-6);
     }
     img {

@@ -171,6 +171,10 @@ describe('Preparing a task from New ticket', () => {
     const dialog = await reviewDialog(el);
     const preview = () => el.querySelector('[aria-labelledby="draft-heading"] .draft-text')?.textContent;
     expect.soft(preview()).toBe(description);
+    // A blank paragraph already occupies a line. Extra margins on either side double the gap.
+    const paragraphs = dialog.querySelectorAll('#tk-new-desc > p');
+    expect(paragraphs[1].textContent).toBe('');
+    for (const p of paragraphs) expect(getComputedStyle(p).marginBlock).toBe('0px');
     click(dialog, 'Cancel');
     await vi.waitFor(() => expect(el.querySelector('button[aria-haspopup="dialog"]:enabled')).not.toBeNull());
     expect.soft(preview()).toBe(description);
