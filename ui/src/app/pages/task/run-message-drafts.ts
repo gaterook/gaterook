@@ -1,6 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import type { Run } from '../../core/api/development.api';
 import type { DraftAttachment } from './draft-attachments';
+import type { ChatQuestions } from './task.data';
 
 class MessageDraftTexts<Key> {
   readonly texts = signal<ReadonlyMap<Key, { text: string }>>(new Map());
@@ -18,6 +19,13 @@ class MessageDraftTexts<Key> {
 export type NativeMode = 'ultraMode' | 'fastMode';
 export type ComposerSetting = 'model' | 'effort' | 'mode' | NativeMode;
 
+/** Answers stay with their question positions, even when two questions have the same title. */
+export interface ChatAnswerStep {
+  readonly from: ChatQuestions;
+  readonly index: number;
+  readonly answers: readonly { text: string; custom: boolean }[];
+}
+
 /** Unsent instructions, their settings and grants belong to one run and agent generation in this window. */
 export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly attachments = signal<readonly DraftAttachment[]>([]);
@@ -25,7 +33,7 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   /** A delivered choice must not be sent twice while the conversation is catching up. */
   readonly answeredChatItem = signal<string | null>(null);
   readonly pendingQueueItem = signal<string | null>(null);
-  suggestion?: { itemId: string; base: string; answers: Map<number, string>; draft: string };
+  readonly chatStep = signal<ChatAnswerStep | null>(null);
   private readonly picks = signal<Partial<Record<ComposerSetting, { value: string | boolean; saved: Promise<boolean> }>>>({});
   private readonly accepted = signal<Partial<Record<ComposerSetting, { value: string | boolean; version: number }>>>({});
 

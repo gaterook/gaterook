@@ -54,6 +54,15 @@ describe('nonblocking chat questions', () => {
     expect(chatQuestions([question], [{ ...queued, afterSeq: 0 }], current)?.itemId).toBe(question.itemId);
   });
 
+  it('keeps introductory text without repeating the whole structured question group above the current step', () => {
+    const questions = [{ title: 'Which scope?', options: ['Project', 'Repository'] }, { title: 'Why?', options: [] }];
+    const payload = { text: 'Two decisions.\r\n\r\nWhich scope?\r\n- Project\r\n- Repository\r\n\r\nWhy?', questions };
+    expect(chatQuestions([{ ...question, payload }], [], current)?.body).toBe('Two decisions.');
+    for (const text of [questions[0].title, 'Which scope?\n- Project\n- Repository', 'Which scope?\nWhy?']) {
+      expect(chatQuestions([{ ...question, payload: { text, questions } }], [], current)?.body).toBe('');
+    }
+  });
+
   it('offers Cursor numbered or bullet choices, including markdown-wrapped labels', () => {
     const cursor = run({ agent: 'cursor', agentGeneration: 0 });
     const text = [
@@ -81,7 +90,8 @@ describe('nonblocking chat questions', () => {
       'Pick one?',
       '1. First choice',
       '2. Second choice',
-    ].join('\n'))?.options).toEqual(['First choice', 'Second choice']);
+    ].join('\n'))?.questions[0].options).toEqual(['First choice', 'Second choice']);
+    expect(parseChatChoices('Pick one?\n- A\n- B\n'.repeat(9))).toBeNull();
   });
 });
 

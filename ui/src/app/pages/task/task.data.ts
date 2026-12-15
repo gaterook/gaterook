@@ -844,6 +844,17 @@ export interface ChatQuestions {
   readonly body: string;
 }
 
+/** A refresh can rebuild the prompt, or replace the questions on the same conversation item. */
+export function sameChatQuestions(a: ChatQuestions, b: ChatQuestions | null): boolean {
+  return a === b || (a.itemId === b?.itemId && a.body === b.body && a.questions.length === b.questions.length &&
+    a.questions.every((q, i) => q.title === b.questions[i].title && q.options.length === b.questions[i].options.length &&
+      q.options.every((option, j) => option === b.questions[i].options[j])));
+}
+
+export function quotedQuestion(title: string): string {
+  return title.split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n\n';
+}
+
 /**
  * A nonblocking question is answered by an ordinary message. Codex and Cursor offer suggested answers in chat;
  * Claude Code uses AskUserQuestion, which pauses for a dedicated answer form. Stop offering once the person replies.
@@ -875,8 +886,16 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
         if (length > 10_000) return null;
         questions.push({ title: q.title, options: q.options });
       }
-      const formatted = questions.map(q => [q.title, ...q.options.map(s => '- ' + s)].join('\n'));
-      return { itemId: item.itemId, questions, body: [formatted.join('\n'), formatted.join('\n\n')].includes(text) ? '' : text };
+      // Codex may echo all questions or only the first title. Keep the preamble above the current step.
+      let body = text.replaceAll('\r\n', '\n');
+      for (let i = questions.length - 1; i >= 0; i--) {
+        const q = questions[i];
+        const title = q.title.replaceAll('\r\n', '\n');
+        const list = [title, ...q.options.map(s => '- ' + s)].join('\n').replaceAll('\r\n', '\n');
+        const echo = [list, title].find(s => body === s || body.endsWith('\n' + s));
+        if (echo) body = body.slice(0, -echo.length).trimEnd();
+      }
+      return { itemId: item.itemId, questions, body };
     }
     if (!item.done || text.length > 10_000) continue;
     // Earlier Codex app-servers: a call-ID text item with the title first and plain bullet labels only.
@@ -889,16 +908,18 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
       }
       continue;
     }
-    // Cursor: a question title and bullet or numbered options anywhere in the message.
+    // Cursor can include several lists of choices in a single message.
     const parsed = parseChatChoices(text);
-    if (parsed) return { itemId: item.itemId, questions: [{ title: parsed.title, options: parsed.options }], body: parsed.body };
+    if (parsed) return { itemId: item.itemId, ...parsed };
   }
   return null;
 }
 
-/** A question title ending in ?, then two to sixteen bullet or numbered options. */
-export function parseChatChoices(text: string): (ChatQuestion & { readonly body: string }) | null {
+/** Each question title ends in ? and has two to sixteen bullet or numbered options. */
+export function parseChatChoices(text: string): Pick<ChatQuestions, 'questions' | 'body'> | null {
   const lines = text.split(/\r?\n/);
+  const questions: ChatQuestion[] = [];
+  let body = '';
   for (let i = 0; i < lines.length; i++) {
     const title = lines[i].trim();
     if (!/^[\p{L}\p{N}].*[?？]$/u.test(title)) continue;
@@ -917,10 +938,13 @@ export function parseChatChoices(text: string): (ChatQuestion & { readonly body:
       options.push(option);
     }
     if (options.length < 2) continue;
+    if (questions.length === 8) return null;
     // Keep only the preamble as body; trailing "Reply with 1 or 2" is replaced by the buttons.
-    return { title, options, body: lines.slice(0, i).join('\n').trim() };
+    if (!questions.length) body = lines.slice(0, i).join('\n').trim();
+    questions.push({ title, options });
+    i = j - 1;
   }
-  return null;
+  return questions.length ? { questions, body } : null;
 }
 
 /** Keep a follow-up where it was submitted, including when its delivery overlaps the next history refresh. */
