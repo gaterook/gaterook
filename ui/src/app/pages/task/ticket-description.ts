@@ -1,6 +1,5 @@
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { ToastService } from '../../kit/toast.service';
-import { openOutside } from '../tasks/trackers.data';
 import { GwAttachmentImage } from './attachment-image';
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, Pipe, booleanAttribute, computed, inject, input } from '@angular/core';
@@ -22,6 +21,8 @@ type Inline = { kind: 'text' | 'code'; text: string }
 /** A picture of the issue's own attachments, by name: what a Jira `!name!` in its text shows. */
 export type TicketPicture = (name: string) => { readonly url: string; readonly alt: string } | undefined;
 
+// The desktop checks the address it receives, which may be longer after URL encoding.
+const MAX_LINK_LENGTH = 8192;
 const ENTITIES: Readonly<Record<string, string>> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#92;': '\\', '&#123;': '{', '&#125;': '}' };
 const decode = (text: string) => text.replace(/&(?:amp|lt|gt|#92|#123|#125);/g, match => ENTITIES[match]);
 
@@ -32,16 +33,23 @@ class JiraInline {
     const stack: { mark: string; children: Inline[] }[] = [{ mark: '', children: [] }];
     const append = (text: string) => { if (text) stack.at(-1)!.children.push({ kind: 'text', text: decode(text) }); };
     let end = 0;
+    // Jira can append "|smart-link" to a web link, often repeating the URL as its label.
     // A picture is `!name!` or `!name|thumbnail!`: an attachment's name, never an address.
-    for (const match of line.matchAll(/\\[\\*_+^~{}\[\]!|?#-]|\{\{([^}\n]*)\}\}|\[(?:([^\[\]|\n]+)\|)?(https?:\/\/[^\s\[\]|]+)\]|!([^|!\s:/\\][^|!\n:/\\]*?)(?:\|[^!\n]*)?!|[*_]/gi)) {
+    for (const match of line.matchAll(/\\[\\*_+^~{}\[\]!|?#-]|\{\{([^}\n]*)\}\}|\[(?:([^\[\]|\n]+)\|)?(https?:\/\/[^\s\[\]|]+)(?:\|smart-link)?\]|!([^|!\s:/\\][^|!\n:/\\]*?)(?:\|[^!\n]*)?!|[*_]/gi)) {
       append(line.slice(end, match.index));
       const token = match[0];
       end = match.index + token.length;
       const frame = stack.at(-1)!;
       if (token.startsWith('\\')) append(token.slice(1));
       else if (match[1] !== undefined) frame.children.push({ kind: 'code', text: decode(match[1]) });
-      else if (match[3]) frame.children.push({ kind: 'link', text: decode(match[2] ?? match[3]), href: decode(match[3]) });
-      else if (match[4] !== undefined) frame.children.push({ kind: 'image', name: decode(match[4]), wiki: token });
+      else if (match[3]) {
+        const href = decode(match[3]);
+        const label = match[2] ?? match[3];
+        const page = href.length <= MAX_LINK_LENGTH && !href.includes('\\') ? URL.parse(href) : null;
+        if (page && !page.username && !page.password && page.href.length <= MAX_LINK_LENGTH) {
+          frame.children.push({ kind: 'link', text: decode(label), href: page.href });
+        } else append(label);
+      } else if (match[4] !== undefined) frame.children.push({ kind: 'image', name: decode(match[4]), wiki: token });
       else {
         const before = line[match.index - 1] ?? '';
         const after = line[end] ?? '';
@@ -179,7 +187,15 @@ export class GwTicketDescription {
     return this.picture()?.(name);
   }
   protected openLink(event: MouseEvent, href: string): void {
+    if (event.type === 'auxclick' && event.button !== 1) return;
     event.preventDefault();
-    void openOutside(this.desktop, this.toasts, href);
+    // A ticket can link to any web site. Show the destination in the desktop's confirmation dialog.
+    void this.desktop.openChatLink(href).catch((e: unknown) =>
+      this.toasts.show({
+        tone: 'danger',
+        title: 'The page didn’t open',
+        body: e instanceof Error ? e.message : String(e),
+      }),
+    );
   }
 }
