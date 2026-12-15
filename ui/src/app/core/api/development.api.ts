@@ -221,7 +221,8 @@ export interface IssueSprint {
   readonly endDate: Iso | null;
 }
 
-export type IssueSort = 'filter' | 'updated' | 'newest' | 'oldest';
+/** `rank`: the ticket system's order of work (Jira's Rank); where there is none, the recently updated first. */
+export type IssueSort = 'filter' | 'updated' | 'newest' | 'oldest' | 'rank';
 
 /** An issue as a list shows it; `description` is the tracker's own text, filled only for one issue. */
 export interface Issue {

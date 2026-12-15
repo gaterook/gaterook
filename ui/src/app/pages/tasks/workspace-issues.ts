@@ -135,8 +135,10 @@ export class WorkspaceIssues {
 
   private async read(connection: TrackerConnection, append: boolean, initial = false): Promise<void> {
     const request = ++this.sequence;
-    const query: IssueQuery = { connection: connection.id, scope: this.scope,
-      ...(connection.settings['issueJql'] ? { sort: 'filter' as const } : {}) };
+    // A saved filter keeps its own order. Otherwise the open tasks come in the ticket system's order of work, so a
+    // sprint's queue reads as its board does; done ones, the recently updated first.
+    const sort = connection.settings['issueJql'] ? 'filter' as const : this.scope === 'mine' ? 'rank' as const : null;
+    const query: IssueQuery = { connection: connection.id, scope: this.scope, ...(sort ? { sort } : {}) };
     const current = () => {
       const site = this.known().get(connection.id);
       return !this.destroy.destroyed && site?.request === request ? site : undefined;

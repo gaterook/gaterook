@@ -27,22 +27,14 @@ export function statusTone(issue: Pick<Issue, 'status' | 'statusCategory'>): Iss
   return 'info';
 }
 
-/** The Tasks list's views: every issue that isn't done (All), or one group of statuses. */
-export type StatusView = 'open' | 'todo' | 'progress' | 'review' | 'done';
-/** In display order; `menu` views are picked from More views, the others are toggles while they fit its line. */
-export const STATUS_VIEWS: readonly { readonly id: StatusView; readonly label: string; readonly empty: string; readonly menu: boolean }[] = [
-  { id: 'todo', label: 'To do', empty: 'No tasks to do', menu: false },
-  { id: 'progress', label: 'In progress', empty: 'No tasks in progress', menu: false },
-  { id: 'review', label: 'In review', empty: 'No tasks in review', menu: false },
-  { id: 'open', label: 'All', empty: 'No open tasks', menu: true },
-  { id: 'done', label: 'Done', empty: 'No done tasks', menu: true },
-];
+/** The group of an issue's status: to do, in progress, in review or done. */
+export type StatusGroup = 'todo' | 'progress' | 'review' | 'done';
 
 /**
  * The group of an issue's status, by its tracker's category: To Do is to do, Done is done, and an In Progress status
  * that names a review or QA (In review, Code review, Ready for QA) is in review.
  */
-export function statusGroup(issue: Pick<Issue, 'status' | 'statusCategory'>): Exclude<StatusView, 'open'> {
+export function statusGroup(issue: Pick<Issue, 'status' | 'statusCategory'>): StatusGroup {
   const tone = statusTone(issue);
   if (tone === 'success') return 'done';
   if (tone === 'neutral') return 'todo';
@@ -71,7 +63,8 @@ export function inTaskList(issue: Issue, scope: IssueQuery['scope']): boolean {
   return !released && !(closedSprint && statusTone(issue) === 'success');
 }
 
-function compareSprints(a: IssueSprint, b: IssueSprint): number {
+/** Running sprints first, then by their start, then by name. */
+export function compareSprints(a: IssueSprint, b: IssueSprint): number {
   if (a.state !== b.state) return a.state === 'active' ? -1 : 1;
   const first = a.startDate;
   const second = b.startDate;

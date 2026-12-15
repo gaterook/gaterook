@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild, viewChildren } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Issue, Run, trackerHost } from '../../core/api/development.api';
+import { Issue, IssueSprint, Run, trackerHost } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { KnownIssues } from '../../core/stores/known-issues.store';
 import { TimeService } from '../../core/time/time.service';
@@ -12,9 +13,11 @@ import { GwSearchClearButton } from '../../kit/search';
 import { TaskWorkspaceResize } from '../task/task-workspace-resize';
 import { inBackground, needsYouOn, openingRun, inProgress, runStatus } from '../task/task.data';
 import { TaskPage } from '../task/task.page';
-import { STATUS_VIEWS, StatusView, inTaskList, statusGroup, statusTone } from './issues.data';
+import { compareSprints, inTaskList, statusGroup, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { TasksPage } from './tasks.page';
+import { OPEN_SECTIONS, SECTION_VIEWS, SectionView, TaskSection, TaskSectionFolds, openSprint, sectionMeta, sectionOf, sectionView,
+  sprintGroups, sprintId, sprintProjects, sprintWhen } from './task-sections';
 import { problem } from './trackers.data';
 import { issueId, onJiraRefresh } from './issue-refresh';
 import { DoneWorkspaceIssues, WorkspaceIssues } from './workspace-issues';
@@ -22,9 +25,17 @@ import { DoneWorkspaceIssues, WorkspaceIssues } from './workspace-issues';
 type Pane = 'list' | 'chat' | 'details';
 type IssueRef = Pick<Issue, 'connectionId' | 'key'>;
 
+/** Whether an issue is in the sprints a Sprint filter keeps: `current`, `none` or one sprint's id. */
+function inSprint(issue: Issue, filter: string): boolean {
+  const sprint = openSprint(issue);
+  if (filter === 'current') return sprint?.state === 'active';
+  if (filter === 'none') return !sprint;
+  return !!sprint && sprintId(issue.connectionId, sprint) === filter;
+}
+
 @Component({
   selector: 'gw-task-workspace-page',
-  imports: [RouterLink, GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwSearchClearButton, GwNewIssue, TaskWorkspaceResize, TaskPage, TasksPage],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { style: 'display: contents' },
   templateUrl: './task-workspace.page.html',
@@ -38,7 +49,10 @@ export class TaskWorkspacePage {
   readonly view = input<string>();
   readonly dialog = input<string>();
   readonly where = input<string>();
-  /** The status view: `todo`, `progress`, `review` or `done`; All, every issue that isn't done, without it. */
+  /**
+   * The view: `work`, `review`, `next`, `later` or `done`; All, every section but Done, without it. Links from before
+   * the sections name `todo` (Up next) and `progress` (In work).
+   */
   readonly status = input<string>();
 
   protected readonly store = inject(DevelopmentStore);
@@ -62,12 +76,19 @@ export class TaskWorkspacePage {
       connections?.some(site => site.id === previous?.value) ? previous!.value : '',
   });
   protected readonly typeFilter = signal('');
-  protected readonly views = STATUS_VIEWS.filter(view => !view.menu);
+  /** `current` (every running sprint), `none` (no open sprint) or one sprint's {@link sprintId}. */
+  protected readonly sprintFilter = signal('');
+  protected readonly views = SECTION_VIEWS.filter(view => !view.menu);
   /** How many toggles fit on one line before More views; the others move to the top of its menu, in order. */
   protected readonly fitting = signal(this.views.length);
-  protected readonly menuViews = computed(() => [...this.views.slice(this.fitting()), ...STATUS_VIEWS.filter(view => view.menu)]);
-  protected readonly statusView = computed<StatusView>(() =>
-    STATUS_VIEWS.find(view => view.id === this.status() && view.id !== 'open')?.id ?? 'open');
+  /** Later is a view while a task can be later: while one of the list's tasks is in a sprint. */
+  protected readonly menuViews = computed(() => [...this.views.slice(this.fitting()),
+    ...SECTION_VIEWS.filter(view => view.menu && (view.id !== 'later' || this.planned().size > 0))]);
+  protected readonly statusView = computed<SectionView>(() => sectionView(this.status()));
+  private readonly folds = inject(TaskSectionFolds);
+  /** Sections folded during the current search or filtering; every other section with a match is open meanwhile. */
+  private readonly searchFolded = linkedSignal<boolean, ReadonlySet<TaskSection>>({
+    source: () => this.narrowing(), computation: () => new Set() });
   /** The shown view if it is under More views, which is then pressed and named after it. */
   protected readonly menuView = computed(() => this.menuViews().find(view => view.id === this.statusView()) ?? null);
   private readonly viewsRow = viewChild<ElementRef<HTMLElement>>('statusViews');
@@ -129,7 +150,7 @@ export class TaskWorkspacePage {
     return [...this.runsByIssue().values()].filter(runs => sourceIds.has(runs[0].connectionId) && runs.some(inProgress))
       .map(runs => runs[0]);
   });
-  protected readonly rows = computed(() => {
+  private readonly baseRows = computed(() => {
     const issues = new Map(this.siteIssues().map(issue => [issueId(issue), issue]));
     for (const issue of this.doneIssues()) {
       const id = issueId(issue);
@@ -182,16 +203,32 @@ export class TaskWorkspacePage {
       const typeIcon = type.toLowerCase() === 'bug' ? 'bug' : type.toLowerCase() === 'story' ? 'bookmark' : 'square-check';
       return { id, issue, type, typeIcon, tone: issue.status === 'Unavailable' ? 'neutral' : statusTone(issue), group,
         attention, working, activityLabel, plan, planText, planHint, host: site ? trackerHost(site.baseUrl) : '', duplicate: duplicateKeys.has(issue.key) };
-    }).sort((a, b) => Number(!!b.attention) - Number(!!a.attention));
+    });
+  });
+  /** The projects that plan in sprints, as the open list shows them. */
+  protected readonly planned = computed(() =>
+    sprintProjects(this.baseRows().filter(row => row.group !== 'done').map(row => row.issue)));
+  /** Every task with its section and open sprint, in the ticket system's order. */
+  protected readonly rows = computed(() => {
+    const planned = this.planned();
+    return this.baseRows().map(row => ({ ...row, sprint: openSprint(row.issue),
+      section: sectionOf(row.issue, !!row.attention || row.working, planned) }));
   });
   protected readonly types = computed(() => [...new Set(this.rows().map(row => row.type))].sort());
-  private inView(group: StatusView, view: StatusView): boolean {
-    return view === 'open' ? group !== 'done' : group === view;
+  private inView(section: TaskSection, view: SectionView): boolean {
+    return view === 'open' ? section !== 'done' : section === view;
   }
-  private bufferedInView(view: StatusView): readonly Issue[] {
+  /** A buffered issue's section, as its row will have it. */
+  private bufferedSection(issue: Issue): TaskSection {
+    const run = openingRun(this.runsByIssue().get(issueId(issue)) ?? []);
+    const active = !!run && (needsYouOn(run, statusGroup(issue) === 'done') || run.state === 'working' ||
+      run.state === 'starting' || inBackground(run));
+    return sectionOf(issue, active, this.planned());
+  }
+  private bufferedInView(view: SectionView): readonly Issue[] {
     const listing = view === 'done' ? this.doneListing : this.listing;
     return listing.bufferedIssues().filter(issue =>
-      (view === 'done' || inTaskList(issue, 'mine')) && this.inView(statusGroup(issue), view));
+      (view === 'done' || inTaskList(issue, 'mine')) && this.inView(this.bufferedSection(issue), view));
   }
   /** Active work whose issue is still being read: it has no row yet, and any view may get it. */
   private readonly unread = computed(() => {
@@ -202,26 +239,120 @@ export class TaskWorkspacePage {
   protected readonly viewCounts = computed(() => {
     const rows = this.rows();
     const shown = new Set(rows.map(row => row.id));
-    return new Map(STATUS_VIEWS.map(view => {
+    return new Map(SECTION_VIEWS.map(view => {
       if (view.id === 'done' && !this.doneRead()) return [view.id, ''];
-      const count = rows.filter(row => this.inView(row.group, view.id)).length;
+      const count = rows.filter(row => this.inView(row.section, view.id)).length;
       const listing = view.id === 'done' ? this.doneListing : this.listing;
       const more = listing.hasCursor() || this.unread() || this.bufferedInView(view.id).some(issue => !shown.has(issueId(issue)));
       return [view.id, `${count}${more ? '+' : ''}`];
     }));
   });
-  protected readonly inThisView = computed(() => this.rows().filter(row => this.inView(row.group, this.statusView())));
+  /**
+   * The view's tasks in the order the list shows them: by section; In work leads with the tasks that need you, then
+   * those an agent works on; Up next and Later go by sprint. Each keeps the ticket system's order otherwise.
+   */
+  protected readonly inThisView = computed(() => {
+    const view = this.statusView();
+    const rows = this.rows().filter(row => this.inView(row.section, view));
+    const rank = (row: { readonly attention: unknown; readonly working: boolean }) => row.attention ? 0 : row.working ? 1 : 2;
+    return [...OPEN_SECTIONS, 'done' as const].flatMap(section => {
+      const members = rows.filter(row => row.section === section);
+      if (section === 'work') return members.sort((a, b) => rank(a) - rank(b));
+      return (section === 'next' || section === 'later') && this.planned().size
+        ? sprintGroups(section, members).flatMap(group => group.rows) : members;
+    });
+  });
   private readonly matchesFilters = computed(() => {
     const text = this.query().trim().toLowerCase();
     const attentionOnly = this.attentionOnly();
     const site = this.siteFilter();
     const type = this.typeFilter();
+    const sprint = this.sprintFilter();
     return (issue: Issue, attention: boolean) => (!attentionOnly || attention) && (!site || issue.connectionId === site) &&
-      (!type || (issue.type || 'Issue') === type) && (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text));
+      (!sprint || inSprint(issue, sprint)) && (!type || (issue.type || 'Issue') === type) &&
+      (!text || `${issue.key} ${issue.title}`.toLowerCase().includes(text));
+  });
+  /** The first later sprint of each project is its next one. */
+  private readonly nextSprints = computed(() => {
+    const first = new Map<string, { id: string; sprint: IssueSprint }>();
+    for (const row of this.rows()) {
+      if (row.sprint?.state !== 'future') continue;
+      const project = JSON.stringify([row.issue.connectionId, row.issue.projectKey]);
+      const known = first.get(project);
+      if (!known || compareSprints(row.sprint, known.sprint) < 0) {
+        first.set(project, { id: sprintId(row.issue.connectionId, row.sprint), sprint: row.sprint });
+      }
+    }
+    return new Set([...first.values()].map(next => next.id));
+  });
+  /** The open sprints of the open tasks, for the Sprint filter: running ones first, then by their start. */
+  protected readonly sprintOptions = computed(() => {
+    const seen = new Map<string, IssueSprint>();
+    for (const row of this.rows()) if (row.sprint && row.section !== 'done') seen.set(sprintId(row.issue.connectionId, row.sprint), row.sprint);
+    return [...seen].sort(([, a], [, b]) => compareSprints(a, b)).map(([id, sprint]) => ({ id, name: sprint.name,
+      stage: sprint.state === 'active' ? 'current' : this.nextSprints().has(id) ? 'next' : 'future' }));
+  });
+  /** How Up next is ordered, said where it is true for every listed ticket system. */
+  protected readonly orderNote = computed(() => {
+    const sources = this.sources();
+    if (sources.length && sources.every(c => c.kind === 'jira' && !c.settings['issueJql'])) return 'In Jira order';
+    if (sources.length && sources.every(c => c.kind !== 'jira' && !c.settings['issueJql'])) return 'Recently updated first';
+    return '';
   });
   protected readonly filtered = computed(() => {
     const matches = this.matchesFilters();
     return this.inThisView().filter(row => matches(row.issue, !!row.attention));
+  });
+  /**
+   * The sections the list shows, each with its matching tasks. All opens the first section with tasks and the one of
+   * the opened task; the person's own unfolding or folding lasts the session; a search or filter opens every section
+   * with a match while it lasts. A view of one section shows it whole, under a heading that folds nothing.
+   */
+  protected readonly sections = computed(() => {
+    const view = this.statusView();
+    const foldable = view === 'open';
+    const ids: readonly TaskSection[] = foldable ? OPEN_SECTIONS : [view as TaskSection];
+    const matches = this.matchesFilters();
+    const narrowing = this.narrowing();
+    const chosen = this.folds.chosen();
+    const searchFolded = this.searchFolded();
+    const selected = this.selected();
+    const opened = selected && this.rows().find(row =>
+      row.issue.connectionId === selected.connectionId && row.issue.key === selected.key)?.section;
+    const built = ids.map(id => {
+      const members = this.inThisView().filter(row => row.section === id);
+      return { id, total: members.length, rows: members.filter(row => matches(row.issue, !!row.attention)) };
+    }).filter(section => section.rows.length);
+    const first = built[0]?.id;
+    const date = (iso: string) => this.time.date(iso);
+    return built.map(({ id, total, rows }) => {
+      const choice = chosen[id];
+      const expanded = !foldable || (narrowing ? !searchFolded.has(id) : choice ? choice === 'open' : id === first || id === opened);
+      const groups = (id === 'next' || id === 'later') && this.planned().size ? sprintGroups(id, rows).map(group => {
+        const sprint = group.sprint;
+        if (!sprint) {
+          const names = group.projects;
+          return { id: group.id, kind: group.kind, rows: group.rows, title: group.kind === 'no-sprint' ? 'Without a sprint' : 'Backlog',
+            current: false, badge: null, when: names.join(', '), range: '', why: group.kind === 'no-sprint'
+              ? `None of your tasks in ${names.join(' or ')} is in a sprint, so their tasks to do are up next.`
+              : `${names.join(' and ')} ${names.length === 1 ? 'plans' : 'plan'} in sprints, and these tasks aren’t in one yet.` };
+        }
+        const current = sprint.state === 'active';
+        return { id: group.id, kind: group.kind, rows: group.rows, title: sprint.name, current,
+          badge: current ? 'Current sprint' : this.nextSprints().has(group.id) ? 'Next sprint' : 'Future sprint',
+          when: sprintWhen(sprint, this.time.now(), date),
+          range: sprint.startDate && sprint.endDate ? `${date(sprint.startDate)} – ${date(sprint.endDate)}` : '', why: '' };
+      }) : null;
+      return { ...sectionMeta(id), id, total, rows, groups, expanded, foldable,
+        waiting: id === 'work' ? rows.filter(row => row.attention).length : 0, note: id === 'next' ? this.orderNote() : '' };
+    });
+  });
+  /** Tasks the search and filters find in other sections while the shown view has none. */
+  protected readonly elsewhere = computed(() => {
+    const view = this.statusView();
+    if (view === 'open' || view === 'done' || this.filtered().length || !this.narrowing()) return 0;
+    const matches = this.matchesFilters();
+    return this.rows().filter(row => row.section !== 'done' && matches(row.issue, !!row.attention)).length;
   });
   protected readonly more = computed(() => {
     const view = this.statusView();
@@ -241,6 +372,12 @@ export class TaskWorkspacePage {
     const site = this.siteFilter() && this.sources()[0];
     if (site) tags.push({ key: 'site', label: site.name,
       removeLabel: `Remove ticket system filter: ${site.name}`, clear: () => this.siteFilter.set('') });
+    const sprint = this.sprintFilter();
+    if (sprint) {
+      const label = sprint === 'current' ? 'Current sprint' : sprint === 'none' ? 'Not in a sprint'
+        : this.sprintOptions().find(option => option.id === sprint)?.name ?? 'Sprint';
+      tags.push({ key: 'sprint', label, removeLabel: `Remove sprint filter: ${label}`, clear: () => this.sprintFilter.set('') });
+    }
     const type = this.typeFilter();
     if (type) tags.push({ key: 'type', label: type,
       removeLabel: `Remove issue type filter: ${type}`, clear: () => this.typeFilter.set('') });
@@ -250,7 +387,7 @@ export class TaskWorkspacePage {
   protected readonly filterLabel = computed(() => this.filterTags().length
     ? 'Filter tasks, ' + this.filterTags().map(tag => tag.label).join(' · ') : 'Filter tasks');
   protected readonly narrowing = computed(() => !!(this.query().trim() || this.filterTags().length));
-  protected readonly emptyView = computed(() => STATUS_VIEWS.find(view => view.id === this.statusView())!.empty);
+  protected readonly emptyView = computed(() => sectionMeta(this.statusView()));
   /** The opened issue as the list has it: the task page's header shows it until the issue is read. */
   protected readonly listedIssue = computed(() => {
     const [connection, key] = [this.connection(), this.key()];
@@ -392,7 +529,7 @@ export class TaskWorkspacePage {
     }, { injector: this.injector });
   }
 
-  protected showView(view: StatusView): void {
+  protected showView(view: SectionView): void {
     if (view === this.statusView()) return;
     void this.router.navigate([], { relativeTo: this.route, replaceUrl: true, queryParamsHandling: 'merge',
       queryParams: { status: view === 'open' ? null : view }, preserveFragment: true });
@@ -404,9 +541,23 @@ export class TaskWorkspacePage {
     (buttons[index + 1]?.nativeElement ?? buttons[index - 1]?.nativeElement ?? search).focus();
   }
 
+  /** Unfolds or folds a section: for the session, or for the current search while one narrows the list. */
+  protected toggleSection(section: { readonly id: TaskSection; readonly expanded: boolean }): void {
+    if (this.narrowing()) {
+      this.searchFolded.update(folded => {
+        const next = new Set(folded);
+        if (section.expanded) next.add(section.id);
+        else next.delete(section.id);
+        return next;
+      });
+    } else {
+      this.folds.choose(section.id, !section.expanded);
+    }
+  }
+
   /** Clear search and filters: back to All, the view Tasks opens on. */
   protected clearFilters(): void {
-    this.query.set(''); this.siteFilter.set(''); this.typeFilter.set('');
+    this.query.set(''); this.siteFilter.set(''); this.typeFilter.set(''); this.sprintFilter.set('');
     this.attentionOnly.set(false);
     this.showView('open');
     this.host.nativeElement.querySelector<HTMLElement>('#work-search')?.focus();

@@ -3324,35 +3324,136 @@ table {
   container: issue-list/inline-size;
   flex: 1;
   min-height: 0;
+  scroll-padding-block-start: var(--gw-size-control-md);
 }
-.gw-split.gw-split--workspace .work-queue li {
+.gw-split.gw-split--workspace .work-queue ul {
+  display: grid;
+  gap: var(--gw-space-2);
+  padding: var(--gw-space-2);
+}
+.gw-split.gw-split--workspace .work-group:has(> .work-group__tasks:not([hidden])) + .work-group > .work-group__head,
+.gw-split.gw-split--workspace .work-group__tasks > ul + .work-sprint {
+  border-block-start: var(--gw-border-width-default) solid var(--gw-color-border-default);
+}
+.gw-split.gw-split--workspace .work-group__head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--gw-z-raised);
+  background: var(--gw-color-bg-sunken);
   border-block-end: var(--gw-border-width-default) solid var(--gw-color-border-default);
+}
+.gw-split.gw-split--workspace .work-group__toggle, .gw-split.gw-split--workspace .work-group__title {
+  display: flex;
+  align-items: center;
+  gap: var(--gw-space-2);
+  inline-size: 100%;
+  min-block-size: var(--gw-size-control-md);
+  padding: var(--gw-space-1) var(--gw-space-3);
+  text-align: start;
+}
+.gw-split.gw-split--workspace .work-group__toggle > .gw-icon, .gw-split.gw-split--workspace .work-group__toggle > .gw-counter, .gw-split.gw-split--workspace .work-group__title > .gw-icon, .gw-split.gw-split--workspace .work-group__title > .gw-counter {
+  flex: none;
+}
+.gw-split.gw-split--workspace .work-group__toggle {
+  cursor: pointer;
+}
+.gw-split.gw-split--workspace .work-group__toggle:focus {
+  outline: none;
+}
+.gw-split.gw-split--workspace .work-group__toggle:focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: calc(-1 * var(--gw-focus-width));
+}
+.gw-split.gw-split--workspace .work-group__toggle:hover {
+  background: var(--gw-color-bg-hover);
+}
+.gw-split.gw-split--workspace .work-group__chevron {
+  color: var(--gw-color-text-muted);
+}
+.gw-split.gw-split--workspace .work-group__label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  min-width: 0;
+  color: var(--gw-color-text-secondary);
+}
+.gw-split.gw-split--workspace .work-group__note {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+.gw-split.gw-split--workspace .work-group__note.gw-badge {
+  flex: none;
+}
+.gw-split.gw-split--workspace .work-sprint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gw-space-1) var(--gw-space-2);
+  min-block-size: var(--gw-size-control-sm);
+  padding: var(--gw-space-1) var(--gw-space-3);
+  background: var(--gw-color-bg-raised);
+  border-block-end: var(--gw-border-width-default) solid var(--gw-color-border-default);
+  font-size: var(--gw-type-small-size);
+  line-height: var(--gw-type-small-line);
+  font-weight: var(--gw-type-small-weight);
+  letter-spacing: var(--gw-type-small-tracking);
+}
+.gw-split.gw-split--workspace .work-sprint > .gw-icon {
+  flex: none;
+}
+.gw-split.gw-split--workspace .work-sprint > .gw-counter {
+  margin-inline-start: auto;
+}
+.gw-split.gw-split--workspace .work-sprint--current {
+  background: var(--gw-color-info-subtle);
+}
+.gw-split.gw-split--workspace .work-sprint--current .work-sprint__when, .gw-split.gw-split--workspace .work-sprint--current .gw-counter--muted {
+  color: var(--gw-color-text-secondary);
+}
+.gw-split.gw-split--workspace .work-sprint__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  min-width: 0;
+  color: var(--gw-color-text-primary);
+  font-weight: var(--gw-font-weight-semibold);
 }
 .gw-split.gw-split--workspace .work-issue {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--gw-font-line-height-md) var(--gw-font-line-height-md);
   align-items: center;
-  gap: var(--gw-space-1);
+  gap: var(--gw-space-1-5);
   width: 100%;
   text-align: start;
-  padding: var(--gw-space-2) var(--gw-space-3);
+  padding: var(--gw-space-3);
   color: var(--gw-color-text-primary);
   cursor: pointer;
+  background: var(--gw-color-bg-surface);
+  border: var(--gw-border-width-default) solid var(--gw-color-border-default);
+  border-radius: var(--gw-radius-md);
+  box-shadow: var(--gw-shadow-sm);
+  transition: border-color var(--gw-motion-duration-fast) var(--gw-motion-ease-standard);
 }
 .gw-split.gw-split--workspace .work-issue:focus {
   outline: none;
 }
 .gw-split.gw-split--workspace .work-issue:focus-visible {
   outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
-  outline-offset: calc(-1 * var(--gw-space-1));
+  outline-offset: var(--gw-focus-offset);
 }
 .gw-split.gw-split--workspace .work-issue:hover {
-  background: var(--gw-color-bg-hover);
+  border-color: var(--gw-color-border-strong);
 }
 .gw-split.gw-split--workspace .work-issue[aria-current=true] {
   background: var(--gw-color-bg-selected);
-  box-shadow: inset var(--gw-space-1) 0 var(--gw-color-brand-fg);
+  border-color: var(--gw-color-brand-fg);
 }
 .gw-split.gw-split--workspace .work-key {
   overflow: hidden;
@@ -3711,7 +3812,7 @@ table {
 }
 @media (forced-colors: active) {
   .gw-split.gw-split--workspace .work-issue[aria-current=true] {
-    border-inline-start: var(--gw-space-1) solid Highlight;
+    border-color: Highlight;
   }
   .gw-split.gw-split--workspace :is(.work-list-resize, .work-inspector-resize)::after {
     border: var(--gw-border-width-strong) solid ButtonText;
@@ -3754,14 +3855,15 @@ table {
     line-height: var(--gw-type-h1-line);
   }
 }
-@container issue-list (width < 19rem) {
+@container issue-list (width < 20.25rem) {
   .gw-split--workspace .work-issue-type .gw-icon,
   .gw-split--workspace .work-plan-readout .gw-progress {
     display: none;
   }
 }
-@container issue-list (width < 17rem) {
-  .gw-split--workspace .work-plan-word {
+@container issue-list (width < 18.25rem) {
+  .gw-split--workspace .work-plan-word,
+  .gw-split--workspace .work-group__note:not(.gw-badge) {
     position: absolute;
     width: 1px;
     height: 1px;

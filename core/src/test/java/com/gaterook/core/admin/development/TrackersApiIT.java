@@ -234,6 +234,11 @@ class TrackersApiIT {
     api.ok("/api/development/issues?connection=" + id);
     assertThat(jira.to("GET", "/rest/api/2/search").getLast().getUrl().queryParameter("jql"))
         .isEqualTo("assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC");
+    // Tasks lists its issues in Jira's order of work.
+    api.ok("/api/development/issues?connection=" + id + "&sort=rank");
+    assertThat(jira.to("GET", "/rest/api/2/search").getLast().getUrl().queryParameter("jql"))
+        .isEqualTo("assignee = currentUser() AND resolution = Unresolved ORDER BY Rank ASC");
+    api.expect(422, HttpMethod.GET, "/api/development/issues?connection=" + id + "&sort=priority", null);
     JsonNode githubConnection = connectGitHub("filter-github");
     api.expect(422, HttpMethod.PUT, "/api/development/connections/" + githubConnection.get("id").asString()
         + "/issue-filter", "{\"version\":" + githubConnection.get("version") + ",\"jql\":\"project = PAY\"}");
