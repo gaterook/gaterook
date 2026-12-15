@@ -686,6 +686,25 @@ class JiraTrackerTest {
   }
 
   @Test
+  void newIssueFindsSprintsBeyondTheFirstBoardPageAndSkipsInaccessibleBoards() {
+    createRoutes();
+    server.json("GET", "/rest/api/2/issue/createmeta/PAY/issuetypes", 200, "{\"values\":[]}");
+    server.json("GET", "/rest/api/2/user/assignable/search", 200, "[]");
+    server.on("GET", "/rest/agile/1.0/board", r -> TrackerServer.json(200,
+        "3".equals(r.getUrl().queryParameter("startAt"))
+            ? "{\"values\":[{\"id\":4}],\"isLast\":true}"
+            : "{\"values\":[{\"id\":1},{\"id\":2},{\"id\":3}],\"isLast\":false}"));
+    server.json("GET", "/rest/agile/1.0/board/1/sprint", 403, "{}");
+    server.json("GET", "/rest/agile/1.0/board/2/sprint", 200, "{\"values\":[]}");
+    server.json("GET", "/rest/agile/1.0/board/3/sprint", 200, "{\"values\":[]}");
+    server.json("GET", "/rest/agile/1.0/board/4/sprint", 200, """
+        {"values":[{"id":42,"name":"Next","state":"future"}]}
+        """);
+
+    assertThat(jira.createMeta(cloud(EMAIL), "PAY").sprints()).containsExactly(new CreateMeta.Option("42", "Next"));
+  }
+
+  @Test
   void whatANewIssueCanSayIncludesTheFieldsTheAssigneesAndTheOpenSprints() {
     createRoutes();
     server.json("GET", "/rest/api/2/issue/createmeta/PAY/issuetypes", 200,

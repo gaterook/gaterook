@@ -208,7 +208,7 @@ export class GwNewIssue {
         });
       return out;
     }
-    if (caps.sprints && meta.sprints.length)
+    if (caps.sprints)
       out.push({
         id: 'sprint',
         field: 'sprint',
@@ -219,7 +219,7 @@ export class GwNewIssue {
           ...meta.sprints.map((s) => ({ value: s.id, label: s.name })),
           { value: '', label: 'Backlog' },
         ],
-        note: `${this.scopeKey()}'s sprints`,
+        note: meta.sprints.length ? `${this.scopeKey()}'s sprints` : 'No active or future sprints available',
       });
     if (caps.assignee) {
       const me = meta.assignees.find((a) => a.name === where.c.accountName);
