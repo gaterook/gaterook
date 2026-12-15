@@ -45,6 +45,11 @@ class FirstMessageTest {
           .contains("[Design](docs/design.md)", "path and line number", "fenced code blocks",
               "interactive question tool if available", "checks you actually ran",
               "run authorized Git commands without asking again in chat")
+          .containsOnlyOnce("entire final reply to one paragraph of 2–3 short sentences")
+          .contains("unless the person asks for more detail", "name the task branch",
+              "other branches only if you verified they contain the changes", "Flag uncommitted work",
+              "open pull request alone does not mean", "what changed and why", "remaining gaps",
+              "Skip walkthroughs, file lists, logs and screenshots")
           .containsOnlyOnce(FirstMessage.HISTORY_TOOL);
     }
   }
@@ -66,7 +71,8 @@ class FirstMessageTest {
             "git worktree add --detach <folder> refs/heads/<target>", "merge --no-ff refs/heads/<task branch>",
             "keeping the intent of both sides", "only when a conflict needs a product decision",
             "no conflict markers or unmerged files remain", "merge --ff-only <merge>",
-            "git update-ref refs/heads/<target> <merge>", "Remove the temporary worktree")
+            "git update-ref refs/heads/<target> <merge>", "Remove the temporary worktree",
+            "local target", "short IDs for the merge commit and its parents", "Briefly mention any conflicts")
         .containsSubsequence("1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ");
     // Each step says how, so that an agent neither stalls nor improvises in the race or after a conflict.
     assertThat(FirstMessage.MERGE_STEPS).contains(
@@ -139,6 +145,7 @@ class FirstMessageTest {
         null, message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
+        "For each changed repository, name the task branch",
         "store_memory", "search_memories", "Use Git directly", "symbolic-ref refs/worktree/gaterook-base refs/heads/<local-base>", "branch --set-upstream-to=", "preserve the work already done",
         "Your scratchpad for this task is /private/tmp/gaterook-501/dr_1,", "nothing in it is committed",
         "![What it shows](/private/tmp/gaterook-501/dr_1/picture.png)")
