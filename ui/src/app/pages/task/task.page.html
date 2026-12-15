@@ -482,13 +482,13 @@
         @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
         @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
         @if (r.repositories?.length || r.branch) {
-          <details class="work-activity" [open]="showActions() && !!r.repositories?.length">
+          <details class="work-activity" [open]="!!r.repositories?.length && (showActions() || hasRepositoryPull())">
             <summary>@if (multiRepo) {Repositories ({{ r.repositories?.length }})} @else {Repository}</summary>
             <ul class="work-details-stack">
               @for (repo of repositoryRows(); track repo.key) {
                 <li>
                   <gw-repository-pr [run]="r" [repo]="repo" [name]="fileName(repo.folder)"
-                    [plan]="planError() ? null : plan()" [publish]="publishWithAgent"
+                    [plan]="planError() ? null : plan()" [publish]="publishWithAgent" [activity]="pullActivity()"
                     [enabled]="showActions() && !busy() && !publicationPending()" />
                 </li>
               } @empty {

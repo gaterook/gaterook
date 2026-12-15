@@ -306,8 +306,17 @@ class RunsController {
 
   @PostMapping("/api/development/runs/{id}/repositories/{repository}/pull-request/merge")
   RunService.PullView mergePull(@PathVariable String id, @PathVariable String repository, @RequestBody JsonNode body) {
+    return changePull(id, repository, RunService.PullAction.MERGE, body);
+  }
+
+  @PostMapping("/api/development/runs/{id}/repositories/{repository}/pull-request/draft")
+  RunService.PullView draftPull(@PathVariable String id, @PathVariable String repository, @RequestBody JsonNode body) {
+    return changePull(id, repository, RunService.PullAction.DRAFT, body);
+  }
+
+  private RunService.PullView changePull(String id, String repository, RunService.PullAction action, JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("agentGeneration", "number", "url", "base", "headSha"));
-    return runs.mergePull(id, repository, StrictBody.number(b, "agentGeneration"), StrictBody.number(b, "number"),
+    return runs.changePull(id, repository, action, StrictBody.number(b, "agentGeneration"), StrictBody.number(b, "number"),
         StrictBody.text(b, "url"), StrictBody.text(b, "base"), StrictBody.text(b, "headSha"));
   }
 

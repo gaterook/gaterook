@@ -292,6 +292,8 @@ class RunsApiIT {
         fi
         case "$1 $2 $3" in
           "pr list "*) cat "$here/list.json"; exit $?;;
+          "pr view "*) cat "$here/$3.json"; exit $?;;
+          "pr ready "*) echo "$*" >> "$here/drafts"; cp "$here/draft.json" "$here/$5.json"; exit $?;;
           "api "*"/git/ref/heads/"*) cat "$here/ref.json"; exit $?;;
           "api "*"/merge") echo "$*" >> "$here/merges"; echo '{"merged":true}'; exit 0;;
         esac
@@ -3413,6 +3415,21 @@ class RunsApiIT {
       String baseSha = TestRepos.head(tree);
       TestRepos.git(tree, "remote", "add", "origin", "git@github.com:acme/web.git");
       TestRepos.git(tree, "update-ref", "refs/remotes/origin/main", baseSha);
+      // The agent opened this PR outside the Changes controls, with a target other than the task's base.
+      String path = route + "/repositories/" + key + "/pull-request";
+      String releaseUrl = "https://github.com/acme/web/pull/44";
+      var release = JSON.createObjectNode().put("number", 44).put("url", releaseUrl).put("baseRefName", "release")
+          .put("headRefName", branch).put("headRefOid", baseSha).put("state", "OPEN").put("isDraft", false)
+          .put("isCrossRepository", false).put("title", "Ship\u202E now\n" + LEAKED).put("additions", 31).put("deletions", 12);
+      Files.writeString(bin.resolve("list.json"), List.of(release).toString());
+      JsonNode found = api.ok(path);
+      assertThat(found.path("repository").asString()).isEqualTo("github.com/acme/web");
+      assertThat(found.at("/pull/url").asString()).isEqualTo(releaseUrl);
+      assertThat(found.at("/pull/title").asString()).isEqualTo("Ship now ‹masked›");
+      assertThat(found.at("/pull/additions").asInt()).isEqualTo(31);
+      assertThat(found.at("/pull/deletions").asInt()).isEqualTo(12);
+      assertThat(found.path("otherPulls").isArray()).isTrue();
+      assertThat(found.path("otherPulls")).isEmpty();
       Files.writeString(shop.resolve("other.txt"), "unpublished");
       Files.writeString(tree.resolve("web.txt"), "publish me");
       JsonNode plan = plan(id);
@@ -3446,24 +3463,39 @@ class RunsApiIT {
         }
       }
 
-      String path = route + "/repositories/" + key + "/pull-request";
       String compare = path + "?manualTree=" + pr.get("treeSha").asString();
-      Files.writeString(bin.resolve("list.json"), "[]");
       api.expect(409, HttpMethod.GET, compare, null); // Agent has not committed this work yet.
       TestRepos.commit(tree, "web.txt", "publish me", "Web change");
       String sha = TestRepos.head(tree);
       Files.writeString(bin.resolve("ref.json"), JSON.writeValueAsString(Map.of("ref", "refs/heads/" + branch,
           "object", Map.of("type", "commit", "sha", sha))));
-      assertThat(api.ok(compare).path("compareUrl").asString())
+      release.put("headRefOid", sha);
+      Files.writeString(bin.resolve("list.json"), List.of(release).toString());
+      JsonNode form = api.ok(compare);
+      assertThat(form.path("compareUrl").asString())
           .isEqualTo("https://github.com/acme/web/compare/main..." + branch + "?expand=1");
+      assertThat(form.at("/otherPulls/0/url").asString()).isEqualTo(releaseUrl);
       String url = "https://github.com/acme/web/pull/42";
       var current = JSON.createObjectNode().put("number", 42).put("url", url).put("baseRefName", "main")
           .put("headRefName", branch).put("headRefOid", sha).put("state", "OPEN").put("isDraft", false)
-          .put("isCrossRepository", false);
-      Files.writeString(bin.resolve("list.json"), List.of(current).toString());
-      assertThat(api.ok(path).at("/pull/url").asString()).isEqualTo(url);
+          .put("isCrossRepository", false).put("title", "Web change").put("additions", 1).put("deletions", 0);
+      Files.writeString(bin.resolve("list.json"), List.of(release, current).toString());
+      Files.writeString(bin.resolve("42.json"), current.toString());
+      Files.writeString(bin.resolve("44.json"), release.toString());
+      JsonNode both = api.ok(path);
+      assertThat(both.at("/pull/url").asString()).isEqualTo(url);
+      assertThat(both.at("/otherPulls/0/url").asString()).isEqualTo(releaseUrl);
+      assertThat(both.toString()).doesNotContain(LEAKED);
       var merge = JSON.createObjectNode().put("agentGeneration", run.path("agentGeneration").asLong())
           .put("number", 42).put("url", url).put("base", "main").put("headSha", sha);
+      var alternative = merge.deepCopy().put("number", 44).put("url", releaseUrl).put("base", "release");
+      assertThat(api.sendUnsigned(HttpMethod.POST, path + "/draft", alternative).status()).isEqualTo(401);
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative.deepCopy().put("agentGeneration", 99));
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative.deepCopy().put("base", "main"));
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative.deepCopy().put("headSha", baseSha));
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative.deepCopy().put("url", url));
+      api.expect(422, HttpMethod.POST, path + "/draft", alternative.deepCopy().put("title", "Untrusted"));
+      assertThat(bin.resolve("drafts")).doesNotExist();
       assertThat(api.sendUnsigned(HttpMethod.POST, path + "/merge", merge).status()).isEqualTo(401);
       api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("agentGeneration", 99));
       api.expect(409, HttpMethod.POST, path + "/merge", merge.deepCopy().put("base", "wrong"));
@@ -3478,11 +3510,24 @@ class RunsApiIT {
       TestRepos.git(tree, "remote", "set-url", "--push", "origin", "git@github.com:fork/web.git");
       api.expect(409, HttpMethod.GET, path, null);
       api.expect(409, HttpMethod.POST, path + "/merge", merge);
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative);
       TestRepos.git(tree, "config", "--unset", "remote.origin.pushurl");
       assertThat(bin.resolve("merges")).doesNotExist();
-      assertThat(api.expect(200, HttpMethod.POST, path + "/merge", merge).path("state").asString()).isEqualTo("merged");
+      Files.writeString(bin.resolve("draft.json"), release.deepCopy().put("isDraft", true).toString());
+      JsonNode draft = api.expect(200, HttpMethod.POST, path + "/draft", alternative);
+      assertThat(draft.path("draft").asBoolean()).isTrue();
+      assertThat(draft.path("title").asString()).isEqualTo("Ship now ‹masked›");
+      assertThat(draft.path("additions").asInt()).isEqualTo(31);
+      api.expect(409, HttpMethod.POST, path + "/draft", alternative);
+      api.expect(409, HttpMethod.POST, path + "/merge", alternative);
+      assertThat(Files.readAllLines(bin.resolve("drafts"))).containsExactly("pr ready --undo --repo=github.com/acme/web 44");
+      // Marked ready again on GitHub, with a new title and unchanged identity.
+      Files.writeString(bin.resolve("44.json"), release.put("title", "Ready again").toString());
+      JsonNode merged = api.expect(200, HttpMethod.POST, path + "/merge", alternative);
+      assertThat(merged.path("state").asString()).isEqualTo("merged");
+      assertThat(merged.path("title").asString()).isEqualTo("Ready again");
       assertThat(Files.readAllLines(bin.resolve("merges"))).singleElement().asString()
-          .contains("repos/acme/web/pulls/42/merge", "sha=" + sha);
+          .contains("repos/acme/web/pulls/44/merge", "sha=" + sha);
       assertThat(Files.readString(shop.resolve("other.txt"))).isEqualTo("new unrelated work");
       assertThat(Files.readString(bin.resolve("gh-env.txt"))).doesNotContain(JIRA_TOKEN, GITHUB_TOKEN);
     } finally {

@@ -34,6 +34,8 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   readonly answeredChatItem = signal<string | null>(null);
   /** A PR request can finish while another task is in view. Keep it until GitHub answers for this tree. */
   readonly pendingPulls = new Map<string, { mode: PullMode; tree: string }>();
+  /** Dismissal is local to this task in this window. It never closes the pull request. */
+  readonly dismissedPulls = signal<ReadonlySet<string>>(new Set());
   readonly pendingQueueItem = signal<string | null>(null);
   readonly chatStep = signal<ChatAnswerStep | null>(null);
   private readonly picks = signal<Partial<Record<ComposerSetting, { value: string | boolean; saved: Promise<boolean> }>>>({});

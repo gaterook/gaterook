@@ -17,6 +17,7 @@ import {
   signal,
   untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -45,7 +46,7 @@ import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusGroup, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwAgentAccountPicker } from './agent-account-picker';
-import { GwRepositoryPr } from './repository-pr';
+import { GwRepositoryPr, pullActivity } from './repository-pr';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { runUsage } from './run-usage';
@@ -253,6 +254,9 @@ export class TaskPage {
   /** The Run card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
   protected readonly onStart = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
+  protected readonly pullActivity = signal<ReadonlyMap<string, number>>(new Map());
+  private readonly pullRows = viewChildren(GwRepositoryPr);
+  protected readonly hasRepositoryPull = computed(() => this.pullRows().some(row => row.hasPull()));
   protected readonly itemsLoaded = signal(false);
   protected readonly itemsError = signal<{
     readonly title: string;
@@ -1378,6 +1382,7 @@ export class TaskPage {
     this.initialSeq = this.run()?.seq ?? 0;
     this.selectedReply.set(null);
     this.items.set([]);
+    this.pullActivity.set(new Map());
     this.itemsLoaded.set(false);
     this.itemsError.set(null);
     // The changes last read for this run show at once. The read that follows replaces them.
@@ -1479,6 +1484,7 @@ export class TaskPage {
 
   private merge(items: readonly RunItem[]): void {
     if (!items.length) return;
+    this.pullActivity.update(previous => pullActivity(previous, items));
     const byId = new Map(this.items().map((i) => [i.itemId, i]));
     for (const i of items) byId.set(i.itemId, i);
     this.items.set([...byId.values()].sort((a, b) => a.position - b.position));

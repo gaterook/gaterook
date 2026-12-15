@@ -246,8 +246,10 @@ public class RunService {
   /** The fingerprints and GitHub destination of a single-repository action in Changes. */
   public record PullReview(String headSha, String treeSha, String repository, String problem) {}
 
-  public record PullView(String url, int number, String state, String base, String headSha, boolean draft) {}
-  public record PullStatus(PullView pull, String compareUrl) {}
+  public enum PullAction { MERGE, DRAFT }
+  public record PullView(String url, int number, String state, String base, String headSha, boolean draft,
+      String title, int additions, int deletions) {}
+  public record PullStatus(String repository, PullView pull, String compareUrl, List<PullView> otherPulls) {}
 
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, boolean changed,
       boolean localMergeChanged, Map<String, String> targetBranches, Map<String, String> localTargetBranches,
@@ -421,7 +423,7 @@ public class RunService {
 
   private record Reviewed(RunRepository repo, Changes.Review changes, String pushTarget, GitRemotes.Remote origin) {
     String baseRepository() {
-      return origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo();
+      return origin == null ? null : PullRequestHost.repository(origin);
     }
 
     boolean hasReviewedDelta() {
@@ -2776,25 +2778,37 @@ public class RunService {
         throw ProblemException.conflict("GitHub unavailable", "Check this repository's origin and push destination.");
       }
       PullRequestHost host = new PullRequestHost(programs.gitHubCli());
-      var pr = host.find(paths.tmp(), origin, repo.branch(), repo.baseBranch()).orElse(null);
-      if (manualTree != null && (pr == null || !PullState.OPEN.equals(pr.state()))) {
+      String repository = PullRequestHost.repository(origin);
+      List<PullView> pulls = host.find(paths.tmp(), origin, repo.branch(), repo.baseBranch()).stream()
+          .map(this::pullView).toList();
+      PullView first = pulls.isEmpty() ? null : pulls.getFirst();
+      // A PR into a different target can coexist with the one the person wants to open on GitHub.
+      if (manualTree != null && (first == null || !PullState.OPEN.equals(first.state())
+          || !first.base().equals(repo.baseBranch()))) {
         requireIdle(row, active.get(id));
         checkedGitWorktree(scratchOf(id), repositories(row), repo);
         Reviewed t = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
         if (!origin.equals(t.origin()) || !manualTree.equals(pullTree(t)) || t.changes().uncommitted()
             || branchActionProblem(t) != null) throw stale();
-        return new PullStatus(null, host.compare(paths.tmp(), origin, repo.branch(), repo.baseBranch(),
-            t.changes().headSha()));
+        String form = host.compare(paths.tmp(), origin, repo.branch(), repo.baseBranch(), t.changes().headSha());
+        return new PullStatus(repository, null, form, pulls.stream().filter(p -> PullState.OPEN.equals(p.state())).toList());
       }
-      return new PullStatus(pr == null ? null :
-          new PullView(pr.url(), pr.number(), pr.state(), pr.base(), pr.headSha(), pr.draft()), null);
+      return new PullStatus(repository, first, null, pulls.stream().skip(1).toList());
     } catch (GitException e) {
       throw ProblemException.conflict("Could not check the pull request", shown(e.getMessage()));
     }
   }
 
-  /** Merge the confirmed GitHub pull, never a local branch or a URL supplied as a command argument. */
-  public PullView mergePull(String id, String key, long generation, long number, String url, String base, String headSha) {
+  private PullView pullView(PullRequestHost.Pull pull) {
+    var target = pull.target();
+    String title = InvisibleText.strip(pull.title()).replaceAll("(?U)[\\s\\p{Cntrl}]+", " ").strip();
+    return new PullView(target.url(), target.number(), pull.state(), target.base(), target.headSha(), pull.draft(),
+        cut(mask(title).text(), 384), pull.additions(), pull.deletions());
+  }
+
+  /** GitHub must still report the exact confirmed PR, including its actual target when that differs from the task base. */
+  public PullView changePull(String id, String key, PullAction action, long generation, long number,
+      String url, String base, String headSha) {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
       if (generation != row.getAgentGeneration()) throw recipientChanged();
@@ -2808,19 +2822,23 @@ public class RunService {
         throw ProblemException.conflict("Worktree", shown(e.getMessage()));
       }
       Reviewed t = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
-      if (!github(t.origin()) || !sameDestination(t.origin(), t.pushTarget()) || !repo.baseBranch().equals(base)
+      if (!github(t.origin()) || !sameDestination(t.origin(), t.pushTarget())
           || number < 1 || number > Integer.MAX_VALUE ||
           !url.equals("https://" + t.baseRepository() + "/pull/" + number) || !Worktrees.validBranch(base)
           || !headSha.equals(t.changes().headSha()) || t.changes().uncommitted() || branchActionProblem(t) != null) {
         throw ProblemException.conflict("Pull request changed",
-            "Refresh the pull request. Commit and publish any outstanding changes before merging.");
+            "Refresh the pull request. Commit and publish any outstanding changes first.");
       }
       try {
-        var expected = new PullRequestHost.Pull(url, (int) number, PullState.OPEN, base, headSha, false);
-        new PullRequestHost(programs.gitHubCli()).merge(paths.tmp(), t.origin(), repo.branch(), expected);
-        return new PullView(url, (int) number, PullState.MERGED, base, headSha, false);
+        var expected = new PullRequestHost.Target(url, (int) number, base, headSha);
+        PullRequestHost host = new PullRequestHost(programs.gitHubCli());
+        return pullView(switch (action) {
+          case MERGE -> host.merge(paths.tmp(), t.origin(), repo.branch(), expected);
+          case DRAFT -> host.draft(paths.tmp(), t.origin(), repo.branch(), expected);
+        });
       } catch (GitException e) {
-        throw ProblemException.conflict("Could not merge the pull request", shown(e.getMessage()));
+        throw ProblemException.conflict(action == PullAction.MERGE ? "Could not merge the pull request"
+            : "Could not confirm conversion to draft", shown(e.getMessage()));
       }
     }
   }

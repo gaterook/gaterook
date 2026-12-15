@@ -938,11 +938,23 @@ export interface RunActions {
 export interface RepositoryPull {
   readonly number: number;
   readonly url: string;
+  readonly title: string;
+  readonly additions: number;
+  readonly deletions: number;
   readonly state: 'open' | 'closed' | 'merged';
   readonly draft: boolean;
   readonly base: string;
   readonly headSha: string;
 }
+
+export interface PullStatus {
+  readonly repository: string;
+  readonly pull: RepositoryPull | null;
+  readonly otherPulls: readonly RepositoryPull[];
+  readonly compareUrl: string | null;
+}
+
+type PullConfirmation = Pick<RepositoryPull, 'number' | 'url' | 'base' | 'headSha'> & { agentGeneration: number };
 
 export type PullMode = 'regular' | 'draft' | 'manual';
 
@@ -1518,14 +1530,16 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/actions`);
   }
 
-  repositoryPull(id: string, repository: string, manualTree?: string):
-    Promise<{ pull: RepositoryPull | null; compareUrl: string | null }> {
+  repositoryPull(id: string, repository: string, manualTree?: string): Promise<PullStatus> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/repositories/${repository}/pull-request`, { manualTree });
   }
 
-  mergePull(id: string, repository: string,
-    request: Pick<RepositoryPull, 'number' | 'url' | 'base' | 'headSha'> & { agentGeneration: number }): Promise<RepositoryPull> {
+  mergePull(id: string, repository: string, request: PullConfirmation): Promise<RepositoryPull> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/repositories/${repository}/pull-request/merge`, request);
+  }
+
+  draftPull(id: string, repository: string, request: PullConfirmation): Promise<RepositoryPull> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/repositories/${repository}/pull-request/draft`, request);
   }
 
   publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {

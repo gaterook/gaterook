@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.development.internal.git.PullRequestHost.Pull;
+import com.gaterook.core.development.internal.git.PullRequestHost.Target;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -21,10 +22,12 @@ class PullRequestHostTest {
   private static final GitRemotes.Remote ORIGIN = GitRemotes.parse("git@github.com:acme/shop.git").orElseThrow();
   private static final String HEAD = "gaterook/pay-311";
   private static final String SHA = "a".repeat(40);
-  private static final Pull OPEN = new Pull("https://github.com/acme/shop/pull/42", 42, "open", "main", SHA, false);
+  private static final Target TARGET = new Target("https://github.com/acme/shop/pull/42", 42, "main", SHA);
+  private static final Pull OPEN = new Pull(TARGET, "open", false, "Ship order details", 115, 9);
   private static final String PR = """
       {"url":"https://github.com/acme/shop/pull/42","number":42,"state":"OPEN","baseRefName":"main",
-       "headRefName":"gaterook/pay-311","headRefOid":"%s","isDraft":false,"isCrossRepository":false}
+       "headRefName":"gaterook/pay-311","headRefOid":"%s","isDraft":false,"isCrossRepository":false,
+       "title":"Ship order details","additions":115,"deletions":9}
       """.formatted(SHA);
 
   @TempDir Path dir;
@@ -38,6 +41,8 @@ class PullRequestHostTest {
         if [ -e refuse ]; then echo 'private diagnostics' >&2; exit 4; fi
         case "$1 $2 $3" in
           "pr list "*) cat list;;
+          "pr view "*) cat view;;
+          "pr ready "*) cp updated view;;
           "api "*"/merge") cat merge;;
           "api "*"/git/ref/heads/"*) cat ref;;
           *) exit 1;;
@@ -58,15 +63,33 @@ class PullRequestHostTest {
     String closed = PR.replace("OPEN", "CLOSED").replace("42", "45");
     String merged = PR.replace("OPEN", "MERGED").replace("42", "43");
     list(closed, merged);
-    assertThat(host.find(dir, ORIGIN, HEAD, "main").orElseThrow().state()).isEqualTo("closed");
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).extracting(Pull::state).containsExactly("closed");
     list(merged);
-    assertThat(host.find(dir, ORIGIN, HEAD, "main").orElseThrow().state()).isEqualTo("merged");
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).extracting(Pull::state).containsExactly("merged");
     list(closed, PR.replace("isDraft\":false", "isDraft\":true"));
-    assertThat(host.find(dir, ORIGIN, HEAD, "main").orElseThrow().draft()).isTrue();
-    list(closed, PR.replace("main", "release").replace("42", "47"), PR);
-    assertThat(host.find(dir, ORIGIN, HEAD, "main")).contains(OPEN);
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).extracting(Pull::draft).containsExactly(true);
+    String release = PR.replace("main", "release").replace("42", "47");
+    list(closed, release);
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).extracting(p -> p.target().base()).containsExactly("release");
+    list(closed, release, PR);
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).containsExactly(OPEN, new Pull(
+        new Target("https://github.com/acme/shop/pull/47", 47, "release", SHA), "open", false, "Ship order details", 115, 9));
     assertThat(Files.readAllLines(dir.resolve("calls"))).allMatch(line ->
-        line.startsWith("pr list --repo=github.com/acme/shop --head=" + HEAD + " --base=main --state=all "));
+        line.startsWith("pr list --repo=github.com/acme/shop --head=" + HEAD + " --state=all ")
+            && !line.contains("--base") && line.contains("title") && line.contains("additions") && line.contains("deletions"));
+  }
+
+  @Test
+  void anUnsupportedBaseInTheHistoryDoesNotHideAnOpenPullOrAllowActionsOnThatBase() throws Exception {
+    String unsupported = "release/2+hotfix";
+    list(PR.replace("main", unsupported).replace("42", "41").replace("OPEN", "CLOSED"), PR);
+    assertThat(host.find(dir, ORIGIN, HEAD, "main")).containsExactly(OPEN);
+
+    Files.writeString(dir.resolve("view"), PR.replace("main", unsupported));
+    var target = new Target(TARGET.url(), TARGET.number(), unsupported, SHA);
+    assertThatThrownBy(() -> host.merge(dir, ORIGIN, HEAD, target)).isInstanceOf(GitException.class);
+    assertThatThrownBy(() -> host.draft(dir, ORIGIN, HEAD, target)).isInstanceOf(GitException.class);
+    assertThat(Files.readString(dir.resolve("calls"))).doesNotContain("api ", "pr ready");
   }
 
   @Test
@@ -88,28 +111,52 @@ class PullRequestHostTest {
 
   @Test
   void rechecksThePullAndBindsTheMergeToTheReviewedCommit() throws Exception {
-    list(PR);
+    Files.writeString(dir.resolve("view"), PR.replace("Ship order details", "Updated name"));
     Files.writeString(dir.resolve("merge"), "{\"merged\":true}");
-    host.merge(dir, ORIGIN, HEAD, OPEN);
+    Pull merged = host.merge(dir, ORIGIN, HEAD, TARGET);
+    assertThat(merged.state()).isEqualTo("merged");
+    assertThat(merged.title()).isEqualTo("Updated name");
     List<String> calls = Files.readAllLines(dir.resolve("calls"));
     assertThat(calls).hasSize(2);
-    assertThat(calls.getFirst()).startsWith("pr list ");
+    assertThat(calls.getFirst()).startsWith("pr view 42 --repo=github.com/acme/shop ");
     assertThat(calls.getLast()).isEqualTo("api --hostname=github.com repos/acme/shop/pulls/42/merge --method=PUT -f sha=" + SHA);
     Files.writeString(dir.resolve("merge"), "{\"merged\":false}");
-    assertThatThrownBy(() -> host.merge(dir, ORIGIN, HEAD, OPEN)).isInstanceOf(GitException.class);
+    assertThatThrownBy(() -> host.merge(dir, ORIGIN, HEAD, TARGET)).isInstanceOf(GitException.class);
   }
 
   @Test
-  void noMergeOfChangedClosedDraftForeignOrMalformedPulls() throws Exception {
+  void convertsOnlyTheSelectedPullAndVerifiesTheDraftWithGitHub() throws Exception {
+    String draft = PR.replace("isDraft\":false", "isDraft\":true");
+    Files.writeString(dir.resolve("view"), PR);
+    Files.writeString(dir.resolve("updated"), draft);
+    Pull result = host.draft(dir, ORIGIN, HEAD, TARGET);
+    assertThat(result.draft()).isTrue();
+    assertThat(result.target()).isEqualTo(TARGET);
+    List<String> calls = Files.readAllLines(dir.resolve("calls"));
+    assertThat(calls).hasSize(3);
+    assertThat(calls.getFirst()).startsWith("pr view 42 --repo=github.com/acme/shop ");
+    assertThat(calls.get(1)).isEqualTo("pr ready --undo --repo=github.com/acme/shop 42");
+    assertThat(calls.getLast()).isEqualTo(calls.getFirst());
+    for (String changed : List.of(PR, draft.replace(SHA, "b".repeat(40)), draft.replace("main", "release"))) {
+      Files.writeString(dir.resolve("view"), PR);
+      Files.writeString(dir.resolve("updated"), changed);
+      assertThatThrownBy(() -> host.draft(dir, ORIGIN, HEAD, TARGET)).isInstanceOf(GitException.class);
+    }
+  }
+
+  @Test
+  void noMutationOfChangedClosedDraftForeignOrMalformedPulls() throws Exception {
     for (String changed : List.of(PR.replace("main", "release"), PR.replace(HEAD, "another"),
         PR.replace("isCrossRepository\":false", "isCrossRepository\":true"), PR.replace("42", "43"),
         PR.replace(SHA, "b".repeat(40)), PR.replace("OPEN", "CLOSED"), PR.replace("OPEN", "MERGED"),
         PR.replace("isDraft\":false", "isDraft\":true"), PR.replace("shop", "other"), PR.replace("pull/42", "pull/43"),
-        PR.replace("isDraft", "missing"), PR.replace("OPEN", "UNKNOWN"), PR.replace(SHA, "abc"), "invalid")) {
-      list(changed);
-      assertThatThrownBy(() -> host.merge(dir, ORIGIN, HEAD, OPEN)).isInstanceOf(GitException.class);
+        PR.replace("isDraft", "missing"), PR.replace("OPEN", "UNKNOWN"), PR.replace(SHA, "abc"),
+        PR.replace("115", "-1"), PR.replace("title", "missing"), "invalid")) {
+      Files.writeString(dir.resolve("view"), changed);
+      assertThatThrownBy(() -> host.merge(dir, ORIGIN, HEAD, TARGET)).isInstanceOf(GitException.class);
+      assertThatThrownBy(() -> host.draft(dir, ORIGIN, HEAD, TARGET)).isInstanceOf(GitException.class);
     }
-    assertThat(Files.readString(dir.resolve("calls"))).doesNotContain("api ");
+    assertThat(Files.readString(dir.resolve("calls"))).doesNotContain("api ", "pr ready");
   }
 
   @Test

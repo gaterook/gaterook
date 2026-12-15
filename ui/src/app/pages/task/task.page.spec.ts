@@ -113,6 +113,7 @@ beforeEach(() => {
     publishWithAgent: vi.fn(),
     repositoryPull: vi.fn().mockResolvedValue({ pull: null, compareUrl: null }),
     mergePull: vi.fn(),
+    draftPull: vi.fn(),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
@@ -1930,7 +1931,9 @@ describe('Task: completed agent turn', () => {
     pr: { headSha: 'head-' + repo.id, treeSha: 'tree-' + repo.id, repository: 'github.com/acme/' + repo.id, problem: null },
   }));
   const pull = { number: 42, url: 'https://github.com/acme/web/pull/42', base: 'develop',
+    title: 'fix(search): keep broader titles on mobile', additions: 686, deletions: 39,
     headSha: 'b'.repeat(40), draft: false, state: 'open' };
+  const pullMenu = (row: Element, n = 42) => row.querySelector('button[aria-label^="Actions for PR #' + n + ' "]');
   const setupRepos = () => {
     api['runs'].mockResolvedValue([idle({ repositories })]);
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: plans });
@@ -2034,6 +2037,198 @@ describe('Task: completed agent turn', () => {
     expect(desktop['openChatLink']).toHaveBeenCalledTimes(1);
   });
 
+  it('detects an AI-created PR without a button click and takes its title and totals from GitHub', async () => {
+    setupRepos();
+    const { el, text, settle, emit } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    expect(web.querySelector('article')).toBeNull();
+    api['repositoryPull'].mockClear().mockResolvedValue({ pull: { ...pull, base: 'release/2.4' } });
+    const announce = (seq: number, message: string) => {
+      api['runItems'].mockResolvedValue({ runId: 'run_1', items: [item(seq, 'text', { text: message })], seq, more: false });
+      emit('development.run', { runId: 'run_1', seq });
+    };
+    announce(14, 'See https://github.com/acme/other/pull/42');
+    await settle();
+    expect(api['repositoryPull']).not.toHaveBeenCalled();
+    announce(15, 'Created [untrusted label](' + pull.url + ').');
+    await settle();
+    expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', undefined);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+    expect(app.querySelector('article')).toBeNull();
+    expect(web.querySelector('.gw-card, .gw-card--muted')).toBeNull();
+    expect(text('article a.gw-truncate', web)).toBe(pull.title);
+    expect(text('article .gw-fg-success.gw-tabular', web)).toBe('+686');
+    expect(text('article .gw-fg-danger.gw-tabular', web)).toBe('−39');
+    expect(text('article [role="status"]', web)).toBe('Open');
+    expect(web.querySelector('article .gw-status__dot')).not.toBeNull();
+    expect(web.querySelector('article')?.textContent).toContain('release/2.4');
+    expect(text('gw-branch-badge + span', web)).toContain('develop');
+    expect(web.textContent).not.toContain('untrusted label');
+    expect(pullMenu(web)).not.toBeNull();
+    announce(16, 'Checked the tests.');
+    await settle();
+    expect(api['repositoryPull']).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a verified AI-created PR while the agent works and waits for review before changes', async () => {
+    setupRepos();
+    api['runs'].mockResolvedValue([idle({ repositories, state: 'working' })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [item(10, 'text', { text: pull.url })], seq: 10, more: false });
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({
+      repository: 'github.com/acme/' + repo, pull: repo === 'web' ? pull : null,
+    }));
+    const { el, click, button, settle, emit } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    expect(web.closest('details')?.open).toBe(true);
+    expect(web.querySelector('article')?.textContent).toContain(pull.title);
+    expect(app.querySelector('article')).toBeNull();
+    api['repositoryPull'].mockClear();
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
+      item(11, 'tool', { kind: 'execute', output: 'Created ' + pull.url }),
+    ], seq: 11, more: false });
+    emit('development.run', { runId: 'run_1', seq: 11 });
+    await settle();
+    expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', undefined);
+    await click(pullMenu(web));
+    expect(button('Merge PR', web)?.getAttribute('aria-disabled')).toBe('true');
+    expect(button('Convert to draft', web)?.getAttribute('aria-disabled')).toBe('true');
+    expect(api['mergePull']).not.toHaveBeenCalled();
+    expect(api['draftPull']).not.toHaveBeenCalled();
+  });
+
+  it('finds an AI-created PR on opening a working task without a chat link or review', async () => {
+    setupRepos();
+    api['runs'].mockResolvedValue([idle({ repositories, state: 'working' })]);
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({
+      repository: 'github.com/acme/' + repo, pull: repo === 'web' ? pull : null,
+    }));
+    const { el } = await open(workspace);
+    const web = el.querySelectorAll('gw-repository-pr')[1];
+    expect(web.querySelector('article')?.textContent).toContain(pull.title);
+    expect(web.closest('details')?.open).toBe(true);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(api['repositoryPull']).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards a late AI-created PR lookup and never uses a chat URL for an action', async () => {
+    setupRepos();
+    let finish!: (status: { pull: typeof pull }) => void;
+    api['repositoryPull'].mockImplementation(async (_run, repo) => repo === 'web'
+      ? new Promise(resolve => { finish = resolve; }) : { pull: null });
+    const { el, settle, emit } = await open(workspace);
+    const web = el.querySelectorAll('gw-repository-pr')[1];
+    const current = { ...pull, number: 88, url: 'https://github.com/acme/web/pull/88' };
+    api['repositoryPull'].mockResolvedValue({ repository: 'github.com/acme/web', pull: current });
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
+      item(20, 'text', { text: 'I opened ' + pull.url + '?untrusted=true' }),
+    ], seq: 20, more: false });
+    emit('development.run', { runId: 'run_1', seq: 20 });
+    await settle();
+    finish({ pull });
+    await settle();
+    expect(pullMenu(web, 88)).not.toBeNull();
+    expect(pullMenu(web)).toBeNull();
+    expect(web.querySelector('a')?.getAttribute('href')).toBe(current.url);
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched repository or foreign additional AI-created PR before showing any actions', async () => {
+    setupRepos();
+    api['repositoryPull'].mockImplementation(async (_run, repo) => repo === 'app'
+      ? { repository: 'github.com/acme/web', pull }
+      : { repository: 'github.com/acme/web', pull, otherPulls: [{ ...pull, url: 'https://example.test/pull/42' }] });
+    const { el } = await open(workspace);
+    expect(el.querySelector('gw-repository-pr article')).toBeNull();
+    expect(el.querySelectorAll('gw-repository-pr [role="alert"]')).toHaveLength(2);
+    expect(desktop['openChatLink']).not.toHaveBeenCalled();
+  });
+
+  it('finds AI-created PRs by branch on return, without any link in the conversation', async () => {
+    setupRepos();
+    const other = { ...pull, base: 'release/next', title: 'Backport', number: 43, url: pull.url.replace('/42', '/43') };
+    api['repositoryPull'].mockImplementation(async (_id, repo) => repo === 'web'
+      ? { pull, otherPulls: [other] } : { pull: null });
+    const { el, click, button, text } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    expect(web.querySelectorAll('article')).toHaveLength(2);
+    expect(app.querySelector('article')).toBeNull();
+    const row = web.querySelectorAll('article')[1];
+    expect(text('a.gw-truncate', row)).toBe('Backport');
+    const copy = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
+    await click(pullMenu(web, 43));
+    expect([...row.querySelectorAll('[role="menuitem"]')].map(option => option.textContent?.trim())).toEqual([
+      'Open on GitHub', 'Copy link', 'View changes', 'Refresh PR', 'Merge PR', 'Convert to draft', 'Dismiss',
+    ]);
+    await click(button('Copy link', row));
+    expect(copy).toHaveBeenCalledExactlyOnceWith(other.url);
+    await click(pullMenu(web, 43));
+    await click(button('View changes', row));
+    expect(desktop['openChatLink']).toHaveBeenCalledWith(other.url + '/files');
+    await click(pullMenu(web, 43));
+    await click(button('Open on GitHub', row));
+    expect(desktop['openChatLink']).toHaveBeenLastCalledWith(other.url);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('dismisses only this PR locally until an explicit refresh, even with the same number in both repositories', async () => {
+    setupRepos();
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({
+      pull: { ...pull, url: pull.url.replace('/web/', '/' + repo + '/') },
+    }));
+    const { el, click, button, settle } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    await click(pullMenu(web));
+    await click(button('Dismiss', web));
+    expect(pullMenu(web)).toBeNull();
+    expect(document.activeElement).toBe(web.querySelector('button[aria-label^="Refresh PR"]'));
+    expect(pullMenu(app)).not.toBeNull();
+    expect(api['mergePull']).not.toHaveBeenCalled();
+    expect(api['draftPull']).not.toHaveBeenCalled();
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, state: 'working', version: 3 }));
+    await settle();
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories, version: 4 }));
+    await settle();
+    expect(pullMenu(web)).toBeNull();
+    api['repositoryPull'].mockClear();
+    await click(web.querySelector('button[aria-label^="Refresh PR"]'));
+    expect(api['repositoryPull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', undefined);
+    expect(pullMenu(web)).not.toBeNull();
+  });
+
+  it('converts only the confirmed PR to a draft and keeps a rejected request actionable', async () => {
+    setupRepos();
+    const selected = { ...pull, base: 'release/2.4' };
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? selected : null }));
+    api['draftPull'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'PR changed' }))
+      .mockResolvedValueOnce({ ...selected, draft: true });
+    const { el, click, button } = await open(workspace);
+    const [app, web] = el.querySelectorAll('gw-repository-pr');
+    const ask = async () => {
+      await click(pullMenu(web));
+      await click(button('Convert to draft', web));
+      return el.querySelector('dialog[open]')!;
+    };
+    const dialog = await ask();
+    expect(dialog.textContent).toContain('acme/web');
+    expect(dialog.textContent).toContain('release/2.4');
+    await click(button('Cancel', dialog));
+    expect(api['draftPull']).not.toHaveBeenCalled();
+    await click((await ask()).querySelector('.gw-btn--danger'));
+    expect(web.textContent).toContain('PR changed');
+    expect(button('Convert to draft', web)).not.toBeNull();
+    await click((await ask()).querySelector('.gw-btn--danger'));
+    expect(api['draftPull']).toHaveBeenLastCalledWith('run_1', 'web', {
+      agentGeneration: 0, number: 42, url: pull.url, headSha: pull.headSha, base: selected.base,
+    });
+    expect(web.textContent).toContain('Draft');
+    expect(button('Convert to draft', web)).toBeNull();
+    expect(button('Merge PR', web)).toBeNull();
+    expect(button('Create PR', app)).not.toBeNull();
+    expect(api['mergePull']).not.toHaveBeenCalled();
+  });
+
   it('confirms only the displayed PR and refreshes only its row after merge', async () => {
     setupRepos();
     api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? pull : null }));
@@ -2042,6 +2237,7 @@ describe('Task: completed agent turn', () => {
     const [app, web] = el.querySelectorAll('gw-repository-pr');
     await click(web.querySelector('a'));
     expect(desktop['openChatLink']).toHaveBeenCalledWith(pull.url);
+    await click(pullMenu(web));
     await click(button('Merge PR', web));
     const dialog = el.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('acme/web');
@@ -2049,6 +2245,7 @@ describe('Task: completed agent turn', () => {
     expect(api['mergePull']).not.toHaveBeenCalled();
     await click(button('Cancel', dialog));
     expect(api['mergePull']).not.toHaveBeenCalled();
+    await click(pullMenu(web));
     await click(button('Merge PR', web));
     await click(dialog.querySelector('.gw-btn--danger'));
     expect(api['mergePull']).toHaveBeenCalledExactlyOnceWith('run_1', 'web', {
@@ -2057,6 +2254,20 @@ describe('Task: completed agent turn', () => {
     expect(web.textContent).toContain('Merged');
     expect(button('Merge PR', web)).toBeNull();
     expect(button('Create PR', app)).not.toBeNull();
+  });
+
+  it('keeps the confirmed PR when a draft response contains another revision', async () => {
+    setupRepos();
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? pull : null }));
+    api['draftPull'].mockResolvedValue({ ...pull, draft: true, headSha: 'c'.repeat(40) });
+    const { el, click, button, text } = await open(workspace);
+    const web = el.querySelectorAll('gw-repository-pr')[1];
+    await click(pullMenu(web));
+    await click(button('Convert to draft', web));
+    await click(web.querySelector('dialog[open] .gw-btn--danger'));
+    expect(text('article [role="status"]', web)).toBe('Open');
+    expect(text('[role="alert"]', web)).toContain('Refresh');
+    expect(api['mergePull']).not.toHaveBeenCalled();
   });
 
   it('keeps a draft and a failed status read separate and retries just the failed row', async () => {
