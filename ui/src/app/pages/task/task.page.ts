@@ -59,6 +59,7 @@ import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
 import { TaskWorkspaceResize } from './task-workspace-resize';
+import { GwIssueFieldEditor } from './issue-field-editor';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
 import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, inBackground, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, resumable, runStatus, runsOfIssue, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
@@ -113,6 +114,7 @@ interface ReplyTarget {
     GwTurboWorkers,
     GwTicketDescription,
     GwTaskIssueReader,
+    GwIssueFieldEditor,
     GwTaskDelivery,
     TaskWorkspaceResize,
   ],
@@ -121,6 +123,8 @@ interface ReplyTarget {
   templateUrl: './task.page.html',
   styles: `
     :host(.tk-workspace) { display: contents; }
+    #work-title button { cursor: pointer; text-align: start; }
+    #work-title button:is(:hover, :focus-visible) { background: var(--gw-color-bg-hover); }
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
     .work-composition > * + * { margin-block-start: var(--gw-space-3); }
     .work-start-issue > h3 { margin-block-end: var(--gw-space-3); }
@@ -211,6 +215,11 @@ export class TaskPage {
   readonly runParam = input<string | undefined>(undefined, { alias: 'run' });
 
   private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  protected readonly reader = viewChild(GwTaskIssueReader);
+  protected readonly editingTitle = linkedSignal({
+    source: () => [this.key(), this.connection()] as const,
+    computation: () => false,
+  });
   protected readonly issueTab = linkedSignal(() => this.query().get('tab') === 'issue');
   private readonly tabFragment = computed(() => {
     const id = this.fragment();
@@ -1000,6 +1009,17 @@ export class TaskPage {
   /** A field changed in the issue tab: the title, type, priority and assignee shown elsewhere are read again. */
   protected issueEdited(): void {
     void this.readIssue(this.connection(), this.key());
+  }
+
+  protected editTitle(): void {
+    this.readSource.set(true);
+    if (this.reader()?.fields.error()) this.reader()?.fields.reload();
+    this.editingTitle.set(true);
+  }
+
+  protected closeTitle(): void {
+    this.editingTitle.set(false);
+    afterNextRender(() => this.doc.querySelector<HTMLElement>('#work-title button')?.focus(), { injector: this.injector });
   }
 
   protected openRunSetup(): void {

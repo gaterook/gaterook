@@ -46,6 +46,8 @@ export class GwTaskIssueReader {
   readonly jira = input.required<boolean>();
   /** The tracker lets a person change the issue's fields here. */
   readonly editing = input(false);
+  /** The workspace header shares this reader's Summary and allows only one editor at a time. */
+  readonly editingTitle = input(false);
   /** The tracker takes pictures pasted into a formatted text. */
   readonly pictureUploads = input(false);
   /** A status change of the page is under way. */
@@ -66,12 +68,12 @@ export class GwTaskIssueReader {
     params: this.ref,
     loader: ({ params }) => this.api.issueDetails(params.connection, params.key),
   });
-  protected readonly fields = resource<IssueFields, IssueRef | undefined>({
+  readonly fields = resource<IssueFields, IssueRef | undefined>({
     params: () => this.editing() ? this.ref() : undefined,
     loader: ({ params }) => this.api.issueFields(params.connection, params.key),
   });
   /** The field whose editor is open; another issue opens with none. */
-  protected readonly open = linkedSignal<IssueRef, string | null>({ source: this.ref, computation: () => null });
+  readonly open = linkedSignal<IssueRef, string | null>({ source: this.ref, computation: () => null });
   /**
    * The fields last read for this issue. A read again that fails keeps them, and an open editor with its draft: the
    * alert above says they couldn't be read again.
@@ -83,7 +85,7 @@ export class GwTaskIssueReader {
   /** The fields as their tracker has them, once read for an issue this tracker lets a person change. */
   protected readonly list = computed(() => this.editing() ? this.lastRead()?.fields ?? null : null);
   protected readonly byId = computed(() => new Map((this.list() ?? []).map(field => [field.id, field])));
-  protected readonly summary = computed(() => this.byId().get('summary') ?? null);
+  readonly summary = computed(() => this.byId().get('summary') ?? null);
   /** Long texts get a section of their own: the description first. */
   protected readonly texts = computed(() => (this.list() ?? []).filter(field => field.kind === 'markup'));
   protected readonly criteriaField = computed(() => this.texts().some(field => CRITERIA.test(field.name)));
@@ -118,7 +120,7 @@ export class GwTaskIssueReader {
     // A change made in another window: read the fields again unless one is being edited here.
     const off = inject(EventStream).on('development.issue-changed', event => {
       const { connection, key } = this.ref();
-      if (event.connectionId === connection && event.key === key && this.open() === null) this.fields.reload();
+      if (event.connectionId === connection && event.key === key && this.open() === null && !this.editingTitle()) this.fields.reload();
     });
     inject(DestroyRef).onDestroy(off);
   }
@@ -139,6 +141,11 @@ export class GwTaskIssueReader {
   }
 
   protected saved(field: IssueField, edited: IssueFieldEdited): void {
+    this.applyEdit(field, edited);
+    this.close(field);
+  }
+
+  applyEdit(field: IssueField, edited: IssueFieldEdited): void {
     const fresh = edited.field;
     if (fresh && fresh.id === field.id && this.fields.hasValue()) {
       this.fields.update(value => value && { ...value, fields: value.fields.map(f => f.id === fresh.id ? fresh : f) });
@@ -146,7 +153,6 @@ export class GwTaskIssueReader {
       this.fields.reload();
     }
     this.edited.emit(fresh ?? field);
-    this.close(field);
   }
 
   protected openSource(event: Event): void {

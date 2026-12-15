@@ -3572,13 +3572,68 @@ describe('Task workspace', () => {
     expect(api['issueDetails']).toHaveBeenCalledWith('tc_1', 'ORD-470');
   });
 
-  it('changes a Jira field in the issue tab and reads the issue again, so the title follows', async () => {
-    const summary = { id: 'summary', name: 'Summary', kind: 'text', required: true, text: ISSUE.title, values: [],
+  function editableTitle(kind = 'text') {
+    const summary = { id: 'summary', name: 'Summary', kind, required: true, text: ISSUE.title, values: [],
       options: [], maxLength: 255 };
     api['trackers'].mockResolvedValue([{ kind: 'jira', label: 'Jira', capabilities: { transitions: true, editing: true },
       connectForm: { baseUrlHint: '', baseUrlRequired: true, fields: [] } }]);
     api['issueFields'] = vi.fn().mockResolvedValue({ key: ISSUE.key, fields: [summary] });
     api['editIssueField'] = vi.fn().mockResolvedValue({ field: { ...summary, text: 'Retry refund webhooks' }, masked: 0 });
+  }
+
+  it('edits a Jira title from a run without switching tabs and shares the saved summary', async () => {
+    editableTitle();
+    const { el, text, click, settle } = await open(page + ISSUE.key);
+    const title = () => el.querySelector<HTMLButtonElement>('#work-title button');
+    const input = () => el.querySelector<HTMLInputElement>('.work-chat-head #tk-edit-summary')!;
+    expect(api['issueFields']).not.toHaveBeenCalled();
+    await click(title());
+    expect(input().value).toBe(ISSUE.title);
+    input().value = 'Discard this title';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(api['editIssueField']).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(title());
+
+    await click(title());
+    input().value = 'Retry refund webhooks';
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    api['issue'].mockResolvedValue({ ...ISSUE, title: input().value });
+    input().closest('form')!.requestSubmit();
+    await settle();
+    expect(api['editIssueField']).toHaveBeenCalledExactlyOnceWith({ connection: 'tc_1', key: ISSUE.key,
+      field: 'summary', from: ISSUE.title, to: 'Retry refund webhooks' });
+    expect(text('#work-title')).toBe('Retry refund webhooks');
+    expect(el.querySelector<HTMLElement>('#work-chat')!.hidden).toBe(false);
+    await click(el.querySelector('#work-tab-issue'));
+    expect(text('[aria-labelledby="tk-source-summary"] p')).toBe('Retry refund webhooks');
+  });
+
+  it('prevents simultaneous Summary edits and drops the title draft on issue navigation', async () => {
+    editableTitle();
+    const { el, click, button, harness, settle, text } = await open(page + ISSUE.key + '&tab=issue');
+    await click(el.querySelector('#work-title button'));
+    expect(button('Edit Summary')?.hasAttribute('disabled')).toBe(true);
+    const input = el.querySelector<HTMLInputElement>('#tk-edit-summary')!;
+    input.value = 'Only for this issue';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    api['issue'].mockResolvedValue({ ...ISSUE, key: 'ORD-470', title: 'Release order updates' });
+    await harness.navigateByUrl(page + 'ORD-470&tab=issue', TaskPage);
+    await settle();
+    expect(el.querySelector('#tk-edit-summary')).toBeNull();
+    expect(text('#work-title')).toBe('Release order updates');
+    expect(api['editIssueField']).not.toHaveBeenCalled();
+  });
+
+  it('keeps a read-only Jira summary out of the title editor', async () => {
+    editableTitle('readonly');
+    const { el } = await open(page + ISSUE.key + '&tab=issue');
+    expect(el.querySelector('#work-title button')).toBeNull();
+  });
+
+  it('changes a Jira field in the issue tab and reads the issue again, so the title follows', async () => {
+    editableTitle();
     const { el, text, click, settle, button } = await open(page + 'PAY-311&tab=issue');
     const reader = el.querySelector<HTMLElement>('#work-issue-reader')!;
     expect(api['issueFields']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311');
