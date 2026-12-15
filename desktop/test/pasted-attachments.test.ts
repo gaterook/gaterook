@@ -4,7 +4,7 @@ import { isAgentFilePaste, readPastedAttachments } from '../src/preload/pasted-a
 
 const unexpected = (): never => assert.fail('Unexpected clipboard read or file grant');
 
-it('accepts native file pastes only into the task and message textareas', (t) => {
+it('accepts native screenshot and file pastes only in Overview, New ticket AI and chat prompts', (t) => {
   class Textarea {
     id = '';
   }
@@ -14,15 +14,19 @@ it('accepts native file pastes only into the task and message textareas', (t) =>
   const box = new Textarea();
   const accepts = (target: unknown, isTrusted = true, files: File[] = [new File(['log'], 'job.log')]) =>
     isAgentFilePaste({ target, isTrusted, clipboardData: { files } } as unknown as ClipboardEvent);
-  for (const id of ['tk-reply-text', 'ov-new-text']) {
+  const screenshot = new File(['bitmap'], 'image.png', { type: 'image/png' });
+  for (const id of ['tk-reply-text', 'ov-new-text', 'tk-new-text']) {
     box.id = id;
+    assert.ok(accepts(box, true, [screenshot]), id);
     assert.ok(accepts(box));
     assert.equal(accepts(box, false), false);
     assert.equal(accepts(box, true, []), false);
     assert.equal(accepts({ id }), false);
   }
-  box.id = 'ov-find';
-  assert.equal(accepts(box), false);
+  for (const id of ['ov-find', 'tk-new-desc']) {
+    box.id = id;
+    assert.equal(accepts(box), false);
+  }
 });
 
 it('reads a pathless PNG from the paste and requests grants only for backed files, in clipboard order', async () => {
