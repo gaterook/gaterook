@@ -8,10 +8,14 @@ import { GwSearchSelect } from '../../kit/search-select';
 
 export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
 
-/**
- * The current agent's local merge or pull request. Its button opens a chooser with a branch for each repository the
- * action covers, starting on the task's base, and the chooser's own button sends what it names.
- */
+/** Only the reviewed main or master is eligible, including when the task was started on another branch. */
+export function pullRequestTarget(repo: RunActions['repositories'][number]): string | null {
+  const target = repo.pr ? repo.pr.targetBranch : repo.defaultTarget;
+  return (target === 'main' || target === 'master') && Object.hasOwn(repo.targetBranches, target)
+    && repo.targetBranches[target] ? target : null;
+}
+
+/** Confirm the reviewed PR destinations or choose local branches for a merge. */
 @Component({
   selector: 'gw-review-branch-action',
   imports: [GwIcon, GwMenu, GwMenuTrigger, GwSearchSelect],
@@ -41,15 +45,22 @@ export class GwReviewBranchAction {
     .map(repo => {
       const local = this.kind() === 'merge';
       const tips = (local ? repo.localTargetBranches : repo.targetBranches) ?? {};
-      const order = (local ? repo.localTargetBranchOrder : repo.targetBranchOrder) ?? [];
-      const branches = new Set(order.filter(branch => Object.hasOwn(tips, branch)));
-      for (const branch of Object.keys(tips)) branches.add(branch);
+      const branches = new Set<string>();
+      if (local) {
+        for (const branch of repo.localTargetBranchOrder ?? []) {
+          if (Object.hasOwn(tips, branch)) branches.add(branch);
+        }
+        for (const branch of Object.keys(tips)) branches.add(branch);
+      } else {
+        const target = pullRequestTarget(repo);
+        if (target) branches.add(target);
+      }
       const options = [...branches].map(value => value === repo.baseBranch
         ? { value, label: value, detail: 'Task base' } : { value, label: value });
       return { repo, tips, branches: [...branches], options };
     }));
-  protected readonly opener = computed(() => this.kind() === 'merge' ? 'Merge into…' : 'Create pull request into…');
-  protected readonly title = computed(() => this.kind() === 'merge' ? 'Merge into' : 'Create pull request into');
+  protected readonly opener = computed(() => this.kind() === 'merge' ? 'Merge into…' : 'Create pull request…');
+  protected readonly title = computed(() => this.kind() === 'merge' ? 'Merge into' : 'Create pull request');
   /** What the chooser's button does with the branches chosen, such as "Merge into develop and main". */
   protected readonly actionLabel = computed(() => {
     const verb = this.kind() === 'merge' ? 'Merge' : this.multiple() ? 'Create pull requests' : 'Create pull request';
@@ -63,7 +74,7 @@ export class GwReviewBranchAction {
     computation: ({ id, choices }, previous): Record<string, string> => {
       const saved = previous?.source.id === id ? previous.value as Record<string, string> : {};
       return Object.fromEntries(choices.map(({ repo, branches }) => [
-        repo.id, [saved[repo.id], repo.baseBranch, repo.defaultTarget].find(b => !!b && branches.includes(b)) ?? branches[0] ?? '',
+        repo.id, [saved[repo.id], repo.baseBranch].find(b => !!b && branches.includes(b)) ?? branches[0] ?? '',
       ]));
     },
   });
@@ -122,6 +133,7 @@ export class GwReviewBranchAction {
       return 'Each changed repository needs one origin push destination.';
     }
     const missing = this.choices().find(c => !c.branches.length);
+    if (missing && this.kind() === 'pr') return 'Fetch main or master from origin for ' + missing.repo.folderDisplay + '.';
     return missing ? 'No target branches are available for ' + missing.repo.folderDisplay + '.' : null;
   });
 

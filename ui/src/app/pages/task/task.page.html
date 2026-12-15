@@ -465,42 +465,30 @@
       <gw-task-delivery [run]="r" [items]="items()" [busy]="!!busy() || publicationPending()"
         [pendingReply]="!!replyTarget() || !!approvals()" (askInChat)="askInChat()" (sent)="pull()" />
       <section class="work-section" aria-labelledby="tk-changes-t">
-        <header class="work-between">
-          <h3 id="tk-changes-t">Changes</h3>
-          @if (changedCount()) {
-            <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
-          }
-        </header>
-        @if (diffError()) {
-          <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
+        <h3 id="tk-changes-t">Changes</h3>
+        @if (diffError(); as error) {
+          <p class="gw-text-small gw-fg-danger" role="alert">{{ error.title }} {{ error.detail }}</p>
+        }
+        @if (repositoryRows().length) {
+          <ul class="work-details-stack">
+            @for (repo of repositoryRows(); track repo.key) {
+              @let name = fileName(multiRepo ? repo.worktree : repo.folder);
+              <li>
+                <gw-repository-pr [run]="r" [repo]="repo" [name]="name" [plan]="planError() ? null : plan()"
+                  [publish]="publishWithAgent" [activity]="pullActivity()" [enabled]="showActions() && !busy() && !publicationPending()">
+                  <ng-container [ngTemplateOutlet]="diffButton"
+                    [ngTemplateOutletContext]="{ $implicit: repo.totals, name, scope: repo.scope, available: repo.hasFiles }" />
+                </gw-repository-pr>
+              </li>
+            }
+          </ul>
         } @else if (changedCount()) {
-          <details class="work-activity">
-            <summary><ng-container [ngTemplateOutlet]="changeTotals" /></summary>
-            <ng-container [ngTemplateOutlet]="changes" [ngTemplateOutletContext]="{ $implicit: r, heading: null }" />
-          </details>
-        } @else if (diff()) {<p class="gw-text-small gw-fg-muted">No changes in the worktree.</p>}
-        @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
-        @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
-        @if (r.repositories?.length || r.branch) {
-          <details class="work-activity" [open]="!!r.repositories?.length && (showActions() || hasRepositoryPull())">
-            <summary>@if (multiRepo) {Repositories ({{ r.repositories?.length }})} @else {Repository}</summary>
-            <ul class="work-details-stack">
-              @for (repo of repositoryRows(); track repo.key) {
-                <li>
-                  <gw-repository-pr [run]="r" [repo]="repo" [name]="fileName(repo.folder)"
-                    [plan]="planError() ? null : plan()" [publish]="publishWithAgent" [activity]="pullActivity()"
-                    [enabled]="showActions() && !busy() && !publicationPending()" />
-                </li>
-              } @empty {
-                <li class="gw-stack gw-stack--sm">
-                  @if (r.folderDisplay || r.folder; as folder) {
-                    <p class="work-source gw-text-small"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ fileName(folder) }}</p>
-                  }
-                  <gw-branch-badge [branch]="r.branch" />
-                </li>
-              }
-            </ul>
-          </details>
+          <ng-container [ngTemplateOutlet]="diffButton"
+            [ngTemplateOutletContext]="{ $implicit: diff(), name: fileName(r.folder ?? ''), scope: null, available: true }" />
+        } @else if (!diffError()) {
+          @if (diff()) {<p class="gw-text-small gw-fg-muted">No changes in the worktree.</p>}
+          @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
+          @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
         }
       </section>
       <ng-container [ngTemplateOutlet]="quickActions" />
@@ -621,8 +609,22 @@
   }
 </ng-template>
 
-<ng-template #changeTotals>{{ changedCount() }} {{ changedCount() === 1 ? 'file' : 'files' }},
-  <span class="gw-fg-success gw-tabular">+{{ diff()?.insertions ?? 0 }}</span>&ngsp;<span class="gw-fg-danger gw-tabular">−{{ diff()?.deletions ?? 0 }}</span>
+<ng-template #diffButton let-totals let-name="name" let-scope="scope" let-available="available">
+  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff"
+    [attr.aria-label]="(name ? 'View diff for ' + name : 'View diff') + (totals ? ', ' + totals.insertions + ' added, ' + totals.deletions + ' removed' : '')"
+    [title]="name" [disabled]="!available" (click)="openDiff($any($event.currentTarget), scope)">
+    <svg lucideIcon="file-diff" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
+    @if (totals) {<ng-container [ngTemplateOutlet]="lineTotals" [ngTemplateOutletContext]="{ $implicit: totals }" />}
+    @else {<span class="gw-fg-muted">…</span>}
+  </button>
+</ng-template>
+<ng-template #lineTotals let-totals>
+  <span class="gw-fg-success gw-tabular">+{{ totals.insertions | number }}</span>&ngsp;<span class="gw-fg-danger gw-tabular">−{{ totals.deletions | number }}</span>
+</ng-template>
+<ng-template #changeTotals let-count="count" let-totals="totals">
+  @let n = count ?? changedCount();
+  {{ n }} {{ n === 1 ? 'file' : 'files' }},
+  <ng-container [ngTemplateOutlet]="lineTotals" [ngTemplateOutletContext]="{ $implicit: totals ?? diff() }" />
 </ng-template>
 
 <!-- The run's changed files and the action to retry a failed read. -->
@@ -851,14 +853,15 @@
 <dialog class="gw-drawer gw-drawer--lg" gwDialog #diffDlg="gwDialog" id="tk-diff" aria-labelledby="tk-diff-t">
   <header class="gw-dialog__header">
     <h2 class="gw-dialog__title" id="tk-diff-t">Changes so far · {{ k }}</h2>
-    @if (changedCount()) {
-      <p class="gw-dialog__description"><ng-container [ngTemplateOutlet]="changeTotals" /></p>
+    @if (drawerFiles().length) {
+      <p class="gw-dialog__description"><ng-container [ngTemplateOutlet]="changeTotals"
+        [ngTemplateOutletContext]="{ count: drawerFiles().length, totals: drawerTotals() }" /></p>
     } @else if (diff()) {
       <p class="gw-dialog__description">Nothing changed in the worktree yet.</p>
     }
     <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
-  @if (diffDlg.isOpen() && changedCount()) {
+  @if (diffDlg.isOpen() && drawerFiles().length) {
     <div class="diff-tools">
       <div class="gw-search gw-search--sm">
         <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>

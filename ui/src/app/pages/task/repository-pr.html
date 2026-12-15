@@ -1,20 +1,19 @@
 @let rows = visible();
-@let review = target()?.pr;
-<div class="gw-toolbar">
-  <strong class="work-source gw-text-small">
-    <svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>
-    <span [title]="name()">{{ repositoryName() }}</span>
-  </strong>
-  <div class="gw-toolbar__end">
-    @if (!hasBasePull()) {
-      <div class="gw-menu-host">
-        <div class="gw-btn-group" role="group" [attr.aria-label]="'Pull request for ' + name()">
-          <button type="button" class="gw-btn gw-btn--sm" [attr.aria-disabled]="blocked() || null"
-            [attr.aria-busy]="sending() || null" (click)="create()">
+@if (!rows.length) {
+  <div class="gw-section__title">
+    <ng-content />
+    <div class="gw-toolbar gw-toolbar__end gw-menu-host">
+      @if (hasTargetPull()) {
+        <button #primary class="gw-btn gw-btn--sm gw-card--muted" type="button" [attr.aria-disabled]="busy() || null"
+          [title]="'Show PR for ' + name()" (click)="restore()">Show PR</button>
+      } @else {
+        <div class="gw-btn-group gw-btn--block" role="group" [attr.aria-label]="'Pull request for ' + (origin() ?? name())">
+          <button #primary type="button" class="gw-btn gw-btn--sm gw-card--muted gw-truncate" [attr.aria-disabled]="blocked() || null"
+            [title]="hintText()" [attr.aria-busy]="sending() || null" (click)="create()">
             @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
-            {{ mode().label }}
+            <span class="gw-truncate">{{ mode().label }}</span>
           </button>
-          <button type="button" class="gw-btn gw-btn--sm gw-btn--icon" aria-haspopup="menu"
+          <button type="button" class="gw-btn gw-btn--sm gw-btn--icon gw-card--muted" aria-haspopup="menu"
             [attr.aria-label]="'Choose how to create a PR for ' + name()" [gwMenuTrigger]="menu">
             <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
           </button>
@@ -29,28 +28,15 @@
               <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
             </button>
           }
+          @if (hasHidden()) {
+            <div class="gw-menu__divider" role="separator"></div>
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() || null"
+              (click)="restore()">Show PR</button>
+          }
         </div>
-      </div>
-    }
-  </div>
-</div>
-<div class="gw-toolbar gw-text-caption">
-  <gw-branch-badge [branch]="repo().branch" />
-  <span>into <span class="gw-mono">{{ repo().baseBranch }}</span></span>
-  @if (!rows.length && (origin() || error())) {
-    <div class="gw-toolbar__end">
-      <button class="gw-btn gw-btn--sm gw-btn--icon gw-btn--ghost" type="button"
-        [attr.aria-label]="'Refresh PR for ' + name()" title="Refresh PR" #refreshButton [attr.aria-disabled]="busy() || null"
-        [attr.aria-busy]="checking() || null" (click)="refresh(true)">
-        @if (checking()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
-        @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}
-      </button>
+      }
     </div>
-  }
-</div>
-@if (compare(); as url) {
-  <a class="gw-link gw-text-small" [href]="url" target="_blank" rel="noopener noreferrer"
-    (click)="open(url, $event)" (auxclick)="open(url, $event)">Open GitHub form</a>
+  </div>
 }
 @for (pr of rows; track pr.url) {
   @let ready = pr.state === 'open' && !pr.draft;
@@ -66,7 +52,7 @@
       <div>
         <div class="gw-section__title">
           <a class="gw-text-body gw-truncate gw-card__link" [href]="pr.url" target="_blank" rel="noopener noreferrer"
-            [title]="pr.title" [attr.aria-label]="pr.title + ' · Open ' + label + ' on GitHub'"
+            [title]="pr.title + ' · ' + label + ' into ' + pr.base" [attr.aria-label]="pr.title + ' · Open ' + label + ' on GitHub'"
             (click)="open(pr.url, $event)" (auxclick)="open(pr.url, $event)">{{ pr.title || 'PR #' + pr.number }}</a>
           <div class="gw-toolbar__end gw-menu-host">
             <button class="gw-btn gw-btn--sm gw-btn--icon gw-btn--ghost" type="button" aria-haspopup="menu" #opener
@@ -84,10 +70,6 @@
               </button>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="open(pr.url + '/files')">
                 <svg lucideIcon="file-diff" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">View changes</span>
-              </button>
-              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1"
-                [attr.aria-disabled]="busy() || null" (click)="refresh(true)">
-                <svg lucideIcon="refresh-cw" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Refresh PR</span>
               </button>
               @if (ready) {
                 <div class="gw-menu__divider" role="separator"></div>
@@ -110,19 +92,20 @@
               }
               <div class="gw-menu__divider" role="separator"></div>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1"
-                title="Hide in this task until you refresh PRs" (click)="dismiss(pr)">
+                title="Hide this PR in this task" (click)="dismiss(pr)">
                 <svg lucideIcon="x" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Dismiss</span>
               </button>
+              @if (hasHidden()) {
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() || null"
+                  (click)="restore()">Show hidden PRs</button>
+              }
             </div>
           </div>
         </div>
         <div class="gw-section__title">
           <span class="gw-text-small gw-fg-muted">#{{ pr.number }}</span>
-          <span class="gw-text-small gw-tabular gw-fg-success">+{{ pr.additions }}</span>
-          <span class="gw-text-small gw-tabular gw-fg-danger">−{{ pr.deletions }}</span>
-          @if (rows.length > 1 || pr.base !== repo().baseBranch) {
-            <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="'into ' + pr.base">into {{ pr.base }}</span>
-          }
+          <span class="gw-text-small gw-tabular gw-fg-success">+{{ pr.additions | number }}</span>
+          <span class="gw-text-small gw-tabular gw-fg-danger">−{{ pr.deletions | number }}</span>
           <span class="gw-toolbar__end">
             <span class="gw-status" role="status" [title]="status" [class.gw-status--success]="ready"
               [class.gw-status--brand]="pr.state === 'merged'" [class.gw-status--danger]="pr.state === 'closed'">
@@ -137,10 +120,6 @@
 }
 @if (error()) {
   <p class="gw-text-caption gw-fg-danger" role="alert">{{ error() }}</p>
-} @else if (!idle() && !rows.length) {
-  <p class="gw-text-caption gw-fg-muted">Wait for the agent to finish its turn.</p>
-} @else if (review?.problem && !rows.length) {
-  <p class="gw-text-caption gw-fg-muted">{{ review?.problem }}</p>
 }
 
 <dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #confirmation="gwDialog"

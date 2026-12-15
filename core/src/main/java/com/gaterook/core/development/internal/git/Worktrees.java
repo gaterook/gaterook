@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BinaryOperator;
 import java.util.regex.Matcher;
@@ -146,14 +145,19 @@ public final class Worktrees {
   /** The local and origin-tracking branches a run can start from, without contacting the remote. */
   public record Branches(List<String> branches, String defaultBranch) {}
 
-  /** Exact origin-tracking tips the person can select as pull request targets. */
+  /** Offer just the preferred origin-tracking tip for new PRs, independently of the local task base. */
   public Map<String, String> reviewBranches(Path worktree, String runBranch) throws GitException {
-    return reviewBranches(worktree, runBranch, "refs/remotes/origin/");
+    String prefix = "refs/remotes/origin/";
+    Map<String, String> tips = reviewBranches(worktree, runBranch, prefix, List.of("main", "master"));
+    if (tips.size() < 2) return tips;
+    GitRunner.Result head = git.run(worktree, "symbolic-ref", "--quiet", "--no-recurse", prefix + "HEAD");
+    String branch = head.ok() && head.line().equals(prefix + "master") ? "master" : "main";
+    return Map.of(branch, tips.get(branch));
   }
 
   /** Exact local tips the person can select for a merge, including branches checked out in another worktree. */
   public Map<String, String> localReviewBranches(Path worktree, String runBranch) throws GitException {
-    return reviewBranches(worktree, runBranch, "refs/heads/");
+    return reviewBranches(worktree, runBranch, "refs/heads/", List.of());
   }
 
   static final String BASE_REF = "refs/worktree/gaterook-base";
@@ -216,9 +220,13 @@ public final class Worktrees {
     return r.out().lines().anyMatch(line -> line.equals("commit  " + ref));
   }
 
-  private Map<String, String> reviewBranches(Path worktree, String runBranch, String prefix) throws GitException {
-    GitRunner.Result refs = git.run(worktree, "--no-replace-objects", "for-each-ref", "--sort=refname",
-        "--sort=-committerdate", "--format=%(refname) %(objecttype) %(objectname) %(symref)", prefix);
+  private Map<String, String> reviewBranches(Path worktree, String runBranch, String prefix, List<String> names)
+      throws GitException {
+    List<String> args = new ArrayList<>(List.of("--no-replace-objects", "for-each-ref", "--sort=refname",
+        "--sort=-committerdate", "--format=%(refname) %(objecttype) %(objectname) %(symref)"));
+    if (names.isEmpty()) args.add(prefix);
+    else names.forEach(name -> args.add(prefix + name));
+    GitRunner.Result refs = git.run(worktree, args.toArray(String[]::new));
     if (!refs.ok() || refs.cut()) {
       throw new GitException("Could not list the target branches for review.");
     }
@@ -229,42 +237,13 @@ public final class Worktrees {
       if (fields.length != 4 || !fields[0].startsWith(prefix) || !fields[1].equals("commit")
           || !fields[3].isEmpty()) continue;
       String name = fields[0].substring(prefix.length());
+      // for-each-ref also returns descendants of a requested ref, e.g. main/next.
+      if (!names.isEmpty() && !names.contains(name)) continue;
       if (!validRunBranch(name) || name.equals(runBranch)) continue;
       (name.contains("/") ? prefixed : branches).put(name, fields[2]);
     }
     branches.putAll(prefixed);
     return branches;
-  }
-
-  public record PullRequestTargets(String defaultTarget, List<String> suggestedTargets) {
-    public static final PullRequestTargets NONE = new PullRequestTargets(null, List.of());
-
-    public boolean offers(String name) {
-      return name.equals(defaultTarget) || suggestedTargets.contains(name);
-    }
-  }
-
-  /** Read exact origin-tracking refs for the default and the branches suggested by this run. */
-  public PullRequestTargets pullRequestTargets(Path tree, String head, String base, Set<String> suggestions)
-      throws GitException {
-    String prefix = "refs/remotes/origin/";
-    List<String> args = new ArrayList<>(List.of("for-each-ref", "--format=%(refname) %(objecttype) %(symref)", prefix + "HEAD"));
-    suggestions.stream().filter(Worktrees::validRunBranch).map(name -> prefix + name).forEach(args::add);
-    GitRunner.Result refs = git.run(tree, args.toArray(String[]::new));
-    if (!refs.ok() || refs.cut()) return PullRequestTargets.NONE;
-    String defaultTarget = null;
-    List<String> suggested = new ArrayList<>();
-    for (String line : refs.out().lines().toList()) {
-      String[] fields = line.split(" ", -1);
-      if (fields.length != 3 || !fields[0].startsWith(prefix) || !fields[1].equals("commit")) continue;
-      boolean originHead = fields[0].equals(prefix + "HEAD") && fields[2].startsWith(prefix);
-      String name = (originHead ? fields[2] : fields[0]).substring(prefix.length());
-      if (name.equals(base) || name.equals(head) || !validRunBranch(name)) continue;
-      if (originHead) defaultTarget = name;
-      else if (fields[2].isEmpty() && suggestions.contains(name)) suggested.add(name);
-    }
-    suggested.remove(defaultTarget);
-    return new PullRequestTargets(defaultTarget, List.copyOf(suggested));
   }
 
   public Branches branches(Path folder) throws GitException {
