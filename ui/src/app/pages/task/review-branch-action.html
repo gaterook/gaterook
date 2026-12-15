@@ -1,18 +1,35 @@
-<button type="button" class="gw-btn" [disabled]="!!blocked()" [attr.aria-describedby]="blocked() ? id() + '-reason' : null"
-  (click)="submit()">{{ actionLabel() }} · {{ agent() }}</button>
-@if (choices().length) {
-  <details>
-    <summary class="gw-text-small">{{ kind() === 'merge' ? 'Merge targets' : 'Pull request targets' }}</summary>
-    @for (choice of choices(); track choice.repo.id) {
-      @let field = id() + '-' + $index;
-      <div class="gw-field">
-        <gw-search-select [id]="field" [label]="multiple() ? 'Into · ' + choice.repo.folderDisplay : 'Into'" placeholder="Find a branch"
-          icon="git-branch" [options]="choice.options" [selected]="selected()[choice.repo.id] ? [selected()[choice.repo.id]] : []"
-          (selectedChange)="choose(choice.repo.id, $event[0])" (unresolvedChange)="search(choice.repo.id, $event)" />
-      </div>
-    }
-  </details>
-}
-@if (blocked(); as reason) {
+<div class="gw-menu-host">
+  <button type="button" class="gw-btn gw-btn--block" [id]="id()" aria-haspopup="dialog" [gwMenuTrigger]="chooser"
+    [attr.aria-disabled]="unavailable() ? 'true' : null"
+    [attr.aria-describedby]="unavailable() ? id() + '-reason' : null">
+    <span class="gw-truncate">{{ opener() }} · {{ agent() }}</span>
+    <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+  </button>
+  <!-- The fields keep their own keys and clicks: the chooser's menu handling would take their options as its items. -->
+  <div class="gw-popover" role="dialog" gwMenu #chooser="gwMenu" [id]="id() + '-chooser'"
+    [attr.aria-labelledby]="id() + '-title'" hidden>
+    <header class="gw-popover__header"><h3 class="gw-popover__title" [id]="id() + '-title'">{{ title() }}</h3></header>
+    <div class="gw-popover__body">
+      @for (choice of fields(); track choice.key) {
+        <gw-search-select [id]="id() + '-' + $index" [label]="multiple() ? choice.repo.folderDisplay : 'Branch'"
+          placeholder="Find a branch" icon="git-branch" [options]="choice.options"
+          [selected]="selected()[choice.repo.id] ? [selected()[choice.repo.id]] : []"
+          (selectedChange)="choose(choice.repo.id, $event[0])" (unresolvedChange)="search(choice.repo.id, $event)"
+          (click)="$event.stopPropagation()" (keydown.arrowdown)="$event.stopPropagation()"
+          (keydown.arrowup)="$event.stopPropagation()" (keydown.home)="$event.stopPropagation()"
+          (keydown.end)="$event.stopPropagation()" />
+      }
+      @if (blocked(); as reason) {
+        <p class="gw-field__hint" [id]="id() + '-blocked'">{{ reason }}</p>
+      }
+    </div>
+    <footer class="gw-popover__footer">
+      <button type="button" class="gw-btn gw-btn--primary" data-gw-menu-close
+        [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-describedby]="blocked() ? id() + '-blocked' : null"
+        (click)="submit()"><span>{{ actionLabel() }} <span class="agent">· {{ agent() }}</span></span></button>
+    </footer>
+  </div>
+</div>
+@if (unavailable(); as reason) {
   <p class="gw-text-small gw-fg-secondary" [id]="id() + '-reason'" role="status">{{ reason }}</p>
 }
