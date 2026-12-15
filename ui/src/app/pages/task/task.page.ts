@@ -475,7 +475,7 @@ export class TaskPage {
         if (deny) {
           targets.push({
             itemId: e.itemId,
-            label: `Refusal note for “${e.mcpAction || e.command || e.paths.join(', ') || e.title}”`,
+            label: `Refusal note for “${e.mcpAction || e.command || e.paths.join(', ') || e.fallbackTitle || e.title}”`,
             refusal: { itemId: e.itemId, optionId: deny.id },
           });
         }

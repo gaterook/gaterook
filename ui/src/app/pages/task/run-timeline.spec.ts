@@ -32,7 +32,7 @@ const PERMISSION = item(8, 'permission', {
     gwRunTimeline
     [entries]="entries()"
     [run]="run()"
-    agent="Claude Code"
+    [agent]="agent"
     account="Personal"
     [messagesOnly]="messagesOnly()"
     [working]="working()"
@@ -44,6 +44,7 @@ const PERMISSION = item(8, 'permission', {
   ></ol>`,
 })
 class Host {
+  agent = 'Claude Code';
   readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
   readonly run = signal(run({ waiting: 'question' }));
   readonly messagesOnly = signal(false);
@@ -672,6 +673,36 @@ describe('Conversation', () => {
       'sql_execute on orders-db environment dev',
     );
     expect(waiting.querySelector('time')!.textContent).toBe('12:28');
+  });
+
+  it.each([
+    { kind: 'other', title: 'GateRook: get_ticket', command: null },
+    { kind: 'other', title: 'git diff --stat', command: null },
+    { kind: 'execute', title: '`git status`', command: 'git status' },
+    { kind: 'execute', title: 'Run tests', command: 'cd "example folder"\nnpm test -- <input>' },
+  ])('shows Cursor’s requested action once before the decision ($title)', async ({ kind, title, command }) => {
+    const previous = item(1, 'permission', { kind: 'execute', command: 'git branch', state: 'allowed' });
+    const pending = item(2, 'permission', {
+      kind, title, command, state: 'waiting',
+      options: [
+        { id: 'allow-once', label: 'Allow once', kind: 'allow_once' },
+        { id: 'reject-once', label: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    const { el } = await render(h => {
+      h.agent = 'Cursor';
+      h.run.set(run({ agent: 'cursor', waiting: 'permission' }));
+      h.entries.set(conversation([previous, pending], 'edit', null));
+    });
+    const waiting = el.querySelector('#tk-waiting')!;
+    const requested = command ?? title;
+    const text = waiting.textContent!;
+    expect(text).not.toContain('git branch');
+    expect(waiting.querySelector('[aria-label="Requested action"] pre')?.textContent).toBe(requested);
+    expect(text.split(requested)).toHaveLength(2);
+    expect(text.indexOf(requested)).toBeLessThan(text.indexOf('Allow once'));
+    expect(Array.from(waiting.querySelectorAll('button'), b => b.textContent?.trim())).toEqual(['Allow once', 'Reject']);
+    expect(api['decide']).not.toHaveBeenCalled();
   });
 
   it('shows the ticket and literal comment before the person decides', async () => {

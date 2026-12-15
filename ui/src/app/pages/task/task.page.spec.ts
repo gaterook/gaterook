@@ -836,6 +836,25 @@ describe('Task: the agent at work', () => {
       [], 0, { onlyAfterSwitch: false, resumeIfNeeded: state === 'ready' });
   });
 
+  it('distinguishes refusal notes by the requested paths before falling back to the tool title', async () => {
+    const request = (seq: number, fields: Record<string, unknown>) => item(seq, 'permission', {
+      state: 'waiting', options: [{ id: 'deny', label: 'Reject', kind: 'reject_once' }], ...fields,
+    });
+    const items = [
+      request(1, { kind: 'edit', title: 'Change files', paths: ['src/a.ts'] }),
+      request(2, { kind: 'edit', title: 'Change files', paths: ['src/b.ts'] }),
+      request(3, { kind: 'other', title: 'GateRook: get_ticket' }),
+    ];
+    api['runs'].mockResolvedValue([run({ waiting: 'permission' })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items, seq: 3, more: false });
+    const { el, click, text, button } = await open();
+    const requests = el.querySelectorAll('ol[gwRunTimeline] > li');
+    for (const [index, label] of ['src/a.ts', 'src/b.ts', 'GateRook: get_ticket'].entries()) {
+      await click(button('Write a refusal note', requests[index]));
+      expect(text('label[for="tk-reply-text"]')).toBe(`Refusal note for “${label}”`);
+    }
+  });
+
   it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
     const permission = item(8, 'permission', {
       kind: 'execute', command: 'npm test', state: 'waiting',
