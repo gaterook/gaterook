@@ -283,6 +283,38 @@ class RunServiceTest {
   }
 
   @Test
+  void theAccountPickerCountsIdleRunsUntilTheirDelegatedWorkEnds() {
+    RunRows rows = mock(RunRows.class);
+    RunService runs = service(rows);
+    ActiveRun run = open(runs, rows, ActiveRun.IDLE);
+    DevelopmentRunEntity row = rows.get(run.id());
+    row.setState(ActiveRun.IDLE);
+    when(rows.all()).thenReturn(List.of(row));
+
+    when(run.items().subagentWorking()).thenReturn(true);
+    assertThat(runs.list().getFirst().pendingWork()).isTrue();
+    when(run.items().subagentWorking()).thenReturn(false);
+    assertThat(runs.get(run.id()).pendingWork()).isFalse();
+    verify(rows, never()).workers(any(), anyLong());
+
+    row.setTurboConcurrency(2);
+    when(rows.maxSeq(run.id())).thenReturn(1L, 1L, 2L, 3L, 3L);
+    when(rows.workers(run.id(), row.getAgentGeneration()))
+        .thenReturn(List.of(JsonNodeFactory.instance.objectNode().put("status", "running")))
+        .thenReturn(List.of(JsonNodeFactory.instance.objectNode().put("status", "processed")))
+        .thenThrow(RunRows.changedOutside())
+        .thenReturn(List.of());
+    assertThat(runs.list().getFirst().pendingWork()).isTrue();
+    assertThat(runs.get(run.id()).pendingWork()).isTrue();
+    verify(rows).workers(run.id(), row.getAgentGeneration());
+    assertThat(runs.list().getFirst().pendingWork()).isFalse();
+    assertThat(runs.list().getFirst().pendingWork()).as("unverified work cannot free the account").isTrue();
+    assertThat(runs.list().getFirst().pendingWork()).as("verification failures are not cached").isFalse();
+    assertThat(run.makeRoom()).isTrue();
+    assertThat(runs.get(run.id()).pendingWork()).as("an idle chat is closing").isFalse();
+  }
+
+  @Test
   void aMessageForARunThatClosesToMakeRoomReopensItsConversationOnceItHasClosed() throws Exception {
     RunRows rows = mock(RunRows.class);
     RunService runs = limited(rows, 1);
@@ -670,6 +702,7 @@ class RunServiceTest {
 
     assertThat(List.of(service.get(old.getId()), service.list().getFirst())).allSatisfy(view -> {
       assertThat(view.queue()).isEmpty();
+      assertThat(view.pendingWork()).isFalse();
       assertThat(view.state()).isEqualTo(ActiveRun.STOPPED);
       assertThat(view.agentGeneration()).isEqualTo(old.getAgentGeneration());
     });
