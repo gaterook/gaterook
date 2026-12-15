@@ -76,6 +76,7 @@ public final class FakeClaude {
   private static volatile boolean interrupt;
   private static volatile String mode;
   private static volatile String model;
+  private static int contextReads;
   /** The task GateRook asked to stop ({@code stop_task}). */
   private static volatile String stopTask;
   /** A command left running in the background: its call, its task and the commands of the turn its end begins. */
@@ -242,6 +243,22 @@ public final class FakeClaude {
     String error = null;
     switch (request.get("subtype").asString()) {
       case "initialize" -> body.putArray("commands");
+      case "get_context_usage" -> {
+        if ("meter-fixture".equals(model) && "summary".equals(request.path("detail").asString(""))) {
+          body.put("totalTokens", ++contextReads * 123).put("maxTokens", 180000).put("rawMaxTokens", 200000);
+          body.putArray("memoryFiles").addObject().put("path", "/private/file");
+        } else error = "unsupported";
+      }
+      case "get_usage" -> {
+        if ("meter-fixture".equals(model) && request.path("skip_behaviors").asBoolean(false)) {
+          body.put("subscription_type", "max").put("rate_limits_available", true);
+          var limits = body.putObject("rate_limits");
+          limits.putObject("five_hour").put("utilization", 0.5);
+          limits.putObject("seven_day").put("utilization", 71).put("resets_at", "2030-03-17T17:46:40Z");
+          limits.putObject("seven_day_opus").putNull("utilization");
+          body.putObject("session").put("total_cost_usd", 999);
+        } else error = "unsupported";
+      }
       case "interrupt" -> {
         interrupt = true;
         // Claude Code stops its subagents in the background before it answers.

@@ -376,7 +376,11 @@ All five task agents receive shared instructions before ticket-specific paths. T
 
 The conversation stays open on the task page during work and review. Discarding the run keeps its history available to read. Sending a message starts the next turn in the same run, including when GateRook needs to reopen the agent first.
 
-Under the message box, the short bar beside the model shows how full the conversation's **Context window** is. Select it to see how many tokens remain and how many are in use. The ring on the right shows the **Plan usage limit** with the highest percentage used. Select it to see all reported limits and their reset times in local time. Each indicator appears only when the current agent reports the relevant data. Expired limits disappear until the agent reports them again.
+Under the message box, the short bar beside the model shows how full the conversation's **Context window** is. Select it to see how many tokens remain and how many are in use. The ring on the right shows the **Plan usage limit** with the highest percentage used. Select it to see all reported limits and their reset times in local time. Expired limits disappear until the agent reports them again.
+
+Both buttons stay available for every agent. A dashed outline means a measurement is missing. Select it to see what the agent reported, such as a token count without a window size. A solid, empty track means the agent reported zero usage.
+
+GateRook asks Claude Code for context and plan usage when opening a session and refreshes the readings as you work. Codex provides the account limits and reports context with the thread's token updates. Cursor, GitHub Copilot and Antigravity can report context and quotas through ACP. Availability depends on the installed agent and account. GateRook uses the current agent's readings and keeps cumulative task costs separate.
 
 GateRook measures context from the last main request in Codex or the context usage report in ACP. For Claude Code it pairs the last main assistant reply, including cache reads and writes, with that model's context window. Cumulative token counts in Insights do not measure the space left in a conversation.
 

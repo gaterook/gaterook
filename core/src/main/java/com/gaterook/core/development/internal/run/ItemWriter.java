@@ -63,7 +63,7 @@ public final class ItemWriter {
   private final Masker masker;
   private final Clock clock;
   private final Consumer<DevelopmentRunItemEntity> signContextItem;
-  private final Map<String, Entry> entries = new LinkedHashMap<>();
+  private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
   private long seq;
   private boolean dirty;
 
@@ -165,6 +165,9 @@ public final class ItemWriter {
         }
         putText(e.raw, "limit", u.limit());
         if (u.quota() != null) {
+          // Flush assigns sequence numbers in map order. A snapshot and a live limit can update different
+          // existing rows in one batch. Whichever arrived last must be the latest quota in the composer.
+          entries.putLast(e.id, e);
           e.raw.put("agentGeneration", generation);
           e.raw.put("plan", u.quota().plan());
           ArrayNode windows = e.raw.putArray("windows");

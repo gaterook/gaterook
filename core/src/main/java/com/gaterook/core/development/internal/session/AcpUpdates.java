@@ -30,6 +30,47 @@ final class AcpUpdates {
     this.emit = emit;
   }
 
+  /** ACP quota/status and quota/status_update both replace the entire account snapshot. Keep no provider URLs,
+   * account IDs, free-form labels or metadata. A zero balance alone says nothing about the size of a plan. */
+  boolean quota(JsonNode snapshot) {
+    JsonNode pools = snapshot.path("pools");
+    if (!pools.isArray() || pools.size() > 32) return false;
+    List<RunItem.Window> windows = new ArrayList<>();
+    for (var pool : pools) {
+      String state = pool.path("state").asString("");
+      if (!state.isEmpty() && !"available".equals(state) && !"exhausted".equals(state)) continue;
+      JsonNode meters = pool.path("meters");
+      if (!meters.isArray() || meters.size() > 32) continue;
+      for (var meter : meters) {
+        Double used = usedPercent(meter);
+        if (used == null) continue;
+        String label = switch (meter.path("window").asString("")) {
+          case "PT5H" -> "5-hour limit";
+          case "P1D", "PT24H" -> "Daily limit";
+          case "P7D", "P1W" -> "Weekly limit";
+          case "P1M" -> "Monthly limit";
+          default -> "Plan limit " + (windows.size() + 1);
+        };
+        windows.add(new RunItem.Window(label, Math.min(100, used), SessionUsage.resetTime(meter, "resetsAt")));
+        if (windows.size() == 32) break;
+      }
+      if (windows.size() == 32) break;
+    }
+    emit.accept(RunItem.Usage.snapshot(new RunItem.Quota(null, windows)));
+    return true;
+  }
+
+  private static Double usedPercent(JsonNode meter) {
+    if (meter.hasNonNull("usedPercent")) return SessionUsage.amount(meter, "usedPercent");
+    Double limit = SessionUsage.amount(meter, "limit");
+    Double used = SessionUsage.amount(meter, "used");
+    Double left = SessionUsage.amount(meter, "remaining");
+    if (limit == null && !meter.hasNonNull("limit") && used != null && left != null) limit = used + left;
+    if (limit == null || !Double.isFinite(limit) || limit <= 0) return null;
+    if (used == null && left != null && left <= limit) used = limit - left;
+    return used == null ? null : Math.min(1, used / limit) * 100;
+  }
+
   /** One update of turn {@code turn}; {@code false} for a kind this class doesn't map. */
   boolean apply(int turn, JsonNode update) {
     String kind = update.path("sessionUpdate").asString("");

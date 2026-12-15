@@ -6591,6 +6591,9 @@ legend.gw-form__legend {
   justify-content: flex-end;
   gap: var(--gw-space-1);
 }
+.gw-composer__context {
+  width: calc(var(--gw-size-control-sm) + 2 * var(--gw-space-2));
+}
 
 .gw-tabs {
   display: flex;

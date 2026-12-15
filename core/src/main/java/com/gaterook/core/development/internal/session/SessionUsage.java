@@ -4,6 +4,8 @@ import com.gaterook.core.development.internal.session.RunItem.ModelUsage;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.plugin.protocol.GppJson;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
@@ -32,11 +34,23 @@ public final class SessionUsage {
     return n != null && n.isIntegralNumber() && n.canConvertToLong() && n.longValue() >= 0 ? n.longValue() : null;
   }
 
-  static Double usd(JsonNode node, String field) {
+  static Double amount(JsonNode node, String field) {
     JsonNode n = node == null ? null : node.get(field);
     if (n == null || !n.isNumber()) return null;
     double value = n.doubleValue();
     return Double.isFinite(value) && value >= 0 ? value : null;
+  }
+
+  /** The UI and stored usage windows use Unix seconds, while Claude and ACP snapshots use ISO timestamps. */
+  static Long resetTime(JsonNode node, String field) {
+    JsonNode value = node.path(field);
+    if (!value.isString() || value.asString().length() > 64) return null;
+    try {
+      long seconds = Instant.parse(value.asString()).getEpochSecond();
+      return seconds > 0 && seconds <= 8_640_000_000_000L ? seconds : null;
+    } catch (DateTimeParseException e) {
+      return null;
+    }
   }
 
   public static ModelUsage counts(String model, Long input, Long read, Long write, Long output, Double usd,
@@ -63,7 +77,7 @@ public final class SessionUsage {
         var usage = counts(model(entry.getKey(), endpoints), count(values, "inputTokens"),
             count(values, "cacheReadInputTokens"), count(values, "cacheCreationInputTokens"),
             count(values, "outputTokens"), "unknown".equals(values.path("costBasis").asString(""))
-                ? null : usd(values, "costUSD"), true);
+                ? null : amount(values, "costUSD"), true);
         if (usage != null && usage.model() != null) result.add(usage);
       }
     } else {
@@ -76,6 +90,6 @@ public final class SessionUsage {
   static ModelUsage claudeSummary(JsonNode frame) {
     var u = frame.path("usage");
     return counts(null, count(u, "input_tokens"), count(u, "cache_read_input_tokens"),
-        count(u, "cache_creation_input_tokens"), count(u, "output_tokens"), usd(frame, "total_cost_usd"), true);
+        count(u, "cache_creation_input_tokens"), count(u, "output_tokens"), amount(frame, "total_cost_usd"), true);
   }
 }

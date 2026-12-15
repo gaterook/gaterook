@@ -35,7 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code Workflow} is one subagent in the background whose agents are its own: they come in the
  * {@code workflow_progress} of its {@code task_progress} and {@code task_notification} frames, each a subagent under
  * the workflow's call, and Claude stops them only with the workflow. Called from the session's reader thread only, but
- * for {@link #task}.
+ * for {@link #task} and the initial {@link #requestingPlan}.
  */
 final class ClaudeFrames {
 
@@ -110,6 +110,10 @@ final class ClaudeFrames {
   private String assistantError;
   private RunItem.Limit accountLimit;
   private final Map<String, RunItem.Window> windows = new TreeMap<>();
+  private final Set<String> liveWindows = ConcurrentHashMap.newKeySet();
+  private String plan;
+  private String windowModel;
+  private Long windowSize;
   private String contextModel;
   private Long contextUsed;
 
@@ -126,7 +130,12 @@ final class ClaudeFrames {
     processTotals = false;
     contextModel = null;
     contextUsed = null;
+    windowModel = null;
+    windowSize = null;
+    plan = null;
+    accountLimit = null;
     windows.clear();
+    liveWindows.clear();
     // The last program's background tasks ended with it.
     running.clear();
     listing = false;
@@ -147,6 +156,9 @@ final class ClaudeFrames {
     switch (ClaudeTools.text(f, "type") == null ? "" : ClaudeTools.text(f, "type")) {
       case "stream_event" -> {
         if (main(f)) {
+          if (ownSession(f) && "message_start".equals(ClaudeTools.text(f.get("event"), "type"))) {
+            observeContext(f.path("event").path("message"));
+          }
           stream(f.get("event"));
         }
       }
@@ -160,7 +172,9 @@ final class ClaudeFrames {
           resumed = false;
         }
       }
-      case "rate_limit_event" -> rateLimit(f.get("rate_limit_info"));
+      case "rate_limit_event" -> {
+        if (main(f) && ownSession(f)) rateLimit(f.get("rate_limit_info"));
+      }
       case "system" -> {
         switch (ClaudeTools.text(f, "subtype") == null ? "" : ClaudeTools.text(f, "subtype")) {
           case "init" -> {
@@ -242,9 +256,15 @@ final class ClaudeFrames {
     if (sessionId == null || !main(result) || (result.has("session_id") && !sessionId.equals(id))) return;
     if (id == null) id = sessionId;
     // The result's token counters span multiple requests. Only its window for the last main reply applies.
-    if (contextModel != null) {
+    if (contextModel != null && contextUsed != null) {
       Long size = SessionUsage.count(result.path("modelUsage").get(contextModel), "contextWindow");
-      sink.item(new RunItem.Context(contextUsed, size));
+      if (size != null && size > 0) {
+        windowModel = contextModel;
+        windowSize = size;
+        sink.item(new RunItem.Context(contextUsed, size));
+      } else if (!contextModel.equals(windowModel)) {
+        sink.item(new RunItem.Context(contextUsed, null));
+      }
       contextModel = null;
       contextUsed = null;
     }
@@ -568,18 +588,37 @@ final class ClaudeFrames {
     }
   }
 
+  private boolean ownSession(JsonNode f) {
+    return !f.has("session_id") || sessionId != null && sessionId.equals(ClaudeTools.text(f, "session_id"));
+  }
+
+  /** The summary reports the active compaction window even when the result uses a different model alias. */
+  void contextUsage(JsonNode summary) {
+    Long used = SessionUsage.count(summary, "totalTokens");
+    Long size = SessionUsage.count(summary, "rawMaxTokens");
+    if (size == null) size = SessionUsage.count(summary, "maxTokens");
+    if (used == null || size == null || size == 0) return;
+    windowModel = SessionUsage.model(ClaudeTools.text(summary, "model"), endpoints);
+    windowSize = size;
+    sink.item(new RunItem.Context(used, size));
+  }
+
+  private void observeContext(JsonNode reply) {
+    if (sessionId == null) return;
+    String model = SessionUsage.model(ClaudeTools.text(reply, "model"), endpoints);
+    var counts = SessionUsage.claudeSummary(reply);
+    if (model == null || counts == null || counts.inputTokens() == null || counts.outputTokens() == null
+        || counts.inputTokens() > Long.MAX_VALUE - counts.outputTokens()) return;
+    contextModel = model;
+    contextUsed = counts.inputTokens() + counts.outputTokens();
+    if (contextModel.equals(windowModel)) sink.item(new RunItem.Context(contextUsed, windowSize));
+  }
+
   private void assistant(JsonNode f) {
     boolean main = main(f);
     if (main) {
       assistantError = ClaudeTools.text(f, "error");
-      if (sessionId != null && (!f.has("session_id") || sessionId.equals(ClaudeTools.text(f, "session_id")))) {
-        JsonNode reply = f.path("message");
-        contextModel = SessionUsage.model(ClaudeTools.text(reply, "model"), endpoints);
-        var counts = SessionUsage.claudeSummary(reply);
-        contextUsed = counts != null && counts.inputTokens() != null && counts.outputTokens() != null
-            && counts.inputTokens() <= Long.MAX_VALUE - counts.outputTokens()
-            ? counts.inputTokens() + counts.outputTokens() : null;
-      }
+      if (ownSession(f)) observeContext(f.path("message"));
     }
     JsonNode m = f.get("message");
     String id = ClaudeTools.text(m, "id");
@@ -671,6 +710,59 @@ final class ClaudeFrames {
     }
   }
 
+  /** Live updates received while get_usage is outstanding take precedence over that response. */
+  void requestingPlan() {
+    liveWindows.clear();
+  }
+
+  /** get_usage supplies percentages (0..100), unlike the 0..1 fractions in rate_limit_event. Only copy
+   * measurements. Account details, local activity and the cumulative session counters stay out of the run. */
+  void planUsage(JsonNode body) {
+    JsonNode limits = body.path("rate_limits");
+    if (!limits.isObject() || !body.path("rate_limits_available").asBoolean(true)) return;
+    plan = switch (body.path("subscription_type").asString("")) {
+      case "max" -> "Max";
+      case "pro" -> "Pro";
+      case "team" -> "Team";
+      case "enterprise" -> "Enterprise";
+      default -> null;
+    };
+    windows.keySet().retainAll(liveWindows);
+    for (String key : List.of("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_oauth_apps")) {
+      addWindow(windowLabel(key), limits.path(key));
+    }
+    JsonNode scoped = limits.path("model_scoped");
+    if (scoped.isArray() && scoped.size() <= 16) {
+      for (var row : scoped) {
+        String name = SessionUsage.model(ClaudeTools.text(row, "display_name"), endpoints);
+        if (name != null && name.length() <= 32) addWindow("Weekly · " + name, row);
+      }
+    }
+    JsonNode extra = limits.path("extra_usage");
+    if (extra.path("is_enabled").asBoolean(false)) addWindow("Extra usage", extra);
+    sink.item(Usage.snapshot(new RunItem.Quota(plan, List.copyOf(windows.values()))));
+  }
+
+  private void addWindow(String label, JsonNode row) {
+    if (liveWindows.contains(label)) return;
+    Double percent = SessionUsage.amount(row, "utilization");
+    if (percent != null) {
+      windows.put(label, new RunItem.Window(label, Math.min(100, percent), SessionUsage.resetTime(row, "resets_at")));
+    }
+  }
+
+  private static String windowLabel(String type) {
+    return switch (type == null ? "" : type) {
+      case "five_hour" -> "5-hour limit";
+      case "seven_day" -> "Weekly limit";
+      case "seven_day_opus" -> "Weekly · Opus";
+      case "seven_day_sonnet" -> "Weekly · Sonnet";
+      case "seven_day_oauth_apps" -> "Weekly · Apps";
+      case "overage" -> "Extra usage";
+      default -> "Plan limit";
+    };
+  }
+
   private void rateLimit(JsonNode info) {
     if (info == null) {
       return;
@@ -700,21 +792,18 @@ final class ClaudeFrames {
       accountLimit = limit;
     }
     // Claude sends one window at a time. Keep the other windows, with bounded, local names.
-    String label = switch (type == null ? "" : type) {
-      case "five_hour" -> "5-hour limit";
-      case "seven_day" -> "Weekly limit";
-      case "seven_day_opus" -> "Weekly · Opus";
-      case "seven_day_sonnet" -> "Weekly · Sonnet";
-      case "overage" -> "Extra usage";
-      default -> "Plan limit";
-    };
+    String label = windowLabel(type);
+    RunItem.Window previous = windows.get(label);
     if (used != null && used.isNumber() && Double.isFinite(used.asDouble()) && used.asDouble() >= 0) {
-      windows.put(label, new RunItem.Window(label, Math.min(100, used.asDouble() * 100), resets));
-    } else {
-      windows.remove(label);
+      Long expiry = resets != null || previous == null ? resets : previous.resetsAt();
+      windows.put(label, new RunItem.Window(label, Math.min(100, used.asDouble() * 100), expiry));
+      liveWindows.add(label);
+    } else if (previous != null && resets != null && !resets.equals(previous.resetsAt())) {
+      if (previous.resetsAt() == null) windows.put(label, new RunItem.Window(label, previous.usedPercent(), resets));
+      else windows.remove(label);
     }
     sink.item(new Usage("rate-limit", null, null, null, text.toString(), limit,
-        new RunItem.Quota(null, List.copyOf(windows.values()))));
+        new RunItem.Quota(plan, List.copyOf(windows.values()))));
   }
 
   /** The text of a tool's result, cut for the conversation. */

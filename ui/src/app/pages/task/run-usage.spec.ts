@@ -43,9 +43,19 @@ describe('Composer usage', () => {
     expect(runUsage(rows, 1, (reset + 100) * 1000)).toBeNull();
   });
 
-  it('omits incomplete, invalid and legacy readings without inventing capacity', () => {
+  it('shows known counts and reset times without guessing the missing percentages', () => {
+    const partial = usage(1, { contextUsed: 1000, contextWindow: null });
+    const limited = usage(2, { windows: [], limitReached: true, limitScope: 'account', limitResetsAt: reset });
+    const report = runUsage([partial, limited], 1, now);
+    expect(report?.context).toMatchObject({ indicator: null, meters: [], summary: expect.stringContaining('1,000 tokens in use') });
+    expect(report?.limits).toMatchObject({ indicator: null, meters: [], summary: expect.stringContaining('15:30') });
+    expect(runUsage([limited], 1, reset * 1000)).toBeNull();
+    expect(runUsage([partial, limited], 2, now)).toBeNull();
+  });
+
+  it('omits invalid and legacy readings without inventing capacity', () => {
     const rows = [usage(1, { inputTokens: 45, limit: '100%', windows: [null, {}, { label: 'Plan', usedPercent: -1 }] })];
-    for (const [contextUsed, contextWindow] of [[1, 0], [null, 4], [1, null], [-1, 100], [5, Infinity], [1.5, 10]]) {
+    for (const [contextUsed, contextWindow] of [[1, 0], [null, 4], [-1, 100], [5, Infinity], [1.5, 10]]) {
       expect(runUsage([...rows, usage(2, { contextUsed, contextWindow })], 1, now)).toBeNull();
     }
     expect(runUsage([usage(3, { contextUsed: 101, contextWindow: 100 })], 1, now))

@@ -19,13 +19,21 @@ interface UsagePanel {
   kind: 'context' | 'limits';
   title: string;
   summary: string;
-  indicator: UsageMeter;
+  indicator: UsageMeter | null;
   meters: UsageMeter[];
 }
 
 export interface RunUsage {
   context: UsagePanel | null;
   limits: UsagePanel | null;
+}
+
+/** Keep both controls discoverable. An absent measurement is different from a reported zero. */
+export function unreportedUsage(kind: UsagePanel['kind'], agent: string): UsagePanel {
+  const context = kind === 'context';
+  const what = context ? 'context usage for this conversation' : 'plan limits for this account';
+  return { kind, title: context ? 'Context window' : 'Plan usage limits',
+    summary: agent + " hasn't reported " + what + '.', indicator: null, meters: [] };
 }
 
 const percent = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
@@ -44,6 +52,10 @@ function meter(reading: Omit<UsageMeter, 'fraction' | 'level'>): UsageMeter {
 function contextPanel(payload?: RunItem['payload']): UsagePanel | null {
   const used = payload?.['contextUsed'];
   const size = payload?.['contextWindow'];
+  if (typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 && size == null) {
+    return { kind: 'context', title: 'Context window', indicator: null, meters: [],
+      summary: (used === 1 ? '1 token' : formatCount(used) + ' tokens') + " in use. The agent hasn't reported the window size." };
+  }
   if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0 ||
       typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return null;
   const left = Math.max(0, size - used);
@@ -72,11 +84,20 @@ function limitsPanel(now: number, payload?: RunItem['payload']): UsagePanel | nu
     }
     meters.push(meter({ label, used: usedPercent, max: 100, value: percentage(usedPercent) + ' used', detail }));
   }
-  if (!meters.length) return null;
   const plan = payload?.['plan'];
+  const title = 'Plan usage limits' + (typeof plan === 'string' && plan ? ' · ' + plan : '');
+  if (!meters.length) {
+    const reset = payload?.['limitResetsAt'];
+    if (payload?.['limitReached'] === true && payload?.['limitScope'] === 'account' &&
+        typeof reset === 'number' && Number.isSafeInteger(reset) && reset <= 8.64e12 && reset * 1000 > now) {
+      return { kind: 'limits', title, indicator: null, meters: [],
+        summary: 'Account limit reached. Resets ' + shortDate(reset * 1000, now) + ' at ' + clockTime(reset * 1000, false) + '.' };
+    }
+    return null;
+  }
   const fullest = meters.reduce((a, b) => a.used >= b.used ? a : b);
   return {
-    kind: 'limits', title: 'Plan usage limits' + (typeof plan === 'string' && plan ? ' · ' + plan : ''),
+    kind: 'limits', title,
     summary: fullest.label + ' · ' + fullest.value, indicator: fullest, meters,
   };
 }
