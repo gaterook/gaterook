@@ -540,6 +540,20 @@ describe('Tasks: tickets', () => {
     expect(text('#tk-count')).toBe('1 found');
   });
 
+  it('refreshes Jira statuses in the catalog without dropping previously loaded pages', async () => {
+    api['issues'].mockResolvedValueOnce(page([ORD], 'next')).mockResolvedValueOnce(page([PAY]));
+    const { fixture, rows, text, click, button } = await render();
+    await click(button('Load more tickets'));
+    expect(rows()).toHaveLength(2);
+    api['issues'].mockResolvedValueOnce(page([ORD], 'fresh'))
+      .mockResolvedValueOnce(page([{ ...PAY, status: 'In Review', statusCategory: 'indeterminate' }]));
+    window.dispatchEvent(new Event('focus'));
+    await settle(fixture);
+    expect(rows()).toHaveLength(2);
+    expect(text('td .gw-badge', rows()[1])).toBe('In Review');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'fresh' });
+  });
+
   it('can continue past a page containing only hidden tickets', async () => {
     const closed = { id: '8', name: 'Past sprint', state: 'closed', startDate: null, endDate: null } as const;
     api['issues'].mockResolvedValueOnce(page([{ ...DONE, statusCategory: null, sprints: [closed] }, { ...ORD, status: 'Released' }], 'next'))

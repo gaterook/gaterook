@@ -2,14 +2,8 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { DevelopmentApi, Issue, IssuePage, IssueQuery, TrackerConnection, trackerHost } from '../../core/api/development.api';
 import { EventStream } from '../../core/events/event-stream';
 import { TimeService } from '../../core/time/time.service';
+import { LIST_FRESH_MS, issueId, readIssuePages } from './issue-refresh';
 import { problem } from './trackers.data';
-
-export const issueId = (issue: Pick<Issue, 'connectionId' | 'key'>): string => JSON.stringify([issue.connectionId, issue.key]);
-
-/** How long a list counts as current when Tasks opens again. An issue changed through GateRook reads it again at once. */
-export const LIST_FRESH_MS = 30_000;
-/** Pages one sync follows at most. The core keeps a list's first thousand issues. */
-const MAX_PAGES = 40;
 
 interface SitePage {
   readonly connection: TrackerConnection;
@@ -95,6 +89,14 @@ export class WorkspaceIssues {
     }
   }
 
+  refreshJira(): void {
+    for (const { connection, pending, refreshing } of this.sites().values()) {
+      if (connection.kind === 'jira' && connection.state === 'connected' && !pending && !refreshing) {
+        void this.read(connection, false);
+      }
+    }
+  }
+
   readAhead(): void {
     for (const site of this.sites().values()) {
       if (site.next && !site.pending && !site.refreshing && !site.error) void this.read(site.connection, true);
@@ -161,24 +163,19 @@ export class WorkspaceIssues {
       }
     }
     try {
-      // As many issues as the list had, or one page. The list on screen changes once, when they are all read.
-      const unique = new Map<string, Issue>();
-      const visited = new Set<string>();
-      let cursor: string | null = null;
-      let pages = 0;
-      do {
-        const page: IssuePage = await this.api.issues(cursor ? { ...query, cursor } : query);
-        if (!current()) return;
-        if (cursor) visited.add(cursor);
-        for (const row of page.items) unique.set(issueId(row), row);
-        cursor = page.next && !visited.has(page.next) ? page.next : null;
-      } while (cursor && unique.size < base.items.length && ++pages < MAX_PAGES);
+      const page = await readIssuePages(this.api, query, base.items.length, () => !!current());
       const live = current();
-      if (!live) return;
-      const items = [...unique.values()];
+      if (!live || !page) return;
+      const { next, visited } = page;
+      let items = page.items;
+      // A direct issue read or confirmed status change may have updated a row during the search.
+      if (live.items !== base.items) {
+        const changed = new Map(live.items.filter((row, index) => row !== base.items[index]).map(row => [row.key, row]));
+        items = items.map(row => changed.get(row.key) ?? row);
+      }
       // Load more pressed meanwhile still counts. Tasks a list kept for Load more stay there.
       const shown = live.shown >= live.items.length ? items.length : Math.min(live.shown, items.length);
-      this.write({ ...live, items, shown, next: cursor, visited, pending: null, refreshing: false, stale: false,
+      this.write({ ...live, items, shown, next, visited, pending: null, refreshing: false, stale: false,
         syncedAt: new Date(this.time.now()).toISOString(), error: null });
     } catch (error) {
       await this.failed(connection, query, error, current);
