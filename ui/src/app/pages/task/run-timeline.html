@@ -474,7 +474,7 @@
           @if (step.index > 0 || custom) {
             <div class="gw-alert__actions">
               @if (step.index) {
-                <button type="button" class="gw-btn gw-btn--secondary gw-btn--sm" [attr.aria-disabled]="sending() ? 'true' : null"
+                <button type="button" class="gw-btn gw-btn--link gw-btn--sm" [disabled]="sending()"
                   (click)="previous(step)">Back</button>
               }
               @if (finished) {

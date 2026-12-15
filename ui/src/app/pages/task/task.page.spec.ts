@@ -977,6 +977,7 @@ describe('Task: the agent at work', () => {
     await settle();
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, reply, [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(send.getAttribute('aria-disabled')).toBe('true');
+    expect(button('Back', el.querySelector('#tk-chat')!)?.matches('button.gw-btn--link:disabled')).toBe(true);
     fail();
     await settle();
     expect(lastToast()?.tone).toBe('danger');
@@ -1034,6 +1035,7 @@ describe('Task: the agent at work', () => {
     expect(button('Send All', chat)).not.toBeNull();
     await click(button('Back', chat));
     expect(button('Build', chat)?.getAttribute('aria-pressed')).toBe('true');
+    expect(button('Back', chat)?.classList.contains('gw-btn--link')).toBe(true);
     await click(button('Back', chat));
     expect(button('Main', chat)?.getAttribute('aria-pressed')).toBe('true');
     await click(button('Develop', chat));
