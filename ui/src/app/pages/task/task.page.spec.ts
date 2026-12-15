@@ -1992,6 +1992,58 @@ describe('Task: completed agent turn', () => {
       expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
     });
 
+    it('marks only the displayed reply wait as solved and can restore it without sending anything', async () => {
+      const plan = { done: 4, total: 5, current: gate };
+      api['transitionIssue'] = vi.fn();
+      api['issue'].mockResolvedValue({ ...ISSUE, key: 'ORD-482', status: 'Done', statusCategory: 'done' });
+      api['runs'].mockResolvedValue([idle({ plan }), idle({ id: 'other', state: 'ready', plan })]);
+      const { el, text, button, click, settle } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=ORD-482');
+      const more = el.querySelector('[aria-label="More actions"][aria-haspopup="menu"]')!;
+      await click(more);
+      const solve = button('Mark as solved');
+      expect(solve).not.toBeNull();
+      await click(solve);
+      expect(document.activeElement).toBe(more);
+      expect(text('.work-status-line .work-source')).toContain('Solved');
+      expect(text('#tk-run-run_1[aria-selected=true]')).toContain('Solved');
+      expect(TestBed.inject(Router).url).toContain('run=run_1');
+      expect(text('#tk-run-other')).toContain('Waiting for your reply');
+      expect(el.querySelector('#tk-plan-waiting')).toBeNull();
+      expect(text('#tk-plan-n')).toContain('4 of 5 done');
+      expect(text('ol[gwRunTimeline]')).toContain('Proposed commit: fix(retry): cap retries at 3.');
+      expect(text('ol[gwRunTimeline]')).not.toContain('waiting for your reply');
+      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
+      const store = TestBed.inject(DevelopmentStore);
+      await store.refreshRuns();
+      await settle();
+      expect(store.runs()?.[0].plan).toEqual(plan);
+      expect(text('#tk-run-run_1')).toContain('Solved');
+      await click(more);
+      await click(button('Mark as unsolved'));
+      expect(text('#tk-run-run_1')).toContain('Waiting for your reply');
+      expect(text('#tk-plan-waiting')).toContain('waiting for your reply');
+      for (const action of ['sendMessage', 'stopRun', 'transitionIssue', 'resumeRun', 'answer', 'decide']) {
+        expect(api[action]).not.toHaveBeenCalled();
+      }
+    });
+
+    it('offers no way to dismiss live requests, pending work or a completed plan', async () => {
+      const { button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const store = TestBed.inject(DevelopmentStore);
+      expect(button('Mark as solved')).not.toBeNull();
+      for (const change of [
+        { waiting: 'permission' }, { waiting: 'question' }, { approvals: 1 }, { background: 1 },
+        { pendingWork: true }, { queue: [waiting('next', 'Next turn')] }, { needsContext: true },
+        { state: 'working' }, { plan: { done: 5, total: 5, current: null } },
+      ] satisfies Partial<Run>[]) {
+        api['runs'].mockResolvedValue([idle({ plan: { done: 4, total: 5, current: gate }, ...change })]);
+        await store.refreshRuns();
+        await settle();
+        expect(button('Mark as solved')).toBeNull();
+      }
+    });
+
     it('says the agent goes on by itself while work it left running in the background goes on', async () => {
       api['runs'].mockResolvedValue([idle({ background: 1, plan: { done: 4, total: 5, current: gate } })]);
       const { el, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');

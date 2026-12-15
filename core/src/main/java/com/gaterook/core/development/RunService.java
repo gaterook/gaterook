@@ -168,7 +168,7 @@ public class RunService {
       String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error,
       long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
-      List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
+      List<RunRepository> repositories, PlanSummary plan, Long replySeq, long agentGeneration, boolean needsContext,
       List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput, int background,
       boolean pendingWork, boolean turboCode, int turboConcurrency) {}
 
@@ -4137,6 +4137,10 @@ public class RunService {
     int pendingApprovals = run == null ? 0 : approvals.getOrDefault(r.getId(), 0);
     boolean pendingWork = run != null && ActiveRun.IDLE.equals(state) && !run.ending()
         && (pendingApprovals > 0 || !run.vacant() || (turboCode && pendingWorkers(run, latestSeq)));
+    PlanSummary plan = verified ? plan(r.getId()) : null;
+    // The desktop remembers a solved reply for this turn, independently of later notices and usage updates.
+    Long replySeq = plan != null && plan.done() < plan.total() && (ActiveRun.IDLE.equals(state) || ActiveRun.READY.equals(state))
+        ? rows.replySeq(r.getId()) : null;
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
@@ -4145,7 +4149,7 @@ public class RunService {
         r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
         run != null ? Math.max(latestSeq, run.items().seq()) : latestSeq, r.getCreatedAt(),
-        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null, r.getAgentGeneration(),
+        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, plan, replySeq, r.getAgentGeneration(),
         verified && r.needsContext() && (run == null || !run.switchContextClaimed()),
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),

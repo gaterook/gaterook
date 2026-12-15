@@ -125,6 +125,45 @@ describe('DevelopmentStore', () => {
     await vi.waitFor(() => expect(store.runs()).toEqual([empty]));
   });
 
+  it('remembers a solved reply after restart only for the same run, agent and conversation update', async () => {
+    const original = { id: 'a', state: 'idle', seq: 7, replySeq: 7, version: 1, waiting: null, approvals: 0,
+      plan: { done: 1, total: 2, current: 'Review the patch' } } as Run;
+    const other = { ...original, id: 'b' };
+    api.runs.mockResolvedValue([original, other]);
+    await store.refreshRuns();
+    store.setReplySolved(original, true);
+    // Making room for another agent adds a notice before the program closes.
+    const ready = { ...original, state: 'ready' as const, seq: 8, version: 2 };
+    api.runs.mockResolvedValue([ready, other]);
+    const restarted = TestBed.runInInjectionContext(() => new DevelopmentStore());
+    await restarted.refreshRuns();
+    expect(restarted.runs()?.map(r => !!r.replySolved)).toEqual([true, false]);
+    restarted.setRun({ ...ready, version: 3 });
+    expect(restarted.runs()?.[0].replySolved).toBe(true);
+    restarted.setRun({ ...ready, seq: 9, replySeq: 9, version: 4 });
+    restarted.setReplySolved(ready, true);
+    expect(restarted.runs()?.[0].replySolved).toBeFalsy();
+    restarted.setReplySolved(other, true);
+    restarted.applySwitchedRun({ ...other, version: 2, agentGeneration: 1 });
+    expect(restarted.runs()?.[1].replySolved).toBeFalsy();
+    api.runs.mockResolvedValue([{ ...other, agentGeneration: 1 }]);
+    await restarted.refreshRuns();
+    expect(restarted.runs()?.[0].replySolved).toBeFalsy();
+  });
+
+  it('drops a solved marker when an approval arrives even at the same sequence', async () => {
+    const run = { id: 'approval', state: 'idle', seq: 9, version: 2, waiting: null, approvals: 0,
+      plan: { done: 0, total: 1, current: 'Confirm' } } as Run;
+    api.runs.mockResolvedValue([run]);
+    await store.refreshRuns();
+    store.setReplySolved(run, true);
+    expect(store.runs()?.[0].replySolved).toBe(true);
+    store.setRun({ ...run, approvals: 1, replySolved: true });
+    expect(store.runs()?.[0].replySolved).toBeFalsy();
+    store.setReplySolved(run, true);
+    expect(store.runs()?.[0].replySolved).toBeFalsy();
+  });
+
   it('reads the runs and the counter again when a call waits in Approvals or is decided', async () => {
     api.runs.mockResolvedValue([{ id: 'run_1', state: 'working', approvals: 0 } as Run]);
     await store.loadRuns();

@@ -1092,6 +1092,24 @@ class RunsApiIT {
   }
 
   @Test
+  void anOpenPlansReplySequenceIgnoresNoticesButAdvancesWithTheNextTurn() {
+    String id = start("todo\nsay Please confirm", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the turn to end with an open plan");
+    long reply = idle.path("replySeq").asLong(0);
+    assertThat(reply).isPositive();
+    assertThat(items(id, "usage").getFirst().get("seq").asLong()).isGreaterThan(reply);
+    JsonNode changed = api.expect(200, HttpMethod.PATCH, path, Map.of("mode", "ask"));
+    assertThat(changed.get("seq").asLong()).isGreaterThan(idle.get("seq").asLong());
+    assertThat(changed.get("replySeq").asLong()).isEqualTo(reply);
+    api.expect(200, HttpMethod.POST, path + "/messages", Map.of("text", "say Please confirm again"));
+    JsonNode next = awaitRun(id, r -> idle(r) && r.path("replySeq").asLong(0) > reply, "a fresh reply wait");
+    assertThat(api.ok("/api/development/runs").valueStream().filter(r -> id.equals(r.get("id").asString()))
+        .findFirst().orElseThrow().get("replySeq")).isEqualTo(next.get("replySeq"));
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
   void aRunMakesItsWorktreeTalksToTheAgentAndStoresItsItemsInOrder() throws Exception {
     try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
       JsonNode sent = start("todo\nsay Hello from the run\nwrite notes.txt hi\nKey: " + LEAKED, "edit", "");

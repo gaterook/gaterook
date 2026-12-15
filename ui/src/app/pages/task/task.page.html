@@ -167,6 +167,9 @@
         <div class="gw-menu-host">
           <button class="gw-btn gw-btn--icon" type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
           <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
+            @if (canToggleReply()) {
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() ? 'true' : null" (click)="toggleReply(r)"><svg [lucideIcon]="r.replySolved ? 'message-square' : 'circle-check'" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ r.replySolved ? 'Mark as unsolved' : 'Mark as solved' }}</span></button>
+            }
             @if (r.worktree && openIn(); as o) {
               @for (a of o.all; track a.id) {
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.id === 'files' ? 'Show in' : 'Open in' }} {{ a.name }}</span></button>
@@ -384,7 +387,7 @@
         }
         <div [class]="workspace() ? 'gw-stack gw-stack--sm' : 'gw-card__body gw-stack gw-stack--sm'">
           <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="progress.done === progress.total" role="progressbar" aria-labelledby="tk-plan-t" aria-valuemin="0" [attr.aria-valuemax]="progress.total" [attr.aria-valuenow]="progress.done" [style.--gw-progress]="progress.done / progress.total"><div class="gw-progress__bar"></div></div>
-          @if (workspace() && (!pl || !planOpen()) && currentPlanStep(); as current) {
+          @if (workspace() && !r.replySolved && (!pl || !planOpen()) && currentPlanStep(); as current) {
             <p class="work-source work-plan-current gw-text-small" aria-current="step"><svg [lucideIcon]="turnOpen() ? 'message-square' : 'circle-dot'" class="gw-icon gw-icon--sm gw-fg-info"></svg><span>{{ current }}</span></p>
           }
           @if (turnOpen()) {
@@ -398,7 +401,7 @@
               @for (st of pl.steps; track $index) {
                 @if (st.status === 'done') {
                   <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
-                } @else if (st.status === 'current') {
+                } @else if (st.status === 'current' && !r.replySolved) {
                   <li class="gw-text-small" aria-current="step">
                     @if (r.waiting === 'question') {
                       <svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>
@@ -424,7 +427,7 @@
             </ol>
             @if (workspace()) {<p class="gw-text-caption gw-fg-muted">Reported by {{ agentName() }}</p>}
             </div>
-          } @else if (!workspace() && r.plan?.current; as current) {
+          } @else if (!workspace() && !r.replySolved && r.plan?.current; as current) {
             <p class="gw-text-small" aria-current="step">{{ current }}</p>
           }
         </div>

@@ -57,6 +57,7 @@ describe('Agents at work', () => {
     const host = mount([
       run({ id: 'review', key: 'GR-66', state: 'ready', plan: { done: 4, total: 4, current: null } }),
       run({ id: 'finished', key: 'GR-65', state: 'idle' }),
+      run({ id: 'solved', key: 'GR-70', state: 'idle', replySolved: true, plan: { done: 1, total: 2, current: 'Confirm' } }),
       run({ id: 'working', key: 'GR-67', state: 'working' }),
     ]);
     expect([...host.querySelectorAll('li h3 a')].map((a) => a.textContent)).toEqual(['GR-67']);

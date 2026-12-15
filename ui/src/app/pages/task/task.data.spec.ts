@@ -152,6 +152,15 @@ describe('a run’s status', () => {
     expect(all.map(atWork)).toEqual([true, true, true, false, false, true, true, false]);
   });
 
+  it('keeps new work, questions and approvals visible even with an old solved marker', () => {
+    const solved = run({ state: 'idle', replySolved: true, plan: { done: 0, total: 1, current: 'Check' } });
+    const question = { ...solved, waiting: 'question' as const };
+    const approval = { ...solved, approvals: 1 };
+    const working = { ...solved, state: 'working' as const };
+    expect([solved, question, approval, working].map(atWork)).toEqual([false, true, true, true]);
+    expect([solved, question, approval, working].map(waitsForYou)).toEqual([false, true, true, false]);
+  });
+
   it('works in the background while its agent has work running there, and waits for you once it ended', () => {
     // Claude Code ended its turn with the tests it started in the background still running: it goes on by itself.
     const plan = { done: 4, total: 5, current: 'Run the core suite' };

@@ -8,10 +8,22 @@ import {
   TrackerKind,
 } from '../api/development.api';
 import { EventStream } from '../events/event-stream';
+import { safeStorage } from '../../kit/storage';
 import { AgentModelsStore } from './agent-models.store';
 
 /** How long a run's events wait before the list is read again: the core sends one at most every 250 ms per run. */
 const RUNS_LATER_MS = 300;
+const SOLVED_REPLIES = 'gw-solved-replies';
+
+/** Only an inferred reply wait can be dismissed. Actual requests and work in flight take precedence. */
+export function canSolveReply(run: Run): boolean {
+  return (run.state === 'idle' || run.state === 'ready') && !!run.plan && run.plan.done < run.plan.total
+    && !run.needsContext && !run.waiting && !run.approvals && !run.pendingWork && !run.queue?.length
+    && !(run.state === 'idle' && run.background);
+}
+
+/** Older cores only expose the sequence of all items, including notices. */
+const replyKey = (run: Run) => JSON.stringify([run.id, run.agentGeneration ?? 0, run.replySeq ?? run.seq]);
 
 /**
  * The Development tab's shared state: the kinds of tracker, the connected trackers, the coding agents of this computer
@@ -34,6 +46,7 @@ export class DevelopmentStore {
   readonly trackersError = signal<unknown>(null);
   readonly agentsError = signal<unknown>(null);
   readonly runs = signal<readonly Run[] | null>(null);
+  private readonly solvedReplies = new Set(safeStorage.get(SOLVED_REPLIES)?.split('\n').filter(Boolean));
   readonly runsError = signal<unknown>(null);
   /** How many runs wait for the person: the sidebar's Tasks counter; null until the core said. */
   readonly attention = signal<number | null>(null);
@@ -128,11 +141,33 @@ export class DevelopmentStore {
     try {
       const runs = await this.api.runs();
       if (read !== this.runsRead) return;
-      this.runs.set(runs);
+      this.replaceRuns(runs.map(run => this.withReplyState(run)));
       this.runsError.set(null);
     } catch (e) {
       if (read === this.runsRead) this.runsError.set(e);
     }
+  }
+
+  setReplySolved(run: Run, solved: boolean): void {
+    const runs = this.runs();
+    const current = runs?.find(r => r.id === run.id);
+    if (!runs || !current || !canSolveReply(current) || replyKey(current) !== replyKey(run)) return;
+    this.replaceRuns(runs.map(r => r === current ? { ...r, replySolved: solved } : r));
+  }
+
+  private withReplyState(run: Run): Run {
+    const solved = canSolveReply(run) && this.solvedReplies.has(replyKey(run));
+    return solved === !!run.replySolved ? run : { ...run, replySolved: solved };
+  }
+
+  /** Retain only current waits, including when a run disappears or a new turn replaces it. */
+  private replaceRuns(runs: readonly Run[]): void {
+    this.runs.set(runs);
+    const keys = runs.filter(r => r.replySolved).map(replyKey);
+    if (keys.length === this.solvedReplies.size && keys.every(key => this.solvedReplies.has(key))) return;
+    this.solvedReplies.clear();
+    for (const key of keys) this.solvedReplies.add(key);
+    safeStorage.set(SOLVED_REPLIES, keys.join('\n'));
   }
 
   /** A successful switch can reach the page before its list refresh or the agent's next state event. */
@@ -142,16 +177,17 @@ export class DevelopmentStore {
     if (!runs || !current || current.version >= updated.version
         || (current.agentGeneration ?? 0) > (updated.agentGeneration ?? 0)) return;
     ++this.runsRead;
-    this.runs.set(runs.map(r => r.id === updated.id ? updated : r));
+    this.replaceRuns(runs.map(r => r.id === updated.id ? this.withReplyState(updated) : r));
   }
 
   /** Queue-only mutations share the run version. Reconcile overlapping replies with the next list read. */
   setRun(updated: Run): void {
     ++this.runsRead;
-    this.runs.update(runs => runs?.map(r =>
+    const runs = this.runs();
+    if (runs) this.replaceRuns(runs.map(r =>
       r.id === updated.id && (r.agentGeneration ?? 0) === (updated.agentGeneration ?? 0) &&
-        r.version <= updated.version && r.seq <= updated.seq ? updated : r,
-    ) ?? null);
+        r.version <= updated.version && r.seq <= updated.seq ? this.withReplyState(updated) : r,
+    ));
     this.runChanged();
   }
 
