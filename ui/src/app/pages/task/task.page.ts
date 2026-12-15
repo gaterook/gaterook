@@ -48,7 +48,7 @@ import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
 import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { RunMessageDrafts } from './run-message-drafts';
-import { finalReply } from './run-review';
+import { finalReply, reviewPrompt } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwTurboWorkers, workersOf } from './run-turbo-workers';
@@ -671,12 +671,37 @@ export class TaskPage {
     }
     return this.phase() === 'work' || this.phase() === 'review' || resumable(r);
   });
-  protected readonly chatQuestions = computed(() => {
+  private readonly suggestionRun = computed(() => {
     const run = this.run();
     if (!run || !['working', 'idle', 'ready'].includes(run.state) || !this.canCompose() ||
         this.itemsState() !== 'ready' || run.waiting || run.approvals || this.approvals() || this.waitingQuestion()) return null;
-    return chatQuestions(this.agentItems(), this.queue(), run);
+    return run;
   });
+  protected readonly chatQuestions = computed(() => {
+    const run = this.suggestionRun();
+    return run && chatQuestions(this.agentItems(), this.queue(), run);
+  });
+
+  protected readonly canGuideReview = computed(() => this.showActions() && !!this.suggestionRun() &&
+    !this.chatQuestions() && !this.queue().length && !this.busy() && !this.publicationPending());
+
+  protected draftReview(): void {
+    if (!this.canGuideReview()) return;
+    this.composer()?.appendPrompt(reviewPrompt(!this.diffError() && this.changedCount() > 0));
+    // The standalone composer grows upwards. Keep the diff button above it as the draft wraps.
+    if (!this.workspace()) afterNextRender(() => {
+      const guide = this.pageEl.querySelector('#tk-review-guide');
+      const composer = this.pageEl.querySelector('#tk-reply');
+      const main = this.pageEl.closest('main');
+      if (!guide || !composer || !main || !composer.contains(this.doc.activeElement)) return;
+      const overlap = guide.getBoundingClientRect().bottom - composer.getBoundingClientRect().top;
+      if (overlap > 0) main.scrollTop += overlap;
+    }, { injector: this.injector });
+  }
+
+  protected showStaging(): void {
+    if (this.workspace() && this.canGuideReview()) this.arrive('tk-staging');
+  }
 
   protected draftAnswer(pick: { from: ChatQuestions; index: number; option?: string }): void {
     const current = this.chatQuestions();
@@ -1750,7 +1775,7 @@ export class TaskPage {
     if (this.workspace()) {
       if (id !== 'tk-reply') this.workspacePinned = false;
       this.showIssue(false);
-      this.paneChange.emit(id === 'tk-review' ? 'details' : 'chat');
+      this.paneChange.emit(id === 'tk-review' || id === 'tk-staging' ? 'details' : 'chat');
     }
     const destination = focus ? id : null;
     this.arrived = destination;

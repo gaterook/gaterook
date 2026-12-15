@@ -407,6 +407,7 @@ describe('Task: the agent at work', () => {
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [], version: 4 }));
     const { el, click } = await open();
     expect(el.querySelector('#tk-review')).not.toBeNull();
+    expect(el.querySelector('#tk-review-guide')).toBeNull();
     const send = el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Also add a test"]')!;
     expect(send.closest('[hidden]')).toBeNull();
     await click(send);
@@ -755,6 +756,7 @@ describe('Task: the agent at work', () => {
     api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [question], more: false });
     const { el, click, button } = await open();
     const summary = el.querySelector('#tk-summary')!;
+    expect(button('Draft guide', summary)).toBeNull();
     expect(summary.textContent?.match(/Which scope\?/g)).toHaveLength(1);
     await click(button('Repository', summary));
     await click(button('Write your own answer', summary.querySelector('[aria-label="Which checks?"]')!));
@@ -1578,6 +1580,65 @@ describe('Task: completed agent turn', () => {
     api['runDiff'].mockResolvedValue(DIFF);
   });
 
+  it('drafts a single editable walkthrough and sends it only through the selected chat', async () => {
+    api['runs'].mockResolvedValue([idle({ state: 'ready', agentGeneration: 2 })]);
+    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const summary = el.querySelector('#tk-summary')!;
+    expect(summary.textContent).toContain('Review changes · 2 files, +14 −3');
+    expect(button('Staging options', summary)).toBeNull();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = 'Focus on timeouts.';
+    box.dispatchEvent(new Event('input'));
+    const draft = button('Draft guide', summary);
+    await click(draft);
+    expect(document.activeElement).toBe(box);
+    const prompt = box.value;
+    expect(prompt).toMatch(/^Focus on timeouts\.\n\nWalk me through/);
+    expect(prompt).toContain('expected results');
+    expect(prompt).toContain('Do not edit, merge, publish or deploy');
+    await click(draft);
+    expect(box.value).toBe(prompt);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    box.value += ' Include a slow response.';
+    box.dispatchEvent(new Event('input'));
+    api['sendMessage'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }) });
+    await click(el.querySelector('form[gwRunComposer] button[type="submit"]'));
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith('run_1', prompt + ' Include a slow response.', [], 2,
+      { onlyAfterSwitch: false, resumeIfNeeded: true });
+    expect(el.querySelector('#tk-review-guide')).toBeNull();
+  });
+
+  it('opens the real diff and moves to the workspace staging row without sending a request', async () => {
+    const { el, click, button, harness } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
+    const pane = vi.fn();
+    (harness.routeDebugElement!.componentInstance as TaskPage).paneChange.subscribe(pane);
+    const summary = el.querySelector('#tk-summary')!;
+    const opener = button('View diff', summary);
+    await click(opener);
+    expect(el.querySelectorAll('#tk-diff[open] .gw-diff__filename')).toHaveLength(2);
+    await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
+    expect(document.activeElement).toBe(opener);
+    await click(button('Staging options', summary));
+    expect(pane).toHaveBeenCalledWith('details');
+    expect(document.activeElement?.textContent).toContain('Staging');
+    expect(document.activeElement?.closest('gw-task-delivery')).toBeTruthy();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it.each(['empty', 'error'])('keeps the guide available with an %s diff without suggesting staging', async state => {
+    if (state === 'error') api['runDiff'].mockRejectedValue(new Error('Unavailable'));
+    else api['runDiff'].mockResolvedValue({ ...DIFF, files: [], diff: '' });
+    const { el, click, button } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
+    const summary = el.querySelector('#tk-summary')!;
+    expect(summary.textContent).toContain(state === 'error' ? 'Diff unavailable' : 'No file changes');
+    expect(button('View diff', summary)).toBeNull();
+    expect(button('Staging options', summary)).toBeNull();
+    await click(button('Draft guide', summary));
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toContain('available evidence');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('clears the previous task’s review errors while the new review loads', async () => {
     api['runs'].mockResolvedValue([idle(), idle({ id: 'run_2', key: 'ORD-483' })]);
     const read = (id: string) => id === 'run_1'
@@ -1855,6 +1916,7 @@ describe('Task: completed agent turn', () => {
     const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     expect(el.querySelector('#tk-review')).toBeNull();
     expect(el.textContent).toContain('TurboCode workers');
+    expect(el.querySelector('#tk-review-guide')).toBeNull();
   });
 
   it('keeps an unanswered message visible with its incomplete plan between agent turns', async () => {

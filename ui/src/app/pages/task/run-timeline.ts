@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  TemplateRef,
   computed,
   inject,
   input,
@@ -131,6 +132,7 @@ export class GwRunTimeline {
   readonly replyChoices = input<readonly string[]>([]);
   readonly chatQuestions = input<ChatQuestions | null>(null);
   readonly summaryItemId = input<string>();
+  readonly reviewGuide = input<TemplateRef<unknown>>();
   /** The worktree has changes: a turn that waits for a reply offers them with its last message. */
   readonly changed = input(false);
   readonly draftAnswer = output<{ from: ChatQuestions; index: number; option?: string }>();
