@@ -896,6 +896,57 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
   return null;
 }
 
+/** What a ticket is ready for when its agent offers next steps (`suggest_next_steps`), as the chat names it. */
+const NEXT_STAGES: ReadonlyMap<string, string> = new Map([
+  ['test', 'Ready for testing'],
+  ['review', 'Ready for review'],
+  ['stage', 'Ready for staging'],
+  ['prod', 'Ready for production'],
+  ['done', 'Ready to close'],
+]);
+
+/** The most next steps an agent offers at once (`RunService.MAX_NEXT_STEPS`). */
+const MAX_NEXT_STEPS = 4;
+
+/** A next step: its label is the message a click sends, the detail says what it does. */
+export interface NextStep {
+  readonly label: string;
+  readonly detail: string;
+}
+
+export interface NextSteps {
+  readonly itemId: string;
+  /** What the ticket is ready for: "Ready for review". */
+  readonly stage: string;
+  readonly question: string;
+  readonly steps: readonly NextStep[];
+}
+
+/**
+ * The next steps the run's current agent offered at a new stage of its ticket (`suggest_next_steps`), whichever agent
+ * it is, until anything is sent after them: the person's message, one GateRook sent for them, or another agent.
+ */
+export function nextSteps(items: readonly RunItem[], queue: readonly QueuedMessage[], run: Run): NextSteps | null {
+  const ordered = conversationItems(items, queue);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const item = ordered[i];
+    if (item.kind === 'user' || item.kind === 'followup' || item.kind === 'agent-switch') return null;
+    if (item.kind !== 'next-steps') continue;
+    const p = item.payload;
+    const stage = NEXT_STAGES.get(str(p, 'stage'));
+    const actions = p['actions'];
+    if (!stage || p['agentGeneration'] !== (run.agentGeneration ?? 0) || !Array.isArray(actions) ||
+        actions.length > MAX_NEXT_STEPS) return null;
+    const steps = (actions as unknown[]).flatMap((a): NextStep[] => {
+      if (!a || typeof a !== 'object') return [];
+      const fields = a as Readonly<Record<string, unknown>>;
+      return str(fields, 'label').trim() ? [{ label: str(fields, 'label'), detail: str(fields, 'detail') }] : [];
+    });
+    return steps.length ? { itemId: item.itemId, stage, question: str(p, 'title'), steps } : null;
+  }
+  return null;
+}
+
 /** A question title ending in ?, then two to sixteen bullet or numbered options. */
 export function parseChatChoices(text: string): (ChatQuestion & { readonly body: string }) | null {
   const lines = text.split(/\r?\n/);

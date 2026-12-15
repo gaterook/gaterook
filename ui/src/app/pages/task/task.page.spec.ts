@@ -102,6 +102,8 @@ beforeEach(() => {
       comments: [{ author: 'Sam Rivera', at: '2026-10-22T11:00:00Z', body: 'Keep the original event ID.' }],
       images: [], leftOut: [] }),
     runDelivery: vi.fn().mockResolvedValue({ pullRequests: [], requests: [] }),
+    runWorkflowNotes: vi.fn().mockResolvedValue([]),
+    saveWorkflowNote: vi.fn(),
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
@@ -2136,6 +2138,83 @@ describe('Task: completed agent turn', () => {
     await click(pr.trigger);
     expect(pr.panel.hidden).toBe(false);
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  describe('next steps the agent offered', () => {
+    const offered = (seq: number, more: Record<string, unknown> = {}) => ({
+      ...item(seq, 'next-steps', {
+        stage: 'review',
+        agentGeneration: 2,
+        title: 'What should I do next?',
+        actions: [
+          { label: 'Merge into develop (Recommended)', detail: 'A local merge with --no-ff; nothing is pushed.' },
+          { label: 'Open a pull request into develop' },
+        ],
+        ...more,
+      }),
+      itemId: `next-steps-1-${seq}`,
+    });
+    const ticket = { ...ISSUE, key: 'ORD-482', status: 'In Review' };
+
+    function serve(items: RunItem[], current: Run) {
+      api['runs'].mockResolvedValue([current]);
+      api['runItems'].mockImplementation(async (id: string, after: number) =>
+        ({ runId: id, seq: items.at(-1)!.seq, items: items.filter(i => i.seq > after), more: false }));
+    }
+
+    it('shows them under the finished turn and sends the one picked as it reads, leaving the ticket where it is', async () => {
+      api['issue'].mockResolvedValue(ticket);
+      const current = idle({ agentGeneration: 2, seq: 8 });
+      const items = [...completedRetryItems, offered(7), item(8, 'text', { text: 'Retries now back off 3 times.' })];
+      serve(items, current);
+      api['sendMessage'].mockImplementation(async (_id: string, text: string) => {
+        items.push(item(9, 'user', { text }));
+        return { run: idle({ agentGeneration: 2, state: 'working', seq: 9 }), queued: false };
+      });
+      const { el, button, click, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const steps = el.querySelector<HTMLElement>('#tk-summary #tk-next-steps')!;
+      expect(text('#tk-next-steps-t')).toBe('Next steps · Ready for review');
+      expect(steps.textContent).toContain('What should I do next?');
+      expect(steps.querySelector('[role=list]')?.getAttribute('aria-label')).toBe('Next steps Claude Code suggests');
+      const merge = button('Merge into develop Recommended', steps)!;
+      expect(merge.getAttribute('aria-describedby')).toBe('tk-next-step-0');
+      expect(text('#tk-next-step-0', steps)).toBe('A local merge with --no-ff; nothing is pushed.');
+      expect(button('Open a pull request into develop', steps)!.getAttribute('aria-describedby')).toBeNull();
+      // Quick actions may already have read the choices for a suggested next status.
+      api['issueTransitions'].mockClear();
+      await click(merge);
+      // The step as it reads, without the agent's mark; a merge or a deployment isn't more work on the ticket.
+      expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, 'Merge into develop', [], 2,
+        { onlyAfterSwitch: false, resumeIfNeeded: false });
+      expect(api['issueTransitions']).not.toHaveBeenCalled();
+      expect(api['transitionIssue']).not.toHaveBeenCalled();
+      expect(el.querySelector('#tk-next-steps')).toBeNull();
+    });
+
+    it('lets the person write their own instead, keeping the steps until they send it', async () => {
+      const current = idle({ agentGeneration: 2, seq: 7 });
+      serve([...completedRetryItems, offered(7)], current);
+      const { el, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      box.value = 'Keep the draft.';
+      box.dispatchEvent(new Event('input'));
+      await click(button('Write your own', el.querySelector('#tk-next-steps')!));
+      expect(document.activeElement).toBe(box);
+      expect(box.value).toBe('Keep the draft.');
+      expect(api['sendMessage']).not.toHaveBeenCalled();
+      expect(el.querySelector('#tk-next-steps')).not.toBeNull();
+    });
+
+    it.each([
+      ['an earlier agent', [], { agentGeneration: 3 }],
+      ['the person who wrote since', [item(8, 'user', { text: 'Wait, check the cap first.' })], {}],
+      ['an agent still at work', [], { state: 'working' as const }],
+    ])('offers nothing for %s', async (_case, later, more) => {
+      serve([...completedRetryItems, offered(7), ...later], idle({ agentGeneration: 2, seq: 8, ...more }));
+      const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+      expect(el.querySelector('#tk-summary')?.textContent ?? '').not.toContain('Next steps');
+      expect(el.querySelector('#tk-next-steps')).toBeNull();
+    });
   });
 
   describe('follow-up messages', () => {

@@ -1,5 +1,5 @@
 import { ChangedFile, DevelopmentAgent, Run, RunDiff, RunItem } from '../../core/api/development.api';
-import { atWork, awaitsReview, byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, othersStay, parseChatChoices, permissionTitle, phaseOf, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, waitsForYou, workingOf } from './task.data';
+import { atWork, awaitsReview, byUrgency, chatQuestions, choiceOf, conversation, decisionLabel, diffLines, effortLabel, filesOf, folded, isStep, modelLine, needsYou, needsYouOn, nextSteps, othersStay, parseChatChoices, permissionTitle, phaseOf, planOf, usageLimit, questionMeta, runOfIssue, runPosition, runStatus, runsOfIssue, scopeOf, startChoices, subagentsOf, took, waitsForYou, workingOf } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -82,6 +82,67 @@ describe('nonblocking chat questions', () => {
       '1. First choice',
       '2. Second choice',
     ].join('\n'))?.options).toEqual(['First choice', 'Second choice']);
+  });
+});
+
+describe('next steps the agent offers', () => {
+  const current = run({ agent: 'claude-code', agentGeneration: 1 });
+  const offered = {
+    ...item(3, 'next-steps', {
+      stage: 'review',
+      agentGeneration: 1,
+      title: 'What next?',
+      actions: [{ label: 'Merge into develop', detail: 'A local merge, no push' }, { label: 'Open a pull request' }],
+    }),
+    itemId: 'next-steps-1-3',
+  };
+
+  it('offers the latest steps of the current agent, whichever agent it is', () => {
+    expect(nextSteps([item(1, 'user', { text: 'Fix it' }), offered], [], current)).toEqual({
+      itemId: offered.itemId,
+      stage: 'Ready for review',
+      question: 'What next?',
+      steps: [
+        { label: 'Merge into develop', detail: 'A local merge, no push' },
+        { label: 'Open a pull request', detail: '' },
+      ],
+    });
+    for (const agent of ['codex', 'cursor', 'copilot', 'antigravity']) {
+      expect(nextSteps([offered], [], { ...current, agent })?.itemId).toBe(offered.itemId);
+    }
+    const later = { ...item(5, 'next-steps', { ...offered.payload, stage: 'stage', title: '' }), itemId: 'next-steps-1-5' };
+    expect(nextSteps([offered, later], [], current)).toEqual(expect.objectContaining({
+      itemId: later.itemId, stage: 'Ready for staging', question: '',
+    }));
+    // What the agent says or does after them in the same turn changes nothing.
+    expect(nextSteps([offered, item(4, 'text', { text: 'Done.' }), item(5, 'usage', {}), item(6, 'plan', {})], [], current)
+      ?.itemId).toBe(offered.itemId);
+  });
+
+  it('stops offering them once anything is sent after them or another agent takes over', () => {
+    for (const later of [item(4, 'user', { text: 'Merge it' }), item(4, 'user', { text: 'Merge it', by: 'gaterook' }),
+      item(4, 'agent-switch', {})]) {
+      expect(nextSteps([offered, later], [], current)).toBeNull();
+    }
+    const queued = { id: 'queued', text: 'Merge it', at: offered.at, attachments: [], afterSeq: 3 };
+    expect(nextSteps([offered], [queued], current)).toBeNull();
+    expect(nextSteps([offered], [], { ...current, agentGeneration: 2 })).toBeNull();
+    expect(nextSteps([], [], current)).toBeNull();
+  });
+
+  it('offers nothing it can’t show as the agent meant it', () => {
+    const steps = (actions: unknown) => ({ ...offered, payload: { ...offered.payload, actions } });
+    for (const malformed of [
+      { ...offered, payload: { ...offered.payload, stage: 'deploy' } },
+      steps([]),
+      steps('Merge into develop'),
+      steps([{ label: '' }, { label: 7 }, null]),
+      steps(Array.from({ length: 5 }, (_, i) => ({ label: `Step ${i}` }))),
+    ]) {
+      expect(nextSteps([malformed], [], current)).toBeNull();
+    }
+    expect(nextSteps([steps([{ label: '' }, { label: 'Run the tests', detail: 3 }])], [], current)?.steps)
+      .toEqual([{ label: 'Run the tests', detail: '' }]);
   });
 });
 

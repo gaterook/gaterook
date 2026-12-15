@@ -409,6 +409,9 @@
           } @else {
             <p class="gw-timeline__meta">The final reply couldn’t load.</p>
           }
+          @if (!background && nextSteps(); as offered) {
+            <ng-container [ngTemplateOutlet]="nextStepChoices" [ngTemplateOutletContext]="{ $implicit: offered }" />
+          }
           @if (!open && !background && finishedActions(); as actions) {
             <ng-container [ngTemplateOutlet]="actions" />
           }
@@ -424,6 +427,32 @@
     }
   }
 }
+<!-- The next steps the agent offered for the ticket's new stage: a click sends the step as the person's message. -->
+<ng-template #nextStepChoices let-offered>
+  <section class="gw-stack gw-stack--sm" id="tk-next-steps" aria-labelledby="tk-next-steps-t">
+    <p class="gw-timeline__meta" id="tk-next-steps-t"><svg lucideIcon="route" class="gw-icon gw-icon--sm gw-fg-brand"></svg> Next steps · {{ offered.stage }}</p>
+    @if (offered.question) {
+      <p class="gw-text-small gw-wrap-anywhere">{{ offered.question }}</p>
+    }
+    <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Next steps ' + agent() + ' suggests'">
+      @for (step of offered.steps; track $index; let i = $index) {
+        @let choice = choiceOf(step.label);
+        <li class="gw-card gw-card--interactive" [class.gw-card--muted]="sending()">
+          <div class="gw-card__header">
+            <div class="gw-card__heading">
+              <button class="gw-card__link gw-text-ui gw-wrap-anywhere" type="button" [attr.aria-describedby]="step.detail ? 'tk-next-step-' + i : null" [attr.aria-disabled]="sending() ? 'true' : null" [title]="'Send to ' + agent()" (click)="pickNextStep.emit({ from: offered, step })">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
+              @if (step.detail) {
+                <p class="gw-card__description gw-wrap-anywhere" [attr.id]="'tk-next-step-' + i">{{ step.detail }}</p>
+              }
+            </div>
+            <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
+          </div>
+        </li>
+      }
+    </ul>
+    <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" [attr.aria-disabled]="sending() ? 'true' : null" (click)="pickNextStep.emit({ from: offered })">Write your own</button></div>
+  </section>
+</ng-template>
 <ng-template #chatAnswers>
   @if (chatQuestions(); as from) {
     @let single = from.questions.length === 1;
