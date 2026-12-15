@@ -12,13 +12,15 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
+import java.util.function.BinaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -267,30 +269,53 @@ public final class Worktrees {
 
   public Branches branches(Path folder) throws GitException {
     Path root = recordedProject(folder);
-    GitRunner.Result refs = git.run(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/heads/",
-        "refs/remotes/origin/");
+    var days = branchDays(root);
+    if (days.isEmpty()) return new Branches(List.of(), null);
+    // git-flow's develop first: there work starts from it, and main only takes releases, so it lags develop.
+    List<String> primary = List.of("develop", symbolic(root, "refs/remotes/origin/HEAD", "origin/"), "main", "master");
+    // Resolve the default before ranking the menu: its last fallback is still the first name alphabetically.
+    String preferred = Stream.concat(primary.stream(), Stream.of(symbolic(root, "HEAD", "")))
+        .filter(days::containsKey).findFirst().orElse(days.firstKey());
+
+    List<String> choices = new ArrayList<>(days.size());
+    for (String name : primary) {
+      if (!name.startsWith("dependabot/") && !name.startsWith("renovate/") && days.remove(name) != null) {
+        choices.add(name);
+      }
+    }
+    // Stable sorting keeps the map's alphabetical order for names of equal length on the same day.
+    days.entrySet().stream()
+        .sorted(Map.Entry.<String, String>comparingByValue().reversed().thenComparingInt(e -> e.getKey().length()))
+        .map(Map.Entry::getKey).forEachOrdered(choices::add);
+    return new Branches(List.copyOf(choices), preferred);
+  }
+
+  /** Latest local calendar day of either tip for each branch, in Git's sortable YYYY-MM-DD format. */
+  private TreeMap<String, String> branchDays(Path root) throws GitException {
+    String format = "--format=%(refname)%09%(symref)";
+    GitRunner.Result refs = git.run(root, GitRunner.TIMEOUT, Map.of("GIT_NO_LAZY_FETCH", "1"), "--no-replace-objects",
+        "for-each-ref", format + "%09%(committerdate:short-local)", "refs/heads/", "refs/remotes/origin/");
+    if (!refs.ok() || refs.cut()) {
+      // Missing commit objects or the extra date bytes must not make an otherwise readable list unavailable.
+      refs = git.run(root, "for-each-ref", format, "refs/heads/", "refs/remotes/origin/");
+    }
     if (!refs.ok() || refs.cut()) {
       throw new GitException("Could not list the repository's branches: " + (refs.cut() ? "too many references."
           : refs.problem()));
     }
-    TreeSet<String> names = new TreeSet<>();
+    TreeMap<String, String> days = new TreeMap<>();
     for (String line : refs.out().lines().toList()) {
       // Direct refs have an empty symref field. In particular origin/HEAD is an alias, not a branch.
-      if (!line.endsWith(" ")) {
-        continue;
-      }
-      String ref = line.stripTrailing();
+      String[] fields = line.split("\t", -1);
+      if (fields.length < 2 || !fields[1].isEmpty()) continue;
+      String ref = fields[0];
       String name = ref.startsWith("refs/heads/") ? ref.substring("refs/heads/".length())
           : ref.substring("refs/remotes/origin/".length());
       if (validBranch(name)) {
-        names.add(name);
+        days.merge(name, fields.length > 2 ? fields[2] : "", BinaryOperator.maxBy(Comparator.naturalOrder()));
       }
     }
-    // git-flow's develop first: there work starts from it, and main only takes releases, so it lags develop.
-    String preferred = names.isEmpty() ? null : Stream.of("develop", symbolic(root, "refs/remotes/origin/HEAD",
-        "origin/"), "main", "master", symbolic(root, "HEAD", "")).filter(names::contains).findFirst()
-        .orElse(names.first());
-    return new Branches(List.copyOf(names), preferred);
+    return days;
   }
 
   /** A directory or branch was taken before the run could claim it. */

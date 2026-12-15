@@ -54,7 +54,7 @@ export class GwRunBaseBranch {
   protected readonly options = computed(() => {
     const branches = this.remoteBranches() ?? (this.catalog.hasValue() ? this.catalog.value() : []);
     const base = this.base();
-    const values = base && !branches.includes(base) ? [base, ...branches] : branches;
+    const values = base && !branches.includes(base) ? [...branches, base] : branches;
     return values.map(value => ({ value, label: value }));
   });
 
