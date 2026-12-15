@@ -8,7 +8,14 @@
       <div class="work-between">
         <div class="work-identity gw-text-small gw-fg-muted">
           <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" data-pane-target="list" (click)="paneChange.emit('list')"><svg lucideIcon="list-todo" class="gw-icon gw-icon--sm"></svg> Tasks</button>
-          <span class="gw-mono">{{ k }}</span>
+          @if (issueUrl(); as url) {
+            <a class="gw-link gw-text-code work-source" [href]="url" (click)="openIssue($event, url)"
+              [attr.aria-label]="'Open ' + k + ' ' + where() + ' (opens in your browser)'">
+              {{ k }} <svg lucideIcon="external-link" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>
+            </a>
+          } @else {
+            <span class="gw-mono">{{ k }}</span>
+          }
           @if (shownIssue(); as ticket) {
             @if (ticket.projectName || ticket.projectKey) {<span class="work-source work-project"><span aria-hidden="true">/</span> {{ ticket.projectName || ticket.projectKey }}</span>}
             @if (ticket.type) {<span class="gw-text-caption">{{ ticket.type }}</span>}
