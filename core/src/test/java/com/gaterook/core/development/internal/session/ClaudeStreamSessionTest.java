@@ -370,8 +370,10 @@ class ClaudeStreamSessionTest {
       assertThat(args.contains("--allow-dangerously-skip-permissions")).isEqualTo(e.dangerous());
       assertThat(args).doesNotContain("--add-dir", "--dangerously-skip-permissions", "--resume");
       JsonNode settings = JSON.readTree(Files.readString(runDir.resolve("settings.json")));
+      assertAutoCompaction(settings);
       if (e.mode() == Mode.BYPASS) {
-        assertThat(settings.toString()).as("Bypass permissions adds nothing").isEqualTo("{}");
+        assertThat(settings.propertyNames()).containsExactlyInAnyOrder("autoCompactEnabled",
+            "precomputeCompactionEnabled", "env");
       } else {
         List<String> ask = strings(settings.at("/permissions/ask"));
         assertThat(ask).as("the repository's allow rules can't skip GateRook")
@@ -1595,7 +1597,10 @@ class ClaudeStreamSessionTest {
     session.configure(new Settings(Mode.BYPASS, "opus", "low", false, false));
     session.prompt(new Prompt("say first", List.of()));
     sink.turn();
-    assertThat(JSON.readTree(Files.readString(settings)).toString()).isEqualTo("{\"ultracode\":false,\"fastMode\":false}");
+    JsonNode explicit = JSON.readTree(Files.readString(settings));
+    assertThat(explicit.get("ultracode").booleanValue()).isFalse();
+    assertThat(explicit.get("fastMode").booleanValue()).isFalse();
+    assertAutoCompaction(explicit);
     assertThat(argv(lines("launches.jsonl").getLast())).containsSubsequence("--effort", "low");
 
     for (boolean enabled : List.of(true, false)) {
@@ -1617,7 +1622,16 @@ class ClaudeStreamSessionTest {
     session.prompt(new Prompt("say inherit", List.of()));
     sink.turn();
     assertThat(argv(lines("launches.jsonl").getLast())).contains("--resume");
-    assertThat(JSON.readTree(Files.readString(settings)).toString()).isEqualTo("{}");
+    JsonNode inherited = JSON.readTree(Files.readString(settings));
+    assertThat(inherited.has("ultracode")).isFalse();
+    assertThat(inherited.has("fastMode")).isFalse();
+    assertAutoCompaction(inherited);
+  }
+
+  private static void assertAutoCompaction(JsonNode settings) {
+    assertThat(settings.path("autoCompactEnabled").asBoolean(false)).isTrue();
+    assertThat(settings.path("precomputeCompactionEnabled").asBoolean(false)).isTrue();
+    assertThat(settings.at("/env/CLAUDE_CODE_AUTO_COMPACT_WINDOW").asString("")).isEqualTo("400000");
   }
 
   @Test
