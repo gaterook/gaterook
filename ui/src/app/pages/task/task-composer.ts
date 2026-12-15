@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, booleanAttribute, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TrackerScope } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -18,7 +18,7 @@ interface DraftDestination {
   readonly publishImages: boolean;
 }
 
-/** Overview and New ticket share the prompt, local attachments, drafting account and review flow. */
+/** New ticket's Create with AI: the prompt, its local attachments and the drafting account that prepares the ticket. */
 @Component({
   selector: 'gw-task-composer',
   imports: [RouterLink, GwIcon, GwAgentLogo, GwMenu, GwMenuTrigger, GwDraftAttachments],
@@ -48,9 +48,7 @@ export class GwTaskComposer {
 
   readonly destination = input.required<DraftDestination | null>();
   readonly loadingProjects = input.required<boolean>();
-  readonly inDialog = input(false, { transform: booleanAttribute });
   readonly focusPrompt = input(false);
-  protected readonly prefix = computed(() => this.inDialog() ? 'tk-new' : 'ov-new');
   readonly text = signal('');
   readonly files = new AttachmentDraft();
   readonly creating = signal(false);

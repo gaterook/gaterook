@@ -91,7 +91,10 @@ interface IssueRow {
 
 const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 
-/** Tasks groups current work by sprint and lists released tickets in tracker search order. */
+/**
+ * Tasks groups current work by sprint and lists released tickets in tracker search order. Overview shows this page as
+ * it is, with its own blocks projected above the header.
+ */
 @Component({
   selector: 'gw-tasks-page',
   imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwAgentsAtWork],

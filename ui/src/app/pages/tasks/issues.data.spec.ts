@@ -1,14 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateMeta } from '../../core/api/development.api';
-import { issueFieldsFromPrompt, issueKind, preferredTaskType, priorityMark, statusGroup, statusTone } from './issues.data';
-
-describe('issueFieldsFromPrompt', () => {
-  it('preserves an unbroken title at the GitHub limit and shortens it safely for Jira', () => {
-    const prompt = 'A'.repeat(253) + '🚀Z';
-    expect(issueFieldsFromPrompt(prompt, true)).toEqual({ summary: prompt, description: '' });
-    expect(issueFieldsFromPrompt(prompt, false)).toEqual({ summary: 'A'.repeat(253) + '…', description: prompt });
-  });
-});
+import { issueKind, preferredTaskType, priorityMark, statusGroup, statusTone } from './issues.data';
 
 describe('preferredTaskType', () => {
   const type = (name: string, hierarchyLevel?: number) => ({ id: name, name, fields: [], hierarchyLevel });

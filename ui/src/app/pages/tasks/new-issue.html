@@ -56,7 +56,7 @@
 
         @if (!agentDraft()) {
           <div id="tk-new-ai" role="tabpanel" aria-labelledby="tk-new-ai-tab" [hidden]="!ai()" class="gw-stack gw-stack--sm">
-            <gw-task-composer inDialog [destination]="draftDestination()" [loadingProjects]="readingScopes()" [focusPrompt]="!!initialTracker()" />
+            <gw-task-composer [destination]="draftDestination()" [loadingProjects]="readingScopes()" [focusPrompt]="!!initialTracker()" />
             <p class="gw-field__hint">Describe the task and add any screenshots. You can review the title and description before creating the ticket.</p>
           </div>
         }

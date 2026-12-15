@@ -6,7 +6,7 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { run } from '../task/task.fixtures';
-import { GwAgentsAtWork, planLine, runMoment } from './agents-at-work';
+import { GwAgentsAtWork, planLine } from './agents-at-work';
 
 describe('native agent progress', () => {
   it('shows only the steps reported by the agent', () => {
@@ -16,14 +16,6 @@ describe('native agent progress', () => {
     expect(planLine({ plan: { done: 1, total: 3, current: null } })).toBe('1 of 3 steps done');
     expect(planLine({ plan: { done: 3, total: 3, current: null } })).toBe('All 3 steps done');
     expect(planLine({ plan: { done: 1, total: 1, current: null } })).toBe('1 step done');
-  });
-
-  it('uses the conversation timestamps', () => {
-    const later = '2026-10-22T14:00:00Z';
-    expect(runMoment(run({ state: 'idle', endedAt: later }), true)).toEqual({ verb: 'finished', at: later });
-    expect(runMoment(run({ state: 'stopped', endedAt: later }), false)).toEqual({ verb: 'ended', at: later });
-    const started = run({ state: 'working', endedAt: null });
-    expect(runMoment(started, false)).toEqual({ verb: 'started', at: started.createdAt });
   });
 });
 

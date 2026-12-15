@@ -54,11 +54,6 @@ export function planLine(run: Pick<Run, 'plan'>): string | null {
   return plan.current ? `Step ${plan.done + 1} of ${plan.total}: ${plan.current}` : `${plan.done} of ${plan.total} steps done`;
 }
 
-export function runMoment(run: Run, review: boolean): { readonly verb: string; readonly at: string } {
-  if (review) return { verb: 'finished', at: run.endedAt ?? run.updatedAt };
-  return run.endedAt ? { verb: 'ended', at: run.endedAt } : { verb: 'started', at: run.createdAt };
-}
-
 /**
  * Agents at work (kit tasks.html): one compact row per run whose agent works or waits for the person, those that wait
  * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity. Finished

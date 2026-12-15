@@ -4,7 +4,7 @@ import { isAgentFilePaste, readPastedAttachments } from '../src/preload/pasted-a
 
 const unexpected = (): never => assert.fail('Unexpected clipboard read or file grant');
 
-it('accepts native screenshot and file pastes only in Overview, New ticket AI and chat prompts', (t) => {
+it('accepts native screenshot and file pastes only in the New ticket AI and chat prompts', (t) => {
   class Textarea {
     id = '';
   }
@@ -15,7 +15,7 @@ it('accepts native screenshot and file pastes only in Overview, New ticket AI an
   const accepts = (target: unknown, isTrusted = true, files: File[] = [new File(['log'], 'job.log')]) =>
     isAgentFilePaste({ target, isTrusted, clipboardData: { files } } as unknown as ClipboardEvent);
   const screenshot = new File(['bitmap'], 'image.png', { type: 'image/png' });
-  for (const id of ['tk-reply-text', 'ov-new-text', 'tk-new-text']) {
+  for (const id of ['tk-reply-text', 'tk-new-text']) {
     box.id = id;
     assert.ok(accepts(box, true, [screenshot]), id);
     assert.ok(accepts(box));
@@ -23,7 +23,8 @@ it('accepts native screenshot and file pastes only in Overview, New ticket AI an
     assert.equal(accepts(box, true, []), false);
     assert.equal(accepts({ id }), false);
   }
-  for (const id of ['ov-find', 'tk-new-desc']) {
+  // Overview's prompt (ov-new-text) left with its box: Overview shows Tasks, whose New ticket has the AI prompt.
+  for (const id of ['ov-find', 'ov-new-text', 'tk-new-desc']) {
     box.id = id;
     assert.equal(accepts(box), false);
   }
