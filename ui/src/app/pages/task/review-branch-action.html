@@ -1,8 +1,8 @@
 <div class="gw-menu-host">
-  <button type="button" class="gw-btn gw-btn--block" [id]="id()" aria-haspopup="dialog" [gwMenuTrigger]="chooser"
+  <button type="button" class="gw-btn gw-btn--block" [class.gw-btn--sm]="inline()" [id]="id()" aria-haspopup="dialog" [gwMenuTrigger]="chooser"
     [attr.aria-disabled]="unavailable() ? 'true' : null"
     [attr.aria-describedby]="unavailable() ? id() + '-reason' : null">
-    <span class="gw-truncate">{{ opener() }} · {{ agent() }}</span>
+    <span class="gw-truncate">{{ opener() }}<span [class.gw-sr-only]="inline()"> · {{ agent() }}</span></span>
     <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
   </button>
   <!-- The fields keep their own keys and clicks: the chooser's menu handling would take their options as its items. -->

@@ -409,8 +409,8 @@
           } @else {
             <p class="gw-timeline__meta">The final reply couldn’t load.</p>
           }
-          @if (!open && !background && reviewGuide(); as guide) {
-            <ng-container [ngTemplateOutlet]="guide" />
+          @if (!open && !background && finishedActions(); as actions) {
+            <ng-container [ngTemplateOutlet]="actions" />
           }
         </div>
         @if (e.summary) {

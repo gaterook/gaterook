@@ -13,6 +13,7 @@ import {
   input,
   linkedSignal,
   output,
+  resource,
   signal,
   untracked,
   viewChild,
@@ -133,6 +134,7 @@ interface ReplyTarget {
     .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
     .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
+    #tk-chat-actions { align-items: flex-start; margin-block-start: var(--gw-space-2); }
     .diff-tools { display: flex; align-items: center; gap: var(--gw-space-2); margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .diff-tools > .gw-search { flex: 1; }
     /* A diff clips its overflow, so without this the drawer would squeeze each file to fit instead of scrolling. */
@@ -549,6 +551,14 @@ export class TaskPage {
     if (this.phase() !== 'review') return false;
     return !this.run()?.turboCode || workersOf(this.agentItems()).every(w => w.status === 'processed');
   });
+  /** Both Quick actions locations show the same next status and refresh together when either menu opens. */
+  protected readonly quickChoices = resource({
+    params: () => {
+      const ticket = this.issue();
+      return ticket && this.showActions() && statusTone(ticket) !== 'success' ? ticket : undefined;
+    },
+    loader: ({ params }) => this.api.issueTransitions(params.connectionId, params.key),
+  });
   protected readonly files = computed(() => filesOf(this.diff()));
   protected readonly diffQuery = signal('');
   private readonly diffFileLimit = linkedSignal({ source: this.diffQuery, computation: () => DIFFS_PER_BATCH });
@@ -704,21 +714,18 @@ export class TaskPage {
     return prompt?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : prompt;
   });
 
-  protected readonly canGuideReview = computed(() => this.showActions() && !!this.suggestionRun() &&
-    !this.chatQuestions() && !this.queue().length && !this.busy() && !this.publicationPending());
+  private readonly finishedTurn = computed(() => this.showActions() && !!this.suggestionRun() &&
+    !this.chatQuestions() && !this.queue().length && !this.busy());
+  protected readonly canGuideReview = computed(() => this.finishedTurn() && !this.publicationPending());
+  protected readonly showChatActions = computed(() => {
+    const ticket = this.issue();
+    return !!ticket && statusGroup(ticket) !== 'review' && this.finishedTurn();
+  });
 
   protected draftReview(): void {
     if (!this.canGuideReview()) return;
+    this.askInChat();
     this.composer()?.appendPrompt(reviewPrompt(!this.diffError() && this.changedCount() > 0));
-    // The standalone composer grows upwards. Keep the diff button above it as the draft wraps.
-    if (!this.workspace()) afterNextRender(() => {
-      const guide = this.pageEl.querySelector('#tk-review-guide');
-      const composer = this.pageEl.querySelector('#tk-reply');
-      const main = this.pageEl.closest('main');
-      if (!guide || !composer || !main || !composer.contains(this.doc.activeElement)) return;
-      const overlap = guide.getBoundingClientRect().bottom - composer.getBoundingClientRect().top;
-      if (overlap > 0) main.scrollTop += overlap;
-    }, { injector: this.injector });
   }
 
   protected showStaging(): void {
@@ -1055,6 +1062,9 @@ export class TaskPage {
     const issue = this.issue();
     if (issue) {
       const current = { ...issue, status: updated.status, statusCategory: updated.statusCategory };
+      if (statusGroup(current) === 'review' && this.pageEl.querySelector('#tk-chat-actions :focus')) {
+        this.composer()?.focus();
+      }
       this.issue.set(current);
       this.known.remember(current);
       this.issueLoaded.emit(current);

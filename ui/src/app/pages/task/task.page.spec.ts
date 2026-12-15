@@ -413,7 +413,7 @@ describe('Task: the agent at work', () => {
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [], version: 4 }));
     const { el, click } = await open();
     expect(el.querySelector('#tk-review')).not.toBeNull();
-    expect(el.querySelector('#tk-review-guide')).toBeNull();
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
     const send = el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Also add a test"]')!;
     expect(send.closest('[hidden]')).toBeNull();
     await click(send);
@@ -904,7 +904,7 @@ describe('Task: the agent at work', () => {
     api['runItems'].mockResolvedValue({ runId: current.id, seq: 1, items: [question], more: false });
     const { el, click, button } = await open();
     const summary = el.querySelector('#tk-summary')!;
-    expect(button('Draft guide', summary)).toBeNull();
+    expect(summary.querySelector('#tk-chat-actions')).toBeNull();
     expect(summary.textContent?.match(/Which scope\?/g)).toHaveLength(1);
     await click(button('Project', summary));
     await click(button('Repository', summary));
@@ -1611,16 +1611,19 @@ describe('Task: scrolling', () => {
     inspector.getBoundingClientRect = () => new DOMRect(0, 72, 360, 800);
     row.getBoundingClientRect = () => new DOMRect(0, 280 - inspector.scrollTop, 360, 28);
     row.scrollIntoView = vi.fn();
-    const staging = button('Staging options');
-    await click(staging);
+    const staging = async () => {
+      await click(el.querySelector('[aria-controls="tk-more"]'));
+      await click(button('Staging options', el.querySelector('#tk-more')!));
+    };
+    await staging();
     expect(row.scrollIntoView).not.toHaveBeenCalled();
     expect(inspector.scrollTop).toBe(0);
     expect(document.activeElement).toBe(row);
     inspector.scrollTop = 700;
-    await click(staging);
+    await staging();
     expect(inspector.scrollTop).toBe(208);
     row.getBoundingClientRect = () => new DOMRect(0, 1000 - inspector.scrollTop, 360, 160);
-    await click(staging);
+    await staging();
     expect(inspector.scrollTop).toBe(288);
     expect(thread.scrollTop).toBe(1000);
     content.height += 100;
@@ -1788,22 +1791,65 @@ describe('Task: completed agent turn', () => {
     api['runDiff'].mockResolvedValue(DIFF);
   });
 
-  it('drafts a single editable walkthrough and sends it only through the selected chat', async () => {
+  it.each(['merge', 'pr'] as const)('offers %s under the finished chat and waits for confirmation there', async action => {
+    api['runs'].mockResolvedValue([idle({ state: 'ready', agentGeneration: 2 })]);
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
+    const { el, click, button } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
+    const summary = el.querySelector('#tk-summary')!;
+    const group = summary.querySelector('#tk-chat-actions')!;
+    expect(group?.getAttribute('aria-label')).toBe('Quick actions');
+    expect(button('Change task status', group)).not.toBeNull();
+    expect(summary.textContent).not.toContain('Draft guide');
+    const ids = [...el.querySelectorAll('[id]')].map(node => node.id).filter(id => id.startsWith('tk-'));
+    expect(new Set(ids).size).toBe(ids.length);
+    const opener = group.querySelector<HTMLButtonElement>(`#tk-chat-${action}`)!;
+    expect(opener.textContent).toBe(el.querySelector(`#tk-review-${action}`)!.textContent);
+    await click(opener);
+    const chooser = group.querySelector<HTMLElement>(`#${opener.getAttribute('aria-controls')}`)!;
+    expect(chooser.hidden).toBe(false);
+    expect(el.querySelector<HTMLElement>(`#tk-review-${action}-chooser`)!.hidden).toBe(true);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    await click(chooser.querySelector('.gw-popover__footer button'));
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
+      targets: { app: { branch: 'develop', sha: action === 'merge' ? 'local-tip' : 'remote-tip' } },
+      agentGeneration: 2,
+    });
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
+  });
+
+  it.each(['In Review', 'Peer review', 'Ready for QA'])('hides chat actions while the ticket status is %s', async status => {
+    const ticket = { ...ISSUE, key: 'ORD-482' };
+    api['issue'].mockResolvedValue({ ...ticket, status });
+    const { el, emit, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const summary = el.querySelector('#tk-summary')!;
+    expect(summary.textContent).toContain('Tests pass.');
+    expect(summary.querySelector('#tk-chat-actions')).toBeNull();
+    expect(summary.querySelector('.gw-alert, gw-review-branch-action, gw-issue-status')).toBeNull();
+    expect(el.querySelector('#tk-review-merge')).not.toBeNull();
+    api['issue'].mockResolvedValue(ticket);
+    emit('development.issue-status', ticket);
+    await settle();
+    expect(summary.querySelector('#tk-chat-actions')).not.toBeNull();
+  });
+
+  it('drafts a single editable walkthrough from More actions and sends it only through the selected chat', async () => {
     api['runs'].mockResolvedValue([idle({ state: 'ready', agentGeneration: 2 })]);
     const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const summary = el.querySelector('#tk-summary')!;
-    expect(summary.textContent).toContain('Review changes · 2 files, +14 −3');
-    expect(button('Staging options', summary)).toBeNull();
+    const more = el.querySelector('#tk-more')!;
+    expect(button('Staging options', more)).toBeNull();
     const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     box.value = 'Focus on timeouts.';
     box.dispatchEvent(new Event('input'));
-    const draft = button('Draft guide', summary);
+    await click(el.querySelector('[aria-controls="tk-more"]'));
+    const draft = button('Draft guide', more);
     await click(draft);
     expect(document.activeElement).toBe(box);
     const prompt = box.value;
     expect(prompt).toMatch(/^Focus on timeouts\.\n\nWalk me through/);
     expect(prompt).toContain('expected results');
     expect(prompt).toContain('Do not edit, merge, publish or deploy');
+    await click(el.querySelector('[aria-controls="tk-more"]'));
     await click(draft);
     expect(box.value).toBe(prompt);
     expect(api['sendMessage']).not.toHaveBeenCalled();
@@ -1813,20 +1859,20 @@ describe('Task: completed agent turn', () => {
     await click(el.querySelector('form[gwRunComposer] button[type="submit"]'));
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith('run_1', prompt + ' Include a slow response.', [], 2,
       { onlyAfterSwitch: false, resumeIfNeeded: true });
-    expect(el.querySelector('#tk-review-guide')).toBeNull();
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
   });
 
   it('opens the real diff and moves to the workspace staging row without sending a request', async () => {
     const { el, click, button, harness } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
     const pane = vi.fn();
     (harness.routeDebugElement!.componentInstance as TaskPage).paneChange.subscribe(pane);
-    const summary = el.querySelector('#tk-summary')!;
-    const opener = button('View diff', summary);
+    const opener = button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!);
     await click(opener);
     expect(el.querySelectorAll('#tk-diff[open] .gw-diff__filename')).toHaveLength(2);
     await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
     expect(document.activeElement).toBe(opener);
-    await click(button('Staging options', summary));
+    await click(el.querySelector('[aria-controls="tk-more"]'));
+    await click(button('Staging options', el.querySelector('#tk-more')!));
     expect(pane).toHaveBeenCalledWith('details');
     expect(document.activeElement?.textContent).toContain('Staging');
     expect(document.activeElement?.closest('gw-task-delivery')).toBeTruthy();
@@ -1838,11 +1884,11 @@ describe('Task: completed agent turn', () => {
     if (state === 'error') api['runDiff'].mockRejectedValue(new Error('Unavailable'));
     else api['runDiff'].mockResolvedValue({ ...DIFF, files: [], diff: '' });
     const { el, click, button } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
-    const summary = el.querySelector('#tk-summary')!;
-    expect(summary.textContent).toContain(state === 'error' ? 'Diff unavailable' : 'No file changes');
-    expect(button('View diff', summary)).toBeNull();
-    expect(button('Staging options', summary)).toBeNull();
-    await click(button('Draft guide', summary));
+    expect(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!)).toBeNull();
+    await click(el.querySelector('[aria-controls="tk-more"]'));
+    const more = el.querySelector('#tk-more')!;
+    expect(button('Staging options', more)).toBeNull();
+    await click(button('Draft guide', more));
     expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toContain('available evidence');
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
@@ -2072,6 +2118,12 @@ describe('Task: completed agent turn', () => {
       repositories: [{ ...PLAN.repositories[0], localMergeChanged: false }],
     });
     const { el, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const inline = el.querySelector<HTMLButtonElement>('#tk-chat-merge')!;
+    expect(inline.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector(`#tk-summary #${inline.getAttribute('aria-describedby')}`)?.textContent?.trim())
+      .toBe('There are no changes to merge.');
+    await click(inline);
+    expect(el.querySelector<HTMLElement>('#tk-chat-merge-chooser')!.hidden).toBe(true);
     const merge = branchAction(el, 'merge');
     expect(merge.trigger.getAttribute('aria-disabled')).toBe('true');
     expect(el.querySelector(`#${merge.trigger.getAttribute('aria-describedby')}`)?.textContent?.trim())
@@ -2197,7 +2249,7 @@ describe('Task: completed agent turn', () => {
     });
   });
 
-  it.each(['quick actions', 'header without a run'])('changes the Jira status directly from the %s', async entry => {
+  it.each(['quick actions', 'finished chat', 'header without a run'])('changes the Jira status directly from the %s', async entry => {
     const ticket = { ...ISSUE, key: 'ORD-482' };
     const move = { id: '31', label: 'Send for review', status: 'Peer Review', statusCategory: 'indeterminate' };
     api['issue'].mockResolvedValue(ticket);
@@ -2210,15 +2262,15 @@ describe('Task: completed agent turn', () => {
     const { el, text, click, button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const header = '.gw-page-header__meta .gw-badge';
     expect(text(header)).toBe('In Progress');
-    if (entry === 'quick actions') {
-      const quick = el.querySelector('#tk-review')!;
+    if (entry !== 'header without a run') {
+      const quick = el.querySelector(entry === 'finished chat' ? '#tk-chat-actions' : '#tk-review')!;
       const next = button('Move to Peer Review', quick);
       expect(next).toBeTruthy();
       expect(api['transitionIssue']).not.toHaveBeenCalled();
       await click(next);
       expect(next?.getAttribute('aria-disabled')).toBe('true');
       await click(next);
-      await click(quick.querySelector('[aria-controls="tk-quick-status"]'));
+      await click(quick.querySelector('gw-issue-status [aria-haspopup="menu"]'));
     } else {
       expect(api['issueTransitions']).not.toHaveBeenCalled();
       await click(el.querySelector(header));
@@ -2237,7 +2289,9 @@ describe('Task: completed agent turn', () => {
     accept(move);
     await settle();
     expect(text(header)).toBe(move.status);
-    if (entry === 'quick actions') expect(button('Move to Done', el.querySelector('#tk-review')!)).toBeTruthy();
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
+    if (entry === 'finished chat') expect(document.activeElement).toBe(el.querySelector('#tk-reply-text'));
+    if (entry !== 'header without a run') expect(button('Move to Done', el.querySelector('#tk-review')!)).toBeTruthy();
     expect(api['startRun']).not.toHaveBeenCalled();
     expect(api['resumeRun']).not.toHaveBeenCalled();
     expect(api['sendMessage']).not.toHaveBeenCalled();
@@ -2252,7 +2306,7 @@ describe('Task: completed agent turn', () => {
     const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     expect(el.querySelector('#tk-review')).toBeNull();
     expect(el.textContent).toContain('TurboCode workers');
-    expect(el.querySelector('#tk-review-guide')).toBeNull();
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
   });
 
   it('keeps an unanswered message visible with its incomplete plan between agent turns', async () => {

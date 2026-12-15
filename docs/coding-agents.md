@@ -567,9 +567,11 @@ A turn that ends while work the agent left running in the background still runs,
 
 ## 7. Quick actions
 
-At the end of a completed run, choose **Draft guide** under the summary. GateRook adds an editable request to your draft. Send it to ask the current agent for a read-only walkthrough with risks, steps to try locally, expected results and gaps in testing. The run keeps its existing permissions. If there is no diff, the request asks the agent to review the available evidence instead.
+When the agent finishes, you can merge, create a pull request or change the task status directly below the final message. These are the same controls as in **Quick actions** in the side panel. When the task is in the **In review** view, the controls stay in the side panel only.
 
-When files changed, **View diff** opens the run's changes. In the Tasks workspace, **Staging options** takes you to the staging row in **Delivery**. You can inspect a service request or choose **Request staging** there. Opening the row sends nothing.
+For a walkthrough, choose **More actions → Draft guide**. GateRook adds an editable request to your draft. Send it to ask the current agent for a read-only walkthrough with risks, steps to try locally, expected results and gaps in testing. The run keeps its existing permissions. If there is no diff, the request asks the agent to review the available evidence instead.
+
+When files changed, **Changes → View diff** opens the run's changes. In the Tasks workspace, **More actions → Staging options** takes you to the staging row in **Delivery**. You can inspect a service request or choose **Request staging** there. Opening the row sends nothing.
 
 Quick actions appear after the turn finishes, its reported plan is complete, and the coordinator has processed any TurboCode results. A run without a plan can also show quick actions. **Merge into…** and **Create pull request into…** each open a chooser with a branch field for every repository the action covers. A field starts on the task's base, which the list marks **Task base**. The chooser's button names what it sends, such as **Merge into develop and main**, and sends that request to the agent in the current task conversation. Escape or a click outside sends nothing. A local merge covers the repositories whose work isn't in their base yet: once every base holds the work, **Merge into…** stays unavailable with "There are no changes to merge."
 

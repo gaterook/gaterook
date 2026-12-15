@@ -1,6 +1,6 @@
 import {
   ChangeDetectionStrategy, Component, DestroyRef, afterRenderEffect, computed, effect, inject,
-  input, output, resource, signal, untracked, viewChild,
+  input, output, resource, ResourceRef, signal, untracked, viewChild,
 } from '@angular/core';
 import { DevelopmentApi, Issue, IssueTransition } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
@@ -93,6 +93,7 @@ export class GwIssueStatus {
   readonly issue = input.required<Issue>();
   readonly menuId = input.required<string>();
   readonly quickAction = input(false);
+  readonly quickChoices = input<ResourceRef<readonly IssueTransition[] | undefined>>();
   readonly disabled = input(false);
   /** The page follows the change even if the person switches run tabs before it finishes. */
   readonly changed = output<Promise<Issue | null>>();
@@ -106,10 +107,12 @@ export class GwIssueStatus {
   protected readonly saveError = signal('');
   protected focusLast = false;
   private readonly suggest = computed(() => this.quickAction() && this.tone() !== 'success');
-  protected readonly choices = resource({
-    params: () => this.suggest() || this.panel()?.open ? this.issue() : undefined,
+  private readonly shared = computed(() => this.suggest() ? this.quickChoices() : undefined);
+  private readonly localChoices = resource({
+    params: () => !this.shared() && (this.suggest() || this.panel()?.open) ? this.issue() : undefined,
     loader: ({ params }) => this.api.issueTransitions(params.connectionId, params.key),
   });
+  protected get choices() { return this.shared() ?? this.localChoices; }
   protected readonly next = computed(() => this.suggest() && this.choices.hasValue()
     ? nextTransition(this.issue(), this.choices.value()) : undefined);
 
