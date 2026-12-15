@@ -16,7 +16,36 @@
         </div>
         <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" data-pane-target="details" aria-controls="work-inspector" (click)="paneChange.emit('details')"><svg lucideIcon="panel-right-open" class="gw-icon gw-icon--sm"></svg> Details</button>
       </div>
-      <h2 class="gw-text-h1" id="work-title" tabindex="-1">{{ title() }}</h2>
+      @let source = reader();
+      @let summary = source?.summary();
+      @let canEdit = issue() && trackerKind() === 'jira' && issueEditing();
+      @if (canEdit && editingTitle() && issue(); as ticket) {
+        <h2 class="gw-sr-only" id="work-title" tabindex="-1">{{ title() }}</h2>
+        @if (source && summary && summary.kind === 'text') {
+          <gw-issue-field-editor [issue]="ticket" [field]="summary" [tracker]="tracker()"
+            (closed)="closeTitle()" (saved)="source.applyEdit(summary, $event); closeTitle()"
+            (conflicted)="source.fields.reload()" />
+        } @else {
+          <div class="work-between" (keydown.escape)="closeTitle()">
+            @if (!source || source.fields.isLoading()) {
+              <span role="status">Loading Jira summary…</span>
+            } @else if (source.fields.error()) {
+              <span role="alert">Couldn’t load the Jira summary. Cancel and try again.</span>
+            } @else {
+              <span role="status">This Jira title is read-only.</span>
+            }
+            <button class="gw-btn gw-btn--sm" type="button" (click)="closeTitle()">Cancel</button>
+          </div>
+        }
+      } @else {
+        <h2 class="gw-text-h1" id="work-title" tabindex="-1">
+          @if (canEdit && !source?.open() && (!source?.fields.hasValue() || summary?.kind === 'text')) {
+            <button type="button" [attr.aria-label]="'Edit Jira title: ' + title()" (click)="editTitle()">{{ title() }} <svg lucideIcon="pencil" class="gw-icon gw-icon--sm gw-fg-muted"></svg></button>
+          } @else {
+            {{ title() }}
+          }
+        </h2>
+      }
       <div class="work-status-line">
         @if (shownIssue(); as ticket) {
           <gw-issue-status [issue]="ticket" menuId="tk-status-menu" [disabled]="!!statusChange()" (changed)="ticketStatusChanged($event)" />
@@ -53,7 +82,7 @@
     @if (readSource() && issue(); as ticket) {
       <gw-task-issue-reader role="tabpanel" id="work-issue-reader" aria-labelledby="work-tab-issue" tabindex="0"
         [hidden]="!issueTab()" [issue]="ticket" [tracker]="tracker()" [jira]="trackerKind() === 'jira'"
-        [editing]="issueEditing()" [pictureUploads]="issuePictures()" [statusBusy]="!!statusChange()" (edited)="issueEdited()"
+        [editing]="issueEditing()" [editingTitle]="editingTitle()" [pictureUploads]="issuePictures()" [statusBusy]="!!statusChange()" (edited)="issueEdited()"
         (statusChanged)="ticketStatusChanged($event)" />
     } @else {
       <article class="work-reader" id="work-issue-reader" role="tabpanel" aria-labelledby="work-tab-issue" tabindex="0" [hidden]="!issueTab()">

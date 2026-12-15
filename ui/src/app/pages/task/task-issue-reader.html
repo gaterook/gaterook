@@ -125,7 +125,7 @@
     {{ shown(f) }}
   } @else {
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="'tk-field-' + f.id"
-      [attr.aria-label]="shown(f) + ', change ' + f.name" (click)="edit(f)">{{ shown(f) }}<svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg></button>
+      [attr.aria-label]="shown(f) + ', change ' + f.name" [disabled]="editingTitle()" (click)="edit(f)">{{ shown(f) }}<svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg></button>
   }
 </ng-template>
 
@@ -134,7 +134,7 @@
   <header class="work-between">
     <h3 class="gw-text-h2" [id]="heading">{{ f.name }}</h3>
     @if (f.kind !== 'readonly' && open() !== f.id) {
-      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="'tk-field-' + f.id" (click)="edit(f)"><svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg> Edit<span class="gw-sr-only"> {{ f.name }}</span></button>
+      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="'tk-field-' + f.id" [disabled]="editingTitle()" (click)="edit(f)"><svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg> Edit<span class="gw-sr-only"> {{ f.name }}</span></button>
     }
   </header>
 </ng-template>
