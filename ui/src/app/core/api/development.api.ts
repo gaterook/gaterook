@@ -702,6 +702,8 @@ export interface Run {
    * the agent goes on by itself, so an idle run with any works in the background. Older cores omit it.
    */
   readonly background?: number;
+  /** Whether an idle run still has work pending, including subagents and TurboCode workers. Older cores omit it. */
+  readonly pendingWork?: boolean;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;

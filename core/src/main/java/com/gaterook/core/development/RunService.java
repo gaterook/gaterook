@@ -48,6 +48,8 @@ import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.SettingStore;
 import com.gaterook.core.platform.Taint;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -168,7 +170,7 @@ public class RunService {
       long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
       List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput, int background,
-      boolean turboCode, int turboConcurrency) {}
+      boolean pendingWork, boolean turboCode, int turboConcurrency) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -416,6 +418,8 @@ public class RunService {
     }
   }
 
+  private record WorkerRevision(String runId, long generation, long seq) {}
+
   private final Trackers trackers;
   private final TrackerScopes scopes;
   private final AgentAccounts accounts;
@@ -429,6 +433,9 @@ public class RunService {
   private final TurboCode turbo;
   private final Map<ActiveRun, TurboWorker.Prepared> turboModels = new ConcurrentHashMap<>();
   private final Set<ActiveRun> turboReturns = ConcurrentHashMap.newKeySet();
+  /** Display only. Slot allocation always verifies current worker records. */
+  private final Cache<WorkerRevision, Boolean> workerActivity = CacheBuilder.newBuilder()
+      .maximumSize(MAX_ACTIVE).expireAfterWrite(Duration.ofSeconds(30)).build();
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
@@ -4117,12 +4124,15 @@ public class RunService {
     if (ActiveRun.IDLE.equals(state)) {
       state = r.getState();
     }
-    long latestSeq = r.getLastSeq();
-    if (verified && r.getTurboConcurrency() != null) latestSeq = Math.max(latestSeq, rows.maxSeq(r.getId()));
+    boolean turboCode = verified && r.getTurboConcurrency() != null;
+    long latestSeq = turboCode ? Math.max(r.getLastSeq(), rows.maxSeq(r.getId())) : r.getLastSeq();
+    int pendingApprovals = run == null ? 0 : approvals.getOrDefault(r.getId(), 0);
+    boolean pendingWork = run != null && ActiveRun.IDLE.equals(state) && !run.ending()
+        && (pendingApprovals > 0 || !run.vacant() || (turboCode && pendingWorkers(run, latestSeq)));
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
-        run == null ? 0 : approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(),
+        pendingApprovals, r.getMode(), r.getModel(), r.getEffort(),
         r.getUltraMode(), r.getFastMode(), r.getBranch(),
         r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
@@ -4133,8 +4143,23 @@ public class RunService {
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
         run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), run == null ? 0 : run.background(),
-        verified && r.getTurboConcurrency() != null,
-        verified && r.getTurboConcurrency() != null ? r.getTurboConcurrency() : 25);
+        pendingWork, turboCode, turboCode ? r.getTurboConcurrency() : 25);
+  }
+
+  /** Every worker update advances the run's stored sequence. A refresh for another run can reuse this answer. */
+  private boolean pendingWorkers(ActiveRun run, long seq) {
+    if (turboReturns.contains(run)) return true;
+    WorkerRevision revision = new WorkerRevision(run.id(), run.items().generation(), seq);
+    Boolean pending = workerActivity.getIfPresent(revision);
+    if (pending != null) return pending;
+    try {
+      boolean outstanding = turbo.outstanding(run.id(), revision.generation());
+      workerActivity.put(revision, outstanding);
+      return outstanding;
+    } catch (ProblemException e) {
+      // An unverifiable worker record must not hide other runs or make this account look free.
+      return true;
+    }
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {

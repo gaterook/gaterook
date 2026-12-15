@@ -159,9 +159,13 @@ export function needsYouOn(run: RunState, issueDone: boolean): boolean {
   return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !issueDone;
 }
 
-/** The runs on an account now: the ones whose agent still runs. */
+/** The runs keeping this account busy. An idle chat can stay open after its work ends. */
 export function runsOn(runs: readonly Run[] | null, accountId: string): readonly Run[] {
-  return (runs ?? []).filter((r) => r.accountId === accountId && active(r));
+  return (runs ?? []).filter((r) => {
+    if (r.accountId !== accountId || !active(r)) return false;
+    if (r.state !== 'idle') return true;
+    return r.pendingWork ?? (!!r.waiting || !!r.approvals || !!r.queue?.length || inBackground(r));
+  });
 }
 
 /** "Free now", "1 run now", "2 runs now". */

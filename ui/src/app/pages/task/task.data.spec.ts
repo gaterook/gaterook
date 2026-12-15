@@ -247,6 +247,40 @@ describe('startChoices', () => {
     });
   });
 
+  it('counts busy runs per account, including separate runs on the same issue, and skips empty idle chats', () => {
+    const idle = (id: string, more: Partial<Run> = {}) => run({ id, accountId: 'a1', state: 'idle', ...more });
+    const message = { id: 'q1', text: 'Continue', attachments: [], at: '2026-10-22T14:00:00Z' };
+    const runs = [
+      run({ id: 'starting', accountId: 'a1', state: 'starting' }),
+      run({ id: 'working', accountId: 'a1' }),
+      idle('question', { waiting: 'question' }),
+      idle('permission', { waiting: 'permission' }),
+      idle('approval', { approvals: 1 }),
+      idle('queued', { queue: [message] }),
+      idle('background', { background: 2 }),
+      idle('finished'),
+      idle('empty', { queue: [], background: 0 }),
+      idle('switched', { needsContext: true }),
+      run({ id: 'other', accountId: 'a2', key: 'ORD-482' }),
+    ];
+    const choices = startChoices(agents, runs, () => '16:00', Date.parse('2026-10-22T14:00:01Z'));
+    expect(choices[0].note).toBe('7 runs now');
+    expect(choices[1].note).toBe('1 run now, on ORD-482');
+  });
+
+  it('shows a free account when its only chat is idle, even with unfinished plan steps', () => {
+    const chat = run({ accountId: 'a1', state: 'idle', plan: { done: 2, total: 3, current: 'Review' } });
+    expect(startChoices(agents, [chat], () => '16:00', 0)[0].note).toBe('Free now');
+  });
+
+  it('counts an idle run while the core reports pending work and ignores ended runs', () => {
+    const chat = run({ accountId: 'a1', state: 'idle', pendingWork: true });
+    const note = (r: Run) => startChoices(agents, [r], () => '16:00', 0)[0].note;
+    expect(note(chat)).toBe('1 run now, on PAY-311');
+    expect(note({ ...chat, pendingWork: false })).toBe('Free now');
+    expect(note({ ...chat, state: 'stopped' })).toBe('Free now');
+  });
+
   it('frees an account once its usage limit has passed', () => {
     const later = startChoices(agents, [], () => '16:00', Date.parse('2026-10-22T14:00:01Z'));
     expect(later.find((c) => c.accountId === 'a2')).toMatchObject({
