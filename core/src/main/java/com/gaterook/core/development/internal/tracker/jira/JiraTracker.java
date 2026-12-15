@@ -134,6 +134,8 @@ public class JiraTracker implements IssueTracker {
   private final JsonMapper json;
   /** The sites' field ids, by connection, API address and login. */
   private final Map<String, FieldIds> fieldIds = new ConcurrentHashMap<>();
+  /** When a site last refused to order by Rank (no Jira Software), by the same key; it is asked again after a while. */
+  private final Map<String, Long> withoutRank = new ConcurrentHashMap<>();
 
   public JiraTracker(TrackerHttp http, TrackerCursors cursors, JsonMapper json) {
     this.http = http;
@@ -328,7 +330,28 @@ public class JiraTracker implements IssueTracker {
     return new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
   }
 
+  /**
+   * One page of a search. In {@link IssueSort#RANK} on a site that can't order by Rank (Jira without Jira Software
+   * answers 400), the same page comes the recently updated first, and the site is remembered for a while.
+   */
   private Reply search(Link link, Jql.Filter query, IssueSort sort, String field, Phase phase, String start, int size) {
+    String site = site(link);
+    Long refused = withoutRank.get(site);
+    boolean ranks = refused == null || System.nanoTime() - refused >= FIELD_IDS_FRESH.toNanos();
+    IssueSort order = sort == IssueSort.RANK && !ranks ? IssueSort.UPDATED : sort;
+    Reply reply = searchIn(link, query, order, field, phase, start, size);
+    if (order == IssueSort.RANK && reply.status() == 400) {
+      Reply updated = searchIn(link, query, IssueSort.UPDATED, field, phase, start, size);
+      // Another refusal, such as openSprints() a site doesn't offer, stays the caller's to handle.
+      if (updated.status() >= 200 && updated.status() < 300) {
+        withoutRank.put(site, System.nanoTime());
+        return updated;
+      }
+    }
+    return reply;
+  }
+
+  private Reply searchIn(Link link, Jql.Filter query, IssueSort sort, String field, Phase phase, String start, int size) {
     String filter = query.predicate();
     if (phase != Phase.ALL) {
       // The site's field id also works on sites where several fields are named Sprint.
@@ -682,8 +705,13 @@ public class JiraTracker implements IssueTracker {
    * for {@link #FIELD_IDS_FRESH}, so an issue read doesn't ask Jira for them every time. A connection's other site or
    * account reads them again; a failed read is never kept.
    */
+  /** A site as the caches know it: its connection, API address and login. */
+  private static String site(Link link) {
+    return link.connectionId() + "\n" + link.apiUrl() + "\n" + Objects.toString(link.login(), "");
+  }
+
   private FieldIds fieldIds(Link link, boolean reportFailure) {
-    String site = link.connectionId() + "\n" + link.apiUrl() + "\n" + Objects.toString(link.login(), "");
+    String site = site(link);
     long now = System.nanoTime();
     FieldIds known = fieldIds.get(site);
     if (known != null && now - known.at() < FIELD_IDS_FRESH.toNanos()) {

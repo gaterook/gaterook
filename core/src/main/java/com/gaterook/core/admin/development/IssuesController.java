@@ -90,7 +90,8 @@ class IssuesController {
       case "updated" -> IssueSort.UPDATED;
       case "newest" -> IssueSort.NEWEST;
       case "oldest" -> IssueSort.OLDEST;
-      default -> throw ApiRequestException.unprocessable("Unknown issue order", "Choose filter, updated, newest or oldest.", "/sort");
+      case "rank" -> IssueSort.RANK;
+      default -> throw ApiRequestException.unprocessable("Unknown issue order", "Choose filter, rank, updated, newest or oldest.", "/sort");
     };
   }
 

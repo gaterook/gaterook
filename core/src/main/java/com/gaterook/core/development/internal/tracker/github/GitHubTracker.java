@@ -185,8 +185,9 @@ public class GitHubTracker implements IssueTracker {
       JsonNode at = cursors.open("github-issues", link.connectionId(), request, cursor);
       return pageOf(link, request, openUrl(link, at), "issues".equals(at.path("m").asString("")));
     }
-    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=" + state + "&sort=" + sort.field()
-        + "&direction=" + sort.direction() + "&per_page=" + PAGE));
+    IssueSort by = sort.withoutRank();
+    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=" + state + "&sort=" + by.field()
+        + "&direction=" + by.direction() + "&per_page=" + PAGE));
     if (reply.status() == 403 || reply.status() == 404 || reply.status() == 422) {
       // A token whose type /issues refuses (fine-grained tokens on some servers): the search finds the same issues.
       return pageOf(link, request, uri(link, "/search/issues?q=" + enc("is:issue is:" + state + " assignee:@me")
@@ -223,8 +224,10 @@ public class GitHubTracker implements IssueTracker {
     return typed.length() > 200 ? typed.substring(0, 200) : typed;
   }
 
+  /** GitHub has no rank: {@link IssueSort#RANK} lists the recently updated first. */
   private static String searchOrder(IssueSort sort) {
-    return "&sort=" + sort.field() + "&order=" + sort.direction();
+    IssueSort by = sort.withoutRank();
+    return "&sort=" + by.field() + "&order=" + by.direction();
   }
 
   private IssuePage searchPage(Link link, String scope, String query, String cursor, IssueSort sort) {

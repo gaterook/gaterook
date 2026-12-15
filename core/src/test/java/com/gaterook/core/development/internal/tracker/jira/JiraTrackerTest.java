@@ -387,6 +387,56 @@ class JiraTrackerTest {
             "created <= now() ORDER BY created DESC", "created <= now() ORDER BY created DESC");
   }
 
+  @Test
+  void rankListsBothSprintPhasesInTheBoardsOrder() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> asCloud(r,
+        "{\"issues\":[" + JiraTrackerContractTest.issue("PAY-1", false) + "],\"isLast\":true}"));
+
+    IssuePage page = jira.myIssues(cloud(EMAIL), null, IssueSort.RANK);
+
+    assertThat(page.items()).extracting(Issue::key).containsExactly("PAY-1");
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly(Jql.MINE + " AND cf[321] IN openSprints() ORDER BY Rank ASC",
+            Jql.MINE + " AND (cf[321] NOT IN openSprints() OR cf[321] is EMPTY) ORDER BY Rank ASC");
+  }
+
+  @Test
+  void aSiteThatCannotOrderByRankListsTheRecentlyUpdatedFirstAndIsNotAskedAgainForAWhile() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> r.getUrl().queryParameter("jql").contains("ORDER BY Rank")
+        ? TrackerServer.json(400, "{\"errorMessages\":[\"Field 'Rank' does not exist or you do not have permission to view it.\"]}")
+        : asCloud(r, "{\"issues\":[" + JiraTrackerContractTest.issue("PAY-1", false) + "],\"isLast\":true}"));
+
+    IssuePage first = jira.myIssues(cloud(EMAIL), null, IssueSort.RANK);
+    IssuePage again = jira.myIssues(cloud(EMAIL), null, IssueSort.RANK);
+
+    assertThat(first.items()).extracting(Issue::key).containsExactly("PAY-1");
+    assertThat(again.items()).extracting(Issue::key).containsExactly("PAY-1");
+    String active = Jql.MINE + " AND cf[321] IN openSprints() ORDER BY ";
+    String other = Jql.MINE + " AND (cf[321] NOT IN openSprints() OR cf[321] is EMPTY) ORDER BY ";
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly(active + "Rank ASC", active + "updated DESC", other + "updated DESC",
+            active + "updated DESC", other + "updated DESC");
+  }
+
+  @Test
+  void aSiteWithoutOpenSprintsStillListsByRankAndIsNotTakenForOneWithoutRank() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> r.getUrl().queryParameter("jql").contains("openSprints()")
+        ? TrackerServer.json(400, "{\"errorMessages\":[\"Unable to find JQL function 'openSprints()'.\"]}")
+        : asCloud(r, "{\"issues\":[" + JiraTrackerContractTest.issue("PAY-1", false) + "],\"isLast\":true}"));
+
+    jira.myIssues(cloud(EMAIL), null, IssueSort.RANK);
+    IssuePage again = jira.myIssues(cloud(EMAIL), null, IssueSort.RANK);
+
+    assertThat(again.items()).extracting(Issue::key).containsExactly("PAY-1");
+    String active = Jql.MINE + " AND cf[321] IN openSprints() ORDER BY ";
+    String all = Jql.MINE + " ORDER BY Rank ASC";
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly(active + "Rank ASC", active + "updated DESC", all, active + "Rank ASC", active + "updated DESC", all);
+  }
+
   private void sprintField() {
     server.json("GET", "/rest/api/2/field", 200, """
         [{"id":"customfield_321","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]

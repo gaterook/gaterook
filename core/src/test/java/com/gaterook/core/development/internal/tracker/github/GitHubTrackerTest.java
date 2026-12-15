@@ -164,6 +164,22 @@ class GitHubTrackerTest {
   }
 
   @Test
+  void rankListsTheRecentlyUpdatedFirstAsGitHubHasNoRank() {
+    server.json("GET", "/api/v3/issues", 200, "[]");
+    server.json("GET", "/api/v3/search/issues", 200, "{\"items\":[]}");
+
+    github.myIssues(link(Map.of()), null, IssueSort.RANK);
+    github.search(link(Map.of()), "orders", null, IssueSort.RANK);
+
+    var list = server.to("GET", "/api/v3/issues").getFirst().getUrl();
+    assertThat(list.queryParameter("sort")).isEqualTo("updated");
+    assertThat(list.queryParameter("direction")).isEqualTo("desc");
+    var search = server.to("GET", "/api/v3/search/issues").getFirst().getUrl();
+    assertThat(search.queryParameter("sort")).isEqualTo("updated");
+    assertThat(search.queryParameter("order")).isEqualTo("desc");
+  }
+
+  @Test
   void anIssueNamesItsRepositoryAsItsProjectHasNoTypeAndOpenIsNewWhileClosedIsDone() {
     server.on("GET", "/api/v3/issues", r -> TrackerServer.json(200, "[" + issue(api(), 1) + ","
         + issue(api(), 2).replace("\"state\":\"open\"", "\"state\":\"closed\"") + "]"));

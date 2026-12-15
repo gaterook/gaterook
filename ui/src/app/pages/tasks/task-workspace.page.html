@@ -22,7 +22,7 @@
             </div>
             <button #filterButton class="gw-btn gw-btn--icon" type="button" aria-haspopup="dialog" aria-controls="work-filters" title="Filter tasks"
               [attr.aria-label]="filterLabel()"
-              (click)="site.value = siteFilter(); attention.checked = attentionOnly(); type.value = typeFilter(); filtersDialog.open(filterButton)">
+              (click)="site.value = siteFilter(); attention.checked = attentionOnly(); type.value = typeFilter(); sprint.value = sprintFilter(); filtersDialog.open(filterButton)">
               <svg lucideIcon="list-filter" class="gw-icon"></svg>
             </button>
           </div>
@@ -87,55 +87,118 @@
               <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks/trackers">Open Ticket systems</a>
             </div></div>
           }
+          <!-- The list's sections (In work, In review, Up next, Later; Done under its view), each a heading that folds it,
+               then its tasks; Up next and Later group theirs under a band per sprint. The rows are the same everywhere. -->
+          <ng-template #issueRow let-row>
+            <li><button type="button" class="work-issue" [title]="row.issue.title"
+              [attr.aria-current]="selected()?.connectionId === row.issue.connectionId && selected()?.key === row.issue.key ? 'true' : null"
+              (click)="select(row.issue)">
+              <span class="work-issue-top"><span class="work-issue-title" [title]="row.issue.title">{{ row.issue.title }}</span>
+                @if (row.duplicate) { <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="row.host">{{ row.host }}</span> }
+                @if (row.attention; as attention) {
+                  <span class="gw-badge gw-badge--sm gw-badge--warning" data-attention-icon [title]="row.activityLabel">
+                    <svg [lucideIcon]="attention.icon || 'user-check'" class="gw-icon gw-badge__icon" aria-hidden="true"></svg>
+                    Needs you<span class="gw-sr-only">, {{ row.activityLabel }}</span>
+                  </span>
+                } @else if (row.working) {
+                  <span class="work-source gw-fg-info" data-working-icon [title]="row.activityLabel">
+                    <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-sr-only">AI working</span>
+                  </span>
+                }
+              </span>
+              <span class="work-issue-meta gw-text-caption gw-fg-muted">
+                <span class="work-key gw-mono" [title]="row.issue.key">{{ row.issue.key }}</span>
+                <span class="work-issue-type" [title]="row.type">
+                  <svg [lucideIcon]="row.typeIcon" class="gw-icon gw-icon--sm" [class.gw-fg-danger]="row.typeIcon === 'bug'" [class.gw-fg-success]="row.typeIcon === 'bookmark'" [class.gw-fg-info]="row.typeIcon === 'square-check'"></svg><span>{{ row.type }}</span>
+                </span>
+                <span [class]="'gw-badge gw-badge--sm gw-badge--' + row.tone" [title]="row.issue.status">{{ row.issue.status }}</span>
+                <span class="work-plan-readout" [title]="row.planHint">
+                  <span>AI<span class="work-plan-word"> plan</span></span>
+                  @if (row.plan; as plan) {
+                    <span class="gw-progress gw-progress--sm" [class.gw-progress--success]="plan.done === plan.total" [style.--gw-progress]="plan.done / plan.total" aria-hidden="true"><span class="gw-progress__bar"></span></span>
+                  }
+                  <span class="gw-tabular">{{ row.planText }}</span>
+                </span>
+              </span>
+            </button></li>
+          </ng-template>
           @if (filtered().length) {
-            <ul aria-label="Issues">
-              @for (row of filtered(); track row.id) {
-                <li><button type="button" class="work-issue" [title]="row.issue.title"
-                  [attr.aria-current]="selected()?.connectionId === row.issue.connectionId && selected()?.key === row.issue.key ? 'true' : null"
-                  (click)="select(row.issue)">
-                  <span class="work-issue-top"><span class="work-issue-title" [title]="row.issue.title">{{ row.issue.title }}</span>
-                    @if (row.duplicate) { <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="row.host">{{ row.host }}</span> }
-                    @if (row.attention; as attention) {
-                      <span class="gw-badge gw-badge--sm gw-badge--warning" data-attention-icon [title]="row.activityLabel">
-                        <svg [lucideIcon]="attention.icon || 'user-check'" class="gw-icon gw-badge__icon" aria-hidden="true"></svg>
-                        Needs you<span class="gw-sr-only">, {{ row.activityLabel }}</span>
-                      </span>
-                    } @else if (row.working) {
-                      <span class="work-source gw-fg-info" data-working-icon [title]="row.activityLabel">
-                        <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-sr-only">AI working</span>
+            <div class="work-groups" aria-label="Issues" role="group">
+              @for (section of sections(); track section.id) {
+                <section class="work-group" [attr.data-section]="section.id" [attr.aria-labelledby]="'work-section-' + section.id">
+                  <h2 class="work-group__head">
+                    @if (section.foldable) {
+                      <button type="button" class="work-group__toggle" [id]="'work-section-' + section.id" [attr.aria-expanded]="section.expanded"
+                        [attr.aria-controls]="'work-section-' + section.id + '-tasks'" (click)="toggleSection(section)">
+                        <svg [lucideIcon]="section.expanded ? 'chevron-down' : 'chevron-right'" class="gw-icon gw-icon--sm work-group__chevron"></svg>
+                        <ng-container [ngTemplateOutlet]="sectionTitle" [ngTemplateOutletContext]="{ $implicit: section }" />
+                      </button>
+                    } @else {
+                      <span class="work-group__title" [id]="'work-section-' + section.id">
+                        <ng-container [ngTemplateOutlet]="sectionTitle" [ngTemplateOutletContext]="{ $implicit: section }" />
                       </span>
                     }
-                  </span>
-                  <span class="work-issue-meta gw-text-caption gw-fg-muted">
-                    <span class="work-key gw-mono" [title]="row.issue.key">{{ row.issue.key }}</span>
-                    <span class="work-issue-type" [title]="row.type">
-                      <svg [lucideIcon]="row.typeIcon" class="gw-icon gw-icon--sm" [class.gw-fg-danger]="row.typeIcon === 'bug'" [class.gw-fg-success]="row.typeIcon === 'bookmark'" [class.gw-fg-info]="row.typeIcon === 'square-check'"></svg><span>{{ row.type }}</span>
-                    </span>
-                    <span [class]="'gw-badge gw-badge--sm gw-badge--' + row.tone" [title]="row.issue.status">{{ row.issue.status }}</span>
-                    <span class="work-plan-readout" [title]="row.planHint">
-                      <span>AI<span class="work-plan-word"> plan</span></span>
-                      @if (row.plan; as plan) {
-                        <span class="gw-progress gw-progress--sm" [class.gw-progress--success]="plan.done === plan.total" [style.--gw-progress]="plan.done / plan.total" aria-hidden="true"><span class="gw-progress__bar"></span></span>
+                  </h2>
+                  <div class="work-group__tasks" [id]="'work-section-' + section.id + '-tasks'" [hidden]="!section.expanded">
+                    @if (section.groups; as groups) {
+                      @for (group of groups; track group.id; let groupIndex = $index) {
+                        @let headId = 'work-section-' + section.id + '-group-' + groupIndex;
+                        <h3 class="work-sprint" [class.work-sprint--current]="group.current" [id]="headId" [attr.title]="group.why || null">
+                          <svg [lucideIcon]="group.kind === 'sprint' ? 'iteration-cw' : group.kind === 'no-sprint' ? 'list-todo' : 'inbox'"
+                            class="gw-icon gw-icon--sm" [class.gw-fg-info]="group.current" [class.gw-fg-muted]="!group.current"></svg>
+                          <span class="work-sprint__name">{{ group.title }}</span>
+                          @if (group.badge; as badge) {
+                            <span class="gw-badge gw-badge--sm" [class.gw-badge--info]="group.current" [class.gw-badge--neutral]="!group.current">{{ badge }}</span>
+                          }
+                          <span class="work-sprint__when gw-text-caption gw-fg-muted" [attr.title]="group.range || null">{{ group.when }}@if (group.range) {<span class="gw-sr-only">, {{ group.range }}</span>}@if (group.why) {<span class="gw-sr-only">. {{ group.why }}</span>}</span>
+                          <span class="gw-counter gw-counter--muted">{{ group.rows.length }}<span class="gw-sr-only"> {{ group.rows.length === 1 ? 'task' : 'tasks' }}</span></span>
+                        </h3>
+                        <ul [attr.aria-labelledby]="headId">
+                          @for (row of group.rows; track row.id) { <ng-container [ngTemplateOutlet]="issueRow" [ngTemplateOutletContext]="{ $implicit: row }" /> }
+                        </ul>
                       }
-                      <span class="gw-tabular">{{ row.planText }}</span>
-                    </span>
-                  </span>
-                </button></li>
+                    } @else {
+                      <ul [attr.aria-labelledby]="'work-section-' + section.id">
+                        @for (row of section.rows; track row.id) { <ng-container [ngTemplateOutlet]="issueRow" [ngTemplateOutletContext]="{ $implicit: row }" /> }
+                      </ul>
+                    }
+                  </div>
+                </section>
               }
-            </ul>
+            </div>
           } @else if (!pending() && !connectionError() && !errors().length) {
             <div class="gw-empty gw-empty--compact" role="status">
-              <p class="gw-empty__title">{{ narrowing() && inThisView().length ? 'No matching tasks' : emptyView() }}</p>
-              @if (narrowing()) {
+              @if (narrowing() && inThisView().length && elsewhere()) {
+                <p class="gw-empty__title">No matching tasks {{ emptyView().label.toLowerCase().startsWith('in ') ? emptyView().label.toLowerCase() : 'in ' + emptyView().label }}</p>
+                <p class="gw-empty__text">{{ elsewhere() }} {{ elsewhere() === 1 ? 'task' : 'tasks' }} in other sections {{ elsewhere() === 1 ? 'matches' : 'match' }}.</p>
+                <button type="button" class="gw-btn gw-btn--sm" (click)="showView('open')">Show all matches</button>
+              } @else if (narrowing() && inThisView().length) {
+                <p class="gw-empty__title">No matching tasks</p>
                 <button type="button" class="gw-btn gw-btn--sm" (click)="clearFilters()">Clear search and filters</button>
-              } @else if (statusView() !== 'open') {
-                <p class="gw-empty__text">Tasks move here when their status changes.</p>
-                <button type="button" class="gw-btn gw-btn--sm" (click)="showView('open'); moreViewsButton.focus()">Show open tasks</button>
               } @else {
-                <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Browse the issue catalog</a>
+                <p class="gw-empty__title">{{ emptyView().empty }}</p>
+                @if (narrowing()) {
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="clearFilters()">Clear search and filters</button>
+                } @else if (statusView() !== 'open') {
+                  <p class="gw-empty__text">{{ emptyView().hint }}</p>
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="showView('open'); moreViewsButton.focus()">Show all open tasks</button>
+                } @else {
+                  <a class="gw-link" routerLink="/tasks" [queryParams]="{view: 'catalog'}">Browse the issue catalog</a>
+                }
               }
             </div>
           }
+          <!-- A section's icon, name and count, and one note: how many of its tasks need you, or how Up next is ordered. -->
+          <ng-template #sectionTitle let-section>
+            <svg [lucideIcon]="section.icon" [class]="'gw-icon gw-icon--sm ' + section.tone"></svg>
+            <span class="work-group__label gw-text-overline">{{ section.label }}</span>
+            <span class="gw-counter">{{ section.rows.length }}<span class="gw-sr-only">{{ section.rows.length === section.total ? '' : ' of ' + section.total }} {{ section.total === 1 ? 'task' : 'tasks' }}</span></span>
+            @if (section.waiting) {
+              <span class="gw-badge gw-badge--sm gw-badge--warning work-group__note"><svg lucideIcon="user-check" class="gw-icon gw-badge__icon" aria-hidden="true"></svg>{{ section.waiting }} need{{ section.waiting === 1 ? 's' : '' }} you</span>
+            } @else if (section.note) {
+              <span class="work-group__note gw-text-caption gw-fg-muted">{{ section.note }}</span>
+            }
+          </ng-template>
           @if (pending()) { <p class="gw-empty gw-empty--compact gw-text-small" role="status">{{ shownListing().hasCursor() && !filtered().length ? 'Searching more tasks…' : 'Loading tasks…' }}</p> }
           @if (more()) {
             <div class="gw-empty gw-empty--compact"><button type="button" class="gw-btn gw-btn--sm" (click)="shownListing().reveal()" [disabled]="pending()">Load more tasks</button></div>
@@ -158,15 +221,23 @@
       }
     </div>
     <dialog id="work-filters" gwDialog #filtersDialog="gwDialog" class="gw-dialog gw-dialog--sm" aria-labelledby="work-filter-title">
-      <form method="dialog" (submit)="siteFilter.set(site.value); attentionOnly.set(attention.checked); typeFilter.set(type.value)">
+      <form method="dialog" (submit)="siteFilter.set(site.value); attentionOnly.set(attention.checked); typeFilter.set(type.value); sprintFilter.set(sprint.value)">
         <header class="gw-dialog__header"><h2 class="gw-dialog__title" id="work-filter-title">Filter tasks</h2></header>
         <div class="gw-dialog__body gw-stack">
           <label class="gw-field" [hidden]="connections().length < 2"><span class="gw-field__label">Ticket system</span>
-            <select class="gw-select" #site><option value="">All {{ defaultLabel() }} sites</option>
+            <select class="gw-select" id="work-filter-site" #site><option value="">All {{ defaultLabel() }} sites</option>
               @for (c of connections(); track c.id) { <option [value]="c.id">{{ c.label }} · {{ hostName(c.baseUrl) }}</option> }
             </select>
           </label>
-          <label class="gw-field"><span class="gw-field__label">Issue type</span><select class="gw-select" #type autofocus><option value="">All types</option>
+          <!-- Sprint keeps one sprint's tasks in every section, so a sprint can be seen whole. -->
+          <label class="gw-field" [hidden]="!sprintOptions().length"><span class="gw-field__label">Sprint</span>
+            <select class="gw-select" id="work-filter-sprint" #sprint><option value="">All sprints</option>
+              <option value="current">Current sprint</option>
+              @for (option of sprintOptions(); track option.id) { <option [value]="option.id">{{ option.name }} · {{ option.stage }}</option> }
+              <option value="none">Not in a sprint</option>
+            </select>
+          </label>
+          <label class="gw-field"><span class="gw-field__label">Issue type</span><select class="gw-select" id="work-filter-type" #type autofocus><option value="">All types</option>
             @for (value of types(); track value) { <option [value]="value">{{ value }}</option> }
           </select></label>
           <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" #attention><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Only tasks that need you</span></label>

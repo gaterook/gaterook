@@ -10,6 +10,7 @@ import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
+import { TaskSectionFolds } from './task-sections';
 import { TaskWorkspacePage } from './task-workspace.page';
 import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
 
@@ -42,6 +43,10 @@ const github = { ...JIRA, id: 'tc_3', name: 'github', baseUrl: 'https://github.c
 const second = { ...ISSUE, connectionId: other.id, title: 'The other refund task', status: 'Open', statusCategory: 'new' as const };
 const stock = { ...ISSUE, key: 'ORD-485', title: 'Release the stock', status: 'To do', statusCategory: 'new' as const, type: 'Task' };
 const page = (items: Issue[], next: string | null = null): IssuePage => ({ items, next, failed: [] });
+// PAY plans in two-week sprints: Sprint 14 runs until tomorrow, Sprint 15 starts on Monday (as of the TimeService's now).
+const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString();
+const CURRENT_SPRINT = { id: '14', name: 'PAY Sprint 14', state: 'active' as const, startDate: day(-10), endDate: day(1) };
+const NEXT_SPRINT = { id: '15', name: 'PAY Sprint 15', state: 'future' as const, startDate: day(4), endDate: day(18) };
 let api: {
   connections: ReturnType<typeof vi.fn>;
   runs: ReturnType<typeof vi.fn>;
@@ -82,7 +87,7 @@ async function needsYouOnly(root: HTMLElement, harness: RouterTestingHarness, on
   await harness.fixture.whenStable();
 }
 
-/** The toggles; All and Done are items of the More views menu. */
+/** The toggles In work, In review and Up next; All, Later and Done are items of the More views menu. */
 const views = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.work-views > [data-view]')];
 const view = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`.work-views [data-view="${id}"]`)!;
 const moreViews = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('#work-more-views')!;
@@ -96,6 +101,13 @@ function showView(root: HTMLElement, id: string) {
   if (viewsMenu(root).contains(view(root, id))) moreViews(root).click();
   view(root, id).click();
 }
+
+/** The shown sections, each with the titles of its rows, folded or not, and whether it is unfolded. */
+const sections = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('.work-group')].map(section => ({
+  id: section.dataset['section'], open: !section.querySelector<HTMLElement>('.work-group__tasks')!.hidden,
+  titles: [...section.querySelectorAll<HTMLButtonElement>('.work-issue')].map(row => row.title),
+}));
+const sprintHeads = (root: HTMLElement) => [...root.querySelectorAll('.work-sprint')].map(text);
 
 async function open(url: string) {
   const harness = await RouterTestingHarness.create();
@@ -176,13 +188,13 @@ it('shows the last lists at once when Tasks opens again and swaps in the synced 
   const footer = () => text(root.querySelector('.work-list-footer')!);
   expect(titles()).toEqual([ISSUE.title, second.title, stock.title].sort());
   expect(root.querySelector('.work-queue')?.textContent).not.toContain('Loading tasks');
-  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 0']);
+  expect(views(root).map(text)).toEqual(['In work 1', 'In review 0', 'Up next 2']);
   await vi.waitFor(() => expect(release).toBeDefined());
   expect(footer()).toContain('Syncing…');
   release(page([ISSUE]));
   await vi.waitFor(() => expect(titles()).toEqual([ISSUE.title, second.title].sort()));
   expect(footer()).toContain('Synced at');
-  expect(views(root).map(text)).toEqual(['To do 1', 'In progress 1', 'In review 0']);
+  expect(views(root).map(text)).toEqual(['In work 1', 'In review 0', 'Up next 1']);
 });
 
 it('leaves active work out of the counts until its issue is read, then counts it under its status', async () => {
@@ -195,9 +207,9 @@ it('leaves active work out of the counts until its issue is read, then counts it
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   // Not a guess: no In progress row with an unknown status, only a sign that more may come.
   expect(rows().map(row => row.title)).not.toContain(offList.title);
-  expect(views(root).map(text)).toEqual(['To do 2+', 'In progress 1+', 'In review 0+']);
+  expect(views(root).map(text)).toEqual(['In work 1+', 'In review 0+', 'Up next 2+']);
   answer(offList);
-  await vi.waitFor(() => expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 0']));
+  await vi.waitFor(() => expect(views(root).map(text)).toEqual(['In work 1', 'In review 0', 'Up next 2']));
   expect(rows().map(row => row.title)).not.toContain(offList.title);
 });
 
@@ -206,7 +218,7 @@ it('keeps a running task reachable when its issue cannot be read', async () => {
   api.issue.mockRejectedValue(new Error('Jira is offline'));
   const { root, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toContain('Rebuild jobs'));
-  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 2', 'In review 0']);
+  expect(views(root).map(text)).toEqual(['In work 2', 'In review 0', 'Up next 2']);
   expect(api.issue).toHaveBeenCalledTimes(1);
 });
 
@@ -251,17 +263,17 @@ it('shows activity from any run, gives human decisions priority and keeps the se
   expect(rows().every(button => !button.querySelector('[data-working-icon], [data-attention-icon]'))).toBe(true);
 });
 
-it('hides Load more when the remaining tasks belong to other status views', async () => {
+it('hides Load more when the remaining tasks belong to other sections', async () => {
   api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
     q.cursor ? page([stock]) : page([ISSUE], 'backlog'));
   const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=progress');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([ISSUE.title]));
   await harness.fixture.whenStable();
   expect(loadMore(root)).toBeUndefined();
-  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'backlog' });
-  expect(text(view(root, 'progress'))).toBe('In progress 1');
+  expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', sort: 'rank', cursor: 'backlog' });
+  expect(text(view(root, 'work'))).toBe('In work 1');
 
-  showView(root, 'todo');
+  showView(root, 'next');
   await vi.waitFor(() => expect(loadMore(root)).toBeDefined());
   expect(rows().map(button => button.title)).toEqual([second.title]);
   loadMore(root)!.click();
@@ -319,7 +331,7 @@ it('keeps a pending page buffered when the search is cleared and the page now ma
   const search = get<HTMLInputElement>('#work-search');
   search.value = 'missing task';
   search.dispatchEvent(new Event('input'));
-  await vi.waitFor(() => expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'first' }));
+  await vi.waitFor(() => expect(api.issues).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'mine', sort: 'rank', cursor: 'first' }));
   get<HTMLButtonElement>('.gw-search__clear').click();
   expect(loadMore(root)).toBeUndefined();
   release(page([stock], 'still-more'));
@@ -347,13 +359,14 @@ it('reveals additional Done tasks without paging the open list', async () => {
 });
 
 it('shows applied filters under search and removes each without changing the query, view or conversation', async () => {
-  const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485&status=todo');
+  const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485&status=next');
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
   const search = get<HTMLInputElement>('#work-search');
   search.value = 'refund';
   search.dispatchEvent(new Event('input'));
   const trigger = get<HTMLButtonElement>('[aria-controls="work-filters"]');
-  const [site, type] = root.querySelectorAll<HTMLSelectElement>('#work-filters select');
+  const site = get<HTMLSelectElement>('#work-filter-site');
+  const type = get<HTMLSelectElement>('#work-filter-type');
   const labels = () => [...root.querySelectorAll('.work-search + .gw-tag-list .gw-tag__label')].map(text);
   const remove = () => [...root.querySelectorAll<HTMLButtonElement>('.work-list-head .gw-tag__remove')];
   site.value = other.id;
@@ -381,7 +394,7 @@ it('shows applied filters under search and removes each without changing the que
   expect(trigger.getAttribute('aria-label')).toBe('Filter tasks');
   expect(document.activeElement).toBe(search);
   expect(search.value).toBe('refund');
-  expect(view(root, 'todo').getAttribute('aria-pressed')).toBe('true');
+  expect(view(root, 'next').getAttribute('aria-pressed')).toBe('true');
   expect(rows().map(row => row.title)).toEqual([second.title]);
   expect(pane()?.key()).toBe(stock.key);
   trigger.click();
@@ -395,7 +408,7 @@ it('keeps a long filter label from wrapping under the pointer before the remove 
   api.connections.mockResolvedValue([JIRA, { ...other, name }]);
   const { rows, get, harness } = await open('/tasks?connection=tc_1&key=PAY-311');
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
-  get<HTMLSelectElement>('#work-filters select').value = other.id;
+  get<HTMLSelectElement>('#work-filter-site').value = other.id;
   get('#work-filters form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await harness.fixture.whenStable();
   expect(get('.work-list-head .gw-tag__label').title).toBe(name);
@@ -428,7 +441,7 @@ it('removes a solved reply from Needs you until a new turn needs attention', asy
   expect(rows().map(row => row.title)).toEqual([ISSUE.title]);
 });
 
-it('filters by attention, status view and type while the selected conversation stays open', async () => {
+it('filters by attention, section view and type while the selected conversation stays open', async () => {
   const { root, get, rows, pane, harness } = await open('/tasks/task?connection=tc_1&key=ORD-485');
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   await needsYouOnly(root, harness, true);
@@ -436,10 +449,10 @@ it('filters by attention, status view and type while the selected conversation s
   expect(text(get('.work-list-head .gw-tag-list'))).toBe('Needs you');
   expect(pane()?.key()).toBe(stock.key);
   await needsYouOnly(root, harness, false);
-  view(root, 'todo').click();
+  view(root, 'next').click();
   await vi.waitFor(() => expect(rows().map(row => row.title).sort()).toEqual([second.title, stock.title].sort()));
   const filters = root.querySelector('#work-filters form')!;
-  const [, type] = filters.querySelectorAll('select');
+  const type = get<HTMLSelectElement>('#work-filter-type');
   type.value = 'Bug';
   filters.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await harness.fixture.whenStable();
@@ -460,7 +473,7 @@ it('filters by attention, status view and type while the selected conversation s
   expect(moreViews(root).getAttribute('aria-pressed')).toBe('true');
 });
 
-it('opens on the tasks that are not done and shows each status group under its own view', async () => {
+it('opens on the tasks that are not done in sections and shows each section under its own view', async () => {
   const review = { ...ISSUE, key: 'PAY-320', title: 'Ready for QA task', status: 'Ready for QA' };
   const done = { ...ISSUE, key: 'PAY-305', title: 'A done task', status: 'Done', statusCategory: 'done' as const };
   api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
@@ -468,9 +481,16 @@ it('opens on the tasks that are not done and shows each status group under its o
   const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
   await vi.waitFor(() => expect(rows()).toHaveLength(4));
   const router = TestBed.inject(Router);
+  // In work first, then In review and Up next; without sprints, Up next holds every task to do and there is no Later.
+  expect(sections(root)).toEqual([
+    { id: 'work', open: true, titles: [ISSUE.title] },
+    { id: 'review', open: false, titles: [review.title] },
+    { id: 'next', open: false, titles: [stock.title, second.title] },
+  ]);
+  expect(sprintHeads(root)).toEqual([]);
   expect(views(root).map(button => [button.dataset['view'], button.getAttribute('aria-pressed')])).toEqual([
-    ['todo', 'false'], ['progress', 'false'], ['review', 'false']]);
-  expect(views(root).map(text)).toEqual(['To do 2', 'In progress 1', 'In review 1']);
+    ['work', 'false'], ['review', 'false'], ['next', 'false']]);
+  expect(views(root).map(text)).toEqual(['In work 1', 'In review 1', 'Up next 2']);
   expect([...viewsMenu(root).querySelectorAll('[role="menuitemradio"]')].map(item => [text(item.querySelector('.gw-menu__label')!),
     text(item.querySelector('.gw-menu__hint')!), item.getAttribute('aria-checked')])).toEqual([['All', '4', 'true'], ['Done', '', 'false']]);
   // The done list is read only once Done is shown.
@@ -478,7 +498,10 @@ it('opens on the tasks that are not done and shows each status group under its o
   showView(root, 'review');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([review.title]));
   expect(router.parseUrl(router.url).queryParams['status']).toBe('review');
-  showView(root, 'progress');
+  // A view of one section shows it whole, under a title that folds nothing.
+  expect(sections(root)).toEqual([{ id: 'review', open: true, titles: [review.title] }]);
+  expect(root.querySelector('#work-section-review')?.tagName).toBe('SPAN');
+  showView(root, 'work');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([ISSUE.title]));
   showView(root, 'done');
   await vi.waitFor(() => expect(rows().map(row => row.title)).toEqual([done.title]));
@@ -490,18 +513,19 @@ it('opens on the tasks that are not done and shows each status group under its o
   await harness.fixture.whenStable();
 });
 
-it('keeps To do, In progress and In review one click away and puts All and Done under More views', async () => {
+it('keeps In work, In review and Up next one click away and puts All, Later and Done under More views', async () => {
   const done = { ...ISSUE, key: 'PAY-305', title: 'A done task', status: 'Done', statusCategory: 'done' as const };
+  const later = { ...stock, key: 'OPS-330', title: 'A task of the next sprint', projectKey: 'OPS', sprints: [NEXT_SPRINT] };
   api.issues.mockImplementation(async q => q.connection === other.id ? page([second]) :
-    q.scope === 'done' ? page([done]) : page([ISSUE, stock]));
+    q.scope === 'done' ? page([done]) : page([ISSUE, stock, later]));
   const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311');
-  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  await vi.waitFor(() => expect(rows()).toHaveLength(4));
   const router = TestBed.inject(Router);
   const titles = () => rows().map(row => row.title).sort();
   const unfinished = titles();
   const trigger = moreViews(root);
   const menu = viewsMenu(root);
-  expect(views(root).map(button => button.dataset['view'])).toEqual(['todo', 'progress', 'review']);
+  expect(views(root).map(button => button.dataset['view'])).toEqual(['work', 'review', 'next']);
   expect(views(root).every(button => !button.closest('[hidden]'))).toBe(true);
   expect(menu.hidden).toBe(true);
   expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
@@ -514,11 +538,19 @@ it('keeps To do, In progress and In review one click away and puts All and Done 
   expect(menu.hidden).toBe(false);
   expect(trigger.getAttribute('aria-expanded')).toBe('true');
   const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-  expect(items.map(item => item.querySelector('.gw-menu__label')!.textContent)).toEqual(['All', 'Done']);
+  // Later is a view while a task is in a sprint.
+  expect(items.map(item => item.querySelector('.gw-menu__label')!.textContent)).toEqual(['All', 'Later', 'Done']);
   expect(document.activeElement).toBe(items[0]);
 
-  // Done is the former Done view: the done list, read when it is shown.
   items[1].click();
+  await vi.waitFor(() => expect(router.parseUrl(router.url).queryParams['status']).toBe('later'));
+  expect(sections(root)).toEqual([{ id: 'later', open: true, titles: [later.title] }]);
+  expect(trigger.getAttribute('aria-label')).toBe('More views, Later');
+
+  // Done is the done list, read when it is shown.
+  trigger.click();
+  await harness.fixture.whenStable();
+  items[2].click();
   await vi.waitFor(() => expect(titles()).toEqual([done.title]));
   expect(menu.hidden).toBe(true);
   expect(document.activeElement).toBe(trigger);
@@ -528,26 +560,26 @@ it('keeps To do, In progress and In review one click away and puts All and Done 
   expect(trigger.getAttribute('aria-label')).toBe('More views, Done');
 
   // A toggle needs no menu, and More views is no longer the shown view.
-  view(root, 'todo').click();
+  view(root, 'next').click();
   await vi.waitFor(() => expect(titles()).toEqual([second.title, stock.title].sort()));
   expect(trigger.getAttribute('aria-pressed')).toBe('false');
   expect(trigger.getAttribute('aria-label')).toBe('More views');
 
-  // All is the former Open view: every task that isn't done, not every status.
+  // All is every task that isn't done.
   trigger.click();
   await harness.fixture.whenStable();
   items[0].click();
   await vi.waitFor(() => expect(titles()).toEqual(unfinished));
   expect(titles()).not.toContain(done.title);
   expect(router.parseUrl(router.url).queryParams['status']).toBeUndefined();
-  expect(items.map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+  expect(items.map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
   await harness.fixture.whenStable();
 });
 
-it('keeps the status views on one line with More views, moving a toggle that does not fit into its menu and back', async () => {
+it('keeps the views on one line with More views, moving a toggle that does not fit into its menu and back', async () => {
   let rowWidth = 320;
   let fit: () => void = () => undefined;
-  const widths: Record<string, number> = { todo: 67, progress: 102, review: 88 };
+  const widths: Record<string, number> = { work: 70, review: 88, next: 72 };
   vi.stubGlobal('ResizeObserver', class {
     readonly callback: ResizeObserverCallback;
     constructor(callback: ResizeObserverCallback) { this.callback = callback; }
@@ -576,38 +608,38 @@ it('keeps the status views on one line with More views, moving a toggle that doe
   };
 
   await resize(320);
-  expect(inRow()).toEqual(['todo', 'progress', 'review']);
+  expect(inRow()).toEqual(['work', 'review', 'next']);
   expect(menuItems()).toEqual(['open', 'done']);
-  // The toggles and More views take 285 of 300, but with the gaps between them 303.
-  await resize(300);
-  expect(inRow()).toEqual(['todo', 'progress']);
-  expect(menuItems()).toEqual(['review', 'separator', 'open', 'done']);
+  // The toggles and More views take 258 of 270, but with the gaps between them 276.
+  await resize(270);
+  expect(inRow()).toEqual(['work', 'review']);
+  expect(menuItems()).toEqual(['next', 'separator', 'open', 'done']);
   expect(trigger.getAttribute('aria-label')).toBe('More views, All');
 
   trigger.click();
   await harness.fixture.whenStable();
-  const review = viewsMenu(root).querySelector<HTMLButtonElement>('[data-view="review"]')!;
-  expect(review.getAttribute('role')).toBe('menuitemradio');
-  expect(review.querySelector('.gw-menu__label')!.textContent).toBe('In review');
-  expect(review.querySelector('.gw-menu__hint')!.textContent).toBe('0');
-  review.click();
-  await vi.waitFor(() => expect(router.parseUrl(router.url).queryParams['status']).toBe('review'));
+  const next = viewsMenu(root).querySelector<HTMLButtonElement>('[data-view="next"]')!;
+  expect(next.getAttribute('role')).toBe('menuitemradio');
+  expect(next.querySelector('.gw-menu__label')!.textContent).toBe('Up next');
+  expect(next.querySelector('.gw-menu__hint')!.textContent).toBe('2');
+  next.click();
+  await vi.waitFor(() => expect(router.parseUrl(router.url).queryParams['status']).toBe('next'));
   await harness.fixture.whenStable();
   expect(viewsMenu(root).hidden).toBe(true);
   expect(document.activeElement).toBe(trigger);
-  expect(review.getAttribute('aria-checked')).toBe('true');
+  expect(next.getAttribute('aria-checked')).toBe('true');
   expect(trigger.getAttribute('aria-pressed')).toBe('true');
-  expect(trigger.getAttribute('aria-label')).toBe('More views, In review');
+  expect(trigger.getAttribute('aria-label')).toBe('More views, Up next');
 
   await resize(180);
-  expect(inRow()).toEqual(['todo']);
-  expect(menuItems()).toEqual(['progress', 'review', 'separator', 'open', 'done']);
+  expect(inRow()).toEqual(['work']);
+  expect(menuItems()).toEqual(['review', 'next', 'separator', 'open', 'done']);
 
   // Widening the list brings the toggles back in order, the shown one pressed in the row.
   await resize(320);
-  expect(inRow()).toEqual(['todo', 'progress', 'review']);
+  expect(inRow()).toEqual(['work', 'review', 'next']);
   expect(menuItems()).toEqual(['open', 'done']);
-  expect(view(root, 'review').getAttribute('aria-pressed')).toBe('true');
+  expect(view(root, 'next').getAttribute('aria-pressed')).toBe('true');
   expect(trigger.getAttribute('aria-pressed')).toBe('false');
   expect(trigger.getAttribute('aria-label')).toBe('More views');
 });
@@ -638,11 +670,12 @@ it('a done issue leaves All, stays under Done, and its finished work no longer n
   expect(row()!.querySelector('[data-attention-icon]')?.getAttribute('title')).toBe('Claude Code · Asked a question');
 });
 
-it('an empty status view says so and leads back to the open tasks', async () => {
+it('an empty view says so and leads back to the open tasks', async () => {
   const { root, rows, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=review');
   await vi.waitFor(() => expect(root.querySelector('.work-queue')?.textContent).toContain('No tasks in review'));
+  expect(root.querySelector('.work-queue')?.textContent).toContain('Tasks show here when their status asks for a review.');
   expect(view(root, 'review').getAttribute('aria-pressed')).toBe('true');
-  [...root.querySelectorAll('button')].find(button => button.textContent.trim() === 'Show open tasks')!.click();
+  [...root.querySelectorAll('button')].find(button => button.textContent.trim() === 'Show all open tasks')!.click();
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   await harness.fixture.whenStable();
   expect(view(root, 'open').getAttribute('aria-checked')).toBe('true');
@@ -706,4 +739,150 @@ it('opens AI ticket creation from the workspace toolbar using the selected task�
   get<HTMLButtonElement>('[aria-label="New ticket"]').click();
   await vi.waitFor(() => expect(get<HTMLSelectElement>('#tk-new-destination')?.value).toBe(JSON.stringify([JIRA.id, 'PAY'])));
   expect(text(get('#tk-new[open] [role=tab][aria-selected=true]'))).toBe('Create with AI');
+});
+
+/** PAY plans in sprints; WEB has none: its tasks to do are up next, PAY's without a sprint are its backlog. */
+function plannedLists() {
+  const reason = { ...ISSUE, key: 'PAY-318', title: 'Show the refund reason in the admin', sprints: [CURRENT_SPRINT] };
+  const receipt = { ...stock, key: 'PAY-316', title: 'Show the refund status in the receipt', projectKey: 'PAY', sprints: [CURRENT_SPRINT] };
+  const footer = { ...stock, key: 'WEB-102', title: 'Fix the footer link', projectKey: 'WEB', projectName: 'Web' };
+  const resend = { ...stock, key: 'PAY-317', title: 'Resend a refund notification', projectKey: 'PAY', sprints: [NEXT_SPRINT] };
+  const flag = { ...stock, key: 'PAY-312', title: 'Remove the refund retry flag', projectKey: 'PAY' };
+  const review = { ...ISSUE, key: 'PAY-320', title: 'Ready for QA task', status: 'Ready for QA', sprints: [CURRENT_SPRINT] };
+  // An agent works on PAY-318, listed first in Jira's order; PAY-311 asks a question, so it leads In work.
+  api.runs.mockResolvedValue([run({ waiting: 'question', plan: { done: 2, total: 4, current: 'Choose a retry limit' } }),
+    run({ id: 'run_318', key: reason.key, title: reason.title, state: 'working', plan: null })]);
+  api.issues.mockImplementation(async q => q.connection === other.id ? page([]) :
+    page([reason, { ...ISSUE, sprints: [CURRENT_SPRINT] }, review, receipt, footer, resend, flag]));
+  return { reason, receipt, footer, resend, flag, review };
+}
+
+it('groups Up next and Later by sprint, the current sprint first, then the tasks in none', async () => {
+  const { reason, receipt, footer, resend, flag, review } = plannedLists();
+  const { root, rows } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(7));
+  expect(sections(root)).toEqual([
+    { id: 'work', open: true, titles: [ISSUE.title, reason.title] },
+    { id: 'review', open: false, titles: [review.title] },
+    { id: 'next', open: false, titles: [receipt.title, footer.title] },
+    { id: 'later', open: false, titles: [resend.title, flag.title] },
+  ]);
+  const heads = [...root.querySelectorAll('.work-sprint')].map(head => [
+    text(head.querySelector('.work-sprint__name')!), head.querySelector('.gw-badge') ? text(head.querySelector('.gw-badge')!) : null,
+    head.querySelector('.work-sprint__when')!.childNodes[0].textContent!.trim(), head.classList.contains('work-sprint--current')]);
+  expect(heads).toEqual([
+    ['PAY Sprint 14', 'Current sprint', 'Ends tomorrow', true],
+    ['Without a sprint', null, 'Web', false],
+    ['PAY Sprint 15', 'Next sprint', expect.stringMatching(/^Starts /), false],
+    ['Backlog', null, 'Payments', false],
+  ]);
+  // Each sprint's tasks are a list named by its heading.
+  const next = root.querySelector('[data-section="next"]')!;
+  expect([...next.querySelectorAll('ul')].map(list => text(root.querySelector('#' + list.getAttribute('aria-labelledby'))!)))
+    .toEqual([expect.stringContaining('PAY Sprint 14'), expect.stringContaining('Without a sprint')]);
+  // In work says how many need you; Up next, how it is ordered.
+  expect(text(root.querySelector('#work-section-work')!)).toContain('1 needs you');
+  expect(text(root.querySelector('#work-section-next')!)).toContain('In Jira order');
+  expect(views(root).map(text)).toEqual(['In work 2', 'In review 1', 'Up next 2']);
+});
+
+it('opens the first section with tasks and the opened task’s, and keeps the person’s choice for the session', async () => {
+  const { receipt, review } = plannedLists();
+  const { root, rows, harness, get } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(7));
+  const opened = () => Object.fromEntries(sections(root).map(section => [section.id, section.open]));
+  expect(opened()).toEqual({ work: true, review: false, next: false, later: false });
+  const toggle = get<HTMLButtonElement>('#work-section-next');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(toggle.getAttribute('aria-controls')).toBe('work-section-next-tasks');
+  toggle.click();
+  get<HTMLButtonElement>('#work-section-work').click();
+  await harness.fixture.whenStable();
+  expect(opened()).toEqual({ work: false, review: false, next: true, later: false });
+  expect(TestBed.inject(TaskSectionFolds).chosen()).toEqual({ next: 'open', work: 'folded' });
+
+  // Back on Tasks in the same session the choice stays.
+  await harness.navigateByUrl('/elsewhere');
+  await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311', TaskWorkspacePage);
+  await vi.waitFor(() => expect(sections(harness.routeNativeElement!)).toHaveLength(4));
+  expect(Object.fromEntries(sections(harness.routeNativeElement!).map(section => [section.id, section.open])))
+    .toEqual({ work: false, review: false, next: true, later: false });
+
+  // A new session opens on the first section with tasks, and on the opened task's.
+  TestBed.inject(TaskSectionFolds).chosen.set({});
+  await harness.navigateByUrl(`/tasks/task?connection=tc_1&key=${review.key}`, TaskWorkspacePage);
+  await harness.fixture.whenStable();
+  const page2 = harness.routeNativeElement!;
+  expect(Object.fromEntries(sections(page2).map(section => [section.id, section.open])))
+    .toEqual({ work: true, review: true, next: false, later: false });
+
+  // A search unfolds every section with a match while it lasts; folding one then lasts as long as the search.
+  const search = page2.querySelector<HTMLInputElement>('#work-search')!;
+  search.value = 'refund';
+  search.dispatchEvent(new Event('input'));
+  await harness.fixture.whenStable();
+  expect(sections(page2).map(section => [section.id, section.open])).toEqual([['work', true], ['next', true], ['later', true]]);
+  expect(sections(page2).find(section => section.id === 'next')!.titles).toEqual([receipt.title]);
+  page2.querySelector<HTMLButtonElement>('#work-section-later')!.click();
+  await harness.fixture.whenStable();
+  expect(sections(page2).find(section => section.id === 'later')!.open).toBe(false);
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
+  await harness.fixture.whenStable();
+  expect(Object.fromEntries(sections(page2).map(section => [section.id, section.open])))
+    .toEqual({ work: true, review: true, next: false, later: false });
+  expect(TestBed.inject(TaskSectionFolds).chosen()).toEqual({});
+});
+
+it('keeps one sprint in every section with the Sprint filter, as a tag that removes it', async () => {
+  const { reason, receipt, review } = plannedLists();
+  const { root, rows, harness, get } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(rows()).toHaveLength(7));
+  const select = get<HTMLSelectElement>('#work-filter-sprint');
+  expect(select.closest('label')!.hidden).toBe(false);
+  expect([...select.options].map(option => option.text.trim())).toEqual(
+    ['All sprints', 'Current sprint', 'PAY Sprint 14 · current', 'PAY Sprint 15 · next', 'Not in a sprint']);
+  const apply = async (value: string) => {
+    get<HTMLButtonElement>('[aria-controls="work-filters"]').click();
+    select.value = value;
+    get('#work-filters form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await harness.fixture.whenStable();
+  };
+  await apply(select.options[2].value);
+  expect(sections(root).map(section => [section.id, section.titles])).toEqual([
+    ['work', [ISSUE.title, reason.title]], ['review', [review.title]], ['next', [receipt.title]]]);
+  expect(sections(root).every(section => section.open)).toBe(true);
+  const tag = root.querySelector<HTMLButtonElement>('.work-list-head .gw-tag__remove')!;
+  expect(text(root.querySelector('.work-list-head .gw-tag__label')!)).toBe('PAY Sprint 14');
+  expect(tag.getAttribute('aria-label')).toBe('Remove sprint filter: PAY Sprint 14');
+  await apply('none');
+  expect(sections(root).map(section => section.id)).toEqual(['next', 'later']);
+  expect(text(root.querySelector('.work-list-head .gw-tag__label')!)).toBe('Not in a sprint');
+  root.querySelector<HTMLButtonElement>('.work-list-head .gw-tag__remove')!.click();
+  await harness.fixture.whenStable();
+  expect(rows()).toHaveLength(7);
+  expect(root.querySelector('.work-list-head .gw-tag-list')).toBeNull();
+  expect(document.activeElement).toBe(get('#work-search'));
+});
+
+it('says where a search finds tasks while the shown view has none, and shows them there in one click', async () => {
+  const { root, rows, harness, get } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=next');
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const search = get<HTMLInputElement>('#work-search');
+  search.value = 'webhooks';
+  search.dispatchEvent(new Event('input'));
+  await harness.fixture.whenStable();
+  expect(text(get('.work-queue .gw-empty__title'))).toBe('No matching tasks in Up next');
+  expect(text(get('.work-queue .gw-empty__text'))).toBe('1 task in other sections matches.');
+  [...root.querySelectorAll<HTMLButtonElement>('.work-queue button')].find(button => text(button) === 'Show all matches')!.click();
+  await vi.waitFor(() => expect(sections(root)).toEqual([{ id: 'work', open: true, titles: [ISSUE.title] }]));
+  expect(search.value).toBe('webhooks');
+  expect(moreViews(root).getAttribute('aria-label')).toBe('More views, All');
+});
+
+it('opens the section of a link from before the sections', async () => {
+  const { root, harness } = await open('/tasks/task?connection=tc_1&key=PAY-311&status=todo');
+  await vi.waitFor(() => expect(view(root, 'next').getAttribute('aria-pressed')).toBe('true'));
+  await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311&status=progress', TaskWorkspacePage);
+  await vi.waitFor(() => expect(view(harness.routeNativeElement!, 'work').getAttribute('aria-pressed')).toBe('true'));
 });
