@@ -21,7 +21,7 @@ import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { ComposerSetting, NativeMode, RunMessageDrafts } from './run-message-drafts';
-import { GwRunUsage, RunUsage, unreportedUsage } from './run-usage';
+import { GwRunUsage, RunUsage, reportsUsageMeters, unreportedUsage } from './run-usage';
 import { MODES, active, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
@@ -69,8 +69,8 @@ export class GwRunComposer {
   readonly sticky = input(true);
   /** The agent's name: Claude Code, Codex. */
   readonly agent = input.required<string>();
-  protected readonly context = computed(() => this.usage()?.context ?? unreportedUsage('context', this.agent()));
-  protected readonly limits = computed(() => this.usage()?.limits ?? unreportedUsage('limits', this.agent()));
+  protected readonly context = computed(() => this.meter('context'));
+  protected readonly limits = computed(() => this.meter('limits'));
   /** The run's turn ended: the message asks for changes. */
   readonly review = input(false);
   readonly asked = input<'usage-limit' | null>(null);
@@ -117,6 +117,16 @@ export class GwRunComposer {
     this.draft().setting(this.run(), 'fastMode'),
   ));
   protected readonly modeLabel = modeLabel;
+  /** The model row's name: it names context only while that control is on the row. */
+  protected readonly modelToolbarLabel = computed(() =>
+    this.canChooseModel() && this.context() ? 'Model and context' : this.context() ? 'Context' : 'Model');
+
+  /** The context bar or the plan ring, or nothing when this agent does not report that meter. */
+  private meter(kind: 'context' | 'limits') {
+    const reported = this.usage()?.[kind] ?? null;
+    if (reported) return reported;
+    return reportsUsageMeters(this.run().agent) ? unreportedUsage(kind, this.agent()) : null;
+  }
 
   /** The request the text refuses: none while a question waits, which is answered first. */
   protected readonly refusing = computed(() => (this.question() ? null : this.refusal()));

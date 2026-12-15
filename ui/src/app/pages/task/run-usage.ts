@@ -28,7 +28,15 @@ export interface RunUsage {
   limits: UsagePanel | null;
 }
 
-/** Keep both controls discoverable. An absent measurement is different from a reported zero. */
+/**
+ * Claude Code and Codex report context and plan limits on every run. Another agent shows a meter only
+ * after it reports one, so the toolbar does not keep a placeholder for a reading that may never arrive.
+ */
+export function reportsUsageMeters(agentId: string): boolean {
+  return agentId === 'claude-code' || agentId === 'codex';
+}
+
+/** A control for an agent that reports this meter. An absent measurement is different from a reported zero. */
 export function unreportedUsage(kind: UsagePanel['kind'], agent: string): UsagePanel {
   const context = kind === 'context';
   const what = context ? 'context usage for this conversation' : 'plan limits for this account';

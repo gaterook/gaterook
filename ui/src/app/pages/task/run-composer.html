@@ -30,15 +30,19 @@
 </div>
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'" [attr.inert]="sending() ? '' : null">
   <ng-content select="gw-agent-account-picker" />
-  <div class="gw-toolbar" role="group" aria-label="Model and context">
-    @if (canChooseModel()) {
-      <gw-model-picker controlId="tk-reply-model" defaultLabel="Default model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
-        [contextId]="recipient()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [disabled]="sending()" [loading]="catalog.loading()"
-        [note]="catalog.message() || 'For the next message'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="change('effort', $event)"
-        (ultraPicked)="change('ultraMode', $event)" (fastPicked)="change('fastMode', $event)" (opened)="catalog.refreshOnOpen()" (picked)="change('model', $event)" />
-    }
-    <div [gwRunUsage]="context()"></div>
-  </div>
+  @if (canChooseModel() || context()) {
+    <div class="gw-toolbar" role="group" [attr.aria-label]="modelToolbarLabel()">
+      @if (canChooseModel()) {
+        <gw-model-picker controlId="tk-reply-model" defaultLabel="Default model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
+          [contextId]="recipient()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [disabled]="sending()" [loading]="catalog.loading()"
+          [note]="catalog.message() || 'For the next message'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="change('effort', $event)"
+          (ultraPicked)="change('ultraMode', $event)" (fastPicked)="change('fastMode', $event)" (opened)="catalog.refreshOnOpen()" (picked)="change('model', $event)" />
+      }
+      @if (context(); as reading) {
+        <div [gwRunUsage]="reading"></div>
+      }
+    </div>
+  }
   @if (canChangeMode()) {
     <div class="gw-menu-host">
       <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
@@ -50,6 +54,8 @@
       </div>
     </div>
   }
-  <div [gwRunUsage]="limits()"></div>
+  @if (limits(); as reading) {
+    <div [gwRunUsage]="reading"></div>
+  }
 </div>
 <p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (canWait()) {While {{ agent() }} works, Command+Enter or Control+Enter sends the message after this turn. }@if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>
