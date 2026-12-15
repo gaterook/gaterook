@@ -45,6 +45,7 @@ import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwAgentAccountPicker } from './agent-account-picker';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
+import { runUsage } from './run-usage';
 import { fullQueue } from './full-queue';
 import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { RunMessageDrafts } from './run-message-drafts';
@@ -697,6 +698,7 @@ export class TaskPage {
     const quote = question.title.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
     this.composer()?.draftAnswer(current.itemId, pick.index, quote + (option ?? ''));
   }
+  protected readonly usage = computed(() => runUsage(this.agentItems(), this.run()?.agentGeneration ?? 0, this.time.minute()));
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {
     const r = this.switchReview() ?? this.run();

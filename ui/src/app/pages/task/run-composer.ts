@@ -21,6 +21,7 @@ import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { ComposerSetting, NativeMode, RunMessageDrafts } from './run-message-drafts';
+import { GwRunUsage, RunUsage } from './run-usage';
 import { MODES, active, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
@@ -36,7 +37,7 @@ export interface Refusal {
  */
 @Component({
   selector: 'form[gwRunComposer]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwDraftAttachments],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwDraftAttachments, GwRunUsage],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer',
@@ -63,6 +64,7 @@ export class GwRunComposer {
   private readonly drafts = inject(RunMessageDrafts);
 
   readonly run = input.required<Run>();
+  readonly usage = input<RunUsage | null>(null);
   /** A standalone conversation pins the composer. The task workspace already has a fixed footer. */
   readonly sticky = input(true);
   /** The agent's name: Claude Code, Codex. */

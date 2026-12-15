@@ -162,6 +162,7 @@ class AcpSessionTest {
     SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
 
     assertThat(end.stopReason()).isEqualTo("end_turn");
+    assertThat(sink.items(RunItem.Context.class)).containsExactly(new RunItem.Context(999L, 10000L));
     assertThat(end.usage().inputTokens()).isEqualTo(120L);
     assertThat(end.usage().outputTokens()).isEqualTo(45L);
     assertThat(sink.samples).extracting(FakeAgents.Sink.Reading::usage)

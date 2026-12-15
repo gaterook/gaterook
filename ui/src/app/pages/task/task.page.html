@@ -320,7 +320,7 @@
 <ng-template #replyComposer>
   @if (r && canCompose()) {
     @let target = replyTarget();
-    <form gwRunComposer [run]="r" [agent]="agentName()" [sticky]="!workspace()" [attr.aria-describedby]="workspace() ? 'tk-reply-recipient' : null"
+    <form gwRunComposer [run]="r" [usage]="usage()" [agent]="agentName()" [sticky]="!workspace()" [attr.aria-describedby]="workspace() ? 'tk-reply-recipient' : null"
       [question]="target?.refusal ? null : target?.itemId ?? null"
       [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
       [review]="ph === 'review'" [asked]="retryShown() ? 'usage-limit' : null" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">

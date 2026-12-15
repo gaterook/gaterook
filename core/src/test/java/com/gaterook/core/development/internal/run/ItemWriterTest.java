@@ -54,6 +54,25 @@ class ItemWriterTest {
   }
 
   @Test
+  void contextAndPlanHaveIndependentSnapshotsAndReplaceStaleFields() {
+    writer.write(new RunItem.Context(100L, 200L));
+    writer.write(new RunItem.Usage("rate-limit", null, null, null, null, new RunItem.Limit(false, null),
+        new RunItem.Quota("Pro", List.of(new RunItem.Window("Weekly limit", 71, 1900000000L)))));
+    writer.flush();
+    assertThat(stored("context-usage").path("contextUsed").asLong()).isEqualTo(100L);
+    assertThat(stored("context-usage").path("contextWindow").asLong()).isEqualTo(200L);
+    assertThat(stored("rate-limit").path("plan").asString()).isEqualTo("Pro");
+    assertThat(stored("rate-limit").at("/windows/0/usedPercent").asDouble()).isEqualTo(71);
+    assertThat(stored("rate-limit").at("/windows/0/resetsAt").asLong()).isEqualTo(1900000000L);
+    writer.write(new RunItem.Context(0L, null));
+    writer.write(new RunItem.Usage("rate-limit", null, null, null, null, null, new RunItem.Quota(null, List.of())));
+    writer.flush();
+    assertThat(stored("context-usage").path("contextWindow").isNull()).isTrue();
+    assertThat(stored("rate-limit").path("windows").isEmpty()).isTrue();
+    assertThat(stored("rate-limit").path("plan").isNull()).isTrue();
+  }
+
+  @Test
   void deltasOfAnItemAreOneRowUpdatedInPlaceWithTheRunsNextSequenceNumbers() {
     assertThat(writer.flush()).isFalse();
     writer.write(new RunItem.AgentText("msg_1:0", "Hello ", false));

@@ -645,6 +645,9 @@ final class AcpSession extends JsonRpcAgentSession {
         }
       }
       case "usage_update" -> {
+        if (update.has("used") || update.has("size")) {
+          emit(new RunItem.Context(SessionUsage.count(update, "used"), SessionUsage.count(update, "size")));
+        }
         JsonNode cost = update.get("cost");
         if (cost != null && "USD".equalsIgnoreCase(cost.path("currency").asString(""))) {
           costUsd = SessionUsage.usd(cost, "amount");

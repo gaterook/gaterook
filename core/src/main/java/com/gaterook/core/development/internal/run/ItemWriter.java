@@ -146,6 +146,12 @@ public final class ItemWriter {
         p.steps().forEach(s -> steps.addObject().put("text", s.text()).put("status", s.status()));
         changed(e);
       }
+      case RunItem.Context c -> {
+        Entry e = entry(agentId(c.itemId()), "usage");
+        e.raw.put("agentGeneration", generation).put("contextUsed", c.used()).put("contextWindow", c.size());
+        e.done = true;
+        changed(e);
+      }
       case RunItem.Usage u -> {
         Entry e = entry(agentId(u.itemId()), "usage");
         if (u.inputTokens() != null) {
@@ -158,6 +164,14 @@ public final class ItemWriter {
           e.raw.put("costUsd", u.costUsd());
         }
         putText(e.raw, "limit", u.limit());
+        if (u.quota() != null) {
+          e.raw.put("agentGeneration", generation);
+          e.raw.put("plan", u.quota().plan());
+          ArrayNode windows = e.raw.putArray("windows");
+          for (var w : u.quota().windows()) {
+            windows.addObject().put("label", w.label()).put("usedPercent", w.usedPercent()).put("resetsAt", w.resetsAt());
+          }
+        }
         if (u.status() != null) {
           e.raw.put("limitReached", u.status().reached());
           e.raw.put("limitScope", u.status().scope().name().toLowerCase(Locale.ROOT));

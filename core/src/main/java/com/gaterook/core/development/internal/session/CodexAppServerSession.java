@@ -697,6 +697,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         if (last.isObject()) {
           inputTokens = SessionUsage.count(last, "inputTokens");
           outputTokens = SessionUsage.count(last, "outputTokens");
+          emit(new RunItem.Context(SessionUsage.count(last, "totalTokens"),
+              SessionUsage.count(p.get("tokenUsage"), "modelContextWindow")));
         }
         var total = codexUsage(p.at("/tokenUsage/total"), turnModel);
         if (total != null) sink.cumulativeUsage(SessionUsage.key("codex-thread", thread), total,
@@ -1065,6 +1067,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       return null;
     }
     List<String> parts = new ArrayList<>();
+    List<RunItem.Window> windows = new ArrayList<>();
     boolean reached = switch (rateLimits.path("rateLimitReachedType").asString("")) {
       case "rate_limit_reached", "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
           "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached" -> true;
@@ -1075,15 +1078,21 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     for (String window : List.of("primary", "secondary")) {
       JsonNode w = rateLimits.path(window);
       JsonNode percent = w.path("usedPercent");
-      if (percent.isNumber() && percent.asDouble() >= 0) {
-        long minutes = w.path("windowDurationMins").asLong(0);
+      if (percent.isNumber() && Double.isFinite(percent.asDouble()) && percent.asDouble() >= 0) {
+        Long duration = SessionUsage.count(w, "windowDurationMins");
+        long minutes = duration == null ? 0 : duration;
+        Long reset = SessionUsage.count(w, "resetsAt");
+        if (reset != null && reset == 0) reset = null;
+        String label = minutes == 10080 ? "Weekly limit" : minutes == 1440 ? "Daily limit"
+            : minutes == 0 ? ("primary".equals(window) ? "Primary limit" : "Secondary limit")
+            : minutes % 60 == 0 ? minutes / 60 + "-hour limit" : minutes + "-minute limit";
+        windows.add(new RunItem.Window(label, Math.min(100, percent.asDouble()), reset));
         String span = minutes == 0 ? "" : minutes % 60 == 0 ? " " + minutes / 60 + " h" : " " + minutes + " min";
         parts.add(Math.round(percent.asDouble()) + "% of the" + span + " limit used");
         if (percent.asDouble() >= 100) {
           reached = true;
-          long reset = w.path("resetsAt").asLong(0);
-          unknownReset |= reset <= 0;
-          resetsAt = Math.max(resetsAt, reset);
+          if (reset == null) unknownReset = true;
+          else resetsAt = Math.max(resetsAt, reset);
         }
       }
     }
@@ -1092,7 +1101,20 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     RunItem.Limit status = new RunItem.Limit(reached, resetsAt > 0 && !unknownReset ? resetsAt : null);
     String description = parts.isEmpty() ? "Usage limit reached" : String.join("; ", parts);
-    return new RunItem.Usage("rate-limit", null, null, null, description, status);
+    String plan = switch (rateLimits.path("planType").asString("")) {
+      case "free" -> "Free";
+      case "go" -> "Go";
+      case "plus" -> "Plus";
+      case "pro" -> "Pro";
+      case "prolite" -> "Pro Lite";
+      case "promax" -> "Pro Max";
+      case "team" -> "Team";
+      case "business" -> "Business";
+      case "enterprise" -> "Enterprise";
+      case "edu" -> "Edu";
+      default -> null;
+    };
+    return new RunItem.Usage("rate-limit", null, null, null, description, status, new RunItem.Quota(plan, windows));
   }
 
   @Override

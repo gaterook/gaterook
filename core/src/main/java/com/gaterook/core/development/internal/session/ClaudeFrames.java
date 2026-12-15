@@ -109,6 +109,9 @@ final class ClaudeFrames {
   private String message;
   private String assistantError;
   private RunItem.Limit accountLimit;
+  private final Map<String, RunItem.Window> windows = new TreeMap<>();
+  private String contextModel;
+  private Long contextUsed;
 
   ClaudeFrames(SessionSink sink, JsonMapper json, List<AgentSession.Endpoint> endpoints) {
     this.sink = sink;
@@ -121,6 +124,9 @@ final class ClaudeFrames {
     this.resumed = resumed;
     processKey = UUID.randomUUID().toString();
     processTotals = false;
+    contextModel = null;
+    contextUsed = null;
+    windows.clear();
     // The last program's background tasks ended with it.
     running.clear();
     listing = false;
@@ -235,6 +241,13 @@ final class ClaudeFrames {
     String id = ClaudeTools.text(result, "session_id");
     if (sessionId == null || !main(result) || (result.has("session_id") && !sessionId.equals(id))) return;
     if (id == null) id = sessionId;
+    // The result's token counters span multiple requests. Only its window for the last main reply applies.
+    if (contextModel != null) {
+      Long size = SessionUsage.count(result.path("modelUsage").get(contextModel), "contextWindow");
+      sink.item(new RunItem.Context(contextUsed, size));
+      contextModel = null;
+      contextUsed = null;
+    }
     String scope = processTotals ? processKey : id;
     boolean baseline = !processTotals && resumed;
     boolean hasModels = result.path("modelUsage").isObject() && !result.path("modelUsage").isEmpty();
@@ -559,6 +572,14 @@ final class ClaudeFrames {
     boolean main = main(f);
     if (main) {
       assistantError = ClaudeTools.text(f, "error");
+      if (sessionId != null && (!f.has("session_id") || sessionId.equals(ClaudeTools.text(f, "session_id")))) {
+        JsonNode reply = f.path("message");
+        contextModel = SessionUsage.model(ClaudeTools.text(reply, "model"), endpoints);
+        var counts = SessionUsage.claudeSummary(reply);
+        contextUsed = counts != null && counts.inputTokens() != null && counts.outputTokens() != null
+            && counts.inputTokens() <= Long.MAX_VALUE - counts.outputTokens()
+            ? counts.inputTokens() + counts.outputTokens() : null;
+      }
     }
     JsonNode m = f.get("message");
     String id = ClaudeTools.text(m, "id");
@@ -664,7 +685,7 @@ final class ClaudeFrames {
     if (used != null && used.isNumber()) {
       text.append(", ").append(Math.round(used.asDouble() * 100)).append("% used");
     }
-    Long resets = number(info, "resetsAt");
+    Long resets = SessionUsage.count(info, "resetsAt");
     if (resets != null && resets > 0 && resets <= Instant.MAX.getEpochSecond()) {
       text.append(", resets ").append(Instant.ofEpochSecond(resets));
     } else {
@@ -678,7 +699,22 @@ final class ClaudeFrames {
     if (limit != null) {
       accountLimit = limit;
     }
-    sink.item(new Usage("rate-limit", null, null, null, text.toString(), limit));
+    // Claude sends one window at a time. Keep the other windows, with bounded, local names.
+    String label = switch (type == null ? "" : type) {
+      case "five_hour" -> "5-hour limit";
+      case "seven_day" -> "Weekly limit";
+      case "seven_day_opus" -> "Weekly · Opus";
+      case "seven_day_sonnet" -> "Weekly · Sonnet";
+      case "overage" -> "Extra usage";
+      default -> "Plan limit";
+    };
+    if (used != null && used.isNumber() && Double.isFinite(used.asDouble()) && used.asDouble() >= 0) {
+      windows.put(label, new RunItem.Window(label, Math.min(100, used.asDouble() * 100), resets));
+    } else {
+      windows.remove(label);
+    }
+    sink.item(new Usage("rate-limit", null, null, null, text.toString(), limit,
+        new RunItem.Quota(null, List.copyOf(windows.values()))));
   }
 
   /** The text of a tool's result, cut for the conversation. */

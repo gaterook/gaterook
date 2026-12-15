@@ -925,6 +925,38 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void contextUsesTheLastMainReplyWithCacheAndItsOwnModelsWindow() {
+    var sink = new FakeAgents.Sink();
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    frames.opened("main", false);
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","message":{"model":"opus","usage":{"input_tokens":10,"cache_read_input_tokens":100,
+          "cache_creation_input_tokens":20,"output_tokens":5}}}
+        """));
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","parent_tool_use_id":"agent","message":{"model":"haiku","usage":{"input_tokens":555}}}
+        """));
+    frames.meter(JSON.readTree("""
+        {"modelUsage":{"haiku":{"contextWindow":50000},"opus":{"inputTokens":999999,"contextWindow":200000}}}
+        """), "first");
+    assertThat(sink.items(RunItem.Context.class)).containsExactly(new RunItem.Context(135L, 200000L));
+  }
+
+  @Test
+  void rateLimitEventsUpdateOneWindowAtATime() {
+    var sink = new FakeAgents.Sink();
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
+    for (String type : List.of("five_hour", "seven_day")) {
+      frames.frame(JSON.readTree("""
+          {"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"%s","status":"allowed",
+            "utilization":0.42,"resetsAt":1900000000}}
+          """.formatted(type)));
+    }
+    assertThat(sink.items(RunItem.Usage.class).getLast().quota().windows()).containsExactly(
+        new RunItem.Window("5-hour limit", 42, 1900000000L), new RunItem.Window("Weekly limit", 42, 1900000000L));
+  }
+
+  @Test
   void rejectedAndRecoveredRateLimitEventsReportTheirStatusWithoutUsingTheRoundedPercentage() {
     ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());
     for (String status : List.of("allowed_warning", "rejected", "allowed")) {

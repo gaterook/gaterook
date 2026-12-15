@@ -1,0 +1,36 @@
+@let u = gwRunUsage();
+@let id = 'tk-reply-' + u.kind;
+<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" aria-haspopup="dialog" [gwMenuTrigger]="usagePanel"
+  [attr.aria-label]="u.title + ' · ' + u.summary" [attr.title]="u.title">
+  @if (u.kind === 'context') {
+    <span class="gw-progress gw-progress--lg" [style.--gw-progress]="u.fraction" aria-hidden="true">
+      <span class="gw-progress__bar"></span>
+    </span>
+  } @else {
+    <svg class="gw-icon gw-fg-brand" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" class="gw-fg-muted" stroke="currentColor" stroke-opacity=".35" />
+      <circle cx="8" cy="8" r="6" pathLength="1" [attr.stroke-dasharray]="u.fraction + ' 1'" transform="rotate(-90 8 8)" />
+    </svg>
+  }
+</button>
+<div class="gw-popover gw-popover--right" gwMenu #usagePanel="gwMenu" [id]="id" role="dialog"
+  [attr.aria-labelledby]="id + '-title'" hidden>
+  <div class="gw-popover__header">
+    <p class="gw-popover__title" [id]="id + '-title'">{{ u.title }}</p>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" [attr.aria-label]="u.kind === 'context' ? 'Close context window' : 'Close plan usage limits'" data-gw-menu-close><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </div>
+  <div class="gw-popover__body">
+    @for (m of u.meters; track $index) {
+      <div class="gw-stack gw-stack--sm">
+        <div class="gw-meter" role="meter" [attr.aria-labelledby]="id + '-' + $index" aria-valuemin="0"
+          [attr.aria-valuemax]="m.max" [attr.aria-valuenow]="m.used" [attr.aria-valuetext]="m.value"
+          [style.--gw-meter]="m.used / m.max" [attr.data-level]="m.used >= m.max ? 'critical' : m.used >= m.max * 0.9 ? 'warn' : null">
+          <span class="gw-meter__label" [id]="id + '-' + $index">{{ m.label }}</span>
+          <span class="gw-meter__value">{{ m.value }}</span>
+          <span class="gw-meter__track"><span class="gw-meter__fill"></span></span>
+        </div>
+        <span class="gw-text-caption gw-fg-muted">{{ m.detail }}</span>
+      </div>
+    }
+  </div>
+</div>
