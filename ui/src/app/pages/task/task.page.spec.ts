@@ -3172,6 +3172,30 @@ describe('Task: not started', () => {
     expect(trigger.textContent).toContain('payments-api');
   });
 
+  it.each(['main', 'release/archived'])('preserves the branch order and selected base %s during search', async base => {
+    const branches = ['develop', 'main', 'master', 'fix/z', 'fix/long', 'dependabot/npm/fix-a'];
+    api['previewRun'].mockResolvedValue(preview({ folders: [{ ...preview().folders[0], baseBranch: base }] }));
+    api['scopeBranches'].mockResolvedValue({ branches, defaultBranch: 'develop' });
+    const { el, click, settle } = await open();
+    const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+    await click(repositoryTrigger(composer));
+    const field = composer.querySelector<HTMLInputElement>('gw-run-base-branch [role="combobox"]')!;
+    await click(field);
+    const list = composer.querySelector(`#${field.getAttribute('aria-controls')}`)!;
+    const options = () => [...list.querySelectorAll<HTMLElement>('[role="option"]')].map(o => o.dataset['value']);
+    expect(options()).toEqual(base === 'main' ? branches : [...branches, base]);
+    expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-value')).toBe(base);
+
+    field.value = 'fix';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(options()).toEqual(['fix/z', 'fix/long', 'dependabot/npm/fix-a']);
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(field.value).toBe(base);
+    expect(api['previewRun']).toHaveBeenCalledTimes(1);
+  });
+
   it('shares base branch choices between the composer and run options and discards unfinished searches', async () => {
     const folder = preview().folders[0];
     api['previewRun'].mockImplementation((_c, _k, _agent, _account, _ids, bases: Record<string, string> = {}) =>

@@ -387,10 +387,9 @@ class WorktreesTest {
     git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
     git(project, "update-ref", "refs/remotes/other/unrelated", "HEAD");
 
-    assertThat(worktrees.branches(project).branches())
-        .containsExactly("develop", "main", "release/2.1", "trunk", "work/refunds");
-    assertThat(worktrees.branches(project).defaultBranch()).as("git-flow's develop, on origin only")
-        .isEqualTo("develop");
+    var choices = worktrees.branches(project);
+    assertThat(choices.branches()).containsExactly("develop", "trunk", "main", "release/2.1", "work/refunds");
+    assertThat(choices.defaultBranch()).as("git-flow's develop, on origin only").isEqualTo("develop");
     git(project, "update-ref", "-d", "refs/remotes/origin/develop");
     assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("trunk");
     git(project, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
@@ -404,6 +403,55 @@ class WorktreesTest {
     git(empty, "init", "-q", "-b", "main");
     assertThat(worktrees.branches(empty).branches()).isEmpty();
     assertThat(worktrees.branches(empty).defaultBranch()).isNull();
+  }
+
+  @Test
+  void baseBranchesListEachPrimaryOnceBeforeDependencyUpdates() throws Exception {
+    git(project, "branch", "master");
+    git(project, "branch", "develop");
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(project, "update-ref", "refs/remotes/origin/dependabot/npm/package", "HEAD");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+    assertThat(worktrees.branches(project).branches())
+        .containsExactly("develop", "main", "master", "dependabot/npm/package");
+
+    git(project, "branch", "-d", "develop");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dependabot/npm/package");
+    var choices = worktrees.branches(project);
+    assertThat(choices.branches()).containsExactly("main", "master", "dependabot/npm/package");
+    assertThat(choices.defaultBranch()).isEqualTo("dependabot/npm/package");
+  }
+
+  @Test
+  void baseBranchesRankByNewestCommitDayThenLengthThenNameWithoutChangingTheFallback() throws Exception {
+    String early = "2001-01-01T10:01:00Z";
+    String late = "2002-01-01T10:01:00Z";
+    String old = commitWithDates(early, late);
+    String recent = commitWithDates(late, early);
+    String sameDay = commitWithDates("2002-01-01T10:10:00Z", early);
+    git(project, "update-ref", "refs/heads/main", old);
+    git(project, "update-ref", "refs/heads/a", old);
+    git(project, "update-ref", "refs/heads/fix/z", old);
+    git(project, "update-ref", "refs/remotes/origin/fix/z", recent);
+    git(project, "update-ref", "refs/heads/fix/b", recent);
+    git(project, "update-ref", "refs/remotes/origin/fix/b", old);
+    git(project, "update-ref", "refs/heads/fix/long", sameDay);
+
+    assertThat(worktrees.branches(project).branches()).containsExactly("main", "fix/b", "fix/z", "fix/long", "a");
+    git(project, "checkout", "-q", "--detach");
+    git(project, "branch", "-D", "main");
+    var choices = worktrees.branches(project);
+    assertThat(choices.branches()).containsExactly("fix/b", "fix/z", "fix/long", "a");
+    assertThat(choices.defaultBranch()).isEqualTo("a");
+  }
+
+  @Test
+  void baseBranchesRemainAvailableWhenOnlyTheNamesFitTheOutputLimit() throws Exception {
+    String name = "feature/" + "a".repeat(215);
+    git(project, "branch", name);
+    Worktrees limited = new Worktrees(TestRepos.GIT.withMaxOutput(256));
+    assertThat(limited.branches(project).branches()).containsExactly("main", name);
   }
 
   @Test
