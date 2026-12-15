@@ -184,11 +184,11 @@ export class GwRunComposer {
   }
 
   replyToBrief(question: string): void {
-    if (this.replyItem() || this.sending()) return;
     this.appendPrompt(question.split('\n').map(line => '> ' + line).join('\n') + '\n\n');
   }
 
-  private appendPrompt(prompt: string): void {
+  appendPrompt(prompt: string): void {
+    if (this.replyItem() || this.sending()) return;
     const draft = this.text();
     if (!draft.trim()) this.writeDraft(prompt);
     else if (draft !== prompt && !draft.endsWith('\n\n' + prompt)) {

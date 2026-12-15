@@ -14,7 +14,8 @@
   <ol class="delivery-path">
     @for (row of rows(); track row.stage.id) {
       @let stage = row.stage;
-      <li class="work-milestone">
+      <li class="work-milestone" [attr.id]="stage.id === 'stage' ? 'tk-staging' : null"
+        [attr.tabindex]="stage.id === 'stage' ? -1 : null">
         <svg [lucideIcon]="stage.icon" class="gw-icon gw-icon--sm gw-fg-secondary"></svg>
         <div>
           <div class="work-between work-delivery-action">

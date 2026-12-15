@@ -14,7 +14,13 @@ import { GwNewIssue } from './new-issue';
 import { TaskWorkspacePage } from './task-workspace.page';
 import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
 
-@Component({ selector: 'gw-task-page', template: '<h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>' })
+@Component({ selector: 'gw-task-page', template: `
+  <h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>
+  <aside id="work-inspector">
+    <h2 id="work-details-title" tabindex="-1">Run details</h2>
+    <div id="tk-staging" tabindex="-1">Staging</div>
+  </aside>
+` })
 class SelectedTask {
   readonly connection = input<string>();
   readonly key = input<string>();
@@ -98,6 +104,19 @@ async function open(url: string) {
   const pane = () => harness.routeDebugElement!.query(node => node.componentInstance instanceof SelectedTask)?.componentInstance as SelectedTask | undefined;
   return { harness, root, get, rows, pane };
 }
+
+it('keeps focus on a requested delivery row and otherwise focuses the details heading', async () => {
+  const { get, pane, harness } = await open('/tasks?connection=tc_1&key=PAY-311');
+  pane()!.paneChange.emit('details');
+  await harness.fixture.whenStable();
+  expect(document.activeElement).toBe(get('#work-details-title'));
+  pane()!.paneChange.emit('chat');
+  await harness.fixture.whenStable();
+  pane()!.paneChange.emit('details');
+  get('#tk-staging').focus();
+  await harness.fixture.whenStable();
+  expect(document.activeElement).toBe(get('#tk-staging'));
+});
 
 it('groups by tracker and issue, shows tracker status beside the opening run’s plan and preserves the list when switching', async () => {
   const { get, rows, pane, harness } = await open('/tasks?connection=tc_1&key=PAY-311');

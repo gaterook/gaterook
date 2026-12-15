@@ -651,6 +651,28 @@
   }
 </ng-template>
 
+<ng-template #reviewGuide>
+  @let changed = !diffError() && changedCount() > 0;
+  <div class="gw-alert gw-alert--brand" id="tk-review-guide">
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">
+        @if (changed) {Review changes · {{ changesText() }}}
+        @else {Review outcome · {{ diffError() ? 'Diff unavailable' : diff() ? 'No file changes' : 'Checking files…' }}}
+      </p>
+      <p class="gw-alert__body">Ask {{ agentName() }} for a walkthrough with checks, expected results and risks. Edit the request before sending.</p>
+      <div class="gw-alert__actions">
+        <button type="button" class="gw-btn gw-btn--sm" aria-controls="tk-reply-text" (click)="draftReview()"><svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg> Draft guide</button>
+        @if (changed) {
+          <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
+          @if (workspace()) {
+            <button type="button" class="gw-btn gw-btn--sm" aria-controls="tk-staging" (click)="showStaging()">Staging options</button>
+          }
+        }
+      </div>
+    </div>
+  </div>
+</ng-template>
+
 <!-- The entry count toggles the history. Current work stays visible in either view. -->
 <ng-template #chat let-chatRun>
   <section #transcript [class.gw-card]="!workspace()" aria-labelledby="tk-chat-t">
@@ -663,8 +685,7 @@
       <div [class.gw-card__body]="!workspace()" id="tk-chat">
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
         <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
-
-
+          [reviewGuide]="canGuideReview() ? reviewGuide : undefined"
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     } @else if (workspace()) {
