@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -294,6 +295,17 @@ abstract class JsonRpcAgentSession implements AgentSession {
       throw new SessionException(name() + " isn't running.");
     }
     return c.request(method, params);
+  }
+
+  /** Optional account information. Never wait for it to start a turn or surface a provider's error as chat. */
+  protected final void readQuota(String method, JsonNode params, Consumer<JsonNode> accept) {
+    try {
+      send(method, params).future().orTimeout(SHORT.toMillis(), TimeUnit.MILLISECONDS).thenAccept(answer -> {
+        if (answer != null && answer.isObject()) later(() -> accept.accept(answer));
+      });
+    } catch (SessionException ignored) {
+      // The session is closing.
+    }
   }
 
   protected final void notifyAgent(String method, JsonNode params) {

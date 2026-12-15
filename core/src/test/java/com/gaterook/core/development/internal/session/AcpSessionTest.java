@@ -45,6 +45,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -335,6 +337,39 @@ class AcpSessionTest {
     assertThat(fake.sent("session/cancel").at("/params/sessionId").asString()).isEqualTo("s-1");
     // The agent said end_turn after the cancel; the turn still ends as the person stopped it.
     assertThat(end.stopReason()).isEqualTo("cancelled");
+  }
+
+  @Test
+  void readsQuotaWhenAdvertisedAndHandlesReplacementAndEmptySnapshots() throws Exception {
+    fake.script(INIT.replace("'loadSession':true", "'loadSession':true,'quota':{}"), NEW,
+        "{'expect':'quota/status'}", "{'reply':'quota/status','result':{'pools':[{'poolId':'account','meters':["
+            + "{'meterId':'a','window':'PT5H','usedPercent':0,'resetsAt':'2030-03-17T17:46:40Z'},"
+            + "{'meterId':'b','window':'P7D','limit':200,'remaining':50},"
+            + "{'meterId':'c','limit':0,'used':1},{'meterId':'d','usedPercent':-1}]}]}}",
+        "{'send':{'method':'quota/status_update','params':{'pools':[{'poolId':'account','meters':["
+            + "{'meterId':'e','window':'P1D','used':3,'limit':4}]}]}}}",
+        "{'send':{'method':'quota/status_update','params':{'pools':[]}}}");
+    session("copilot", Mode.EDIT, null).open();
+    until("quota snapshots", () -> sink.items(RunItem.Usage.class).size() == 3);
+    var snapshots = sink.items(RunItem.Usage.class);
+    assertThat(snapshots.getFirst().quota().windows()).containsExactly(new RunItem.Window("5-hour limit", 0, 1900000000L),
+        new RunItem.Window("Weekly limit", 75, null));
+    assertThat(snapshots.get(1).quota().windows()).containsExactly(new RunItem.Window("Daily limit", 75, null));
+    assertThat(snapshots.getLast().quota().windows()).isEmpty();
+    assertThat(snapshots).allMatch(u -> u.status() == null);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"cursor", "copilot", "antigravity"})
+  void contextDoesNotRequireQuotaSupportOrATurnTotal(String agent) throws Exception {
+    fake.script(INIT, NEW, "{'expect':'session/prompt'}",
+        update("{'sessionUpdate':'usage_update','used':211,'size':1000}"),
+        "{'reply':'session/prompt','result':{'stopReason':'end_turn','usage':{'inputTokens':4000}}}");
+    session(agent, Mode.EDIT, null).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(sink.items(RunItem.Context.class)).containsExactly(new RunItem.Context(211L, 1000L));
+    assertThat(fake.transcriptText()).doesNotContain("quota/status");
   }
 
   @Test

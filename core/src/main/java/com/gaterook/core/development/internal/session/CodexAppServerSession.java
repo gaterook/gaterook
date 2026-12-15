@@ -139,6 +139,11 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       if (threadId == null) {
         throw new SessionException("Codex opened no thread (its answer had no thread id).");
       }
+      readQuota("account/rateLimits/read", GppJson.object().put("excludeResetCreditDetails", true), answer -> {
+        if (accountUsage != null) return; // A live notification already arrived.
+        RunItem.Usage reading = accountUsage(answer.path("rateLimits"), settings.model());
+        if (reading != null) emit(RunItem.Usage.snapshot(reading.quota()));
+      });
       return threadId;
     } catch (SessionException e) {
       close();

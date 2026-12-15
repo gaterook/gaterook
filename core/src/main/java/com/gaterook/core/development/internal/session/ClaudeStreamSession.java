@@ -95,6 +95,10 @@ public final class ClaudeStreamSession implements AgentSession {
     volatile Thread reader;
     volatile boolean started;
     volatile boolean replaced;
+    /** At most one current reply of each kind. A newer request supersedes a late reply. */
+    volatile String contextRequest;
+    volatile String planRequest;
+    volatile long planRequestedAt;
 
     Program(PipedProcess process) {
       this.process = process;
@@ -421,6 +425,7 @@ public final class ClaudeStreamSession implements AgentSession {
     if (!p.process.alive()) {
       throw new SessionException("Claude Code ended as it started.");
     }
+    refreshMeters(p, true);
   }
 
   /** Brings the program to {@code target}: control requests where Claude takes them, else a relaunch. */
@@ -493,6 +498,17 @@ public final class ClaudeStreamSession implements AgentSession {
       case "control_response" -> {
         JsonNode r = f.get("response");
         String id = ClaudeTools.text(r, "request_id");
+        if (id != null && (id.equals(p.contextRequest) || id.equals(p.planRequest))) {
+          boolean context = id.equals(p.contextRequest);
+          if (context) p.contextRequest = null;
+          else p.planRequest = null;
+          if (p == program && !p.replaced && !closing && "success".equals(ClaudeTools.text(r, "subtype"))
+              && r.path("response").isObject()) {
+            if (context) frames.contextUsage(r.get("response"));
+            else frames.planUsage(r.get("response"));
+          }
+          return;
+        }
         CompletableFuture<JsonNode> reply = id == null ? null : controls.get(id);
         if (reply != null) {
           if ("error".equals(ClaudeTools.text(r, "subtype"))) {
@@ -507,7 +523,14 @@ public final class ClaudeStreamSession implements AgentSession {
       case "control_request" -> request(ClaudeTools.text(f, "request_id"), f.get("request"));
       case "control_cancel_request" -> withdraw(ClaudeTools.text(f, "request_id"));
       case "command_lifecycle" -> lifecycle(f);
-      case "result" -> result(f);
+      case "result" -> {
+        result(f);
+        refreshMeters(p, true);
+      }
+      case "rate_limit_event" -> {
+        frames.frame(f);
+        refreshMeters(p, false);
+      }
       case "system" -> {
         switch (Objects.requireNonNullElse(ClaudeTools.text(f, "subtype"), "")) {
           case "session_state_changed" -> sessionState(p, ClaudeTools.text(f, "state"));
@@ -889,15 +912,41 @@ public final class ClaudeStreamSession implements AgentSession {
 
   // ── Writing ──────────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** Read only the current session's summary, without counting individual tools through the API or
+   * scanning other transcripts. A plan read can go to the provider, so throttle it even on long turns.
+   * Unlike the required controls, neither request waits for a response on the reader thread. */
+  private void refreshMeters(Program p, boolean context) {
+    if (p != program || p.replaced || closing) return;
+    try {
+      if (context) {
+        p.contextRequest = "gaterook-" + requests.incrementAndGet();
+        send(p, controlFrame(p.contextRequest, object().put("subtype", "get_context_usage").put("detail", "summary")));
+      }
+      long now = System.nanoTime();
+      if (p.planRequestedAt == 0 || now - p.planRequestedAt >= TimeUnit.MINUTES.toNanos(1)) {
+        p.planRequestedAt = now;
+        frames.requestingPlan();
+        p.planRequest = "gaterook-" + requests.incrementAndGet();
+        send(p, controlFrame(p.planRequest, object().put("subtype", "get_usage").put("skip_behaviors", true)));
+      }
+    } catch (SessionException ignored) {
+      // A process may end after its result. Its ordinary stream readings still apply.
+    }
+  }
+
+  private static ObjectNode controlFrame(String id, ObjectNode request) {
+    ObjectNode frame = object().put("type", "control_request").put("request_id", id);
+    frame.set("request", request);
+    return frame;
+  }
+
   /** Sends a control request and waits for Claude's answer. */
   private JsonNode control(ObjectNode request, Duration timeout) throws SessionException {
     String id = "gaterook-" + requests.incrementAndGet();
     CompletableFuture<JsonNode> reply = new CompletableFuture<>();
     controls.put(id, reply);
     try {
-      ObjectNode frame = object().put("type", "control_request").put("request_id", id);
-      frame.set("request", request);
-      send(frame);
+      send(controlFrame(id, request));
       return reply.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {
       throw new SessionException("Claude Code did not answer in time.");
@@ -928,7 +977,10 @@ public final class ClaudeStreamSession implements AgentSession {
   }
 
   private void send(JsonNode frame) throws SessionException {
-    Program p = program;
+    send(program, frame);
+  }
+
+  private void send(Program p, JsonNode frame) throws SessionException {
     if (p == null || !p.process.alive()) {
       throw new SessionException("Claude Code is not running.");
     }

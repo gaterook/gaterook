@@ -1,9 +1,18 @@
 @let u = gwRunUsage();
 @let id = 'tk-reply-' + u.kind;
-@let tone = u.indicator.level === 'critical' ? 'danger' : u.indicator.level === 'warn' ? 'warning' : 'brand';
-<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" aria-haspopup="dialog" [gwMenuTrigger]="usagePanel"
+@let tone = u.indicator?.level === 'critical' ? 'danger' : u.indicator?.level === 'warn' ? 'warning' : 'brand';
+<button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" [gwMenuTrigger]="usagePanel"
+  [class.gw-composer__context]="u.kind === 'context'" [class.gw-btn--icon]="u.kind === 'limits'"
   [attr.aria-label]="u.title + ' · ' + u.summary" [attr.title]="u.title">
-  @if (u.kind === 'context') {
+  @if (!u.indicator) {
+    @if (u.kind === 'context') {
+      <svg class="gw-fg-muted" width="100%" viewBox="0 0 26 8" aria-hidden="true">
+        <rect x="0.75" y="0.75" width="24.5" height="6.5" rx="3.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2" />
+      </svg>
+    } @else {
+      <svg lucideIcon="circle-dashed" class="gw-icon gw-fg-muted"></svg>
+    }
+  } @else if (u.kind === 'context') {
     <span class="gw-progress gw-progress--lg gw-progress--{{ tone }}" [style.--gw-progress]="u.indicator.fraction" aria-hidden="true">
       <span class="gw-progress__bar"></span>
     </span>
@@ -32,6 +41,8 @@
         </div>
         <span class="gw-text-caption gw-fg-muted">{{ m.detail }}</span>
       </div>
+    } @empty {
+      <p class="gw-text-small gw-fg-muted">{{ u.summary }}</p>
     }
   </div>
 </div>

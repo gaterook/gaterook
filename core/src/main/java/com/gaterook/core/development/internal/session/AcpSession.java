@@ -103,6 +103,7 @@ final class AcpSession extends JsonRpcAgentSession {
   /** Drops the conversation an agent replays while {@code session/load} runs. */
   private volatile boolean loading;
   private volatile Double costUsd;
+  private boolean quotaUpdated;
   /** Whether the agent's status command says the run's account is signed in; asked only before {@code authenticate}. */
   private final BooleanSupplier signedIn;
 
@@ -161,6 +162,11 @@ final class AcpSession extends JsonRpcAgentSession {
               + "”; it uses its own.");
         }
         sessionOpened = true;
+      }
+      if (capabilities.path("quota").isObject()) {
+        readQuota("quota/status", GppJson.object(), snapshot -> {
+          if (!quotaUpdated) updates.quota(snapshot);
+        });
       }
       return sessionId;
     } catch (SessionException e) {
@@ -610,6 +616,10 @@ final class AcpSession extends JsonRpcAgentSession {
 
   @Override
   protected void onNotification(String method, JsonNode params) {
+    if ("quota/status_update".equals(method) && params != null) {
+      if (updates.quota(params)) quotaUpdated = true;
+      return;
+    }
     if ("cursor/task".equals(method) && params != null) {
       // Cursor tells of a subagent without waiting for an answer.
       task(params);
@@ -621,11 +631,17 @@ final class AcpSession extends JsonRpcAgentSession {
       withdrawAsks(key -> String.valueOf(key).equals(id));
       return;
     }
-    if (!"session/update".equals(method) || params == null || loading || sessionId == null
-        || !sessionId.equals(params.path("sessionId").asString(""))) {
+    if (!"session/update".equals(method) || params == null) return;
+    JsonNode update = params.path("update");
+    String source = text(params.get("sessionId"));
+    // The replay itself stays hidden, but it can carry the only context reading for the restored session.
+    if (loading) {
+      if (source != null && source.equals(spec.resumeId()) && "usage_update".equals(text(update.get("sessionUpdate")))) {
+        context(update);
+      }
       return;
     }
-    JsonNode update = params.path("update");
+    if (sessionId == null || !sessionId.equals(source)) return;
     Turn turn = currentTurn();
     int number = turn == null ? 0 : turn.number;
     switch (update.path("sessionUpdate").asString("")) {
@@ -645,12 +661,10 @@ final class AcpSession extends JsonRpcAgentSession {
         }
       }
       case "usage_update" -> {
-        if (update.has("used") || update.has("size")) {
-          emit(new RunItem.Context(SessionUsage.count(update, "used"), SessionUsage.count(update, "size")));
-        }
+        context(update);
         JsonNode cost = update.get("cost");
         if (cost != null && "USD".equalsIgnoreCase(cost.path("currency").asString(""))) {
-          costUsd = SessionUsage.usd(cost, "amount");
+          costUsd = SessionUsage.amount(cost, "amount");
           if (costUsd != null) sink.cumulativeUsage(SessionUsage.key("acp-cost", sessionId),
               new RunItem.ModelUsage(SessionUsage.model(effectiveModel, spec.endpoints()), null, null, null, null,
                   costUsd), sessionId.equals(spec.resumeId()));
@@ -662,6 +676,12 @@ final class AcpSession extends JsonRpcAgentSession {
               update.path("sessionUpdate").asString(""));
         }
       }
+    }
+  }
+
+  private void context(JsonNode update) {
+    if (update.has("used") || update.has("size")) {
+      emit(new RunItem.Context(SessionUsage.count(update, "used"), SessionUsage.count(update, "size")));
     }
   }
 

@@ -21,7 +21,7 @@ import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { ComposerSetting, NativeMode, RunMessageDrafts } from './run-message-drafts';
-import { GwRunUsage, RunUsage } from './run-usage';
+import { GwRunUsage, RunUsage, unreportedUsage } from './run-usage';
 import { MODES, active, modeLabel, resumable } from './task.data';
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
@@ -69,6 +69,8 @@ export class GwRunComposer {
   readonly sticky = input(true);
   /** The agent's name: Claude Code, Codex. */
   readonly agent = input.required<string>();
+  protected readonly context = computed(() => this.usage()?.context ?? unreportedUsage('context', this.agent()));
+  protected readonly limits = computed(() => this.usage()?.limits ?? unreportedUsage('limits', this.agent()));
   /** The run's turn ended: the message asks for changes. */
   readonly review = input(false);
   readonly asked = input<'usage-limit' | null>(null);

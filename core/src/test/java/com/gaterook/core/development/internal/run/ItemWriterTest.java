@@ -73,6 +73,25 @@ class ItemWriterTest {
   }
 
   @Test
+  void latestQuotaGetsTheHigherSequenceEvenWhenReusingAnEarlierRowInTheSameFlush() {
+    var empty = new RunItem.Quota(null, List.of());
+    var live = new RunItem.Usage("rate-limit", null, null, null, null, new RunItem.Limit(false, null), empty);
+    var snapshot = new RunItem.Usage("plan-usage", null, null, null, null, null, empty);
+    writer.write(snapshot);
+    writer.flush();
+    writer.write(live);
+    writer.write(snapshot);
+    writer.flush();
+    var plan = rows.get(new DevelopmentRunItemEntity.Key("dr_1", "plan-usage"));
+    var rate = rows.get(new DevelopmentRunItemEntity.Key("dr_1", "rate-limit"));
+    assertThat(plan.getSeq()).isGreaterThan(rate.getSeq());
+    writer.write(snapshot);
+    writer.write(live);
+    writer.flush();
+    assertThat(rate.getSeq()).isGreaterThan(plan.getSeq());
+  }
+
+  @Test
   void deltasOfAnItemAreOneRowUpdatedInPlaceWithTheRunsNextSequenceNumbers() {
     assertThat(writer.flush()).isFalse();
     writer.write(new RunItem.AgentText("msg_1:0", "Hello ", false));

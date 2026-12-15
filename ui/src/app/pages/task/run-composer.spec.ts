@@ -10,13 +10,15 @@ import { DialogStack } from '../../kit/dialog';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunComposer, Refusal } from './run-composer';
-import { run } from './task.fixtures';
+import { RunUsage, runUsage } from './run-usage';
+import { item, run } from './task.fixtures';
 
 @Component({
   imports: [GwRunComposer],
   template: `<form
     gwRunComposer
     [run]="run()"
+    [usage]="usage()"
     [agent]="agent()"
     [review]="review()"
     [question]="question()"
@@ -28,6 +30,7 @@ import { run } from './task.fixtures';
 })
 class Host {
   readonly run = signal(run());
+  readonly usage = signal<RunUsage | null>(null);
   readonly agent = signal('Claude Code');
   readonly review = signal(false);
   readonly question = signal<string | null>(null);
@@ -101,6 +104,45 @@ function paste(box: HTMLTextAreaElement, ...files: File[]): Event {
 }
 
 describe('Message box', () => {
+  it.each([
+    ['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'],
+    ['copilot', 'GitHub Copilot'], ['antigravity', 'Antigravity'],
+  ])('keeps %s usage controls available when either reading is missing', async (agent, name) => {
+    const { el, host, click, settle } = await render(h => {
+      h.run.set(run({ agent }));
+      h.agent.set(name);
+    });
+    const context = el.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-context"]')!;
+    const plan = el.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-limits"]')!;
+    expect(context.classList.contains('gw-composer__context')).toBe(true);
+    expect(context.classList.contains('gw-btn--icon')).toBe(false);
+    expect(plan.classList.contains('gw-btn--icon')).toBe(true);
+    expect(context.querySelector('rect[stroke-dasharray]')).not.toBeNull();
+    expect(plan.querySelector('circle[stroke-dasharray]')).toBeNull();
+    expect(el.querySelectorAll('#tk-reply-context [role="meter"], #tk-reply-limits [role="meter"]')).toHaveLength(0);
+    await click(plan);
+    expect(el.querySelector('#tk-reply-limits')?.textContent).toContain(name + " hasn't reported plan limits");
+    await click(context);
+    expect(el.querySelector('#tk-reply-context')?.textContent).toContain(name + " hasn't reported context usage");
+
+    const reading = item(1, 'usage', { agentGeneration: 0, contextUsed: 0, contextWindow: 50000 });
+    const quota = item(2, 'usage', { agentGeneration: 0, windows: [{ label: 'Weekly limit', usedPercent: 88 }] });
+    host.usage.set(runUsage([reading], 0, Date.now()));
+    await settle();
+    expect(context.getAttribute('aria-expanded')).toBe('true');
+    expect(context.classList.contains('gw-composer__context')).toBe(true);
+    expect(el.querySelector('#tk-reply-context [role="meter"]')?.getAttribute('aria-valuenow')).toBe('0');
+    expect(plan.querySelector('circle[stroke-dasharray]')).toBeNull();
+    host.usage.set(runUsage([reading, quota], 0, Date.now()));
+    await settle();
+    expect(plan.querySelector('circle[stroke-dasharray]')?.getAttribute('stroke-dasharray')).toBe('0.88 1');
+    host.usage.set(runUsage([reading, quota], 1, Date.now()));
+    await settle();
+    expect(context.getAttribute('aria-label')).not.toContain('50,000');
+    expect(plan.getAttribute('aria-label')).not.toContain('88%');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('opens the combined settings from the bordered model button directly below the message input', async () => {
     const { el } = await render();
     const toolbar = el.querySelector('#tk-reply-text')!.closest('.gw-composer__box')!.nextElementSibling!;

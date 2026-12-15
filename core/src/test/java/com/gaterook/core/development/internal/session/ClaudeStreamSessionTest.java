@@ -925,6 +925,70 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void readsContextAndPlanBeforeTheFirstReplyAndKeepsOtherWindowsOnALiveUpdate() throws Exception {
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(Mode.ASK, "meter-fixture", null), sink);
+    session.open();
+    FakeAgents.until("initial context and quota", () -> sink.items().contains(new RunItem.Context(123L, 200000L))
+        && sink.items().stream().anyMatch(i -> i instanceof RunItem.Usage u && u.quota() != null));
+    var initial = sink.items().stream().filter(RunItem.Usage.class::isInstance).map(RunItem.Usage.class::cast)
+        .findFirst().orElseThrow();
+    assertThat(initial.quota().plan()).isEqualTo("Max");
+    assertThat(initial.quota().windows()).containsExactlyInAnyOrder(new RunItem.Window("5-hour limit", 0.5, null),
+        new RunItem.Window("Weekly limit", 71, 1900000000L));
+    assertThat(initial.status()).isNull();
+    assertThat(initial.costUsd()).isNull();
+    assertThat(sink.items().toString()).doesNotContain("/private/file");
+
+    session.prompt(new Prompt("say Hello", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    FakeAgents.until("updated context", () -> sink.items().contains(new RunItem.Context(246L, 200000L)));
+    var latest = sink.items().stream().filter(i -> i instanceof RunItem.Usage u && u.quota() != null)
+        .map(RunItem.Usage.class::cast).toList().getLast();
+    assertThat(latest.quota().plan()).isEqualTo("Max");
+    assertThat(latest.quota().windows()).containsExactlyInAnyOrder(
+        new RunItem.Window("5-hour limit", 42, 1900000000L), new RunItem.Window("Weekly limit", 71, 1900000000L));
+    assertThat(lines("stdin.jsonl")).filteredOn(i -> "get_usage".equals(i.at("/request/subtype").asString("")))
+        .hasSize(1);
+  }
+
+  @Test
+  void liveUsageTakesPrecedenceOverAnEarlierRequestAndIgnoresOtherConversations() {
+    var sink = new FakeAgents.Sink();
+    var frames = new ClaudeFrames(sink, JSON, List.of());
+    frames.opened("main", false);
+    frames.contextUsage(JSON.readTree("""
+        {"model":"opus","totalTokens":20,"maxTokens":200000}
+        """));
+    frames.requestingPlan();
+    for (String id : List.of("main", "other")) {
+      frames.frame(JSON.readTree("""
+          {"type":"stream_event","session_id":"%s","event":{"type":"message_start","message":{"model":"opus",
+            "usage":{"input_tokens":12,"cache_read_input_tokens":100,"output_tokens":1}}}}
+          """.formatted(id)));
+      frames.frame(JSON.readTree("""
+          {"type":"rate_limit_event","session_id":"%s","rate_limit_info":{"rateLimitType":"five_hour",
+           "status":"allowed","utilization":%s}}
+          """.formatted(id, "main".equals(id) ? "0.42" : "0.94")));
+    }
+    frames.frame(JSON.readTree("""
+        {"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"allowed","resetsAt":1900000000}}
+        """));
+    frames.planUsage(JSON.readTree("""
+        {"rate_limits":{"five_hour":{"utilization":5},"seven_day":{"utilization":0}}}
+        """));
+    assertThat(sink.items(RunItem.Context.class)).containsExactly(new RunItem.Context(20L, 200000L),
+        new RunItem.Context(113L, 200000L));
+    assertThat(sink.items(RunItem.Usage.class).getLast().quota().windows()).containsExactly(
+        new RunItem.Window("5-hour limit", 42, 1900000000L), new RunItem.Window("Weekly limit", 0, null));
+    frames.requestingPlan();
+    frames.planUsage(JSON.readTree("""
+        {"rate_limits":{"five_hour":{"utilization":53}}}
+        """));
+    assertThat(sink.items(RunItem.Usage.class).getLast().quota().windows())
+        .containsExactly(new RunItem.Window("5-hour limit", 53, null));
+  }
+
+  @Test
   void contextUsesTheLastMainReplyWithCacheAndItsOwnModelsWindow() {
     var sink = new FakeAgents.Sink();
     ClaudeFrames frames = new ClaudeFrames(sink, JSON, List.of());

@@ -110,6 +110,11 @@ public sealed interface RunItem {
   record Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status,
       Quota quota) implements RunItem {
 
+    /** A passive reading must never refresh a previous rejection or trigger a retry alert. */
+    static Usage snapshot(Quota quota) {
+      return new Usage("plan-usage", null, null, null, null, null, quota);
+    }
+
     public Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status) {
       this(itemId, inputTokens, outputTokens, costUsd, limit, status, null);
     }

@@ -313,7 +313,24 @@ class CodexAppServerSessionTest {
     assertThat(params.at("/input/1/path").asString()).isEqualTo(image.toString());
     assertThat(sink.items(RunItem.UserText.class)).isEmpty();
     assertThat(fake.sent().stream().map(m -> m.path("method").asString("")))
-        .containsExactly("initialize", "initialized", "thread/start", "turn/start", "turn/steer");
+        .containsExactly("initialize", "initialized", "thread/start", "account/rateLimits/read", "turn/start", "turn/steer");
+  }
+
+  @Test
+  void readsInitialPlanWithoutInferringARejectedTurnAndThenFollowsNotifications() throws Exception {
+    fake.script(INIT, START, "{'expect':'account/rateLimits/read'}",
+        "{'reply':'account/rateLimits/read','result':{'rateLimits':{'planType':'pro','primary':{'usedPercent':100}}}}",
+        TURN, "{'send':{'method':'account/rateLimits/updated','params':{'rateLimits':{'primary':{'usedPercent':8}}}}}");
+    session(Mode.EDIT).open();
+    until("initial quota", () -> !sink.items(RunItem.Usage.class).isEmpty());
+    var initial = sink.items(RunItem.Usage.class).getFirst();
+    assertThat(initial.status()).isNull();
+    assertThat(initial.quota().plan()).isEqualTo("Pro");
+    assertThat(initial.quota().windows()).containsExactly(new RunItem.Window("Primary limit", 100, null));
+    session.prompt(new Prompt("Go", List.of()));
+    until("live quota", () -> sink.items(RunItem.Usage.class).size() == 2);
+    assertThat(sink.items(RunItem.Usage.class).getLast().quota().windows())
+        .containsExactly(new RunItem.Window("Primary limit", 8, null));
   }
 
   @Test
