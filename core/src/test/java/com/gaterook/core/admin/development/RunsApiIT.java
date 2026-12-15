@@ -841,6 +841,151 @@ class RunsApiIT {
   }
 
   @Test
+  void pickedRepositoriesJoinJustOneRunAndAttachmentsStayReadOnly() throws Exception {
+    String runs = "/api/development/runs";
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode before = pay(scopes);
+    String shop = before.at("/folders/0/id").asString();
+    FileGrants grants = core.bean(FileGrants.class);
+    Path ui = TestRepos.init(userHome.resolve("code/checkout"));
+    TestRepos.git(ui, "branch", "develop");
+    String token = grants.grant(ui, FileGrants.Purpose.PROJECT_FOLDER);
+    JsonNode lookup = api.expect(200, HttpMethod.POST, scopes + "/branches", Map.of("scope", "PAY", "folderToken", token));
+    assertThat(lookup.at("/folder/folderDisplay").asString()).isEqualTo("~/code/checkout");
+    String picked = lookup.at("/folder/id").asString();
+    var request = JSON.createObjectNode().put("connection", connection).put("key", "PAY-311").put("agent", "claude-code");
+    request.putArray("folderTokens").add(token);
+    request.putArray("folderIds").add(picked).add(shop);
+    JsonNode first = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+    assertThat(first.at("/folders/1/baseBranch").asString()).isEqualTo("develop");
+    assertThat(first.get("folderIds")).extracting(JsonNode::asString).containsExactly(shop, picked);
+    assertThat(first.path("message").asString()).contains("repository shop, checkout.");
+    assertThat(first.toString()).doesNotContain(token);
+    request.put("from", first.get("previewId").asString()).putObject("baseBranches").put(picked, "missing");
+    api.expect(422, HttpMethod.POST, runs + "/preview", request);
+    request.putObject("baseBranches").put(picked, "main");
+    JsonNode reviewed = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+    assertThat(reviewed.at("/folders/1/baseBranch").asString()).isEqualTo("main");
+
+    // A name collision in the second repository lets the person retry without choosing the folders again.
+    TestRepos.git(ui, "branch", "feature/in-use");
+    api.expect(409, HttpMethod.POST, runs, Map.of("previewId", reviewed.get("previewId").asString(),
+        "branch", "feature/in-use"));
+    assertThat(TestRepos.git(repo, "branch", "--list", "feature/in-use")).isEmpty();
+    Path context = Files.createDirectories(userHome.resolve("reference"));
+    String readOnly = grants.grant(context, FileGrants.Purpose.AGENT_FOLDER);
+    Path workspace = repo.resolve(".worktrees").resolve(reviewed.get("branch").asString().split("/")[1]);
+    Path relative = workspace.relativize(context.resolve("notes.md"));
+    JsonNode run = api.expect(201, HttpMethod.POST, runs, Map.of("previewId", reviewed.get("previewId").asString(),
+        "message", "write " + relative + " changed", "mode", "edit",
+        "attachments", List.of(Map.of("token", readOnly)))).get("run");
+    String id = run.get("id").asString();
+    awaitRun(id, RunsApiIT::idle, "the run with a manually added repository");
+    assertThat(run.get("repositories")).extracting(r -> r.get("id").asString()).containsExactly(shop, picked);
+    assertThat(run.at("/repositories/1/baseBranch").asString()).isEqualTo("main");
+    assertThat(Path.of(run.at("/repositories/1/worktree").asString())).isDirectory();
+    assertThat(items(id, "user").getFirst().at("/payload/attachments/0/kind").asString()).isEqualTo("folder");
+    assertThat(items(id, "permission").getFirst().at("/payload/state").asString()).isEqualTo("denied");
+    assertThat(context.resolve("notes.md")).doesNotExist();
+    assertThat(pay(scopes)).isEqualTo(before);
+    assertThat(preview().path("folders")).hasSize(1);
+    api.expect(422, HttpMethod.POST, runs, Map.of("previewId", first.get("previewId").asString()));
+    api.expect(422, HttpMethod.POST, runs + "/preview", request);
+  }
+
+  @Test
+  void aTaskCanStartWithoutAnySavedProjectFolders() throws Exception {
+    jira.json("GET", "/rest/api/2/issue/NEW-4", 200, """
+        {"id":"10014","key":"NEW-4","fields":{"project":{"key":"NEW"},"summary":"New project","status":{"name":"Open"}}}
+        """);
+    Path folder = TestRepos.init(userHome.resolve("code/new-project"));
+    String token = core.bean(FileGrants.class).grant(folder, FileGrants.Purpose.PROJECT_FOLDER);
+    String runs = "/api/development/runs";
+    String branches = "/api/development/connections/" + connection + "/scopes/branches";
+    String picked = api.expect(200, HttpMethod.POST, branches, Map.of("folderToken", token)).at("/folder/id").asString();
+    JsonNode p = api.expect(200, HttpMethod.POST, runs + "/preview", Map.of("connection", connection, "key", "NEW-4",
+        "agent", "claude-code", "folderTokens", List.of(token), "folderIds", List.of(picked)));
+    assertThat(p.get("folderSource").asString()).isEqualTo("manual");
+    assertThat(p.get("problems")).isEmpty();
+    JsonNode run = api.expect(201, HttpMethod.POST, runs, Map.of("previewId", p.path("previewId").asString(),
+        "message", "say Ready.")).get("run");
+    assertThat(run.get("folder").asString()).isEqualTo(folder.toString());
+    assertThat(Path.of(run.get("worktree").asString()).getParent()).isEqualTo(folder.resolve(".worktrees"));
+    assertThat(preview("NEW-4").get("folders")).isEmpty();
+  }
+
+  @Test
+  void manualRepositoriesNeedDistinctLiveGitGrantsAtPreviewAndStart() throws Exception {
+    FileGrants grants = core.bean(FileGrants.class);
+    String runs = "/api/development/runs";
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    Path folder = TestRepos.init(userHome.resolve("code/extra"));
+    String token = grants.grant(folder, FileGrants.Purpose.PROJECT_FOLDER);
+    String picked = api.expect(200, HttpMethod.POST, scopes + "/branches", Map.of("scope", "PAY", "folderToken", token))
+        .at("/folder/id").asString();
+    var request = JSON.createObjectNode().put("connection", connection).put("key", "PAY-311").put("agent", "claude-code");
+    request.putArray("folderIds").add(picked);
+    for (String invalid : List.of(folder.toString(), "ft_expired", grants.grant(folder, FileGrants.Purpose.AGENT_FOLDER),
+        grants.grant(repo, FileGrants.Purpose.PROJECT_FOLDER), grants.grant(userHome, FileGrants.Purpose.PROJECT_FOLDER))) {
+      request.putArray("folderTokens").add(invalid);
+      api.expect(422, HttpMethod.POST, runs + "/preview", request);
+    }
+    request.putArray("folderTokens").add(token).add(grants.grant(folder, FileGrants.Purpose.PROJECT_FOLDER));
+    api.expect(422, HttpMethod.POST, runs + "/preview", request);
+    request.putArray("folderTokens").add(token);
+    JsonNode only = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+    assertThat(only.get("folder").asString()).isEqualTo(folder.toString());
+    assertThat(only.get("folderIds")).extracting(JsonNode::asString).containsExactly(picked);
+    Path moved = Files.move(folder, folder.resolveSibling("moved-extra"));
+    Files.createSymbolicLink(folder, repo);
+    try {
+      api.expect(422, HttpMethod.POST, runs + "/preview", request);
+      api.expect(422, HttpMethod.POST, runs, Map.of("previewId", only.path("previewId").asString()));
+      assertThat(TestRepos.git(repo, "branch", "--list", only.get("branch").asString())).isEmpty();
+    } finally {
+      Files.delete(folder);
+      Files.move(moved, folder);
+    }
+  }
+
+  @Test
+  void aMatchingCloneCanBeIncludedOrLeftOutBesideAPickedRepository() throws Exception {
+    String links = "/api/development/connections";
+    String runs = "/api/development/runs";
+    github.json("GET", "/api/v3/repos/acme/shop/issues/7", 200, JSON.writeValueAsString(Map.of("number", 7,
+        "state", "open", "title", "Cart", "repository_url", github.address() + "/api/v3/repos/acme/shop")));
+    String ghId = api.expect(201, HttpMethod.POST, links, Map.of("kind", "github", "name", "manual-repo",
+        "baseUrl", github.address(), "fields", Map.of("token", GITHUB_TOKEN))).get("id").asString();
+    Path extra = TestRepos.init(userHome.resolve("code/gh-extra"));
+    String token = core.bean(FileGrants.class).grant(extra, FileGrants.Purpose.PROJECT_FOLDER);
+    TestRepos.git(repo, "remote", "add", "origin", github.address() + "/acme/shop.git");
+    try {
+      String picked = api.expect(200, HttpMethod.POST, links + "/" + ghId + "/scopes/branches",
+          Map.of("scope", "acme/shop", "folderToken", token)).at("/folder/id").asString();
+      var request = JSON.createObjectNode().put("connection", ghId).put("key", "acme/shop#7").put("agent", "claude-code");
+      JsonNode original = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+      assertThat(original.get("folderSource").asString()).isEqualTo("remote");
+      request.putArray("folderTokens").add(token);
+      request.putArray("folderIds").add(picked);
+      JsonNode manual = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+      assertThat(manual.get("folder").asString()).isEqualTo(extra.toString());
+      assertThat(manual.get("folders")).extracting(f -> f.get("id").asString()).containsExactly("remote", picked);
+      request.putArray("folderIds").add("remote").add(picked);
+      request.putObject("baseBranches").put("remote", "main");
+      JsonNode both = api.expect(200, HttpMethod.POST, runs + "/preview", request);
+      assertThat(both.get("folderIds")).extracting(JsonNode::asString).containsExactly("remote", picked);
+      assertThat(both.get("remoteBranches")).extracting(JsonNode::asString).contains("main");
+      TestRepos.git(repo, "remote", "set-url", "origin", github.address() + "/acme/other.git");
+      api.expect(409, HttpMethod.POST, runs, Map.of("previewId", both.get("previewId").asString()));
+      assertThat(api.expect(201, HttpMethod.POST, runs, Map.of("previewId", manual.get("previewId").asString(),
+          "message", "say Ready.")).at("/run/folder").asString()).isEqualTo(extra.toString());
+    } finally {
+      TestRepos.git(repo, "remote", "remove", "origin");
+      api.delete(links + "/" + ghId, Map.of("reason", "Done with this connection"));
+    }
+  }
+
+  @Test
   void aSubsetOfFoldersGetsItsReviewedBasesAndExactNewBranch() throws Exception {
     String scopes = "/api/development/connections/" + connection + "/scopes";
     JsonNode previous = pay(scopes);

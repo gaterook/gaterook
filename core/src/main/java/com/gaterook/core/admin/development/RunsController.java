@@ -65,17 +65,17 @@ class RunsController {
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
-        "baseBranches", "from"));
+        "folderTokens", "baseBranches", "from"));
     String legacyId = optional(b, "folderId");
     List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
     if (legacyId != null) {
-      if (ids != null) {
+      if (ids != null || b.has("folderTokens")) {
         throw ProblemException.unprocessable("Project folders", "Send only one folder selection.", "/folderIds");
       }
       ids = List.of(legacyId);
     }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"), optional(b, "from"));
+        optional(b, "accountId"), ids, texts(b, "folderTokens"), branchChoices(b, "baseBranches"), optional(b, "from"));
   }
 
   private static Map<String, String> branchChoices(JsonNode body, String field) {

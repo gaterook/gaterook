@@ -42,6 +42,7 @@ import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.development.internal.session.WorktreeGit;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
+import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.FileGrants;
@@ -130,10 +131,10 @@ public class RunService {
    *
    * @param folder       the project's folder, or {@code null} when none is set for the issue's project or repository
    * @param folderDisplay the same as the pages show it: from {@code ~} under the home folder
-   * @param folderSource {@code scope} (set for the project) or {@code remote} (a folder whose origin is the issue's
-   *                     repository), {@code null} without a folder
-   * @param folders      all configured choices, with the effective base branch for each selected folder
-   * @param folderIds    the configured folders this run includes, in project order
+   * @param folderSource {@code scope} for project defaults, {@code remote} for a clone matched by origin,
+   *                     {@code manual} when the run includes picked repositories, {@code null} without a folder
+   * @param folders      the available choices, with the effective base branch for each selected folder
+   * @param folderIds    the selected folders in workspace order, empty for a lone implicit remote
    * @param remoteBranches branch choices for a folder matched by origin, keyed by {@code remote} in base overrides
    * @param message      the first message GateRook suggests: the connection's template filled from the issue, then
    *                     the project's rules for agents, masked
@@ -339,8 +340,8 @@ public class RunService {
    * {@code template} the first message's template it used: a preview for another choice may take them over.
    */
   private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
-      List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
-      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations, IssueRead read,
+      List<IssueContext.Image> images, RunFolders selection, List<Folder> targets,
+      Supplier<List<String>> recommendations, IssueRead read,
       AgentDetector.Detection found, String template) {}
 
   /**
@@ -603,7 +604,7 @@ public class RunService {
    * while {@link IssueRead#servesAgain} allows, and with it its check of the same agent and its skill recommendation.
    */
   public Preview preview(String connectionId, String key, String agentId, String accountId, List<String> folderIds,
-      Map<String, String> baseBranches, String replaces) {
+      List<String> folderTokens, Map<String, String> baseBranches, String replaces) {
     Instant now = clock.instant();
     previews.values().removeIf(p -> p.expiresAt().isBefore(now));
     ConnectionView connection = trackers.connection(connectionId);
@@ -634,26 +635,16 @@ public class RunService {
     AgentSpec agent = choice.agent();
     AgentAccounts.Account account = choice.account();
     List<String> problems = new ArrayList<>();
-    Path folder = null;
-    String source = null;
-    List<TrackerScopes.Folder> folders = set == null ? List.of() : set.folders();
-    List<TrackerScopes.Folder> selected = selectedFolders(folders, folderIds);
-    List<TrackerScopes.Folder> targets = new ArrayList<>();
+    List<Folder> folders = set == null ? List.of() : set.folders();
+    Path matched = folders.isEmpty() && git != null && "github".equals(connection.kind()) && scope != null
+        ? remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), scope) : null;
+    Folder match = matched == null ? null : new Folder(matched.toString(), set == null ? null : set.baseBranch());
+    RunFolders selection = RunFolders.select(scopes, folders, match, folderIds, folderTokens);
+    List<Folder> targets = selection.targets();
+    List<String> targetIds = targets.stream().map(f -> f.equals(match) ? "remote" : f.id()).toList();
     List<String> repositoryNames = new ArrayList<>();
     List<String> remoteBranches = List.of();
-    if (!selected.isEmpty()) {
-      source = "scope";
-      targets.addAll(selected);
-    } else if (git != null && "github".equals(connection.kind()) && scope != null) {
-      Path matched = remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), scope);
-      if (matched != null) {
-        source = "remote";
-        targets.add(new TrackerScopes.Folder(matched.toString(), set == null ? null : set.baseBranch()));
-      }
-    }
-    List<String> selectedIds = selected.stream().map(TrackerScopes.Folder::id).toList();
-    boolean remote = "remote".equals(source);
-    if (!(remote ? List.of("remote") : selectedIds).containsAll(baseBranches.keySet())) {
+    if (!targetIds.containsAll(baseBranches.keySet())) {
       throw ProblemException.unprocessable("Base branches", "Choose base branches for selected folders only.",
           "/baseBranches");
     }
@@ -664,25 +655,30 @@ public class RunService {
     } else {
       Worktrees trees = new Worktrees(git);
       for (int i = 0; i < targets.size(); i++) {
-        TrackerScopes.Folder target = targets.get(i);
-        String override = baseBranches.get(remote ? "remote" : target.id());
+        Folder target = targets.get(i);
+        boolean remote = target.equals(match);
+        boolean picked = selection.picked().containsKey(target);
+        String override = baseBranches.get(targetIds.get(i));
         try {
           Path path = trees.recordedProject(Path.of(target.path()));
-          repositoryNames.add(repositoryName(connection, scope, path, folders.size() > 1));
-          if (remote || override != null) {
-            List<String> branches = trees.branches(path).branches();
-            if (remote) remoteBranches = branches;
-            if (override != null && !branches.contains(override)) {
+          repositoryNames.add(repositoryName(connection, scope, path, folders.size() > 1 || picked || targets.size() > 1));
+          if (remote || picked || override != null || target.baseBranch() == null) {
+            Worktrees.Branches branches = trees.branches(path);
+            if (remote) remoteBranches = branches.branches();
+            if (picked && branches.branches().isEmpty()) {
+              throw ProblemException.unprocessable("No branches", "Choose a repository with a commit.", "/folderTokens");
+            }
+            if (override != null && !branches.branches().contains(override)) {
               throw ProblemException.unprocessable("Base branch", "Choose an available base branch for the folder.",
                   "/baseBranches");
             }
-          }
-          if (override != null) {
-            targets.set(i, new TrackerScopes.Folder(target.path(), override));
-          } else if (target.baseBranch() == null) {
-            targets.set(i, new TrackerScopes.Folder(target.path(), trees.defaultBranch(path)));
+            if (override != null || target.baseBranch() == null) {
+              targets.set(i, new Folder(target.path(), override != null ? override
+                  : Objects.requireNonNullElse(branches.defaultBranch(), "main")));
+            }
           }
         } catch (GitException e) {
+          if (picked) throw ProblemException.unprocessable("Repository unavailable", shown(e.getMessage()), "/folderTokens");
           if (override != null) {
             throw ProblemException.conflict("Base branch unavailable", shown(e.getMessage()));
           }
@@ -690,7 +686,7 @@ public class RunService {
         }
       }
     }
-    folder = targets.isEmpty() ? null : Path.of(targets.getFirst().path());
+    Path folder = targets.isEmpty() ? null : Path.of(targets.getFirst().path());
     String base = targets.isEmpty() ? null : targets.getFirst().baseBranch();
     // The same agent, found ready for the preview this one replaces or by a recent preview, is taken as found: asking
     // a program its version takes a second or more. The start checks it again.
@@ -732,19 +728,26 @@ public class RunService {
             : String.join(", ", repositoryNames), branch, Issue.MAX_AGENT_DESCRIPTION)), scope, rules));
     Map<String, String> resolvedBranches = new HashMap<>();
     targets.forEach(f -> resolvedBranches.put(f.id(), f.baseBranch()));
-    List<Trackers.FolderView> choices = trackers.folderViews(set).stream().map(f -> new Trackers.FolderView(f.id(),
-        f.folder(), f.folderDisplay(), resolvedBranches.getOrDefault(f.id(), f.baseBranch()))).toList();
+    // A lone matched clone keeps the original preview shape. In a mixed picker it has a row like every other choice.
+    boolean implicitRemote = "remote".equals(selection.source());
+    List<String> selectedIds = implicitRemote ? List.of() : targetIds;
+    List<Folder> available = new ArrayList<>(folders);
+    if (match != null && !implicitRemote) available.add(match);
+    available.addAll(selection.picked().keySet());
+    List<Trackers.FolderView> choices = available.stream().map(f -> new Trackers.FolderView(
+        f.equals(match) ? "remote" : f.id(), f.path(), DisplayPaths.display(Path.of(f.path()), userHome),
+        resolvedBranches.getOrDefault(f.id(), f.baseBranch()))).toList();
     Instant expires = clock.instant().plus(PREVIEW_TTL);
     String id = Ids.next("rp_");
     AgentAccounts.Selection recent = accounts.lastSelection(account.id());
     // The last mode the person chose, whichever project or agent this task uses.
     Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
-        folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
+        folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), selection.source(), base, branch,
         agent.id(), agent.name(), account.id(), account.name(), runMode.get().id(), recent.model(), recent.effort(),
         message.text(), message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires,
         "github".equals(connection.kind()) && !"Open".equals(issue.status()) ? null : settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
-            i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
+            i.data().length, i.data())).toList(), choices, selectedIds.size() == 1 ? selectedIds.getFirst() : null,
         selectedIds, remoteBranches, skills.snapshot().catalog(), rules.size());
     if (!context.images().isEmpty()) {
       // The pictures wait in memory for the start: only for the newest few previews.
@@ -759,8 +762,8 @@ public class RunService {
         && earlier.view().accountId().equals(view.accountId()) && earlier.view().skills().equals(view.skills())
         && earlier.template().equals(settings.template())
         ? earlier.recommendations() : recommendations(view, issue, settings.template(), found);
-    previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
-        set == null ? null : set.baseBranch(), folderIds == null, recommended, read, found, settings.template()));
+    previews.put(id, new Pending(view, folder, agent, expires, context.images(), selection, List.copyOf(targets),
+        recommended, read, found, settings.template()));
     return view;
   }
 
@@ -805,17 +808,6 @@ public class RunService {
       }
       throw e;
     }
-  }
-
-  private static List<TrackerScopes.Folder> selectedFolders(List<TrackerScopes.Folder> folders, List<String> ids) {
-    if (ids == null) return folders;
-    if (!ids.isEmpty() && ids.size() <= folders.size()) {
-      Set<String> requested = new HashSet<>(ids);
-      List<TrackerScopes.Folder> selected = folders.stream().filter(f -> requested.contains(f.id())).toList();
-      if (selected.size() == ids.size()) return selected;
-    }
-    throw ProblemException.unprocessable("Project folders", "Choose one or more distinct folders from this project.",
-        "/folderIds");
   }
 
   /** The form and an automatic start share one classification, even when their requests overlap. */
@@ -955,12 +947,15 @@ public class RunService {
       throw ProblemException.conflict("Connection changed", "Reconnect the ticket system before starting the run.");
     }
     TrackerScopes.Settings current = p.scope() == null ? null : scopes.get(p.connectionId(), p.scope());
-    boolean stillChosen = !pending.configured().isEmpty()
-        ? current != null && (pending.allFolders() ? current.folders().equals(pending.configured())
-            : current.folders().containsAll(pending.configured()))
-        : (current == null || current.folders().isEmpty())
-            && Objects.equals(pending.configuredBase(), current == null ? null : current.baseBranch())
-            && pending.folder().equals(remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), p.scope()));
+    RunFolders selection = pending.selection();
+    List<Folder> configured = current == null ? List.of() : current.folders();
+    boolean stillChosen = selection.allConfigured() ? configured.equals(selection.configured())
+        : configured.containsAll(selection.configured());
+    if (selection.remote() != null) {
+      stillChosen = configured.isEmpty()
+          && Objects.equals(selection.remote().baseBranch(), current == null ? null : current.baseBranch())
+          && pending.folder().equals(remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), p.scope()));
+    }
     if (!stillChosen) {
       throw ProblemException.conflict("Project folder changed", "Open a new preview to choose the project folder.");
     }
@@ -993,9 +988,16 @@ public class RunService {
       List<SelectedAttachment> selected = chosen(attachments, images);
       Worktrees worktrees = new Worktrees(git);
       try {
-        prepared = RunWorkspace.create(worktrees, pending.targets(), p.branch(), branch);
-      } catch (GitException e) {
-        throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+        prepared = grants.withProjectFolders(selection.grants(), () -> {
+          try {
+            return RunWorkspace.create(worktrees, pending.targets(), p.branch(), branch);
+          } catch (GitException e) {
+            throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+          }
+        });
+      } catch (IllegalArgumentException expired) {
+        throw ProblemException.unprocessable("Choose the folder again",
+            "A folder choice is no longer valid. Use Add folder to choose it again.", "/folderTokens");
       }
       primary = prepared.repositories().getFirst();
       workingDirectory = RunWorkspace.workingDirectory(prepared.repositories());
@@ -4154,14 +4156,15 @@ public class RunService {
       Chosen c = peek(token, FileGrants.Purpose.AGENT_FILE).or(() -> peek(token, FileGrants.Purpose.AGENT_FOLDER))
           .orElseThrow(() -> ProblemException.unprocessable("Attachment", "The file choice expired. Choose it "
               + "again.", pointer));
+      boolean folder = c.purpose() == FileGrants.Purpose.AGENT_FOLDER;
       Path real;
       try {
-        real = c.path().toRealPath();
+        // Folder grants already bind the canonical directory. Never follow a replacement link after the check.
+        real = folder ? c.path() : c.path().toRealPath();
       } catch (IOException e) {
         throw ProblemException.unprocessable("Attachment", DisplayPaths.display(c.path(), userHome)
             + " is not there any more.", pointer);
       }
-      boolean folder = c.purpose() == FileGrants.Purpose.AGENT_FOLDER;
       if (folder && (real.getParent() == null || person.startsWith(real))) {
         throw ProblemException.unprocessable("Attachment", "Choose a folder inside your home folder, not your whole "
             + "home folder or a folder that holds it: the agent could read everything in " + DisplayPaths.display(real,
@@ -4242,7 +4245,10 @@ public class RunService {
     for (SelectedAttachment selection : chosen) {
       if (!(selection instanceof Chosen c)) continue;
       try {
-        grants.take(c.token(), c.purpose());
+        Path granted = grants.take(c.token(), c.purpose());
+        if (c.purpose() == FileGrants.Purpose.AGENT_FOLDER && !granted.equals(c.path())) {
+          throw ProblemException.unprocessable("Attachment", "Choose the folder again.", "/attachments");
+        }
       } catch (IllegalArgumentException e) {
         throw ProblemException.unprocessable("Attachment", shown(e.getMessage()), "/attachments");
       }

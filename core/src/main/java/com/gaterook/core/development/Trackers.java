@@ -2,7 +2,6 @@ package com.gaterook.core.development;
 
 import com.gaterook.core.development.internal.DisplayPaths;
 import com.gaterook.core.development.internal.git.PullState;
-import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.Problems;
@@ -84,7 +83,7 @@ public class Trackers {
   /** Exactly one of a saved folder id in this scope and a new native picker grant. */
   public record FolderChoice(String id, String folderToken, String baseBranch) {}
 
-  public record BranchList(List<String> branches, String defaultBranch) {}
+  public record BranchList(List<String> branches, String defaultBranch, FolderView folder) {}
 
   /** A picture as the renderer sends it: base64 of the file. */
   public record ImageInput(String mimeType, String data) {
@@ -288,14 +287,18 @@ public class Trackers {
   }
 
   List<FolderView> folderViews(TrackerScopes.Settings set) {
-    return set == null ? List.of() : set.folders().stream().map(f -> new FolderView(f.id(), f.path(),
-        DisplayPaths.display(Path.of(f.path()), userHome), f.baseBranch())).toList();
+    return set == null ? List.of() : set.folders().stream().map(this::folderView).toList();
+  }
+
+  FolderView folderView(TrackerScopes.Folder folder) {
+    return new FolderView(folder.id(), folder.path(), DisplayPaths.display(Path.of(folder.path()), userHome),
+        folder.baseBranch());
   }
 
   public BranchList branches(String connectionId, String scope, String id, String token) {
     connections.open(connectionId);
-    Worktrees.Branches list = scopes.branches(connectionId, scope, id, token);
-    return new BranchList(list.branches(), list.defaultBranch());
+    TrackerScopes.FolderBranches list = scopes.branches(connectionId, scope, id, token);
+    return new BranchList(list.choices().branches(), list.choices().defaultBranch(), folderView(list.folder()));
   }
 
   /** The project or repository an issue of the connection lives in ({@code PAY} for {@code PAY-311}), or null. */

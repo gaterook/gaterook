@@ -8,10 +8,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * One-time tokens for files a person picked in a native dialog (ARCHITECTURE.md §6): the core never accepts raw paths
@@ -99,11 +101,11 @@ public final class FileGrants {
     } else if (!Files.isRegularFile(normalized)) {
       throw new IllegalArgumentException(normalized + " is not a file");
     }
-    if (purpose == Purpose.PROJECT_FOLDER) {
+    if (purpose.directory()) {
       try {
         normalized = normalized.toRealPath();
       } catch (IOException e) {
-        throw new IllegalArgumentException("The chosen project folder is no longer available.");
+        throw new IllegalArgumentException("The chosen folder is no longer available.");
       }
     }
     sweep();
@@ -121,14 +123,7 @@ public final class FileGrants {
    * @throws IllegalArgumentException when the token is unknown, used, expired or granted for another purpose
    */
   public Path peek(String token, Purpose purpose) {
-    Grant grant = token == null ? null : grants.get(token);
-    if (grant == null || grant.expires().isBefore(clock.instant())) {
-      throw new IllegalArgumentException("The file choice expired. Choose the file again.");
-    }
-    if (grant.purpose() != purpose) {
-      throw new IllegalArgumentException("This file was chosen for something else. Choose the file again.");
-    }
-    return grant.path();
+    return checked(token == null ? null : grants.get(token), purpose);
   }
 
   /**
@@ -137,12 +132,44 @@ public final class FileGrants {
    * @throws IllegalArgumentException when the token is unknown, used, expired or granted for another purpose
    */
   public Path take(String token, Purpose purpose) {
-    Grant grant = token == null ? null : grants.remove(token);
+    return checked(token == null ? null : grants.remove(token), purpose);
+  }
+
+  /** Reserve the exact folders before Git writes anything. A failed worktree setup can retry until the original expiry. */
+  public <T> T withProjectFolders(Map<String, Path> expected, Supplier<T> create) {
+    if (expected.isEmpty()) return create.get();
+    Map<String, Grant> held = new HashMap<>();
+    try {
+      expected.forEach((token, path) -> {
+        Grant grant = grants.get(token);
+        if (!checked(grant, Purpose.PROJECT_FOLDER).equals(path) || !grants.remove(token, grant)) {
+          throw new IllegalArgumentException("Choose the folder again.");
+        }
+        held.put(token, grant);
+      });
+      return create.get();
+    } catch (RuntimeException failed) {
+      held.forEach(grants::putIfAbsent);
+      throw failed;
+    }
+  }
+
+  private Path checked(Grant grant, Purpose purpose) {
     if (grant == null || grant.expires().isBefore(clock.instant())) {
       throw new IllegalArgumentException("The file choice expired. Choose the file again.");
     }
     if (grant.purpose() != purpose) {
       throw new IllegalArgumentException("This file was chosen for something else. Choose the file again.");
+    }
+    if (purpose.directory()) {
+      try {
+        Path real = grant.path().toRealPath();
+        if (!real.equals(grant.path()) || !Files.isDirectory(real)) {
+          throw new IllegalArgumentException("The chosen folder changed. Choose the folder again.");
+        }
+      } catch (IOException e) {
+        throw new IllegalArgumentException("The chosen folder is no longer available. Choose the folder again.");
+      }
     }
     return grant.path();
   }

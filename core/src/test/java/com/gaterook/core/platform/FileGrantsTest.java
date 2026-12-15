@@ -6,7 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** A grant names what its path is for: a file to read or write, or a folder, and only that. */
@@ -25,13 +29,43 @@ class FileGrantsTest {
     for (FileGrants.Purpose purpose : new FileGrants.Purpose[] {FileGrants.Purpose.PROJECT_FOLDER,
         FileGrants.Purpose.AGENT_FOLDER}) {
       assertThat(purpose.directory()).isTrue();
-      assertThat(grants.take(grants.grant(folder, purpose), purpose))
-          .isEqualTo(purpose == FileGrants.Purpose.PROJECT_FOLDER ? folder.toRealPath() : folder);
+      assertThat(grants.take(grants.grant(folder, purpose), purpose)).isEqualTo(folder.toRealPath());
       assertThatThrownBy(() -> grants.grant(file, purpose)).isInstanceOf(IllegalArgumentException.class)
           .hasMessageContaining("not a folder");
       assertThatThrownBy(() -> grants.grant(dir.resolve("missing"), purpose))
           .isInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aReadOnlyFolderGrantCannotFollowALaterRedirect() throws Exception {
+    Path picked = Files.createDirectory(dir.resolve("reference"));
+    String token = grants.grant(picked, FileGrants.Purpose.AGENT_FOLDER);
+    Files.move(picked, dir.resolve("old-reference"));
+    Files.createSymbolicLink(picked, Files.createDirectory(dir.resolve("other")));
+    assertThatThrownBy(() -> grants.peek(token, FileGrants.Purpose.AGENT_FOLDER))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> grants.take(token, FileGrants.Purpose.AGENT_FOLDER))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void preparingWorktreesHoldsAllGrantsAndReturnsThemOnlyOnFailure() throws Exception {
+    Path root = dir.toRealPath();
+    var purpose = FileGrants.Purpose.PROJECT_FOLDER;
+    String token = grants.grant(root, purpose);
+    var selected = new LinkedHashMap<>(Map.of(token, root));
+    selected.put("expired", root);
+    assertThatThrownBy(() -> grants.withProjectFolders(selected, () -> "unexpected"))
+        .isInstanceOf(IllegalArgumentException.class);
+    selected.remove("expired");
+    assertThatThrownBy(() -> grants.withProjectFolders(selected, () -> {
+      assertThatThrownBy(() -> grants.peek(token, purpose)).isInstanceOf(IllegalArgumentException.class);
+      throw new IllegalStateException("Branch taken");
+    })).isInstanceOf(IllegalStateException.class);
+    assertThat(grants.withProjectFolders(selected, () -> "created")).isEqualTo("created");
+    assertThatThrownBy(() -> grants.peek(token, purpose)).isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

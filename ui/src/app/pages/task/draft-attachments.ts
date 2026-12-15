@@ -172,7 +172,7 @@ export class AttachmentDraft {
           </gw-attachment-image>
         } @else {
           <svg [lucideIcon]="a.folder ? 'folder' : 'file-text'" class="gw-icon"></svg>
-          <span class="gw-tag__label">@if (a.folder) {<span class="gw-mono">{{ a.display }}</span> · read only} @else {{{ a.display }}}</span>
+          <span class="gw-tag__label">@if (a.folder) {<span class="gw-mono">{{ a.display }}</span>@if (readOnlyFolders()) { · read only}} @else {{{ a.display }}}</span>
           <button class="gw-tag__remove" type="button" [disabled]="locked()" [attr.aria-label]="(a.folder ? 'Remove the folder ' : 'Remove ') + a.display" (click)="removed.emit(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
         }
       </li>
@@ -182,6 +182,7 @@ export class AttachmentDraft {
 })
 export class GwDraftAttachments {
   readonly attachments = input.required<readonly DraftAttachment[]>();
+  readonly readOnlyFolders = input(true);
   readonly locked = input(false);
   readonly removed = output<DraftAttachment>();
 }

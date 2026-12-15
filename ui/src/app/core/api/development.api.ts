@@ -116,6 +116,7 @@ export interface ProjectFolder {
 export type ProjectFolderRef = { readonly id: string } | { readonly folderToken: string };
 
 export interface ProjectBranches {
+  readonly folder: ProjectFolder;
   readonly branches: readonly string[];
   readonly defaultBranch: string | null;
 }
@@ -597,7 +598,7 @@ export interface RunPreview {
   readonly folderId: string | null;
   readonly folderIds: readonly string[];
   readonly remoteBranches: readonly string[];
-  readonly folderSource: 'scope' | 'remote' | null;
+  readonly folderSource: 'scope' | 'remote' | 'manual' | null;
   readonly baseBranch: string | null;
   readonly branch: string;
   readonly agent: string;
@@ -1060,7 +1061,7 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/connections/${id}/scopes`);
   }
 
-  scopeBranches(id: string, scope: string, folder: ProjectFolderRef): Promise<ProjectBranches> {
+  scopeBranches(id: string, scope: string | null, folder: ProjectFolderRef): Promise<ProjectBranches> {
     return this.api.post(ApiClient.path`/api/development/connections/${id}/scopes/branches`, {
       scope,
       ...folder,
@@ -1267,6 +1268,7 @@ export class DevelopmentApi {
     folderIds?: readonly string[],
     baseBranches?: Readonly<Record<string, string>>,
     from?: string,
+    folderTokens?: readonly string[],
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
       connection,
@@ -1274,6 +1276,7 @@ export class DevelopmentApi {
       ...(agent ? { agent } : {}),
       ...(accountId ? { accountId } : {}),
       ...(folderIds ? { folderIds } : {}),
+      ...(folderTokens?.length ? { folderTokens } : {}),
       ...(baseBranches ? { baseBranches } : {}),
       ...(from ? { from } : {}),
     });

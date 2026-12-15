@@ -23,9 +23,9 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import { DevelopmentApi, RunActions, Issue, Run, RunApproval, RunDiff, RunItem, RunPreview, RunSent, SwitchContext } from '../../core/api/development.api';
+import { DevelopmentApi, RunActions, Issue, ProjectBranches, Run, RunApproval, RunDiff, RunItem, RunPreview, RunSent, SwitchContext } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
-import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, OpenInApp, RunBrowserPick, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore, canSolveReply } from '../../core/stores/development.store';
 import { KnownIssues } from '../../core/stores/known-issues.store';
@@ -59,7 +59,7 @@ import { GwRunDiff } from './run-diff';
 import { GwTurboWorkers, workersOf } from './run-turbo-workers';
 import { GwRunSubagents } from './run-subagents';
 import { pictureSrc } from './attachment-image';
-import { GwRunStart, placeholderPreview } from './run-start';
+import { GwRunStart, placeholderPreview, previewFolderIds, previewFolders } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
@@ -312,6 +312,9 @@ export class TaskPage {
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
   protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
+  /** Keep grants only in this run's setup. Unchecking a row keeps it available without sending its token. */
+  protected readonly manualFolders = signal<ReadonlyMap<string, ProjectBranches & { token: string }>>(new Map());
+  protected readonly folderPicker = signal<object | null>(null);
   private previewReads = 0;
   private diffRead: { again: boolean } | null = null;
   /** The changes shown are an earlier read from {@link RunDiffs}, not yet confirmed by a read of this page. */
@@ -1222,15 +1225,16 @@ export class TaskPage {
     if (!c || !k) return;
     // The last read wins: another account, or another issue, chosen while one was read.
     this.previewRequest.set({ agent, account, folderIds });
-    const selected = new Set(folderIds ?? this.preview()?.folderIds);
-    if (this.preview()?.folderSource === 'remote' && folderIds === undefined) selected.add('remote');
+    const selected = new Set(folderIds ?? previewFolderIds(this.preview()));
+    const tokens = [...this.manualFolders()].filter(([id]) => selected.has(id)).map(([, choice]) => choice.token);
     const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
     const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
-    const folders = folderIds?.length ? folderIds : undefined;
+    // A lone GitHub clone is discovered by its origin and has no configured id.
+    const folders = folderIds?.length && !(folderIds.length === 1 && folderIds[0] === 'remote') ? folderIds : undefined;
     // Another choice for the issue on screen: the core may take the issue from that preview, not the ticket system.
     const from = this.preview()?.previewId;
     const load = (selectedAgent?: string, selectedAccount?: string) =>
-      this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases, from);
+      this.api.previewRun(c, k, selectedAgent, selectedAccount, folders, bases, from, ...(tokens.length ? [tokens] : []));
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);
@@ -1269,6 +1273,46 @@ export class TaskPage {
     void this.readPreview(c.agent, c.accountId, this.previewRequest().folderIds);
   }
 
+  protected async addFolder(): Promise<void> {
+    const task = this.preview();
+    if (!task || !this.desktop.projectFolderPickerAvailable || this.folderPicker()) return;
+    const pick = {};
+    this.folderPicker.set(pick);
+    const current = () => !this.destroyRef.destroyed && this.folderPicker() === pick && this.phase() === 'start';
+    try {
+      const picked = await this.desktop.chooseProjectFolder();
+      if (!picked || !current()) return;
+      const project = await this.api.scopeBranches(task.connectionId, task.scope, { folderToken: picked.token });
+      const preview = this.preview();
+      if (!current() || !preview) return;
+      const { folder, branches, defaultBranch } = project;
+      if (!folder || !defaultBranch) {
+        this.toasts.show({ tone: 'danger', title: 'The folder wasn’t added', body: 'Choose a Git repository with at least one commit.' });
+        return;
+      }
+      const selected = new Set(this.previewRequest().folderIds ?? previewFolderIds(preview));
+      // Compare the core's canonical folder, including for an alias of a clone found by its GitHub remote.
+      const match = previewFolders(preview).find(f => f.id === folder.id || f.folder === folder.folder);
+      const id = match?.id ?? folder.id;
+      if (!match || this.manualFolders().has(id)) {
+        this.manualFolders.update(choices => new Map(choices).set(id, { ...project, token: picked.token }));
+        // A fresh grant may replace an expired one whose selected branch has since gone away.
+        if (this.baseBranches()[id] && !branches.includes(this.baseBranches()[id])) {
+          this.baseBranches.update(bases => ({ ...bases, [id]: defaultBranch }));
+        }
+      } else if (selected.has(id)) {
+        this.toasts.show({ title: 'Repository already selected', body: folder.folderDisplay });
+        return;
+      }
+      this.chooseFolders([...selected.add(id)]);
+    } catch (error) {
+      if (current()) this.toasts.show({ tone: 'danger', title: 'The folder wasn’t added',
+        body: isApiError(error) ? error.detail : desktopErrorText(error, 'Choose a Git repository again.') });
+    } finally {
+      if (this.folderPicker() === pick) this.folderPicker.set(null);
+    }
+  }
+
   protected chooseFolders(folderIds: readonly string[] | undefined): void {
     const { agent = this.preview()?.agent, account = this.preview()?.accountId } = this.previewRequest();
     if (folderIds === undefined || folderIds.length) {
@@ -1298,7 +1342,7 @@ export class TaskPage {
       void this.store.refreshRuns();
       return;
     }
-    this.preview.set(null);
+    this.resetPreview();
     // The start may have moved the ticket: the header and the In Jira card show its status without a reload.
     void this.readIssue(this.connection(), this.key());
     const add = () => this.store.runs.update((runs) => (runs?.some((r) => r.id === run.id) ? runs : [...(runs ?? []), run]));
@@ -1355,6 +1399,8 @@ export class TaskPage {
     ++this.previewReads;
     this.previewRequest.set({});
     this.baseBranches.set({});
+    this.manualFolders.set(new Map());
+    this.folderPicker.set(null);
     this.preview.set(null);
     this.previewError.set(null);
     this.reading.set(false);
