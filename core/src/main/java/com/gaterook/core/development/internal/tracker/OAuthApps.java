@@ -31,7 +31,7 @@ public final class OAuthApps {
 
   private static final Pattern CLOUD_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
   private static final String ATLASSIAN_SCOPES = "read:jira-work write:jira-work read:jira-user "
-      + "read:sprint:jira-software read:board-scope:jira-software offline_access";
+      + "read:sprint:jira-software read:board-scope:jira-software read:project:jira offline_access";
 
   /**
    * How one kind of tracker signs in.

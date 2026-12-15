@@ -529,7 +529,7 @@ class TrackerSignInsIT {
     assertThat(s.query()).containsEntry("client_id", OAuthApps.ATLASSIAN_CLIENT_ID)
         .containsEntry("redirect_uri", "http://localhost:" + atlassianPort + "/callback")
         .containsEntry("scope", "read:jira-work write:jira-work read:jira-user read:sprint:jira-software "
-            + "read:board-scope:jira-software offline_access")
+            + "read:board-scope:jira-software read:project:jira offline_access")
         .containsEntry("audience", "api.atlassian.com").containsEntry("response_type", "code")
         .containsEntry("prompt", "consent").doesNotContainKeys("code_challenge", "client_secret");
     assertThat(s.state()).matches("[A-Za-z0-9_-]{43}");
