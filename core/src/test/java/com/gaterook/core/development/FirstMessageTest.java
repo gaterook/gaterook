@@ -54,10 +54,12 @@ class FirstMessageTest {
           .containsOnlyOnce(FirstMessage.WORKFLOW_TOOLS);
     }
     // Each session learns where the notes are, that it keeps them, and that it offers next steps at a new stage.
+    // The agent keeps them itself, as it works and before it finishes: the person doesn't edit them.
     assertThat(FirstMessage.WORKFLOW_TOOLS).contains("ready for review", "how to test changes",
-        "how to deploy to staging", "how to release to production", "get_workflow_notes", "save_workflow_note",
-        "picks or asks for another step", "never put credentials in them", "suggest_next_steps",
-        "up to four next steps", "then end your turn");
+        "how to deploy to staging", "how to release to production", "you keep them yourself",
+        "the person doesn't edit them", "get_workflow_notes", "follow them as you work", "save_workflow_note",
+        "takes effect at once", "picks or asks for another step", "once more before you finish the task",
+        "never put credentials in them", "suggest_next_steps", "up to four next steps", "then end your turn");
   }
 
   @Test

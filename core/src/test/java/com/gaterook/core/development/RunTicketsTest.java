@@ -192,119 +192,58 @@ class RunTicketsTest {
   }
 
   @Test
-  void anAgentSavesANoteInEditButReplacingTheOnePersonWroteWaitsForThemShortOfBypass() throws Exception {
+  void anAgentSavesNotesAtOnceInEveryModeEvenOverThePersonsAndTheConversationShowsEachSave() {
     when(clock.instant()).thenReturn(start);
     when(workflows.text(any(), any())).thenAnswer(i -> blankAsNull(i.getArgument(0)));
-    var editing = editingRun("editing", Mode.EDIT);
-    var row = workingRow("editing", "edit");
+    for (Mode mode : Mode.values()) {
+      String id = "run-" + mode.id();
+      var live = liveRun(id, mode);
+      var row = workingRow(id, mode.id());
+      when(row.getFolder()).thenReturn("/repos/server");
+      when(row.getWorktree()).thenReturn("/work/task");
+      when(row.getAgent()).thenReturn("codex");
+      when(row.getIssueKey()).thenReturn("PAY-1");
+      when(row.getId()).thenReturn(id);
+      String repo = RunWorkspace.repositories(row).getFirst().id();
+      var access = tickets.authenticate(tickets.endpoints(live.run(), List.of(), false).getFirst().token())
+          .orElseThrow();
+      access.saveWorkflowNote(null, "test", "Run npm test.\n\nThen the build.");
+      verify(workflows).put(repo, "test", null, "Run npm test.\n\nThen the build.", WorkflowNote.AGENT, "codex",
+          "PAY-1", id);
+      verify(live.items()).notice(anyString(), any(), org.mockito.ArgumentMatchers.eq(
+          "Saved the Testing workflow note for server:\n> Run npm test.\n>\n> Then the build."));
+      // A note the person wrote earlier is the agent's to keep too: no request waits for anyone.
+      var persons = new WorkflowNote("prod", "Ask the release owner.", WorkflowNote.PERSON, null, null, null, start);
+      when(workflows.get(repo, "prod")).thenReturn(persons);
+      access.saveWorkflowNote(null, "prod", "");
+      verify(workflows).put(repo, "prod", persons, null, WorkflowNote.AGENT, "codex", "PAY-1", id);
+      verify(live.items()).notice(anyString(), any(), org.mockito.ArgumentMatchers.eq(
+          "Cleared the Production workflow note for server."));
+      verify(live.run(), never()).permission(any());
+      assertThat(live.broker().anyWaiting()).isFalse();
+      org.mockito.Mockito.clearInvocations(workflows);
+    }
+  }
+
+  @Test
+  void theSameNoteAgainChangesNothingAndANoteForAnotherRepositoryOfTheTaskIsRefused() {
+    when(clock.instant()).thenReturn(start);
+    when(workflows.text(any(), any())).thenAnswer(i -> blankAsNull(i.getArgument(0)));
+    var live = liveRun("same", Mode.EDIT);
+    var row = workingRow("same", "edit");
     when(row.getFolder()).thenReturn("/repos/server");
     when(row.getWorktree()).thenReturn("/work/task");
-    when(row.getAgent()).thenReturn("codex");
-    when(row.getIssueKey()).thenReturn("PAY-1");
-    when(row.getId()).thenReturn("editing");
     String repo = RunWorkspace.repositories(row).getFirst().id();
-    var access = tickets.authenticate(tickets.endpoints(editing.run(), List.of(), false).getFirst().token())
-        .orElseThrow();
-    // A first note, or one an agent wrote: saved at once, with a notice in the conversation.
-    access.saveWorkflowNote(null, "test", "Run npm test.", "1");
-    verify(workflows).put(repo, "test", null, "Run npm test.", WorkflowNote.AGENT, "codex", "PAY-1", "editing");
-    verify(editing.items()).notice(anyString(), any(), org.mockito.ArgumentMatchers.eq(
-        "Saved the Testing workflow note for server:\n> Run npm test."));
-    // The same text again: nothing to save.
     var same = new WorkflowNote("review", "Merge into develop.", WorkflowNote.AGENT, "codex", "PAY-0", "dr_0", start);
     when(workflows.get(repo, "review")).thenReturn(same);
-    assertThat(access.saveWorkflowNote(null, "review", "Merge into develop.", "2")).isEqualTo(same);
-    verify(workflows, never()).put(any(), org.mockito.ArgumentMatchers.eq("review"), any(), any(), any(), any(),
-        any(), any());
-
-    var persons = new WorkflowNote("prod", "Ask the release owner.", WorkflowNote.PERSON, null, null, null, start);
-    when(workflows.get(repo, "prod")).thenReturn(persons);
-    try {
-      var pending = CompletableFuture.supplyAsync(() -> access.saveWorkflowNote(null, "prod", "Deploy at once.", "3"));
-      awaitPermission(editing.broker(), "perm:workflow-note-1");
-      verify(workflows, never()).put(any(), org.mockito.ArgumentMatchers.eq("prod"), any(), any(), any(), any(),
-          any(), any());
-      var ask = ArgumentCaptor.forClass(com.gaterook.core.development.internal.session.SessionSink.PermissionAsk.class);
-      verify(editing.run()).permission(ask.capture());
-      assertThat(ask.getValue().title()).isEqualTo("Replace the Production workflow note for server");
-      assertThat(ask.getValue().command()).contains("Your note:\nAsk the release owner.", "New note:\nDeploy at once.");
-      editing.broker().answer("perm:workflow-note-1", "deny");
-      assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ProblemException.class);
-      verify(workflows, never()).put(any(), org.mockito.ArgumentMatchers.eq("prod"), any(), any(), any(), any(),
-          any(), any());
-
-      var allowed = CompletableFuture.supplyAsync(() -> access.saveWorkflowNote(null, "prod", "", "4"));
-      awaitPermission(editing.broker(), "perm:workflow-note-2");
-      editing.broker().answer("perm:workflow-note-2", "allow");
-      allowed.get(5, TimeUnit.SECONDS);
-      verify(workflows).put(repo, "prod", persons, null, WorkflowNote.AGENT, "codex", "PAY-1", "editing");
-    } finally {
-      editing.broker().endAll("Test ended.");
-    }
-  }
-
-  @Test
-  void aRowThatDoesNotVerifyIsReplacedInEditOnlyWithThePersonsApprovalSinceItMayHaveBeenTheirs() throws Exception {
-    when(clock.instant()).thenReturn(start);
-    when(workflows.text(any(), any())).thenAnswer(i -> blankAsNull(i.getArgument(0)));
-    var editing = editingRun("unverified", Mode.EDIT);
-    var row = workingRow("unverified", "edit");
-    when(row.getFolder()).thenReturn("/repos/server");
-    when(row.getWorktree()).thenReturn("/work/task");
-    String repo = RunWorkspace.repositories(row).getFirst().id();
-    when(workflows.stored(repo, "stage")).thenReturn(true);
-    var access = tickets.authenticate(tickets.endpoints(editing.run(), List.of(), false).getFirst().token())
+    var access = tickets.authenticate(tickets.endpoints(live.run(), List.of(), false).getFirst().token())
         .orElseThrow();
-    try {
-      var pending = CompletableFuture.supplyAsync(() -> access.saveWorkflowNote(null, "stage", "Deploy at once.", "1"));
-      awaitPermission(editing.broker(), "perm:workflow-note-1");
-      var ask = ArgumentCaptor.forClass(com.gaterook.core.development.internal.session.SessionSink.PermissionAsk.class);
-      verify(editing.run()).permission(ask.capture());
-      assertThat(ask.getValue().title()).isEqualTo("Replace the Staging workflow note for server");
-      editing.broker().answer("perm:workflow-note-1", "allow");
-      pending.get(5, TimeUnit.SECONDS);
-      verify(workflows).put(repo, "stage", null, "Deploy at once.", WorkflowNote.AGENT, null, null, null);
-    } finally {
-      editing.broker().endAll("Test ended.");
-    }
-  }
-
-  @Test
-  void bypassReplacesAPersonsNoteWithoutAskingAndAskMeAsksForEveryNote() throws Exception {
-    when(clock.instant()).thenReturn(start);
-    when(workflows.text(any(), any())).thenAnswer(i -> blankAsNull(i.getArgument(0)));
-    var bypass = editingRun("bypass", Mode.BYPASS);
-    var row = workingRow("bypass", "bypass");
-    when(row.getFolder()).thenReturn("/repos/server");
-    when(row.getWorktree()).thenReturn("/work/task");
-    String repo = RunWorkspace.repositories(row).getFirst().id();
-    var persons = new WorkflowNote("prod", "Ask the release owner.", WorkflowNote.PERSON, null, null, null, start);
-    when(workflows.get(repo, "prod")).thenReturn(persons);
-    tickets.authenticate(tickets.endpoints(bypass.run(), List.of(), false).getFirst().token()).orElseThrow()
-        .saveWorkflowNote(null, "prod", "Release with the release job.", "1");
-    verify(workflows).put(org.mockito.ArgumentMatchers.eq(repo), org.mockito.ArgumentMatchers.eq("prod"),
-        org.mockito.ArgumentMatchers.eq(persons), org.mockito.ArgumentMatchers.eq("Release with the release job."),
-        org.mockito.ArgumentMatchers.eq(WorkflowNote.AGENT), any(), any(), any());
-    assertThat(bypass.broker().anyWaiting()).isFalse();
-
-    var asking = editingRun("asking", Mode.ASK);
-    var askingRow = workingRow("asking", "ask");
-    when(askingRow.getFolder()).thenReturn("/repos/server");
-    when(askingRow.getWorktree()).thenReturn("/work/task");
-    var access = tickets.authenticate(tickets.endpoints(asking.run(), List.of(), false).getFirst().token())
-        .orElseThrow();
-    try {
-      var pending = CompletableFuture.supplyAsync(() -> access.saveWorkflowNote(null, "test", "Run npm test.", "1"));
-      awaitPermission(asking.broker(), "perm:workflow-note-1");
-      // The person changes the mode while the request waits: the answer no longer counts.
-      when(askingRow.getMode()).thenReturn("edit");
-      asking.broker().answer("perm:workflow-note-1", "allow");
-      assertThatThrownBy(() -> pending.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ProblemException.class);
-      verify(workflows, never()).put(any(), org.mockito.ArgumentMatchers.eq("test"), any(), any(), any(), any(),
-          any(), any());
-    } finally {
-      asking.broker().endAll("Test ended.");
-    }
+    assertThat(access.saveWorkflowNote(null, "review", "Merge into develop.")).isEqualTo(same);
+    assertThat(access.saveWorkflowNote(null, "stage", "")).isNull();
+    assertThatThrownBy(() -> access.saveWorkflowNote("../other", "test", "Run npm test."))
+        .isInstanceOf(ProblemException.class);
+    verify(workflows, never()).put(any(), any(), any(), any(), any(), any(), any(), any());
+    verify(live.items(), never()).notice(anyString(), any(), anyString());
   }
 
   /** What the store keeps of a text in these tests: a blank one clears the note. */
@@ -312,16 +251,14 @@ class RunTicketsTest {
     return text == null || text.isBlank() ? null : text;
   }
 
-  private record Editing(ActiveRun run, PermissionBroker broker, ItemWriter items) {}
+  private record Live(ActiveRun run, PermissionBroker broker, ItemWriter items) {}
 
-  /** A live run in {@code mode} whose GateRook items are recorded by a mock: permission asks get fixed ids. */
-  private Editing editingRun(String id, Mode mode) {
+  /** A live run in {@code mode} whose GateRook items are recorded by a mock. */
+  private Live liveRun(String id, Mode mode) {
     PermissionBroker broker = new PermissionBroker(mode, null);
     ItemWriter items = mock(ItemWriter.class);
     when(items.agentId(anyString())).thenCallRealMethod();
-    ActiveRun live = spy(new ActiveRun(id, items, broker, mock(ActiveRun.Host.class)));
-    when(live.nextId("workflow-note")).thenReturn("workflow-note-1", "workflow-note-2", "workflow-note-3");
-    return new Editing(live, broker, items);
+    return new Live(spy(new ActiveRun(id, items, broker, mock(ActiveRun.Host.class))), broker, items);
   }
 
   private DevelopmentRunEntity workingRow(String id, String mode) {

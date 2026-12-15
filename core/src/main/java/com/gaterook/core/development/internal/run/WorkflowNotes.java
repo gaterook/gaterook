@@ -100,12 +100,6 @@ public class WorkflowNotes {
     return kept;
   }
 
-  /** Whether the repository has a row of {@code kind}, verified or not: one that doesn't verify may be the person's. */
-  public boolean stored(String repositoryId, String kind) {
-    Integer rows = jdbc.queryForObject("SELECT COUNT(*) FROM repository_workflow WHERE repository_id = ? AND kind = ?",
-        Integer.class, repositoryId, kind(kind));
-    return rows != null && rows > 0;
-  }
 
   /**
    * Sets the repository's note of {@code kind} to {@code text} ({@link #text}), or removes it when {@code text} is

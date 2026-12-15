@@ -118,13 +118,14 @@ final class FirstMessage {
    */
   static final String WORKFLOW_TOOLS = "When connected to the " + AgentSession.Endpoint.TICKET_SERVER + " MCP server, "
       + "GateRook keeps workflow notes for each repository of this task: what to do when work is ready for review, how "
-      + "to test changes, how to deploy to staging and how to release to production. Read them with "
-      + "get_workflow_notes. When the repository's files or the person show you one of these, or the person picks or "
-      + "asks for another step than a note says, save it with save_workflow_note so later tasks in the repository "
-      + "follow it. Keep notes short and current, and never put credentials in them. When the ticket reaches a new "
-      + "stage, such as changes made, checks passed, reviewed or merged, deployed to staging or released, call "
-      + "suggest_next_steps with up to four next steps drawn from the notes and the person's earlier choices, then end "
-      + "your turn.";
+      + "to test changes, how to deploy to staging and how to release to production. They are your memory of how work "
+      + "goes in the repository, and you keep them yourself: the person doesn't edit them. Read them with "
+      + "get_workflow_notes and follow them as you work. Save with save_workflow_note, which takes effect at once, "
+      + "whenever the repository's files or the person show you one of these, or the person picks or asks for another "
+      + "step than a note says, and once more before you finish the task, so later tasks in the repository follow it. "
+      + "Keep notes short and current, and never put credentials in them. When the ticket reaches a new stage, such as "
+      + "changes made, checks passed, reviewed or merged, deployed to staging or released, call suggest_next_steps "
+      + "with up to four next steps drawn from the notes and the person's earlier choices, then end your turn.";
 
   private static final String SKILL_TOOLS = "When connected to the " + AgentSession.Endpoint.TICKET_SERVER
       + " MCP server, read each selected GateRook skill by its exact ID with get_skill when its instructions are "

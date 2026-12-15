@@ -449,7 +449,6 @@
     @if (workspace()) {
       <gw-task-delivery [run]="r" [items]="items()" [busy]="!!busy() || publicationPending()"
         [pendingReply]="!!replyTarget() || !!approvals()" (askInChat)="askInChat()" (sent)="pull()" />
-      <gw-workflow-notes [run]="r" [items]="items()" />
       <section class="work-section" aria-labelledby="tk-changes-t">
         <header class="work-between">
           <h3 id="tk-changes-t">Changes</h3>

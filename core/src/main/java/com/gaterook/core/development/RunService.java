@@ -1552,41 +1552,6 @@ public class RunService {
     return mask(plain).text();
   }
 
-  /**
-   * The workflow notes of the run's repositories, masked, as the task's Workflow notes section shows them. A run
-   * changed outside GateRook shows none.
-   */
-  public List<RepositoryWorkflow> workflowNotes(String id) {
-    return notesOf(repositories(verified(id)));
-  }
-
-  /**
-   * Sets one workflow note of a repository of the run as the person wrote it, or clears it with a blank {@code text}.
-   * {@code previous} is the note the page read ({@code null} or empty when it read none): a note changed since is
-   * kept, and the answer is 409.
-   *
-   * @return the notes of the run's repositories after the change
-   */
-  public List<RepositoryWorkflow> saveWorkflowNote(String id, String repositoryId, String kind, String text,
-      String previous) {
-    DevelopmentRunEntity row = verified(id);
-    List<RunRepository> repositories = repositories(row);
-    RunRepository repository = repositories.stream().filter(r -> r.id().equals(repositoryId)).findFirst()
-        .orElseThrow(() -> ProblemException.unprocessable("Repository", "Choose a repository of this task.",
-            "/repository"));
-    String checked = WorkflowNotes.kind(kind);
-    String kept = workflowNotes.text(text, "/text");
-    WorkflowNote current = workflowNotes.get(repository.id(), checked);
-    String read = previous == null || previous.isEmpty() ? null : previous;
-    // The page reads a note masked; either form of what it read is the note it read.
-    if (current == null ? read != null : !current.text().equals(read) && !mask(current.text()).text().equals(read)) {
-      throw ProblemException.conflict("Changed meanwhile", "This workflow note was changed in the meantime. Reload it "
-          + "and try again.");
-    }
-    workflowNotes.put(repository.id(), checked, current, kept, WorkflowNote.PERSON, null, null, null);
-    return notesOf(repositories);
-  }
-
   /** The workflow notes of {@code repositories}, masked again with the secrets GateRook knows now. */
   private List<RepositoryWorkflow> notesOf(List<RunRepository> repositories) {
     if (workflowNotes == null) {

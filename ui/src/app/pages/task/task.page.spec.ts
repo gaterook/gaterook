@@ -102,8 +102,6 @@ beforeEach(() => {
       comments: [{ author: 'Sam Rivera', at: '2026-10-22T11:00:00Z', body: 'Keep the original event ID.' }],
       images: [], leftOut: [] }),
     runDelivery: vi.fn().mockResolvedValue({ pullRequests: [], requests: [] }),
-    runWorkflowNotes: vi.fn().mockResolvedValue([]),
-    saveWorkflowNote: vi.fn(),
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),

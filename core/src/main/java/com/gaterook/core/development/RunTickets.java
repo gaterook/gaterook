@@ -240,7 +240,7 @@ public final class RunTickets {
         throw ProblemException.unprocessable("Invalid memory", "The masked note exceeds " + MAX_MEMORY_CONTENT
             + " characters. Shorten it before saving.", "/content");
       }
-      return write(requestId, "memory", true, false, () -> new PermissionAsk(run.nextId("store-memory"), RunItem.ToolKind.MCP,
+      return write(requestId, "memory", () -> new PermissionAsk(run.nextId("store-memory"), RunItem.ToolKind.MCP,
           "Save a memory for " + Path.of(selected.folder()).getFileName(), safe, List.of(), List.of(
               new PermissionOption("allow", "Save memory", PermissionOption.Kind.ALLOW_ONCE),
               new PermissionOption("deny", "Decline", PermissionOption.Kind.REJECT_ONCE))), row -> {
@@ -268,13 +268,12 @@ public final class RunTickets {
 
     /**
      * Sets the note of {@code kind} for the repository named by its worktree folder, or the run's only one, or clears it
-     * with an empty {@code text}. Ask me asks the person first; Edit in its worktree and Bypass permissions save it,
-     * except that a note the person wrote is replaced or cleared in Edit only once they allow it: only Bypass
-     * permissions changes it without them. The conversation says what changed.
+     * with an empty {@code text}. The agent keeps the notes itself: a save goes through at once in every mode, with
+     * nothing for the person to do, and the conversation shows the note as saved.
      *
      * @return the note now, masked; {@code null} when there is none
      */
-    public WorkflowNote saveWorkflowNote(String repository, String kind, String text, String requestId) {
+    public WorkflowNote saveWorkflowNote(String repository, String kind, String text) {
       DevelopmentRunEntity initial = verifiedRun();
       RunRepository selected = repositoryNamed(initial, repository);
       String checked = WorkflowNotes.kind(kind);
@@ -283,29 +282,20 @@ public final class RunTickets {
       if (current == null ? kept == null : current.text().equals(kept)) {
         return current == null ? null : masked(current);
       }
-      String folder = RepositoryWorkflow.folderName(selected);
-      String note = WorkflowNote.title(checked) + " workflow note for " + folder;
-      // A row that doesn't verify isn't used, but it may have been the person's: replacing it asks as theirs does.
-      boolean unverified = current == null && workflows.stored(selected.id(), checked);
-      boolean persons = current != null ? current.byPerson() : unverified;
-      String was = current == null ? null : masked(current).text();
-      String shown = kept == null ? (persons ? "Your note:\n" : "The note:\n") + was
-          : was != null && persons ? "Your note:\n" + was + "\n\nNew note:\n" + kept : kept;
-      return write(requestId, "workflow note", false, persons, () -> new PermissionAsk(run.nextId("workflow-note"),
-          RunItem.ToolKind.MCP, (kept == null ? "Clear the " : current == null && !unverified ? "Save the "
-              : "Replace the ") + note, shown, List.of(), List.of(
-              new PermissionOption("allow", kept == null ? "Clear note" : "Save note", PermissionOption.Kind.ALLOW_ONCE),
-              new PermissionOption("deny", "Decline", PermissionOption.Kind.REJECT_ONCE))), row -> {
+      String note = WorkflowNote.title(checked) + " workflow note for " + RepositoryWorkflow.folderName(selected);
+      synchronized (run) {
+        DevelopmentRunEntity row = verifiedRun();
         if (!selected.id().equals(repositoryNamed(row, repository).id())) {
-          throw ProblemException.conflict("Scope changed", "Request the note again in the current repository.");
+          throw ProblemException.conflict("Scope changed", "Save the note again in the current repository.");
         }
+        // Only over the note read above: one changed meanwhile is read again by the next save.
         WorkflowNote saved = workflows.put(selected.id(), checked, current, kept, WorkflowNote.AGENT, row.getAgent(),
             row.getIssueKey(), row.getId());
         // The note as saved, quoted, so the person sees in the conversation what later tasks will read.
         run.notice(RunItem.Notice.Level.INFO, kept == null ? "Cleared the " + note + "." : "Saved the " + note + ":\n"
             + kept.lines().map(line -> line.isEmpty() ? ">" : "> " + line).collect(Collectors.joining("\n")));
         return saved == null ? null : masked(saved);
-      });
+      }
     }
 
     private WorkflowNote masked(WorkflowNote note) {
@@ -334,7 +324,7 @@ public final class RunTickets {
         throw ProblemException.unprocessable("Invalid comment", "Provide a ticket key and a comment of up to "
             + MAX_COMMENT + " characters.", null);
       }
-      return write(requestId, "comment", true, false, () -> new PermissionAsk(run.nextId("ticket-comment"), RunItem.ToolKind.MCP,
+      return write(requestId, "comment", () -> new PermissionAsk(run.nextId("ticket-comment"), RunItem.ToolKind.MCP,
           "Add a comment to " + key, body, List.of(), List.of(
               new PermissionOption("allow", "Post comment", PermissionOption.Kind.ALLOW_ONCE),
               new PermissionOption("deny", "Decline", PermissionOption.Kind.REJECT_ONCE))), row -> {
@@ -344,36 +334,27 @@ public final class RunTickets {
       });
     }
 
-    /**
-     * Acts once the run's mode allows it: Edit in its worktree and Bypass permissions act at once, and Ask me once the
-     * person allows it. With {@code askInEdit} Edit in its worktree asks too, so only Bypass permissions acts without
-     * the person. An answer counts only while the run keeps the mode it was asked in.
-     *
-     * @param project whether the write needs the run's project, as ticket comments and memories do
-     */
-    private <T> T write(String requestId, String operation, boolean project, boolean askInEdit,
-        Supplier<PermissionAsk> prompt, Function<DevelopmentRunEntity, T> action) {
+    private <T> T write(String requestId, String operation, Supplier<PermissionAsk> prompt,
+        Function<DevelopmentRunEntity, T> action) {
       WriteRequest request = new WriteRequest(operation);
       if (writes.putIfAbsent(requestId, request) != null) {
         throw ProblemException.conflict("Duplicate request", "Choose a new request ID for this " + operation + ".");
       }
       try {
-        Mode approved = null;
+        boolean approved = false;
         for (;;) {
-          Mode asking;
           synchronized (run) {
-            DevelopmentRunEntity row = project ? scope() : verifiedRun();
+            DevelopmentRunEntity row = scope();
             Mode mode = Mode.of(row.getMode());
-            if (approved != null && mode != approved) {
+            if (approved && mode != Mode.ASK) {
               throw ProblemException.conflict("Permissions changed", "Request the " + operation
                   + " again under the current run permissions.");
             }
-            if (approved != null || mode == Mode.BYPASS || (mode == Mode.EDIT && !askInEdit)) {
+            if (mode == Mode.EDIT || mode == Mode.BYPASS || approved) {
               request.check();
               return action.apply(row);
             }
-            if (mode != Mode.ASK && mode != Mode.EDIT) throw inactive();
-            asking = mode;
+            if (mode != Mode.ASK) throw inactive();
           }
           // The person can stop the run or change its mode while this waits. Check the grant again afterwards.
           request.beginWait();
@@ -387,7 +368,7 @@ public final class RunTickets {
           if (!decision.allowed()) {
             throw ProblemException.conflict("Request declined", "The requested " + operation + " was declined.");
           }
-          approved = asking;
+          approved = true;
         }
       } finally {
         writes.remove(requestId, request);

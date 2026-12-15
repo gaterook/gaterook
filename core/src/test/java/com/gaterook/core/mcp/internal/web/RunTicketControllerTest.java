@@ -140,7 +140,7 @@ class RunTicketControllerTest {
     assertThat(read.at("/repositories/0/notes/1").has("agent")).isFalse();
     assertThat(read.toString()).doesNotContain("dr_1", "f".repeat(64));
 
-    when(access.saveWorkflowNote("1-shop", "review", "Merge into develop.", "1")).thenReturn(
+    when(access.saveWorkflowNote("1-shop", "review", "Merge into develop.")).thenReturn(
         new WorkflowNote("review", "Merge into develop.", WorkflowNote.AGENT, "codex", "PAY-1", "dr_1", at));
     JsonNode saved = post(call("save_workflow_note", json.createObjectNode().put("repository", "1-shop")
         .put("kind", "review").put("text", "Merge into develop."))).at("/result/structuredContent");
@@ -149,7 +149,7 @@ class RunTicketControllerTest {
     JsonNode cleared = post(call("save_workflow_note", json.createObjectNode().put("kind", "test").put("text", "")))
         .at("/result/structuredContent");
     assertThat(cleared.path("note").isNull()).isTrue();
-    verify(access).saveWorkflowNote(null, "test", "", "1");
+    verify(access).saveWorkflowNote(null, "test", "");
 
     for (JsonNode invalid : List.of(json.createObjectNode().put("kind", "deploy").put("text", "x"),
         json.createObjectNode().put("kind", "test"),
@@ -158,7 +158,7 @@ class RunTicketControllerTest {
         json.createObjectNode().put("kind", "test").put("text", "x").put("runId", "dr_other"))) {
       assertThat(post(call("save_workflow_note", invalid)).at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
     }
-    verify(access, times(2)).saveWorkflowNote(any(), any(), any(), any());
+    verify(access, times(2)).saveWorkflowNote(any(), any(), any());
   }
 
   @Test

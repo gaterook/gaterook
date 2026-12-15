@@ -90,9 +90,6 @@ class WorkflowNotesIT {
           WEB, API);
       assertThat(notes.of(API)).isEmpty();
       assertThat(notes.of(WEB)).isEmpty();
-      // Left out, but still there: an agent asks before replacing it, as it would for the person's note.
-      assertThat(notes.stored(API, "stage")).isTrue();
-      assertThat(notes.stored(API, "test")).isFalse();
       assertThat(core.bean(IntegrityAlerts.class).current()).extracting(IntegrityAlerts.Alert::kind)
           .contains("repository-workflow");
       // A note that isn't there to read can be written again: the row is replaced and signed anew.
