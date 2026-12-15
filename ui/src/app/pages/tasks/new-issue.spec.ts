@@ -1,5 +1,6 @@
 import { Component, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import {
   CreateMeta,
@@ -14,9 +15,12 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TicketFieldCache } from '../../core/stores/ticket-field-cache';
+import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { TaskDraftStore } from '../task/task-draft.store';
+import { AGENTS } from '../task/task.fixtures';
 import { TaskStartAttachments } from '../task/task-start-attachments';
 import { AgentIssueDraft, GwNewIssue } from './new-issue';
 
@@ -170,7 +174,7 @@ beforeEach(() => {
   api = {
     trackers: vi.fn(() => Promise.resolve(kinds)),
     connections: vi.fn().mockResolvedValue([JIRA, GITHUB]),
-    agents: vi.fn().mockResolvedValue([]),
+    agents: vi.fn().mockResolvedValue(AGENTS),
     scopes: vi.fn((id: string) =>
       Promise.resolve(
         id === 'tc_1'
@@ -184,8 +188,11 @@ beforeEach(() => {
   TestBed.configureTestingModule({
     providers: [
       provideKitIcons(),
+      provideRouter([]),
+      { provide: TimeService, useValue: { minute: () => Date.now() } },
       { provide: DevelopmentApi, useValue: api },
-      { provide: DesktopBridge, useValue: {} },
+      { provide: DesktopBridge, useValue: { agentFilesPickerAvailable: true, agentFilePasteAvailable: true,
+        pasteAgentFiles: vi.fn(), chooseAgentFiles: vi.fn() } },
       { provide: EventStream, useValue: { on: () => () => undefined } },
     ],
   });
@@ -201,8 +208,8 @@ async function settle(fixture: ComponentFixture<Host>): Promise<void> {
   await fixture.whenStable();
 }
 
-async function open(where: string | null = null, draft: AgentIssueDraft | null = null) {
-  await TestBed.inject(DevelopmentStore).refreshTrackers();
+async function open(where: string | null = null, draft: AgentIssueDraft | null = null, manual = true) {
+  await TestBed.inject(DevelopmentStore).load();
   const fixture = TestBed.createComponent(Host);
   document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
@@ -210,6 +217,10 @@ async function open(where: string | null = null, draft: AgentIssueDraft | null =
   await settle(fixture);
   const el = fixture.nativeElement as HTMLElement;
   const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
+  if (manual && !draft) {
+    dialog.querySelector<HTMLButtonElement>('#tk-new-manual-tab')!.click();
+    await settle(fixture);
+  }
   const text = (sel: string) =>
     dialog.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
   /** A picker's trigger: what it shows. */
@@ -286,6 +297,104 @@ async function paste(
 const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
+describe('New ticket: Create with AI', () => {
+  it('opens on the AI prompt and sends the selected project, account and screenshot to the drafting page', async () => {
+    api['scopes'].mockResolvedValueOnce([{ ...scope('PAY', 'Payments'), defaultAgent: 'claude-code', defaultAccountId: 'ac_cc_2' }]);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const { fixture, dialog, type, text } = await open('jira', null, false);
+    expect(text('[role=tab][aria-selected=true]')).toBe('Create with AI');
+    expect(text('[aria-controls="tk-new-agent"]')).toContain('Claude Code · Personal');
+    expect(dialog.querySelector('[data-value="codex:ac_cx_1"]')?.getAttribute('aria-disabled')).toBe('true');
+    const box = dialog.querySelector<HTMLTextAreaElement>('#tk-new-text')!;
+    expect(document.activeElement).toBe(box);
+    expect(dialog.querySelector('#tk-new-create')).toBeNull();
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    const send = dialog.querySelector<HTMLButtonElement>('#tk-new-prepare')!;
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    await type('#tk-new-text', '  Trace refunds\nUse the screenshot.  ');
+    const enter = (options: KeyboardEventInit = {}) => box.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true, cancelable: true, ...options }));
+    expect(enter({ shiftKey: true })).toBe(true);
+    expect(enter({ isComposing: true })).toBe(true);
+    const pngFile = { clipboardPng: 'iVBORw0KGgo=' };
+    let finishPaste!: (files: (typeof pngFile)[]) => void;
+    vi.mocked(TestBed.inject(DesktopBridge).pasteAgentFiles).mockReturnValueOnce(new Promise(resolve => finishPaste = resolve));
+    expect((await paste(fixture, box, { files: [png()] })).defaultPrevented).toBe(true);
+    enter();
+    expect(navigate).not.toHaveBeenCalled();
+    finishPaste([pngFile]);
+    await settle(fixture);
+    expect(dialog.querySelector('[aria-label="Preview Screenshot.png"]')).not.toBeNull();
+    expect(enter()).toBe(false);
+    await settle(fixture);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(['/tasks/draft']);
+    expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({
+      connection: JIRA.id, scope: 'PAY', prompt: 'Trace refunds\nUse the screenshot.',
+      agent: 'claude-code', accountId: 'ac_cc_2', publishImages: true,
+      files: [{ attachment: pngFile, preview: { image: { data: pngFile.clipboardPng } } }],
+    });
+    expect(api['createIssue']).not.toHaveBeenCalled();
+  });
+
+  it('keeps each tab’s edits, changes the destination for both and retries failed navigation', async () => {
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { dialog, type, fixture, chooseDestination, text } = await open(null, null, false);
+    await type('#tk-new-text', 'Prepare a refund report');
+    const prepare = () => dialog.querySelector<HTMLButtonElement>('#tk-new-prepare')!.click();
+    prepare();
+    expect(navigate).not.toHaveBeenCalled();
+    await chooseDestination(/Jira.*ORD/);
+    vi.mocked(TestBed.inject(DesktopBridge).chooseAgentFiles).mockResolvedValueOnce([{ token: 'gr_log', display: 'log.txt' }]);
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Attach files for the agent"]')!.click();
+    await settle(fixture);
+    const switchTab = async (key: string) => {
+      dialog.querySelector('[role=tab][aria-selected=true]')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      await settle(fixture);
+    };
+    await switchTab('ArrowRight');
+    expect(text('[role=tab][aria-selected=true]')).toBe('Manual');
+    await type('#tk-new-title', 'Manual title');
+    await paste(fixture, dialog.querySelector<HTMLElement>('#tk-new-desc')!, { text: 'Manual description' });
+    await chooseDestination(/GitHub.*acme\/web/);
+    await switchTab('Home');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tk-new-text')!.value).toBe('Prepare a refund report');
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Remove log.txt"]')!.click();
+    prepare();
+    await settle(fixture);
+    expect(text('#tk-new-ai-error')).toContain('The task draft didn’t open');
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
+    await switchTab('End');
+    expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('Manual title');
+    expect(text('#tk-new-desc')).toBe('Manual description');
+    await switchTab('ArrowLeft');
+    prepare();
+    await settle(fixture);
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({
+      connection: GITHUB.id, scope: 'acme/web', publishImages: false, files: [], prompt: 'Prepare a refund report',
+    });
+    expect(api['createIssue']).not.toHaveBeenCalled();
+  });
+
+  it('explains missing accounts, allows manual creation and resets the prompt on reopen', async () => {
+    api['agents'].mockResolvedValue([]);
+    const { dialog, type, fixture, text, submit } = await open('jira', null, false);
+    expect(dialog.textContent).toContain('Connect a Codex or Claude Code account');
+    await type('#tk-new-text', 'Private prompt');
+    expect(dialog.querySelector('#tk-new-prepare')?.getAttribute('aria-disabled')).toBe('true');
+    dialog.querySelector<HTMLButtonElement>('#tk-new-manual-tab')!.click();
+    await settle(fixture);
+    await type('#tk-new-title', 'Manual ticket');
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ summary: 'Manual ticket', images: [] }));
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
+    fixture.componentInstance.dialog().open(null, 'jira');
+    await settle(fixture);
+    expect(text('[role=tab][aria-selected=true]')).toBe('Create with AI');
+    expect(dialog.querySelector<HTMLTextAreaElement>('#tk-new-text')!.value).toBe('');
+  });
+});
+
 describe('New ticket: Jira', () => {
   it('keeps Sprint available with only Backlog when Jira returns no sprints', async () => {
     api['createMeta'].mockResolvedValue({ ...JIRA_META, sprints: [] });
@@ -313,6 +422,7 @@ describe('New ticket: Jira', () => {
     expect(selectedDestination()).toMatch(/ORD.*Orders/);
     expect(destination.disabled).toBe(false);
     expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe(draft.summary);
+    expect(dialog.querySelector('[role=tablist]')).toBeNull();
     expect(dialog.querySelector('#tk-new-another')).toBeNull();
     expect(dialog.querySelector('button[aria-label="Preview Screenshot.png"]')).toBeTruthy();
     dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove order.log"]')!.click();
@@ -373,7 +483,7 @@ describe('New ticket: Jira', () => {
     expect(text('label[for="tk-new-title"]')).toBe('Title');
     const titleGroup = dialog.querySelector('#tk-new-title')!.closest('.gw-input-group');
     expect(titleGroup?.querySelector('[aria-controls="tk-new-type"]')).toBeTruthy();
-    expect(document.activeElement?.id).toBe('tk-new-title');
+    expect(dialog.querySelector('#tk-new-title')!.closest('[role=tabpanel]')?.hasAttribute('hidden')).toBe(false);
     const editor = dialog.querySelector('#tk-new-desc')!;
     expect(editor.getAttribute('role')).toBe('textbox');
     expect(editor.getAttribute('contenteditable')).toBe('true');
@@ -716,7 +826,11 @@ describe('New ticket destination', () => {
     expect(ui.dialog.textContent).not.toContain('PAY user');
     expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
 
+    ui.dialog.close();
+    await settle(ui.fixture);
     ui.fixture.componentInstance.dialog().open(document.getElementById('opener'), 'jira');
+    await settle(ui.fixture);
+    ui.dialog.querySelector<HTMLButtonElement>('#tk-new-manual-tab')!.click();
     await settle(ui.fixture);
     expect(api['createMeta']).not.toHaveBeenCalled();
     expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
@@ -733,7 +847,11 @@ describe('New ticket destination', () => {
     expect(ui.dialog.textContent).not.toContain('Loading ticket fields');
     expect(api['createMeta']).toHaveBeenCalledTimes(1);
 
+    ui.dialog.close();
+    await settle(ui.fixture);
     ui.fixture.componentInstance.dialog().open(document.getElementById('opener'), 'jira');
+    await settle(ui.fixture);
+    ui.dialog.querySelector<HTMLButtonElement>('#tk-new-manual-tab')!.click();
     await settle(ui.fixture);
     expect(api['createMeta']).toHaveBeenCalledTimes(1);
     expect(ui.text('.gw-alert--danger .gw-alert__title')).toBe('Jira is down');

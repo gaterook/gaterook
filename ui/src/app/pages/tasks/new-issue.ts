@@ -23,8 +23,10 @@ import { isApiError } from '../../core/api/api-error';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
+import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from '../task/draft-attachments';
+import { GwTaskComposer } from '../task/task-composer';
 import { TaskStartAttachments } from '../task/task-start-attachments';
 import { GwIssueDescription, IssueEditorDraft } from './issue-description';
 import { base64Bytes, issueImageLimit } from './issue-image-limits';
@@ -85,7 +87,7 @@ interface Picker {
 /** Creates an issue in one tracker project or repository, using the fields available at that destination. */
 @Component({
   selector: 'gw-new-issue',
-  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwIssueDescription, GwDraftAttachments],
+  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwTabs, GwTaskComposer, GwIssueDescription, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './new-issue.html',
 })
@@ -105,9 +107,13 @@ export class GwNewIssue {
   readonly closed = output<IssueReviewFields | null>();
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
+  protected readonly composer = viewChild(GwTaskComposer);
   private readonly editor = viewChild<GwIssueDescription>('descriptionEditor');
 
   protected readonly shown = signal(false);
+  protected readonly ai = signal(false);
+  // Mount the rich editor on first use and keep its document and inline pictures across tab changes.
+  protected readonly manualStarted = signal(false);
   protected readonly scopeLists = signal<Readonly<Record<string, ScopeList | null>>>({});
   protected readonly destinationValue = signal('');
   protected readonly initialTracker = signal('');
@@ -124,6 +130,7 @@ export class GwNewIssue {
   protected readonly checked = signal<Readonly<Record<string, readonly string[]>>>({});
   protected readonly another = signal(false);
   protected readonly busy = signal(false);
+  protected readonly locked = computed(() => !!this.composer()?.creating() || (!!this.agentDraft() && this.busy()));
   protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
@@ -158,6 +165,11 @@ export class GwNewIssue {
     () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
   );
   protected readonly withImages = computed(() => !!this.caps()?.attachments);
+  protected readonly draftDestination = computed(() => {
+    const target = this.destination();
+    return target ? { connection: target.tracker.c.id, scope: target.scope, label: target.label,
+      publishImages: this.withImages() } : null;
+  });
   protected readonly fileHint = computed(() => taskFileHint(this.agentDraft()?.files ?? [], this.withImages(), false));
   protected readonly type = computed(
     () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? null,
@@ -291,12 +303,15 @@ export class GwNewIssue {
   /** A task filter or deep link can supply the initial tracker connection. */
   open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null,
     review: IssueReviewFields | null = null): boolean {
-    if (this.busy() && this.agentDraft()) return false;
+    if (this.locked()) return false;
     const trackers = this.trackers();
     if (!trackers.length) return false;
     const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
     this.initialTracker.set(draft ? where ?? '' : preferred?.c.id ?? '');
     this.agentDraft.set(draft);
+    // Overview's More fields and an AI-generated draft open directly in the review form.
+    this.ai.set(!draft);
+    this.manualStarted.set(!!draft);
     this.initialReview.set(review);
     this.title.set(draft?.summary ?? '');
     this.typeId.set(review?.typeId ?? '');
@@ -331,7 +346,15 @@ export class GwNewIssue {
   }
 
   protected onCancel(event: Event): void {
-    if (this.agentDraft() && this.busy()) event.preventDefault();
+    if (this.locked()) event.preventDefault();
+  }
+
+  protected selectMode(tab: string): void {
+    this.ai.set(tab === 'tk-new-ai-tab');
+    if (!this.ai() && !this.manualStarted()) {
+      this.manualStarted.set(true);
+      void this.loadFields();
+    }
   }
 
   protected onClosed(result: string): void {
@@ -354,11 +377,12 @@ export class GwNewIssue {
     if (this.busy()) return;
     if (!this.destinations().some((d) => d.value === value)) return;
     this.destinationValue.set(value);
+    this.composer()?.projectChanged();
     this.error.set(null);
     this.picks.set(review?.picks ?? {});
     this.checked.set(review?.checked ?? {});
     this.typeId.set(review?.typeId ?? '');
-    void this.loadFields();
+    if (this.manualStarted()) void this.loadFields();
   }
 
   protected pickType(e: MenuPick): void {
@@ -460,6 +484,10 @@ export class GwNewIssue {
 
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
+    if (this.ai()) {
+      await this.composer()?.prepare(e);
+      return;
+    }
     const where = this.where();
     const type = this.type();
     const editor = this.editor();

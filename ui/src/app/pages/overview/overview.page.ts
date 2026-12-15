@@ -7,16 +7,14 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { KnownIssues } from '../../core/stores/known-issues.store';
 import { TimeService } from '../../core/time/time.service';
-import { GwAgentLogo } from '../../kit/elements/shared/agent-logo';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
 import { GwTabs } from '../../kit/tabs';
 import { agentName } from '../agents/agents.data';
-import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
-import { TaskDraftStore } from '../task/task-draft.store';
-import { StartChoice, atWork, byUrgency, inProgress, openingRun, runsOfIssue, settled, startChoices, waitsForYou } from '../task/task.data';
+import { GwTaskComposer } from '../task/task-composer';
+import { StartChoice, atWork, byUrgency, inProgress, openingRun, runsOfIssue, settled, waitsForYou } from '../task/task.data';
 import { EventStream } from '../../core/events/event-stream';
 import { RunCard, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
@@ -167,20 +165,12 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
  */
 @Component({
   selector: 'gw-overview-page',
-  imports: [RouterLink, GwIcon, GwClientMark, GwAgentLogo, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs, GwDraftAttachments],
+  imports: [RouterLink, GwIcon, GwClientMark, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs, GwTaskComposer],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page gw-page--narrow' },
   templateUrl: './overview.page.html',
   styles: `
-    #ov-new-text {
-      --prompt-min-height: calc(2lh + 2 * var(--gw-space-1-5));
-      min-height: var(--prompt-min-height);
-      max-height: calc(10lh + 2 * var(--gw-space-1-5));
-    }
-    #ov-new-text:placeholder-shown { height: var(--prompt-min-height); }
-    .gw-composer__row > button { flex-shrink: 0; }
-    .gw-composer__options .gw-menu-host,
-    .gw-composer__options [aria-haspopup="listbox"] {
+    [projectPicker], [projectPicker] [aria-haspopup="listbox"] {
       min-width: 0;
       max-width: 100%;
     }
@@ -196,7 +186,6 @@ export class OverviewPage {
   protected readonly connections = inject(ConnectionsStore);
   private readonly endpoints = inject(EndpointsStore);
   private readonly router = inject(Router);
-  private readonly draft = inject(TaskDraftStore);
   protected readonly time = inject(TimeService);
 
   protected readonly plan = planLine;
@@ -218,15 +207,8 @@ export class OverviewPage {
   protected readonly pending = this.approvals.pendingCount;
 
   // The box.
-  protected readonly text = signal('');
-  protected readonly files = new AttachmentDraft();
-  protected readonly fileHint = computed(() =>
-    taskFileHint(this.files.items(), !!this.destination()?.publishImages, !!this.agent()));
   private readonly dialogHost = viewChild.required('issueDialog', { read: ViewContainerRef });
   private readonly owner = inject(DestroyRef);
-  protected readonly creating = signal(false);
-  protected readonly busy = computed(() => this.creating() || this.files.pending());
-  protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(null);
   private readonly scopes = this.overview.scopes;
   /** Where an issue can go: every project or repository, under its ticket system. */
   protected readonly destinations = computed(() =>
@@ -269,28 +251,7 @@ export class OverviewPage {
   });
   protected readonly destination = computed(() => this.availableGroups().flatMap(group => group.items)
     .find(item => item.value === this.chosenDestination()) ?? null);
-  protected readonly choices = computed(() =>
-    startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute())
-      .filter(c => c.agent === 'claude-code' || c.agent === 'codex'),
-  );
-  private readonly chosenAgent = signal('');
-  /** No project is chosen while projects are read: its default account isn't known, so none is guessed meanwhile. */
-  protected readonly agentPending = computed(() => !this.destination() && this.destinations().some(group => group.loading) &&
-    !this.choices().some(c => !c.unavailable && `${c.agent}:${c.accountId}` === this.chosenAgent()));
-  /** The drafting account carries into the task, so use the same defaults as the start form. */
-  protected readonly agent = computed(() => {
-    const scope = this.destination()?.scope;
-    const usable = this.choices().filter((c) => !c.unavailable);
-    const chosen = usable.find((c) => `${c.agent}:${c.accountId}` === this.chosenAgent());
-    if (chosen || this.agentPending()) return chosen ?? null;
-    return (
-      usable.find((c) => c.agent === scope?.defaultAgent && c.accountId === scope?.defaultAccountId) ??
-      usable.find((c) => c.lastUsed) ??
-      usable.at(0) ?? null
-    );
-  });
-  protected readonly needsDraftingAccount = computed(() => this.store.agents() !== null && !this.agent() && !this.agentPending());
-  protected readonly ready = computed(() => !!this.text().trim() && !!this.agent() && !!this.destination() && !this.busy() && !this.files.tooMany());
+  protected readonly loadingProjects = computed(() => this.destinations().some(group => group.loading));
 
   // Tasks.
   protected readonly runsError = computed(() => {
@@ -458,8 +419,6 @@ export class OverviewPage {
 
   protected pickDestination(value: string): void {
     this.chosenDestination.set(value);
-    this.chosenAgent.set('');
-    this.error.set(null);
     try {
       localStorage.setItem(DESTINATION_STORAGE_KEY, value);
     } catch {
@@ -467,75 +426,36 @@ export class OverviewPage {
     }
   }
 
-  protected pickAgent(value: string): void {
-    this.chosenAgent.set(value);
-  }
-
-  protected key(e: KeyboardEvent): void {
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-    void this.create(e);
-  }
-
-  /** Keep the entire request and local file grants in memory as the AI prepares this task. */
-  protected async create(event: Event): Promise<void> {
-    event.preventDefault();
-    const where = this.destination();
-    const agent = this.agent();
-    if (!this.ready() || !where || !agent) return;
-    this.error.set(null);
-    this.creating.set(true);
-    this.draft.current.set({
-      prompt: this.text().trim(),
-      connection: where.connection,
-      scope: where.scope.key,
-      projectLabel: where.label,
-      agent: agent.agent,
-      accountId: agent.accountId,
-      agentLabel: agent.agentName,
-      files: this.files.items(),
-      publishImages: where.publishImages,
-    });
-    try {
-      if (!(await this.router.navigate(['/tasks/draft']))) {
-        this.error.set({ title: 'The task draft didn’t open', detail: 'Try again. Your request and files are still here.' });
-      }
-    } catch (err) {
-      this.error.set(problem(err, 'The task draft didn’t open'));
-    } finally {
-      this.creating.set(false);
-    }
-  }
-
   /** Keep the overview draft available while the person completes the tracker's other fields. */
-  protected async moreFields(opener: HTMLElement): Promise<void> {
+  protected async moreFields(opener: HTMLElement, composer: GwTaskComposer): Promise<void> {
     const where = this.destination();
-    const agent = this.agent();
-    if (this.busy() || this.files.tooMany()) return;
-    this.creating.set(true);
-    this.error.set(null);
+    const agent = composer.agent();
+    if (composer.busy() || composer.files.tooMany()) return;
+    composer.creating.set(true);
+    composer.error.set(null);
     try {
       const { GwNewIssue } = await import('../tasks/new-issue');
       if (this.owner.destroyed) return;
       const dialog = this.dialogHost().createComponent(GwNewIssue);
       dialog.instance.closed.subscribe(() => dialog.destroy());
-      dialog.instance.created.subscribe(made => void this.openCreated(made.ref, agent));
+      dialog.instance.created.subscribe(made => void this.openCreated(made.ref, agent, composer));
       dialog.changeDetectorRef.detectChanges();
       const github = this.trackers()?.find(tracker => tracker.id === where?.connection)?.kind === 'github';
       dialog.instance.open(opener, where?.connection ?? null, {
         scope: where?.scope.key ?? '',
-        ...issueFieldsFromPrompt(this.text(), github),
-        files: this.files.items(),
+        ...issueFieldsFromPrompt(composer.text(), github),
+        files: composer.files.items(),
       });
     } catch (err) {
-      this.error.set(problem(err, 'The ticket form didn’t open'));
+      composer.error.set(problem(err, 'The ticket form didn’t open'));
     } finally {
-      this.creating.set(false);
+      composer.creating.set(false);
     }
   }
 
-  private async openCreated(ref: CreatedIssue['ref'], agent: StartChoice | null): Promise<void> {
-    this.files.items.set([]);
-    this.text.set('');
+  private async openCreated(ref: CreatedIssue['ref'], agent: StartChoice | null, composer: GwTaskComposer): Promise<void> {
+    composer.files.items.set([]);
+    composer.text.set('');
     const opened = await this.router.navigate(['/tasks/task'], {
       queryParams: {
         connection: ref.connectionId,
@@ -543,7 +463,7 @@ export class OverviewPage {
         ...(agent ? { agent: agent.agent, account: agent.accountId } : {}),
       },
     }).catch(() => false);
-    if (!opened) this.error.set({ title: `${ref.key} was created`, detail: 'Open the issue from Tasks to start the agent.' });
+    if (!opened) composer.error.set({ title: `${ref.key} was created`, detail: 'Open the issue from Tasks to start the agent.' });
   }
 }
 
