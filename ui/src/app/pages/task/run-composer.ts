@@ -168,10 +168,13 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
-  /** Send just the answers, leaving any unfinished message and its file grants alone. */
-  sendSuggestion(itemId: string, text: string, isCurrent: () => boolean): void {
+  /**
+   * Sends just the answers, or a next step, leaving any unfinished message and its file grants alone. `resumesWork`
+   * false keeps the ticket where it is: a next step such as a merge or a deployment isn't more work on it.
+   */
+  sendSuggestion(itemId: string, text: string, isCurrent: () => boolean, resumesWork = true): void {
     if (this.replyItem() || this.sending()) return;
-    void this.send(false, { itemId, text, isCurrent });
+    void this.send(false, { itemId, text, isCurrent, resumesWork });
   }
 
   appendPrompt(prompt: string): void {
@@ -219,7 +222,8 @@ export class GwRunComposer {
     if (!this.blocked()) void this.send(later);
   }
 
-  private async send(later: boolean, suggestion?: { itemId: string; text: string; isCurrent: () => boolean }): Promise<void> {
+  private async send(later: boolean,
+    suggestion?: { itemId: string; text: string; isCurrent: () => boolean; resumesWork: boolean }): Promise<void> {
     const continuing = !suggestion && this.offerContinuation();
     const run = this.run();
     const owner = this.draft();
@@ -248,7 +252,7 @@ export class GwRunComposer {
           run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
           { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run), ...(later ? { later } : {}) },
         );
-        if (!continuing) this.followUp.emit(request);
+        if (!continuing && (suggestion?.resumesWork ?? true)) this.followUp.emit(request);
         const sent = await request;
         if (suggestion) {
           if (!sent.queued) owner.answeredChatItem.set(suggestion.itemId);

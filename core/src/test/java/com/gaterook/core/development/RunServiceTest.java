@@ -99,7 +99,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories, SettingStore settings) {
     return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null,
-        settings, null, null, null, null, null, null, null, null, null, WINDOW, null, null);
+        settings, null, null, null, null, null, null, null, null, null, WINDOW, null, null, null);
   }
 
   private static final List<AgentSession.Factory> SESSIONS = List.of(
@@ -460,7 +460,8 @@ class RunServiceTest {
   private RunService service(RunRows rows, TaskUsageLedger ledger) {
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, null, null, null, mock(RunTickets.class),
-        null, null, null, mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null);
+        null, null, null, mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null, WINDOW, ledger, null,
+        null);
   }
 
   /** A service whose accounts run at most {@code perAccount} runs at once. */
@@ -470,7 +471,7 @@ class RunServiceTest {
         JsonNodeFactory.instance.objectNode().put("runsPerAccount", perAccount), 1, Instant.EPOCH)));
     return new RunService(null, null, null, null, null, null, SESSIONS, rows, null, null, null, mock(RunTickets.class),
         null, settings, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), null, dir, null, null, null,
-        WINDOW, null, null);
+        WINDOW, null, null, null);
   }
 
   /** A run of account {@code aa_1} whose agent's program is open, in {@code state}: it holds a place. */
@@ -732,7 +733,8 @@ class RunServiceTest {
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null,
-        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null);
+        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null,
+        null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
@@ -846,7 +848,7 @@ class RunServiceTest {
             mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class),
         null, null,
-        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null);
+        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW, null, null, null);
 
     // Running, its program holds the conversation: nothing to read.
     service.catchUp(row.getId());

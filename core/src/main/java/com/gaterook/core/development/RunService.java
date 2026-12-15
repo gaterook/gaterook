@@ -21,6 +21,7 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
+import com.gaterook.core.development.internal.run.InvisibleText;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.ProtectedPlaces;
 import com.gaterook.core.development.internal.run.RunDocument;
@@ -31,6 +32,7 @@ import com.gaterook.core.development.internal.run.RunTokens;
 import com.gaterook.core.development.internal.run.RunWorkspace;
 import com.gaterook.core.development.internal.run.RunWorkspace.Checkout;
 import com.gaterook.core.development.internal.run.RunWorkspace.Scope;
+import com.gaterook.core.development.internal.run.WorkflowNotes;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -104,6 +106,7 @@ import org.springframework.util.function.SingletonSupplier;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -466,6 +469,8 @@ public class RunService {
   private final Path userHome;
   private final DevelopmentRunItemRepository items;
   private final TaskUsageLedger usageLedger;
+  /** The repositories' workflow notes; {@code null} in tests that leave them out. */
+  private final WorkflowNotes workflowNotes;
   private final Map<String, Pending> previews = new ConcurrentHashMap<>();
   private volatile boolean coreStopping;
   private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
@@ -498,7 +503,8 @@ public class RunService {
       RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
-      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow, TaskUsageLedger usageLedger, TurboWorker turboWorker) {
+      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow, TaskUsageLedger usageLedger, TurboWorker turboWorker,
+      WorkflowNotes workflowNotes) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -533,6 +539,7 @@ public class RunService {
     this.userHome = userHome;
     this.restartWindow = restartWindow;
     this.usageLedger = usageLedger;
+    this.workflowNotes = workflowNotes;
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -1047,7 +1054,8 @@ public class RunService {
     String taskMessage = available.taskMessage(task.text(), requested, true);
     String guidance = FirstMessage.instructions(p.key(), prepared.repositories(), scratch)
         + (turboCode ? TurboCode.GUIDANCE : "")
-        + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "");
+        + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "")
+        + FirstMessage.workflowNotes(notesOf(prepared.repositories()));
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
     ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0), broker, host());
@@ -1474,6 +1482,127 @@ public class RunService {
       announce(run);
       return true;
     }
+  }
+
+  /** What a ticket can be ready for when its agent offers next steps ({@code suggest_next_steps}). */
+  public static final List<String> NEXT_STAGES = List.of("test", "review", "stage", "prod", "done");
+  /** The most next steps an agent offers at once. */
+  public static final int MAX_NEXT_STEPS = 4;
+  public static final int MAX_NEXT_LABEL = 120;
+  public static final int MAX_NEXT_DESCRIPTION = 300;
+  public static final int MAX_NEXT_QUESTION = 200;
+  /** White space and control characters of any script: a step's text keeps to one line. */
+  private static final Pattern ONE_LINE = Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
+
+  /** A next step an agent offers the person: its label is the message their click sends, the description says more. */
+  public record NextStep(String label, String description) {}
+
+  /**
+   * Records the next steps the run's agent offers at a new stage of its ticket ({@code suggest_next_steps}), during
+   * its turn, for its current generation: the task chat shows them under the agent's last message once the turn
+   * ends, and a click sends a step's label as the person's message. Texts keep to one line and are masked; steps are
+   * distinct by their label.
+   */
+  public boolean suggestNextSteps(RunTickets.Access access, String stage, String question, List<NextStep> steps) {
+    if (!NEXT_STAGES.contains(stage)) {
+      throw ProblemException.unprocessable("Next steps", "A stage is test, review, stage, prod or done.", "/stage");
+    }
+    if (steps == null || steps.isEmpty() || steps.size() > MAX_NEXT_STEPS) {
+      throw ProblemException.unprocessable("Next steps", "Offer one to " + MAX_NEXT_STEPS + " next steps.",
+          "/actions");
+    }
+    String title = question == null ? null : oneLine(question, MAX_NEXT_QUESTION, "/question");
+    ArrayNode actions = JsonNodeFactory.instance.arrayNode();
+    Set<String> labels = new HashSet<>();
+    for (NextStep step : steps) {
+      String label = oneLine(step.label(), MAX_NEXT_LABEL, "/actions");
+      if (label == null || !labels.add(label.toLowerCase(Locale.ROOT))) {
+        throw ProblemException.unprocessable("Next steps", "Give each next step a label of its own.", "/actions");
+      }
+      ObjectNode action = actions.addObject().put("label", label);
+      String detail = oneLine(step.description(), MAX_NEXT_DESCRIPTION, "/actions");
+      if (detail != null) {
+        action.put("detail", detail);
+      }
+    }
+    ActiveRun run = access.activeRun();
+    synchronized (run) {
+      DevelopmentRunEntity row = access.verifiedRun();
+      long generation = run.items().generation();
+      requireRecipient(run, row, generation);
+      if (!ActiveRun.WORKING.equals(run.state())) {
+        throw ProblemException.conflict("Turn ended", "Offer next steps during the current turn.");
+      }
+      ObjectNode fields = JsonNodeFactory.instance.objectNode().put("stage", stage).put("agentGeneration", generation);
+      if (title != null) {
+        fields.put("title", title);
+      }
+      fields.set("actions", actions);
+      run.items().put(run.nextId("next-steps"), "next-steps", fields, true);
+      run.items().flush();
+      announce(run);
+      return true;
+    }
+  }
+
+  /** {@code text} on one line, without invisible characters, and masked; {@code null} when nothing is left. */
+  private String oneLine(String text, int max, String pointer) {
+    if (text == null) {
+      return null;
+    }
+    String plain = ONE_LINE.matcher(InvisibleText.strip(text)).replaceAll(" ").strip();
+    if (plain.isEmpty()) {
+      return null;
+    }
+    if (plain.length() > max) {
+      throw ProblemException.unprocessable("Next steps", "Keep this text to " + max + " characters.", pointer);
+    }
+    return mask(plain).text();
+  }
+
+  /**
+   * The workflow notes of the run's repositories, masked, as the task's Workflow notes section shows them. A run
+   * changed outside GateRook shows none.
+   */
+  public List<RepositoryWorkflow> workflowNotes(String id) {
+    return notesOf(repositories(verified(id)));
+  }
+
+  /**
+   * Sets one workflow note of a repository of the run as the person wrote it, or clears it with a blank {@code text}.
+   * {@code previous} is the note the page read ({@code null} or empty when it read none): a note changed since is
+   * kept, and the answer is 409.
+   *
+   * @return the notes of the run's repositories after the change
+   */
+  public List<RepositoryWorkflow> saveWorkflowNote(String id, String repositoryId, String kind, String text,
+      String previous) {
+    DevelopmentRunEntity row = verified(id);
+    List<RunRepository> repositories = repositories(row);
+    RunRepository repository = repositories.stream().filter(r -> r.id().equals(repositoryId)).findFirst()
+        .orElseThrow(() -> ProblemException.unprocessable("Repository", "Choose a repository of this task.",
+            "/repository"));
+    String checked = WorkflowNotes.kind(kind);
+    String kept = workflowNotes.text(text, "/text");
+    WorkflowNote current = workflowNotes.get(repository.id(), checked);
+    String read = previous == null || previous.isEmpty() ? null : previous;
+    // The page reads a note masked; either form of what it read is the note it read.
+    if (current == null ? read != null : !current.text().equals(read) && !mask(current.text()).text().equals(read)) {
+      throw ProblemException.conflict("Changed meanwhile", "This workflow note was changed in the meantime. Reload it "
+          + "and try again.");
+    }
+    workflowNotes.put(repository.id(), checked, current, kept, WorkflowNote.PERSON, null, null, null);
+    return notesOf(repositories);
+  }
+
+  /** The workflow notes of {@code repositories}, masked again with the secrets GateRook knows now. */
+  private List<RepositoryWorkflow> notesOf(List<RunRepository> repositories) {
+    if (workflowNotes == null) {
+      return List.of();
+    }
+    return repositories.stream().map(r -> RepositoryWorkflow.of(r, workflowNotes.of(r.id()).stream()
+        .map(n -> new WorkflowNote(n.kind(), mask(n.text()).text(), n.author(), n.agent(), n.issueKey(), n.runId(),
+            n.updatedAt())).toList())).toList();
   }
 
   /**
@@ -1958,8 +2087,9 @@ public class RunService {
     if (FirstMessage.slashCommand(prompt)) return prompt;
     if (row.getTurboConcurrency() != null) prompt = new AgentSession.Prompt(TurboCode.GUIDANCE + "\n" + prompt.text(),
         prompt.attachments(), prompt.itemId(), prompt.reviewedBranchAction());
-    return FirstMessage.newConversation(row.getIssueKey(), repositories(row), run.broker().paths().scratch(),
-        run.conversationSummary(), run.turnCutShort(), prompt);
+    List<RunRepository> repositories = repositories(row);
+    return FirstMessage.newConversation(row.getIssueKey(), repositories, run.broker().paths().scratch(),
+        FirstMessage.workflowNotes(notesOf(repositories)), run.conversationSummary(), run.turnCutShort(), prompt);
   }
 
   /**
@@ -3348,8 +3478,9 @@ public class RunService {
           }
           if (row.getTurboConcurrency() != null) prompt = new AgentSession.Prompt(
               TurboCode.GUIDANCE + "\n" + prompt.text(), prompt.attachments(), prompt.itemId(), prompt.reviewedBranchAction());
-          run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row),
-              run.broker().paths().scratch(), summary, prompt));
+          List<RunRepository> repositories = repositories(row);
+          run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories,
+              run.broker().paths().scratch(), FirstMessage.workflowNotes(notesOf(repositories)), summary, prompt));
         } catch (SessionException e) {
           run.releaseSwitchContext();
           throw e;

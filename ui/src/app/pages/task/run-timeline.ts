@@ -30,7 +30,7 @@ import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import { GwQuestionPicks, RunAnswering } from './run-answering';
 import { ChatAnswerStep, RunMessageDrafts } from './run-message-drafts';
-import { ChatQuestions, Entry, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, sameChatQuestions, trackerName, trackerWhere } from './task.data';
+import { ChatQuestions, Entry, NextStep, NextSteps, PermissionOption, Working, QuestionOption, choiceOf, decisionLabel, folded, isStep, lines, questionMeta, sameChatQuestions, trackerName, trackerWhere } from './task.data';
 
 @Component({
   selector: 'ol[gwRunTimeline]',
@@ -141,6 +141,10 @@ export class GwRunTimeline {
   /** The worktree has changes: a turn that waits for a reply offers them with its last message. */
   readonly changed = input(false);
   readonly pickAnswer = output<{ from: ChatQuestions; option?: string }>();
+  /** The next steps the agent offered at a new stage of the ticket, under its last message once its turn ends. */
+  readonly nextSteps = input<NextSteps | null>(null);
+  /** A next step to send; without one, the person writes their own. */
+  readonly pickNextStep = output<{ from: NextSteps; step?: NextStep }>();
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly reply = output<string>();
   /** View diff of a step that changed files. */

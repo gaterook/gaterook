@@ -2282,6 +2282,110 @@ class RunsApiIT {
   }
 
   @Test
+  void aRepositorysWorkflowNotesReachItsNextTaskAndAnAgentReplacesThePersonsOnlyWithTheirApproval() throws Exception {
+    String server = "gaterook_tickets";
+    String folder = repo.toRealPath().getFileName().toString();
+    try {
+      JsonNode author = start("say ready", "edit", "").get("run");
+      String id = author.get("id").asString();
+      awaitRun(id, RunsApiIT::idle, "the author to finish its turn");
+      String url = mcpUrl(id, server);
+      String bearer = token(id, server);
+      JsonNode saved = ticketCall(url, bearer, "save_workflow_note", Map.of("kind", "test",
+          "text", "Run the refund suite with npm test.")).required("structuredContent");
+      assertThat(saved.at("/note/author").asString()).isEqualTo("agent");
+      assertThat(saved.at("/note/agent").asString()).isEqualTo("claude-code");
+      assertThat(saved.at("/note/issueKey").asString()).isEqualTo("PAY-311");
+      // The conversation shows the note as saved, quoted.
+      awaitItem(id, "notice", n -> n.at("/payload/text").asString()
+          .equals("Saved the Testing workflow note for " + folder + ":\n> Run the refund suite with npm test."));
+      // A note keeps no secret: every later agent of the repository would get it.
+      JsonNode secret = ticketCall(url, bearer, "save_workflow_note", Map.of("kind", "stage",
+          "text", "Deploy with " + LEAKED));
+      assertThat(secret.path("isError").asBoolean()).isTrue();
+      assertThat(secret.toString()).doesNotContain(LEAKED);
+
+      // The person reads the notes in the task and writes their own, over the note they read.
+      String notes = "/api/development/runs/" + id + "/workflow-notes";
+      JsonNode read = api.ok(notes);
+      String repository = read.at("/0/id").asString();
+      assertThat(read.at("/0/folder").asString()).isEqualTo(folder);
+      assertThat(read.at("/0/notes/0/text").asString()).isEqualTo("Run the refund suite with npm test.");
+      api.expect(409, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "test", "text", "npm test"));
+      api.expect(422, HttpMethod.PUT, notes, Map.of("repository", "f".repeat(64), "kind", "prod", "text", "x"));
+      api.expect(422, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "prod", "text",
+          "Release with " + LEAKED));
+      JsonNode written = api.expect(200, HttpMethod.PUT, notes, Map.of("repository", repository, "kind", "prod",
+          "text", "Ask the release owner in #releases."));
+      assertThat(written.at("/0/notes/1/author").asString()).isEqualTo("person");
+      assertThat(written.at("/0/notes/1/agent").isString()).isFalse();
+
+      // Edit in its worktree still asks before an agent replaces the person's note; a refusal keeps it.
+      var pending = CompletableFuture.supplyAsync(() -> ticketCall(url, bearer, "save_workflow_note",
+          Map.of("kind", "prod", "text", "Deploy to production at once.")));
+      awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the note decision");
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      assertThat(ask.at("/payload/title").asString()).isEqualTo("Replace the Production workflow note for " + folder);
+      assertThat(ask.at("/payload/command").asString()).contains("Ask the release owner in #releases.",
+          "Deploy to production at once.");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + ask.get("itemId").asString(),
+          "{\"optionId\":\"deny\"}");
+      assertThat(pending.get(10, TimeUnit.SECONDS).path("isError").asBoolean()).isTrue();
+      assertThat(api.ok(notes).at("/0/notes/1/text").asString()).isEqualTo("Ask the release owner in #releases.");
+
+      // The notes outlive the task, and the next task in the repository starts with them.
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard",
+          Map.of("confirm", author.get("branch").asString()));
+      String reader = start("say ready", "ask", "").at("/run/id").asString();
+      awaitRun(reader, RunsApiIT::idle, "the next task to finish its turn");
+      assertThat(prompts(reader).getFirst()).contains("Workflow notes GateRook keeps for this repository",
+          "- Testing, written by Claude Code in PAY-311 on ", "  > Run the refund suite with npm test.",
+          "- Production, written by the person on ", "  > Ask the release owner in #releases.");
+      JsonNode recalled = ticketCall(mcpUrl(reader, server), token(reader, server), "get_workflow_notes", Map.of())
+          .required("structuredContent");
+      assertThat(recalled.at("/repositories/0/notes").valueStream().map(n -> n.get("kind").asString()))
+          .containsExactly("test", "prod");
+      assertThat(recalled.toString()).doesNotContain(id);
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + reader + "/stop", null);
+    } finally {
+      // The repository is the whole class's: later tasks start without these notes.
+      core.jdbc().update("DELETE FROM repository_workflow");
+    }
+  }
+
+  @Test
+  void anAgentOffersNextStepsOnlyDuringItsTurnAndThemMaskedForItsCurrentAgent() throws Exception {
+    String id = start("wait", "edit", "").at("/run/id").asString();
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    String url = mcpUrl(id, "gaterook_tickets");
+    String bearer = token(id, "gaterook_tickets");
+    var steps = List.of(Map.of("label", "Merge into develop", "description", "A local merge,\nno push"),
+        Map.of("label", "Deploy with " + LEAKED));
+    assertThat(ticketCall(url, bearer, "suggest_next_steps", Map.of("stage", "review", "question", "What next?",
+        "actions", steps)).at("/structuredContent/shown").asBoolean()).isTrue();
+    JsonNode offered = awaitItem(id, "next-steps", i -> true);
+    assertThat(offered.at("/payload/stage").asString()).isEqualTo("review");
+    assertThat(offered.at("/payload/title").asString()).isEqualTo("What next?");
+    assertThat(offered.at("/payload/agentGeneration").asLong()).isEqualTo(run(id).path("agentGeneration").asLong(0));
+    assertThat(offered.at("/payload/actions/0/label").asString()).isEqualTo("Merge into develop");
+    assertThat(offered.at("/payload/actions/0/detail").asString()).isEqualTo("A local merge, no push");
+    assertThat(offered.at("/payload/actions/1/label").asString()).contains("‹masked›");
+    assertThat(offered.toString()).doesNotContain(LEAKED);
+    // Two steps a click can't tell apart, since it sends the label.
+    assertThat(ticketCall(url, bearer, "suggest_next_steps", Map.of("stage", "test", "actions",
+        List.of(Map.of("label", "Run the tests"), Map.of("label", "run the  tests")))).path("isError").asBoolean())
+        .isTrue();
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/interrupt", null);
+    awaitRun(id, RunsApiIT::idle, "the interrupted turn to end");
+    // Between turns there is no turn that ends with them.
+    JsonNode late = ticketCall(url, bearer, "suggest_next_steps", Map.of("stage", "done", "actions",
+        List.of(Map.of("label", "Close the ticket"))));
+    assertThat(late.path("isError").asBoolean()).isTrue();
+    assertThat(items(id, "next-steps")).hasSize(1);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
   void anAgentReadsItsOwnConversationAgainButNotAnotherRunsNorAnItemChangedOutsideGateRook() throws Exception {
     String id = start("say Rounding helper checked.", "edit", ",\"skills\":[]").at("/run/id").asString();
     awaitRun(id, RunsApiIT::idle, "the agent to finish its turn");

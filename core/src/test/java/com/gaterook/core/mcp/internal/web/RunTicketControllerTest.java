@@ -10,10 +10,12 @@ import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.RepositoryWorkflow;
 import com.gaterook.core.development.RunConversation;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkills;
+import com.gaterook.core.development.WorkflowNote;
 import com.gaterook.core.mcp.internal.Era;
 import com.gaterook.core.mcp.internal.EraResolver;
 import com.gaterook.core.mcp.internal.JsonRpc;
@@ -69,7 +71,11 @@ class RunTicketControllerTest {
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
         .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-            "update_plan", "store_memory", "search_memories", "read_conversation");
+            "update_plan", "store_memory", "search_memories", "get_workflow_notes", "save_workflow_note",
+            "suggest_next_steps", "read_conversation");
+    assertThat(post(rpc("tools/list")).at("/result/tools").valueStream()
+        .filter(t -> "get_workflow_notes".equals(t.path("name").asString())).findFirst().orElseThrow()
+        .at("/annotations/readOnlyHint").asBoolean()).isTrue();
     assertThat(post(rpc("tools/list")).at("/result/tools").valueStream()
         .filter(t -> "read_conversation".equals(t.path("name").asString())).findFirst().orElseThrow()
         .at("/annotations/readOnlyHint").asBoolean()).isTrue();
@@ -116,6 +122,77 @@ class RunTicketControllerTest {
     assertThat(post(call("store_memory", args.deepCopy().put("content", "x".repeat(RunTickets.MAX_MEMORY_CONTENT + 1))))
         .at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
     verify(access, never()).storeMemory(any(), any(), any());
+  }
+
+  @Test
+  void workflowNotesAreReadAndWrittenThroughTheAuthenticatedRunWithoutItsRunOrRepositoryId() throws Exception {
+    Instant at = Instant.parse("2026-12-15T10:00:00Z");
+    var test = new WorkflowNote("test", "Run npm test -w ui.", WorkflowNote.AGENT, "codex", "PAY-1", "dr_1", at);
+    var prod = new WorkflowNote("prod", "Ask the release owner.", WorkflowNote.PERSON, null, null, null, at);
+    when(access.workflowNotes(null)).thenReturn(List.of(
+        new RepositoryWorkflow("f".repeat(64), "1-shop", "shop", List.of(test, prod))));
+    JsonNode read = post(call("get_workflow_notes", json.createObjectNode())).at("/result/structuredContent");
+    assertThat(read.at("/repositories/0/repository").asString()).isEqualTo("1-shop");
+    assertThat(read.at("/repositories/0/folder").asString()).isEqualTo("shop");
+    assertThat(read.at("/repositories/0/notes/0/title").asString()).isEqualTo("Testing");
+    assertThat(read.at("/repositories/0/notes/0/agent").asString()).isEqualTo("codex");
+    assertThat(read.at("/repositories/0/notes/1/author").asString()).isEqualTo("person");
+    assertThat(read.at("/repositories/0/notes/1").has("agent")).isFalse();
+    assertThat(read.toString()).doesNotContain("dr_1", "f".repeat(64));
+
+    when(access.saveWorkflowNote("1-shop", "review", "Merge into develop.", "1")).thenReturn(
+        new WorkflowNote("review", "Merge into develop.", WorkflowNote.AGENT, "codex", "PAY-1", "dr_1", at));
+    JsonNode saved = post(call("save_workflow_note", json.createObjectNode().put("repository", "1-shop")
+        .put("kind", "review").put("text", "Merge into develop."))).at("/result/structuredContent");
+    assertThat(saved.at("/note/text").asString()).isEqualTo("Merge into develop.");
+    // An empty text clears the note.
+    JsonNode cleared = post(call("save_workflow_note", json.createObjectNode().put("kind", "test").put("text", "")))
+        .at("/result/structuredContent");
+    assertThat(cleared.path("note").isNull()).isTrue();
+    verify(access).saveWorkflowNote(null, "test", "", "1");
+
+    for (JsonNode invalid : List.of(json.createObjectNode().put("kind", "deploy").put("text", "x"),
+        json.createObjectNode().put("kind", "test"),
+        json.createObjectNode().put("kind", "test").put("text", "x".repeat(RunTickets.MAX_WORKFLOW_NOTE + 1)),
+        json.createObjectNode().put("kind", "test").put("text", "x").put("author", "person"),
+        json.createObjectNode().put("kind", "test").put("text", "x").put("runId", "dr_other"))) {
+      assertThat(post(call("save_workflow_note", invalid)).at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    verify(access, times(2)).saveWorkflowNote(any(), any(), any(), any());
+  }
+
+  @Test
+  void nextStepsGoToTheAuthenticatedRunAndTheirShapeIsCheckedBeforeDispatch() throws Exception {
+    when(runs.suggestNextSteps(any(), any(), any(), any())).thenReturn(true);
+    ObjectNode args = json.createObjectNode().put("stage", "review").put("question", "What next?");
+    args.putArray("actions").add(json.createObjectNode().put("label", "Merge into develop")
+        .put("description", "A local merge, no push")).add(json.createObjectNode().put("label", "Open a pull request"));
+    JsonNode shown = post(call("suggest_next_steps", args)).at("/result/structuredContent");
+    assertThat(shown.path("shown").asBoolean()).isTrue();
+    verify(runs).suggestNextSteps(access, "review", "What next?", List.of(
+        new RunService.NextStep("Merge into develop", "A local merge, no push"),
+        new RunService.NextStep("Open a pull request", null)));
+
+    ObjectNode five = json.createObjectNode().put("stage", "test");
+    var fiveSteps = five.putArray("actions");
+    IntStream.range(0, 5).forEach(i -> fiveSteps.add(json.createObjectNode().put("label", "Step " + i)));
+    ObjectNode none = json.createObjectNode().put("stage", "test");
+    none.putArray("actions");
+    ObjectNode badStage = args.deepCopy().put("stage", "deploy");
+    ObjectNode longLabel = json.createObjectNode().put("stage", "test");
+    longLabel.putArray("actions").add(json.createObjectNode().put("label", "x".repeat(RunService.MAX_NEXT_LABEL + 1)));
+    ObjectNode extra = json.createObjectNode().put("stage", "test");
+    extra.putArray("actions").add(json.createObjectNode().put("label", "Run the tests").put("send", "rm -rf /"));
+    for (JsonNode invalid : List.of(five, none, badStage, longLabel, extra, args.deepCopy().put("runId", "dr_other"))) {
+      assertThat(post(call("suggest_next_steps", invalid)).at("/error/code").asInt())
+          .isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    verify(runs, times(1)).suggestNextSteps(any(), any(), any(), any());
+    when(runs.suggestNextSteps(any(), any(), any(), any())).thenThrow(ProblemException.conflict("Turn ended",
+        "Offer next steps during the current turn."));
+    JsonNode refused = post(call("suggest_next_steps", args)).path("result");
+    assertThat(refused.path("isError").asBoolean()).isTrue();
+    assertThat(refused.at("/content/0/text").asString()).isEqualTo("Offer next steps during the current turn.");
   }
 
   @Test

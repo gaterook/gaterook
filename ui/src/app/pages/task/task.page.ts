@@ -62,11 +62,12 @@ import { GwRunStart, placeholderPreview } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
 import { GwTaskDelivery } from './task-delivery';
+import { GwWorkflowNotes } from './workflow-notes';
 import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwIssueFieldEditor } from './issue-field-editor';
 import { GwTaskIssueReader } from './task-issue-reader';
 import { GwTicketDescription } from './ticket-description';
-import { ChatQuestions, MODES, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, conversation, filesOf, inBackground, matchingFiles, modelLine, openingRun, othersStay, phaseOf, planOf, quotedQuestion, resumable, runStatus, runsOfIssue, sameChatQuestions, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
+import { ChatQuestions, MODES, NextStep, NextSteps, StartChoice, Working, accountOf, active, canStopRun, chatQuestions, choiceOf, conversation, filesOf, inBackground, matchingFiles, modelLine, nextSteps, openingRun, othersStay, phaseOf, planOf, quotedQuestion, resumable, runStatus, runsOfIssue, sameChatQuestions, startChoices, took, trackerName, subagentsOf, usageLimit, workingOf } from './task.data';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -121,6 +122,7 @@ interface ReplyTarget {
     GwTaskIssueReader,
     GwIssueFieldEditor,
     GwTaskDelivery,
+    GwWorkflowNotes,
     TaskWorkspaceResize,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -720,6 +722,14 @@ export class TaskPage {
     return prompt?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : prompt;
   });
 
+  /** The next steps the agent offered for its ticket's new stage, until the person sends anything after them. */
+  protected readonly nextSteps = computed(() => {
+    const run = this.suggestionRun();
+    if (!run) return null;
+    const offered = nextSteps(this.agentItems(), this.queue(), run);
+    return offered?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : offered;
+  });
+
   private readonly finishedTurn = computed(() => this.showActions() && !!this.suggestionRun() &&
     !this.chatQuestions() && !this.queue().length && !this.busy());
   protected readonly canGuideReview = computed(() => this.finishedTurn() && !this.publicationPending());
@@ -736,6 +746,26 @@ export class TaskPage {
 
   protected showStaging(): void {
     if (this.workspace() && this.canGuideReview()) this.arrive('tk-staging');
+  }
+
+  /**
+   * Sends the next step the person picked, as it reads, as their message; without one they write their own. The
+   * ticket stays where it is: a next step such as a merge or a deployment isn't more work on it.
+   */
+  protected pickNextStep(pick: { from: NextSteps; step?: NextStep }): void {
+    const current = this.nextSteps();
+    if (!current || pick.from !== current) return;
+    const step = pick.step;
+    if (!step) {
+      this.askInChat();
+      return;
+    }
+    if (!current.steps.includes(step)) return;
+    this.composer()?.sendSuggestion(current.itemId, choiceOf(step.label).label, () => {
+      // Saving a setting can refresh the run or leave other steps offered.
+      const latest = this.nextSteps();
+      return latest?.itemId === current.itemId && latest.steps.some(s => s.label === step.label);
+    }, false);
   }
 
   protected pickAnswer({ from, option }: { from: ChatQuestions; option?: string }): void {

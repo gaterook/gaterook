@@ -115,7 +115,7 @@ class RunsConfiguration {
       RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
-      RunBrowser browser, TaskUsageLedger usageLedger,
+      RunBrowser browser, TaskUsageLedger usageLedger, WorkflowNotes workflowNotes,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
     return new RunService(trackers, scopes, accounts, agents, programs, GitRunner.forThisComputer().orElse(null),
@@ -124,7 +124,8 @@ class RunsConfiguration {
         events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
         restartWindow, usageLedger, new TurboWorker(launcher,
-            new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT), masker, Duration.ofMinutes(30)));
+            new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT), masker, Duration.ofMinutes(30)),
+        workflowNotes);
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")

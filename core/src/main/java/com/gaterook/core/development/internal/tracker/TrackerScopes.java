@@ -6,6 +6,7 @@ import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentScopeEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentScopeRepository;
 import com.gaterook.core.development.internal.run.InvisibleText;
+import com.gaterook.core.development.internal.run.NoteLines;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.MaskPolicy;
@@ -96,10 +97,6 @@ public class TrackerScopes {
   private static final int MAX_FOLDERS = 64;
   /** White space and control characters of any script, line and paragraph separators among them. */
   private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+", Pattern.UNICODE_CHARACTER_CLASS);
-  /** The line breaks a workflow may arrive with; it keeps each as a line feed. */
-  private static final Pattern LINE_BREAK = Pattern.compile("\\r\\n?|[\\u0085\\u2028\\u2029]");
-  /** Control characters other than a line feed and a tab: a workflow keeps its lines and their indentation. */
-  private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}&&[^\\n\\t]]");
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
   private static final Pattern AGENT = Pattern.compile("[a-z][a-z0-9-]{0,31}");
   /** An agent account's id ({@code aa_…}). */
@@ -303,24 +300,8 @@ public class TrackerScopes {
    * the person's messages masked, so the workflow would reach it broken, and a project's settings keep no secret.
    */
   private String workflowText(String text, String pointer) {
-    if (text == null) {
-      return null;
-    }
-    String plain = CONTROL.matcher(InvisibleText.strip(LINE_BREAK.matcher(text).replaceAll("\n"))).replaceAll("");
-    // A lone surrogate isn't a character: kept, it would change on its way into the database and the row's MAC with it.
-    plain = plain.codePoints().filter(c -> Character.getType(c) != Character.SURROGATE)
-        .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
-    List<String> lines = plain.lines().map(String::stripTrailing).toList();
-    int start = 0;
-    int end = lines.size();
-    while (start < end && lines.get(start).isEmpty()) {
-      start++;
-    }
-    while (end > start && lines.get(end - 1).isEmpty()) {
-      end--;
-    }
-    String kept = String.join("\n", lines.subList(start, end));
-    if (kept.isEmpty()) {
+    String kept = NoteLines.kept(text);
+    if (kept == null) {
       return null;
     }
     if (kept.length() > MAX_WORKFLOW) {
