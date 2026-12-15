@@ -1054,6 +1054,9 @@ describe('Tasks: New ticket', () => {
     await settle(fixture);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
     expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role=tab][aria-selected=true]')?.textContent?.trim()).toBe('Create with AI');
+    dialog.querySelector<HTMLButtonElement>('#tk-new-manual-tab')!.click();
+    await settle(fixture);
     const title = dialog.querySelector<HTMLInputElement>('#tk-new-title')!;
     title.value = 'Refund stays pending';
     title.dispatchEvent(new Event('input'));
@@ -1079,9 +1082,10 @@ describe('Tasks: New ticket', () => {
     expect(opener.closest('header')!.querySelector('input')).toBeNull();
     await click(opener);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
+    expect(document.activeElement?.id).toBe('tk-new-text');
+    await click('#tk-new-manual-tab');
     const title = dialog.querySelector<HTMLInputElement>('#tk-new-title')!;
     expect(title.value).toBe('');
-    expect(document.activeElement).toBe(title);
     expect(dialog.querySelector<HTMLSelectElement>('#tk-new-destination')!.selectedOptions[0].textContent)
       .toContain('acme/web');
     await type('#tk-new-title', 'Improve invoice search');
@@ -1097,6 +1101,7 @@ describe('Tasks: New ticket', () => {
     api['connections'].mockResolvedValue([JIRA, GITHUB]);
     const { el } = await render({ dialog: 'new-issue', where: 'github' });
     expect(el.querySelector<HTMLDialogElement>('#tk-new')!.open).toBe(true);
+    expect(el.querySelector('#tk-new [role=tab][aria-selected=true]')?.textContent?.trim()).toBe('Create with AI');
     expect(api['scopes']).toHaveBeenCalledWith('tc_2');
     expect(navigate).toHaveBeenCalledWith([], {
       queryParams: { dialog: null, where: null },

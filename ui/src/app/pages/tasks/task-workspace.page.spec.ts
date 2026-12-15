@@ -10,7 +10,6 @@ import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
-import { GwNewIssue } from './new-issue';
 import { TaskWorkspacePage } from './task-workspace.page';
 import { LIST_FRESH_MS, WorkspaceIssues } from './workspace-issues';
 
@@ -60,7 +59,9 @@ beforeEach(() => {
         trackers: vi.fn().mockResolvedValue([]), agents: vi.fn().mockResolvedValue(AGENTS),
         summary: vi.fn().mockResolvedValue({ attention: 1, activeTasks: [] }),
         cachedIssues: vi.fn().mockResolvedValue({ items: [], syncedAt: null }),
-        scopes: vi.fn().mockResolvedValue([]),
+        scopes: vi.fn(async (id: string) => id === github.id
+          ? [{ key: 'acme/web', name: 'acme/web', folders: [] }]
+          : [{ key: 'PAY', name: 'Payments', folders: [] }]),
       } },
     ],
   }).overrideComponent(TaskWorkspacePage, { remove: { imports: [TaskPage] }, add: { imports: [SelectedTask] } });
@@ -648,10 +649,18 @@ it('waits for the initial lists and binds a stable selection to the URL', async 
   await vi.waitFor(() => expect(TestBed.inject(Router).parseUrl(TestBed.inject(Router).url).queryParams['key']).toBe(ISSUE.key));
 });
 
-it('opens the existing ticket form from the command palette with its requested tracker', async () => {
-  const dialog = vi.spyOn(GwNewIssue.prototype, 'open').mockReturnValue(true);
-  await open('/tasks?dialog=new-issue&where=github');
-  await vi.waitFor(() => expect(dialog).toHaveBeenCalledWith(null, 'github'));
+it('opens AI ticket creation from the command palette with its requested tracker', async () => {
+  const { get } = await open('/tasks?dialog=new-issue&where=github');
+  await vi.waitFor(() => expect(get<HTMLSelectElement>('#tk-new-destination')?.value).toBe(JSON.stringify([github.id, 'acme/web'])));
+  expect(text(get('#tk-new[open] [role=tab][aria-selected=true]'))).toBe('Create with AI');
   const router = TestBed.inject(Router);
   await vi.waitFor(() => expect(router.parseUrl(router.url).queryParams['dialog']).toBeUndefined());
+});
+
+it('opens AI ticket creation from the workspace toolbar using the selected task’s tracker', async () => {
+  const { get, pane } = await open('/tasks?connection=tc_1&key=PAY-311');
+  await vi.waitFor(() => expect(pane()?.connection()).toBe(JIRA.id));
+  get<HTMLButtonElement>('[aria-label="New ticket"]').click();
+  await vi.waitFor(() => expect(get<HTMLSelectElement>('#tk-new-destination')?.value).toBe(JSON.stringify([JIRA.id, 'PAY'])));
+  expect(text(get('#tk-new[open] [role=tab][aria-selected=true]'))).toBe('Create with AI');
 });
