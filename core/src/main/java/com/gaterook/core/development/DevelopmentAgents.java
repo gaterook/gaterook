@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,7 +57,8 @@ public class DevelopmentAgents implements AutoCloseable {
    */
   public record AccountView(String id, String name, String folder, boolean usual, boolean isDefault,
       String signedInAs, boolean signedInAsVerified, String plan, Instant limitedUntil, Instant createdAt,
-      long version, boolean verified, String folderDisplay, String signIn, Instant signInCheckedAt) {}
+      long version, boolean verified, String folderDisplay, String signIn, Instant signInCheckedAt,
+      boolean lastUsed) {}
 
   /**
    * One agent. {@code state} is {@code ready}, {@code tooOld}, {@code missing} or {@code unknown}; {@code methods} are
@@ -254,7 +256,7 @@ public class DevelopmentAgents implements AutoCloseable {
     }
     invalidateModels(accountId);
     announceChange();
-    if (account != null && shouldPreload(account)) {
+    if (account != null && canUseAccount(account)) {
       preloadAccountModels(account.id());
     }
   }
@@ -295,7 +297,7 @@ public class DevelopmentAgents implements AutoCloseable {
 
   public AccountView addAccount(String agent, String name) {
     AgentAccounts.Account created = accounts.add(agent, name);
-    AccountView added = view(created);
+    AccountView added = view(created, null);
     announceChange();
     AgentDetector.Detection detected = detections.get(agent);
     if (detected == null || detected.state() == AgentDetector.State.READY) {
@@ -305,13 +307,13 @@ public class DevelopmentAgents implements AutoCloseable {
   }
 
   public AccountView renameAccount(String id, String name, long version) {
-    AccountView renamed = view(accounts.rename(id, name, version));
+    AccountView renamed = view(accounts.rename(id, name, version), lastUsedId());
     announceChange();
     return renamed;
   }
 
   public AccountView makeDefault(String id) {
-    AccountView made = view(accounts.makeDefault(id));
+    AccountView made = view(accounts.makeDefault(id), lastUsedId());
     announceChange();
     return made;
   }
@@ -396,7 +398,8 @@ public class DevelopmentAgents implements AutoCloseable {
 
   private List<AgentView> view() {
     Map<String, List<AccountView>> byAgent = new java.util.LinkedHashMap<>();
-    accounts.list().forEach(a -> byAgent.computeIfAbsent(a.agent(), k -> new ArrayList<>()).add(view(a)));
+    String last = lastUsedId();
+    accounts.list().forEach(a -> byAgent.computeIfAbsent(a.agent(), k -> new ArrayList<>()).add(view(a, last)));
     return AgentCatalog.all().stream().map(spec -> {
       AgentDetector.Detection d = detections.get(spec.id());
       return new AgentView(spec.id(), spec.name(), spec.programs(), spec.protocol(), spec.accountEnv(),
@@ -406,14 +409,14 @@ public class DevelopmentAgents implements AutoCloseable {
     }).toList();
   }
 
-  private AccountView view(AgentAccounts.Account a) {
+  private AccountView view(AgentAccounts.Account a, String lastUsedId) {
     AccountStatus.Result s = a.verified() ? signIns.getOrDefault(a.id(), AccountStatus.Result.NOT_CHECKED)
         : AccountStatus.Result.NOT_CHECKED;
     boolean named = s.state() == AccountStatus.State.SIGNED_IN && s.who() != null;
     String who = named ? s.who() : s.state() == AccountStatus.State.NOT_SIGNED_IN ? null : a.signedInAs();
     return new AccountView(a.id(), a.name(), a.folder() == null ? null : a.folder().toString(), a.usual(),
         a.isDefault(), who, named, a.plan(), a.limitedUntil(), a.createdAt(), a.version(), a.verified(),
-        DisplayPaths.display(a.folder(), userHome), s.state().id(), s.checkedAt());
+        DisplayPaths.display(a.folder(), userHome), s.state().id(), s.checkedAt(), a.id().equals(lastUsedId));
   }
 
   /** Tells the UI that agents or accounts changed ({@code development.agents}); never what changed. */
@@ -441,7 +444,7 @@ public class DevelopmentAgents implements AutoCloseable {
     AgentDetector.Detection detection = detections.get(agentId);
     boolean ready = detection != null && detection.program() != null && detection.state() == AgentDetector.State.READY;
     for (AgentAccounts.Account account : accounts.list(agentId)) {
-      if (!ready || !shouldPreload(account)) {
+      if (!ready || !canUseAccount(account)) {
         invalidateModels(account.id());
         continue;
       }
@@ -452,7 +455,17 @@ public class DevelopmentAgents implements AutoCloseable {
     }
   }
 
-  private boolean shouldPreload(AgentAccounts.Account account) {
+  /** Suggest only a verified account that isn't known to be signed out or at its usage limit. */
+  Optional<AgentAccounts.Account> lastUsedAccount() {
+    return accounts.lastUsed().filter(this::canUseAccount)
+        .filter(a -> a.limitedUntil() == null || !a.limitedUntil().isAfter(clock.instant()));
+  }
+
+  private String lastUsedId() {
+    return lastUsedAccount().map(AgentAccounts.Account::id).orElse(null);
+  }
+
+  private boolean canUseAccount(AgentAccounts.Account account) {
     if (!account.verified()) return false;
     AccountStatus.Result signIn = signIns.get(account.id());
     return signIn == null || signIn.state() != AccountStatus.State.NOT_SIGNED_IN;
@@ -472,7 +485,7 @@ public class DevelopmentAgents implements AutoCloseable {
         CachedModels current = modelCache.get(accountId);
         if (current != null && current.fresh(clock.instant())) return;
         AgentAccounts.Account account = accounts.get(accountId);
-        if (!shouldPreload(account)) return;
+        if (!canUseAccount(account)) return;
         AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
         Path folder = accounts.folderFor(accountId);
         AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));

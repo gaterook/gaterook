@@ -423,6 +423,7 @@ public class RunService {
   private final Trackers trackers;
   private final TrackerScopes scopes;
   private final AgentAccounts accounts;
+  private final DevelopmentAgents agents;
   private final RunPrograms programs;
   private final GitRunner git;
   private final Changes changes;
@@ -481,7 +482,8 @@ public class RunService {
   private final ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(
       Thread.ofVirtual().name("development-run-items").factory());
 
-  public RunService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
+  public RunService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, DevelopmentAgents agents,
+      RunPrograms programs,
       GitRunner git, List<AgentSession.Factory> factories, RunRows rows,
       DevelopmentRunItemRepository items,
       Supplier<List<EndpointService.Summary>> endpoints,
@@ -498,6 +500,7 @@ public class RunService {
     this.trackers = trackers;
     this.scopes = scopes;
     this.accounts = accounts;
+    this.agents = agents;
     this.programs = programs;
     this.git = git;
     this.changes = git == null ? null : new Changes(git);
@@ -716,13 +719,12 @@ public class RunService {
         f.folder(), f.folderDisplay(), resolvedBranches.getOrDefault(f.id(), f.baseBranch()))).toList();
     Instant expires = clock.instant().plus(PREVIEW_TTL);
     String id = Ids.next("rp_");
-    String recentModel = accounts.recentModels(account.id()).stream().findFirst().filter(value -> !value.isEmpty())
-        .orElse(null);
+    AgentAccounts.Selection recent = accounts.lastSelection(account.id());
     // The last mode the person chose, whichever project or agent this task uses.
     Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
         folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
-        agent.id(), agent.name(), account.id(), account.name(), runMode.get().id(), recentModel, null, message.text(),
-        message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires,
+        agent.id(), agent.name(), account.id(), account.name(), runMode.get().id(), recent.model(), recent.effort(),
+        message.text(), message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires,
         "github".equals(connection.kind()) && !"Open".equals(issue.status()) ? null : settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
             i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
@@ -748,10 +750,18 @@ public class RunService {
   /** The project's settings, and the agent and account a preview of one of its issues starts with. */
   private record Choice(TrackerScopes.Settings set, AgentSpec agent, AgentAccounts.Account account) {}
 
-  /** The agent and account asked for, or the project's defaults; a problem when there are none GateRook can use. */
+  /** An explicit choice belongs to this task. A project without a preset can reuse the last working account. */
   private Choice choose(String connectionId, String scope, String agentId, String accountId) {
     TrackerScopes.Settings set = scope == null ? null : scopes.get(connectionId, scope);
-    AgentSpec agent = AgentCatalog.find(agentId != null ? agentId : set == null ? null : set.defaultAgent())
+    String selected = agentId != null ? agentId : set == null ? null : set.defaultAgent();
+    if (selected == null && accountId == null) {
+      AgentAccounts.Account last = agents.lastUsedAccount().orElse(null);
+      if (last != null) {
+        AgentSpec agent = AgentCatalog.find(last.agent()).orElseThrow();
+        if (runnable(programs.recent(agent, clock.instant(), AGENT_REUSE))) return new Choice(set, agent, last);
+      }
+    }
+    AgentSpec agent = AgentCatalog.find(selected)
         .orElseThrow(() -> ProblemException.unprocessable("Agent", "Choose one of the agents GateRook knows.",
             "/agent"));
     AgentAccounts.Account account = account(agent, accountId != null ? accountId
@@ -1742,7 +1752,7 @@ public class RunService {
         }
         if (!wider || model != null || effort != null || ultraMode != null || fastMode != null) {
           rows.update(id, r -> {
-            if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
+            if (model != null || effort != null) accounts.rememberSelection(r.getAccountId(), nextModel, nextEffort);
             r.setMode(mode.id());
             r.setModel(nextModel);
             r.setEffort(nextEffort);
@@ -1811,10 +1821,9 @@ public class RunService {
       if (ultraMode != null) row.setUltraMode(ultraMode);
       if (fastMode != null) row.setFastMode(fastMode);
       if (effort != null) row.setEffort(effort(effort));
-      if (model != null) {
-        String selected = model(model);
-        accounts.rememberModel(row.getAccountId(), selected);
-        row.setModel(selected);
+      if (model != null) row.setModel(model(model));
+      if (model != null || effort != null) {
+        accounts.rememberSelection(row.getAccountId(), row.getModel(), row.getEffort());
       }
     });
     events.changed(id, saved.getState(), saved.getWaiting(), saved.getLastSeq());
@@ -3135,7 +3144,7 @@ public class RunService {
       synchronized (run) {
         if (active.get(run.id()) != run || run.ending()) return;
         rows.update(run.id(), r -> {
-          accounts.rememberModel(r.getAccountId(), r.getModel());
+          accounts.rememberSelection(r.getAccountId(), r.getModel(), r.getEffort());
           r.setSessionId(sessionId);
         });
         run.working(clock.instant());
@@ -3166,6 +3175,7 @@ public class RunService {
         String[] earlier = new String[1];
         var reopened = rows.update(run.id(), r -> {
           earlier[0] = r.getSessionId();
+          if (switched) accounts.rememberSelection(r.getAccountId(), r.getModel(), r.getEffort());
           r.setSessionId(sessionId);
         });
         if (!reopened.needsContext()) {

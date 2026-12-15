@@ -1130,6 +1130,8 @@ export class TaskPage {
         agentName: c.agentName,
         accountId: c.accountId,
         accountName: c.accountName,
+        model: null,
+        effort: null,
       });
     }
     void this.readPreview(c.agent, c.accountId, this.previewRequest().folderIds);

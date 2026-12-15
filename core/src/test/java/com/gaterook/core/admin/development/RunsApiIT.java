@@ -1445,17 +1445,58 @@ class RunsApiIT {
   }
 
   @Test
-  void previewRemembersTheOpenedModelAndOnlyAcceptedModelChanges() throws Exception {
-    String id = start("wait", "edit", ",\"model\":\"sonnet\",\"skills\":[]").at("/run/id").asString();
+  void aNewTaskOffersTheLastAgentAccountModelAndEffortUnlessAnotherWasRequested() {
+    String path = "/api/development/runs/preview";
+    String accounts = "/api/development/agents/claude-code/accounts";
+    JsonNode work = api.expect(201, HttpMethod.POST, accounts, Map.of("name", "Recent"));
+    String account = work.required("id").asString();
+    JsonNode first = api.expect(200, HttpMethod.POST, path,
+        Map.of("connection", connection, "key", "PAY-311", "agent", "claude-code", "accountId", account));
+    JsonNode started = api.expect(201, HttpMethod.POST, "/api/development/runs", Map.of(
+        "previewId", first.required("previewId").asString(), "message", "say done", "skills", List.of(),
+        "model", "sonnet", "effort", "xhigh"));
+    String id = started.at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the agent to open");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    try {
+      jira.json("GET", "/rest/api/2/issue/PAY-315", 200, """
+          {"id":"10015","key":"PAY-315","fields":{"project":{"key":"PAY"},"summary":"Next task",
+          "status":{"name":"Open"},"updated":"2026-11-30T10:00:00.000+0000"}}
+          """);
+      JsonNode next = api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-315"));
+      assertThat(next.required("agent").asString()).isEqualTo("claude-code");
+      assertThat(next.required("accountId").asString()).isEqualTo(account);
+      assertThat(next.required("model").asString()).isEqualTo("sonnet");
+      assertThat(next.required("effort").asString()).isEqualTo("xhigh");
+      JsonNode explicit = api.expect(200, HttpMethod.POST, path,
+          Map.of("connection", connection, "key", "PAY-315", "agent", "codex"));
+      assertThat(explicit.required("agent").asString()).isEqualTo("codex");
+      assertThat(explicit.required("accountId").asString()).isNotEqualTo(account);
+    } finally {
+      api.expect(204, HttpMethod.DELETE, "/api/development/agents/accounts/" + account
+          + "?version=" + work.required("version").asLong(), null);
+    }
+  }
+
+  @Test
+  void previewRemembersTheOpenedModelAndEffortAndOnlyAcceptedChanges() throws Exception {
+    String id = start("wait", "edit", ",\"model\":\"sonnet\",\"effort\":\"max\",\"skills\":[]").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
-    assertThat(preview().path("model").asString()).isEqualTo("sonnet");
+    JsonNode opened = preview();
+    assertThat(opened.path("model").asString()).isEqualTo("sonnet");
+    assertThat(opened.path("effort").asString()).isEqualTo("max");
     String path = "/api/development/runs/" + id;
     api.expect(200, HttpMethod.PATCH, path, "{\"model\":\"opus\"}");
     api.expect(200, HttpMethod.PATCH, path, "{\"effort\":\"high\"}");
     api.expect(422, HttpMethod.PATCH, path, "{\"model\":\"--invalid\"}");
-    assertThat(preview().path("model").asString()).isEqualTo("opus");
-    api.expect(200, HttpMethod.PATCH, path, "{\"model\":\"\"}");
-    assertThat(preview().path("model").isNull()).isTrue();
+    api.expect(422, HttpMethod.PATCH, path, Map.of("effort", "invalid"));
+    JsonNode changed = preview();
+    assertThat(changed.path("model").asString()).isEqualTo("opus");
+    assertThat(changed.path("effort").asString()).isEqualTo("high");
+    api.expect(200, HttpMethod.PATCH, path, Map.of("model", "", "effort", ""));
+    JsonNode defaults = preview();
+    assertThat(defaults.required("model").isNull()).isTrue();
+    assertThat(defaults.required("effort").isNull()).isTrue();
     api.expect(200, HttpMethod.POST, path + "/stop", null);
   }
 
@@ -1497,6 +1538,7 @@ class RunsApiIT {
     }
     assertThat(saved.path("mode").asString()).isEqualTo("ask");
     assertThat(preview().path("model").asString()).isEqualTo("opus");
+    assertThat(preview().path("effort").asString()).isEqualTo("high");
     assertThat(lines(launches)).hasSize(1);
 
     api.expect(200, HttpMethod.POST, path + "/messages", Map.of("text", "say Second reply"));
@@ -1514,6 +1556,7 @@ class RunsApiIT {
     assertThat(defaults.required("model").isNull()).isTrue();
     assertThat(defaults.required("effort").isNull()).isTrue();
     assertThat(preview().required("model").isNull()).isTrue();
+    assertThat(preview().required("effort").isNull()).isTrue();
     assertThat(lines(launches)).hasSize(2);
 
     api.expect(200, HttpMethod.POST, path + "/resume", null);
@@ -1831,7 +1874,8 @@ class RunsApiIT {
     awaitItem(left, "text", t -> t.at("/payload/text").asString().equals("waiting"));
     String tampered = start("wait", "ask", "").at("/run/id").asString();
     awaitItem(tampered, "text", t -> t.at("/payload/text").asString().equals("waiting"));
-    String finished = start("say Finished the review.", "ask", "").at("/run/id").asString();
+    String finished = start("say Finished the review.", "ask", ",\"model\":\"sonnet\",\"effort\":\"high\"")
+        .at("/run/id").asString();
     JsonNode idle = awaitRun(finished, RunsApiIT::idle, "the agent to finish its turn");
 
     Path home = core.home();
@@ -1840,6 +1884,11 @@ class RunsApiIT {
     assertThat(run(left).get("state").asString()).isEqualTo("interrupted");
     assertThat(run(finished).get("state").asString()).isEqualTo("ready");
     assertThat(run(finished).get("endedAt")).isEqualTo(idle.get("updatedAt"));
+    JsonNode next = api.expect(200, HttpMethod.POST, "/api/development/runs/preview",
+        Map.of("connection", connection, "key", "PAY-311"));
+    assertThat(next.required("accountId")).isEqualTo(idle.required("accountId"));
+    assertThat(next.required("model").asString()).isEqualTo("sonnet");
+    assertThat(next.required("effort").asString()).isEqualTo("high");
 
     // A crash left a run working with a request waiting: the next start interrupts it and ends the request.
     RunRows rows = core.bean(RunRows.class);

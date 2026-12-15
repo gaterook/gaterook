@@ -1,6 +1,7 @@
 package com.gaterook.core.development.internal.run;
 
 import com.gaterook.core.approvals.ApprovalService;
+import com.gaterook.core.development.DevelopmentAgents;
 import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.RunContextCompressor;
 import com.gaterook.core.development.RunContextMaintenance;
@@ -105,7 +106,8 @@ class RunsConfiguration {
   }
 
   @Bean(initMethod = "recover", destroyMethod = "shutdown")
-  RunService runService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
+  RunService runService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, DevelopmentAgents agents,
+      RunPrograms programs,
       List<AgentSession.Factory> factories, RunRows rows,
       DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens,
       RunTickets tickets,
@@ -114,7 +116,7 @@ class RunsConfiguration {
       RunBrowser browser, TaskUsageLedger usageLedger,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
-    return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
+    return new RunService(trackers, scopes, accounts, agents, programs, GitRunner.forThisComputer().orElse(null),
         factories, rows, items, endpoints::list, tokens, tickets, grants, settings,
         masker,
         events, paths, clock, transactions, Path.of(userHome), skills,

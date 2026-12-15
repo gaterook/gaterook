@@ -52,6 +52,15 @@ public class AgentAccountEntity {
   @Column(name = "recent_models", length = 386)
   private String recentModels;
 
+  /** The effort last used with the first model in the history. Null selects the agent default. */
+  @OptimisticLock(excluded = true)
+  @Column(name = "recent_effort", length = 8)
+  private String recentEffort;
+
+  @OptimisticLock(excluded = true)
+  @Column(name = "last_used_at")
+  private Instant lastUsedAt;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -130,6 +139,22 @@ public class AgentAccountEntity {
 
   public void setRecentModels(String recentModels) {
     this.recentModels = recentModels;
+  }
+
+  public String getRecentEffort() {
+    return recentEffort;
+  }
+
+  public void setRecentEffort(String recentEffort) {
+    this.recentEffort = recentEffort;
+  }
+
+  public Instant getLastUsedAt() {
+    return lastUsedAt;
+  }
+
+  public void setLastUsedAt(Instant lastUsedAt) {
+    this.lastUsedAt = lastUsedAt;
   }
 
   public Instant getCreatedAt() {
