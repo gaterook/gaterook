@@ -12,6 +12,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwSingleKeysToggle } from '../../kit/shortcuts';
 import { ToastService } from '../../kit/toast.service';
 import { GwBrowserSignIns } from './browser-sign-ins';
+import { GwComputerUse } from './computer-use';
 import { SettingsData } from './settings.data';
 import {
   boolOf,
@@ -42,8 +43,7 @@ type GeneralKey = 'openAtLogin' | 'startHidden' | 'autoUpdate' | 'betaUpdates' |
  * shortcuts switch the app's "/" hook at once (`GwSingleKeysToggle`). "Get beta versions" adds the beta channel to
  * every check; Electron reads the choice from the core, and a change of it checks again, so the status follows.
  * "Browser for task agents" gives the agents of task runs a browser in the app (docs/coding-agents.md §6.8); turning
- * it off closes every run's browser. Below it, in the desktop app, the sign-ins imported from the person's own
- * browsers and the domains never imported (`GwBrowserSignIns`).
+ * it off closes every run's browser. The desktop owns Computer Use on macOS and imported browser sign-ins.
  *
  * Core: the port is read only here; "Change port" asks first (`gw-dialog--warning`, static, the field has focus):
  * which URLs change, who connects again, what happens to calls in flight and waiting requests. The core refuses a
@@ -52,7 +52,7 @@ type GeneralKey = 'openAtLogin' | 'startHidden' | 'autoUpdate' | 'betaUpdates' |
  */
 @Component({
   selector: 'section[gwGeneralSettings]',
-  imports: [RouterLink, FormField, GwIcon, GwDialog, GwDialogClose, GwSingleKeysToggle, GwBrowserSignIns],
+  imports: [RouterLink, FormField, GwIcon, GwDialog, GwDialogClose, GwSingleKeysToggle, GwBrowserSignIns, GwComputerUse],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-settings-layout__section', id: 'settings-general', 'aria-labelledby': 'st-general-t' },
   templateUrl: './general.section.html',

@@ -23,6 +23,8 @@ export interface AppWindowOptions {
   readonly log: Logger;
   /** Whether a sign-in waits for an answer here: the consent dialog is a decision screen wherever it shows. */
   readonly consentPending: () => boolean;
+  /** Revoke pending screenshots as soon as an approval, import or sign-in appears. */
+  readonly onProtected: () => void;
 }
 
 export interface AppWindow {
@@ -84,7 +86,10 @@ export function createAppWindow(o: AppWindowOptions): AppWindow {
     if (want !== protectedNow) {
       protectedNow = want;
       win.setContentProtection(want);
-      if (want) gate.rearm(); // a decision screen appeared
+      if (want) {
+        gate.rearm();
+        o.onProtected();
+      }
       o.log(`content protection ${want ? 'on' : 'off'}`);
     }
   };

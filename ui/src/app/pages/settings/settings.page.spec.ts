@@ -468,6 +468,7 @@ describe('Settings page: General', () => {
     desktop.platform = 'win32';
     desktop.windowsStore = true;
     const el = await render();
+    expect($('#st-computer-use', el)).toBeNull();
     const browser = $<HTMLInputElement>('#st-agent-browser', el)!;
     expect(browser.checked).toBe(true);
     expect(text(browser.closest('.gw-field') ?? el)).toContain('View in browser');
@@ -475,6 +476,86 @@ describe('Settings page: General', () => {
     expect(bodies['general']).toEqual({ agentBrowser: false, version: 3 });
     expect(calls.filter((call) => call.startsWith('apply '))).toEqual([]);
     expect(toasts()).toContain('Saved · Browser for task agents: off.');
+  });
+
+  it('Computer Use waits for the native setup, ignores duplicate requests and respects cancellation', async () => {
+    let finish!: (answer: string) => void;
+    const setup = new Promise<string>(resolve => { finish = resolve; });
+    const computerUse = vi.fn().mockResolvedValueOnce('off').mockReturnValueOnce(setup)
+      .mockResolvedValueOnce('on').mockResolvedValueOnce('off');
+    Object.assign(desktop, { available: true, platform: 'darwin', computerUseAvailable: true, computerUse });
+    const el = await render();
+    const input = $<HTMLInputElement>('#st-computer-use', el)!;
+    expect(input.checked).toBe(false);
+    expect(reason(input)).toContain('model provider');
+    await toggle(input);
+    expect(input.getAttribute('aria-busy')).toBe('true');
+    expect(input.checked).toBe(false);
+    window.dispatchEvent(new Event('focus'));
+    await toggle(input);
+    expect(computerUse.mock.calls).toEqual([['status'], ['enable']]);
+    finish('off');
+    await settle();
+    expect(input.checked).toBe(false);
+    expect(input.hasAttribute('aria-busy')).toBe(false);
+    await toggle(input);
+    expect(input.checked).toBe(true);
+    await toggle(input);
+    expect(input.checked).toBe(false);
+    expect(computerUse.mock.calls).toEqual([['status'], ['enable'], ['enable'], ['disable']]);
+    expect(calls).not.toContain('put general');
+  });
+
+  it('checks for revoked access on focus and keeps a paused Computer Use switch available to turn off', async () => {
+    const computerUse = vi.fn().mockResolvedValueOnce('on').mockResolvedValueOnce('needs-access')
+      .mockResolvedValueOnce('on').mockResolvedValueOnce('off');
+    Object.assign(desktop, { available: true, platform: 'darwin', computerUseAvailable: true, computerUse });
+    const el = await render();
+    const input = $<HTMLInputElement>('#st-computer-use', el)!;
+    expect(input.checked).toBe(true);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(reason(input)).toContain('Screen Recording');
+    await click(control(el, 'Review permissions'));
+    expect(reason(input)).not.toContain('Screen Recording');
+    await toggle($<HTMLInputElement>('#st-agent-browser', el)!);
+    expect(reason(input)).toContain('Browser for task agents');
+    await toggle(input);
+    expect(input.checked).toBe(false);
+    expect(input.getAttribute('aria-disabled')).toBe('true');
+    await toggle(input);
+    expect(computerUse.mock.calls).toEqual([['status'], ['status'], ['review'], ['disable']]);
+  });
+
+  it('lets a person retry when the Computer Use status cannot be read and leaves failed changes off', async () => {
+    const computerUse = vi.fn().mockRejectedValueOnce(new Error('Unavailable.')).mockResolvedValueOnce('off')
+      .mockRejectedValueOnce(new Error('Setup failed.'));
+    Object.assign(desktop, { available: true, platform: 'darwin', computerUseAvailable: true, computerUse });
+    const el = await render();
+    const input = $<HTMLInputElement>('#st-computer-use', el)!;
+    expect(input.getAttribute('aria-disabled')).toBe('true');
+    await toggle(input);
+    expect(computerUse.mock.calls).toEqual([['status']]);
+    await click(control($('#settings-general', el)!, 'Try again'));
+    await toggle(input);
+    expect(input.checked).toBe(false);
+    expect(reason(input)).toContain('Setup failed.');
+    expect(computerUse.mock.calls).toEqual([['status'], ['status'], ['enable']]);
+  });
+
+  it('a late permission check cannot turn Computer Use back on after the person turned it off', async () => {
+    let finish!: (answer: string) => void;
+    const check = new Promise<string>(resolve => { finish = resolve; });
+    const computerUse = vi.fn().mockResolvedValueOnce('on').mockReturnValueOnce(check).mockResolvedValueOnce('off');
+    Object.assign(desktop, { available: true, platform: 'darwin', computerUseAvailable: true, computerUse });
+    const el = await render();
+    const input = $<HTMLInputElement>('#st-computer-use', el)!;
+    window.dispatchEvent(new Event('focus'));
+    await toggle(input);
+    finish('on');
+    await settle();
+    expect(computerUse.mock.calls).toEqual([['status'], ['status'], ['disable']]);
+    expect(input.checked).toBe(false);
   });
 
   it('Get beta versions: off until chosen, saved to the core, then a quiet check shows what the channels offer', async () => {

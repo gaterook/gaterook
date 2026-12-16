@@ -43,6 +43,7 @@ import { Promotions } from './promotions.ts';
 import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { RunBrowserHost } from './run-browser.ts';
+import { ComputerUse } from './computer-use.ts';
 import { BrowserSignIns, MAC_FILES_AND_FOLDERS, refusalAnswer } from './browser-sign-ins.ts';
 import { browserKeys } from './browser-keys.ts';
 import { CookieReadError } from './browser-cookies.ts';
@@ -165,6 +166,7 @@ export class Desktop {
   private openTransportPage: OpenTransportPage | null = null;
   /** The browsers of task runs (docs/coding-agents.md §6.8). */
   private runBrowser: RunBrowserHost | null = null;
+  private computerUse?: ComputerUse;
   /** Sign-ins the person imported from their own browsers, for the browsers of task runs. */
   private signIns: BrowserSignIns | null = null;
   /** What the operating system's firewall says about connections to GateRook, and asking it again. */
@@ -283,7 +285,7 @@ export class Desktop {
     Menu.setApplicationMenu(appMenu(this.layout.dev));
 
     const window = createAppWindow({ preload: this.layout.preload, dev: this.layout.dev, log: this.log,
-      consentPending: () => this.consents.size > 0 });
+      consentPending: () => this.consents.size > 0, onProtected: () => this.computerUse?.cancel() });
     this.window = window;
     // Behind the CSP, a second wall: nothing the window asks for leaves the app (main's own requests to the core and
     // the updater's are not the window's and pass).
@@ -303,6 +305,7 @@ export class Desktop {
       // A new document in the window (a reload, a crash recovery): it subscribes again, and the proxy waits until it
       // has `ready` again. Not `did-start-loading`: that also fires for loads inside the page that keep the document.
       this.log(`page loaded: ${safeUrl(url)}`);
+      this.computerUse?.cancel();
       this.promotions.forgetWindow();
       this.rendererSubscribed = false;
       this.deepLinksSubscribed = false;
@@ -390,6 +393,16 @@ export class Desktop {
       this.send(IPC.incomingChanged, null);
     } });
     const native = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist'), 'native');
+    if (process.platform === 'darwin') {
+      this.computerUse = new ComputerUse(join(native, 'gaterook-window'), () => this.config.computerUse === true,
+        computerUse => {
+          const next = { ...this.config, computerUse };
+          // A failed write must never enable capture or leave it active for this session after a withdrawal.
+          if (!computerUse) this.config = next;
+          writeDesktopConfig(this.layout.home, next);
+          this.config = next;
+        });
+    }
     this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
       // A development run reads with the permissions of the app that started it, which macOS names instead.
       environment: { platform: process.platform, home: homedir(), env: process.env, app: app.isPackaged ? app.getName() : undefined },
@@ -398,6 +411,7 @@ export class Desktop {
       openSettings: () => shell.openExternal(MAC_FILES_AND_FOLDERS) });
     this.runBrowser = new RunBrowserHost({
       log: this.log,
+      computerUse: this.computerUse,
       signIns: this.signIns,
       storagePreload: this.layout.runStoragePreload,
       window: () => this.window?.win ?? null,
@@ -984,6 +998,15 @@ export class Desktop {
         });
       }
       return null; // the run's browser didn't change
+    });
+    handle(IPC.computerUse, (...args) => {
+      const core = this.supervisor.endpoint();
+      if (!this.computerUse || args.length !== 1 || !core || core.locked
+          || this.readyDeliveredFor !== core.instanceNonce || !this.window
+          || (args[0] !== 'status' && (!this.window.win.isFocused() || this.window.decisionScreen()))) {
+        throw new Error('Change Computer Use from the unlocked GateRook window.');
+      }
+      return this.computerUse.settings(args[0]);
     });
     handle(IPC.browserSignIns, (...args) => {
       if (args.length < 1 || args.length > 2) throw new Error('A sign-in action takes the action and one argument only.');

@@ -546,6 +546,59 @@ class RunBrowserTest {
   }
 
   @Test
+  void everyDesktopScreenshotNeedsItsOwnGrantEvenInBypassAndLeavesNoFile(@TempDir Path scratch) throws Exception {
+    Run r = run(Mode.BYPASS, List.of(worktree.toRealPath()), scratch.toRealPath());
+    ObjectNode request = args("{\"action\":\"screenshot\"}");
+    assertThat(code(() -> r.access.call("desktop_window", request, "1"))).isEqualTo("unavailable");
+    assertThat(commands).isEmpty();
+    r.run.working(clock.instant());
+    ObjectNode approved = picture();
+    answers = c -> approved;
+    RunBrowser.Result result = r.access.call("desktop_window", request, "2");
+    assertThat(result.image()).isEqualTo(approved.path("image").asString());
+    assertThat(result.mime()).isEqualTo("image/jpeg");
+    assertThat(result.text()).isEqualTo(approved.path("text").asString());
+    assertThat(commands.getFirst().path("taskLabel").asString()).isEqualTo("PROJECT-7");
+    assertThat(commands.getFirst().path("args")).isEqualTo(request);
+    answers = c -> approved.deepCopy().put("ok", false).put("code", "denied");
+    assertThat(code(() -> r.access.call("desktop_window", request, "3"))).isEqualTo("denied");
+    assertThat(commands.get(1).get("lease")).isNotEqualTo(commands.getFirst().get("lease"));
+    assertThat(scratch).isEmptyDirectory();
+    assertThat(worktree).isEmptyDirectory();
+  }
+
+  @Test
+  void aRevokedDesktopScreenshotNeverReachesTheAgent() throws Exception {
+    Run r = run(Mode.EDIT);
+    r.run.working(clock.instant());
+    ObjectNode approved = picture();
+    answers = c -> {
+      if ("desktop_window".equals(c.path("op").asString())) browser.releasePersonalControls(r.run);
+      return approved;
+    };
+    assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"screenshot\"}"), "1")))
+        .isEqualTo("not_granted");
+  }
+
+  @Test
+  void malformedOrUnsolicitedPersonalImagesAreRejected() throws Exception {
+    Run r = run(Mode.ASK);
+    r.run.working(clock.instant());
+    ObjectNode request = args("{\"action\":\"screenshot\"}");
+    String jpeg = picture().get("image").asString();
+    for (ObjectNode bad : List.of(ok("Missing."), picture().put("mime", "image/png"),
+        picture().put("image", "not base64"), picture().put("image", "AAAA"),
+        picture().put("image", jpeg.substring(0, jpeg.length() - 4)),
+        picture().put("image", "A".repeat(1_400_000)))) {
+      answers = c -> bad;
+      assertThat(code(() -> r.access.call("desktop_window", request, "1"))).isEqualTo("invalid");
+    }
+    answers = c -> picture();
+    assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"focus\"}"), "2")))
+        .isEqualTo("invalid");
+  }
+
+  @Test
   void cancellingAPendingPersonalGrantWithdrawsItEvenIfTheDesktopAnswersLater() throws Exception {
     Run r = run(Mode.BYPASS);
     r.run.working(clock.instant());

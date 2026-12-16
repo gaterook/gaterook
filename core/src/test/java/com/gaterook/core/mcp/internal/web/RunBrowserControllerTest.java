@@ -97,6 +97,25 @@ class RunBrowserControllerTest {
         .at("/result/content/0/text").asString()).isEqualTo("Done.");
   }
 
+  @Test
+  void aScreenshotTakesNoTargetOrPathAndReturnsAnInlineImage() throws Exception {
+    for (String extra : List.of("\"displayId\":123", "\"filename\":\"shot.jpg\"", "\"button\":\"Allow\"")) {
+      assertThat(post(call("desktop_window", "{\"action\":\"screenshot\"," + extra + "}"))
+          .at("/error/code").asInt()).as(extra).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    assertThat(post(batch("[{\"name\":\"desktop_window\",\"input\":{\"action\":\"screenshot\"}}]"))
+        .at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+    verify(access, never()).call(anyString(), any(), anyString());
+    verify(access, never()).batch(any(), anyString());
+    when(access.call(eq("desktop_window"), any(), anyString()))
+        .thenReturn(new RunBrowser.Result("Approved.", "AAAA", "image/jpeg"));
+    JsonNode content = post(call("desktop_window", "{\"action\":\"screenshot\"}")).at("/result/content");
+    assertThat(content.at("/0/text").asString()).isEqualTo("Approved.");
+    assertThat(content.at("/1/type").asString()).isEqualTo("image");
+    assertThat(content.at("/1/mimeType").asString()).isEqualTo("image/jpeg");
+    assertThat(content.at("/1/data").asString()).isEqualTo("AAAA");
+  }
+
   private ObjectNode batch(String actions) {
     ObjectNode request = call("browser_batch", "{}");
     ((ObjectNode) request.at("/params/arguments")).set("actions", json.readTree(actions));

@@ -11,7 +11,7 @@ const mac = process.platform === 'darwin';
 
 describe('window action requests', () => {
   it('refuses an unknown run or an action outside the allowlist before starting any helper', async () => {
-    for (const [runId, action] of [[run, 'type'], [run, 'focus\n'], ['unknown', 'left'], [run, 'close']]) {
+    for (const [runId, action] of [[run, 'type'], [run, 'focus\n'], ['unknown', 'left'], [run, 'close'], [run, 'screenshot']]) {
       await assert.rejects(manageRunWindow('/missing', runId!, action, signal), { code: 'invalid_request' });
     }
   });

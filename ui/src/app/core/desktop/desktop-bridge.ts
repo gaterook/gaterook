@@ -271,6 +271,9 @@ export type RunBrowserAction =
   | 'back' | 'forward' | 'reload' | 'navigate' | 'open' | 'select-tab' | 'close-tab' | 'select-element' | 'take-over'
   | 'give-back' | 'open-outside';
 
+export type ComputerUseAction = 'status' | 'enable' | 'disable' | 'review';
+export type ComputerUseStatus = 'off' | 'on' | 'needs-access';
+
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
   readonly multiTeamInvitations?: boolean;
@@ -356,6 +359,8 @@ export interface GwDesktop {
   /** The person's toolbar in a run's browser; `value` is the tab of select-tab and close-tab, the address of navigate. */
   runBrowserAction?(runId: string, action: RunBrowserAction, value?: string): Promise<RunBrowserState | null>;
   onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
+  /** Native macOS setup only. Display selection and screenshot data stay outside the renderer. */
+  computerUse?(action: ComputerUseAction): Promise<unknown>;
   browserSignIns?(action: string, arg?: unknown): Promise<unknown>;
   /** An element the person picked with Select element. */
   onRunBrowserPick?(cb: (pick: RunBrowserPick) => void): () => void;
@@ -546,6 +551,7 @@ export class DesktopBridge {
   /** The desktop app shows a task run's browser in its window. */
   readonly runBrowserAvailable = typeof this.desktop?.showRunBrowser === 'function'
     && typeof this.desktop?.runBrowserAction === 'function';
+  readonly computerUseAvailable = this.desktop?.platform === 'darwin' && typeof this.desktop.computerUse === 'function';
   /** The desktop app imports sign-ins from the person's browsers. */
   readonly browserSignInsAvailable = typeof this.desktop?.browserSignIns === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
@@ -728,6 +734,19 @@ export class DesktopBridge {
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not do that in the browser. Try again.'));
     }
+  }
+
+  async computerUse(action: ComputerUseAction): Promise<ComputerUseStatus> {
+    if (!this.computerUseAvailable) throw new Error('Computer Use requires GateRook for macOS.');
+    const failure = 'GateRook could not check Computer Use permissions. Try again.';
+    let status: unknown;
+    try {
+      status = await this.desktop!.computerUse!(action);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, failure));
+    }
+    if (status !== 'off' && status !== 'on' && status !== 'needs-access') throw new Error(failure);
+    return status;
   }
 
   private async signIns<T>(action: string, arg?: unknown): Promise<T> {
