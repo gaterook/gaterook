@@ -362,7 +362,8 @@ export interface GwDesktop {
   runBrowserAction?(runId: string, action: RunBrowserAction, value?: string): Promise<RunBrowserState | null>;
   onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
   /** Native macOS setup only. Display selection and screenshot data stay outside the renderer. */
-  computerUse?(action: ComputerUseAction): Promise<unknown>;
+  computerUse?(action: ComputerUseAction | 'pending' | 'grant', runId?: string): Promise<unknown>;
+  onComputerUseAccess?(cb: (runId: string) => void): () => void;
   browserSignIns?(action: string, arg?: unknown): Promise<unknown>;
   /** An element the person picked with Select element. */
   onRunBrowserPick?(cb: (pick: RunBrowserPick) => void): () => void;
@@ -758,6 +759,17 @@ export class DesktopBridge {
     }
     if (status !== 'off' && status !== 'on' && status !== 'needs-access') throw new Error(failure);
     return status;
+  }
+
+  onComputerUseAccess(cb: (runId: string) => void): () => void {
+    return this.desktop?.onComputerUseAccess?.(cb) ?? NOOP;
+  }
+
+  async computerUseAccess(runId: string, action: 'pending' | 'grant'): Promise<'screen' | 'control' | null> {
+    if (!this.computerUseAvailable) return null;
+    const result = await this.desktop!.computerUse!(action, runId);
+    if (result === null || result === 'screen' || result === 'control') return result;
+    throw new Error('GateRook could not check this task’s access.');
   }
 
   private async signIns<T>(action: string, arg?: unknown): Promise<T> {

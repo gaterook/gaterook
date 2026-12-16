@@ -51,11 +51,14 @@ window.addEventListener('paste', event => {
 const gwDesktop = {
   platform,
   ...(platform === 'darwin' ? {
-    computerUse(action: 'status' | 'enable' | 'disable' | 'review'): Promise<'on' | 'off' | 'needs-access'> {
-      if (action !== 'status' && !navigator.userActivation?.isActive) {
+    computerUse(action: 'status' | 'enable' | 'disable' | 'review' | 'pending' | 'grant', runId?: string): Promise<unknown> {
+      if (action !== 'status' && action !== 'pending' && !navigator.userActivation?.isActive) {
         return Promise.reject(new Error('Change Computer Use from the GateRook window.'));
       }
-      return ipcRenderer.invoke(IPC.computerUse, action);
+      return runId === undefined ? ipcRenderer.invoke(IPC.computerUse, action) : ipcRenderer.invoke(IPC.computerUse, action, runId);
+    },
+    onComputerUseAccess(cb: (runId: string) => void): Off {
+      return subscribe(IPC.computerUseAccessChanged, cb);
     },
   } : {}),
   multiTeamInvitations: true,

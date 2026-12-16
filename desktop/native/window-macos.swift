@@ -225,21 +225,8 @@ private func perform(_ request: Request) async throws {
         FileHandle.standardOutput.write(jpeg)
         return
     }
-    if !AXIsProcessTrusted() {
-        let alert = NSAlert()
-        alert.messageText = "Allow GateRook to request Accessibility access?"
-        alert.informativeText = "Task " + request.run + " wants to " + request.action.description
-            + ". macOS requires Accessibility access to use windows and their controls."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Request permission")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn else { throw Failure.denied }
-        try request.check()
-        guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
-        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            as CFDictionary)
-        throw Failure.permission
-    }
+    // Setup runs before the chooser. A revoked permission never triggers another prompt mid-action.
+    guard AXIsProcessTrusted() else { throw Failure.permission }
     let (window, button) = try choose(request)
     try apply(request, to: window, button: button)
 }
@@ -295,20 +282,22 @@ func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) th
 private struct WindowMain {
     @MainActor
     static func setup(_ args: [String]) throws {
-        guard ["--enable", "--review", "--screen-access"].contains(args[1]),
+        guard ["--enable", "--review", "--screen-access", "--control-access", "--task-screen", "--task-control"].contains(args[1]),
               let pid = pid_t(args[2]), pid > 1, trustedWindowCaller(pid),
               let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { throw Failure.invalid }
-        if args[1] == "--screen-access" {
-            guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+        if args[1] == "--screen-access" || args[1] == "--control-access" {
+            let granted = args[1] == "--screen-access" ? CGPreflightScreenCaptureAccess() : AXIsProcessTrusted()
+            guard granted else { throw Failure.permission }
             return
         }
+        let task: MacPermission? = args[1] == "--task-control" ? .control : (args[1] == "--task-screen" ? .screen : nil)
         let grants = MacGrants()
         if args[1] == "--enable" && grants.complete { return }
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         NSApp.finishLaunching()
-        guard PermissionPanel(bundle: bundle, grants: grants).run() else { throw Failure.denied }
-        guard trustedWindowCaller(pid), CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+        guard PermissionPanel(bundle: bundle, grants: grants, task: task).run() else { throw Failure.denied }
+        guard trustedWindowCaller(pid), MacGrants().allows(task ?? .screen) else { throw Failure.permission }
     }
 
     static func main() async {

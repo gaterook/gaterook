@@ -23,13 +23,17 @@ function buttonList(output: Buffer): string {
   throw new ToolError('unavailable', 'The window chooser returned an invalid list of buttons.');
 }
 
-/** Window handles and titles stay in the native chooser. Only an approved list of button labels may come back. */
-export async function manageRunWindow(helperPath: string, runId: string, action: unknown,
-  signal: AbortSignal, taskLabel?: string, button?: unknown, expiresAtMs = Date.now() + 115_000): Promise<string> {
+export function validateWindowAction(action: unknown, button: unknown): asserts action is string {
   if (typeof action !== 'string' || !ACTIONS.has(action)
       || (action === 'press_button' ? !buttonLabel(button) : button !== undefined)) {
     throw new ToolError('invalid_request', 'Choose a supported window action and the exact label when pressing a button.');
   }
+}
+
+/** Window handles and titles stay in the native chooser. Only an approved list of button labels may come back. */
+export async function manageRunWindow(helperPath: string, runId: string, action: unknown,
+  signal: AbortSignal, taskLabel?: string, button?: unknown, expiresAtMs = Date.now() + 115_000): Promise<string> {
+  validateWindowAction(action, button);
   const output = await request(helperPath, runId, action, signal, expiresAtMs, taskLabel, button);
   if (action === 'list_buttons') return buttonList(output);
   if (output.length) throw new ToolError('unavailable', 'The window chooser returned an unexpected response.');

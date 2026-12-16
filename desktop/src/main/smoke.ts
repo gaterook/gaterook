@@ -251,6 +251,9 @@ async function hardening(host: SmokeHost): Promise<void> {
     catch { out.unsolicitedFilePaste = 'refused'; }
     if (window.gwDesktop.computerUse) {
       out.computerUse = await window.gwDesktop.computerUse('status');
+      out.noRequest = await window.gwDesktop.computerUse('pending', 'dr_123456789abc') === null;
+      try { await window.gwDesktop.computerUse('grant', 'dr_123456789abc'); out.grant = 'allowed'; }
+      catch { out.grant = 'refused'; }
       try { await window.gwDesktop.computerUse('screenshot'); out.capture = 'allowed'; }
       catch { out.capture = 'refused'; }
     }
@@ -264,13 +267,14 @@ async function hardening(host: SmokeHost): Promise<void> {
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
     'allowIncomingConnections', 'applyGeneral', 'browserSignIns', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile',
     ...(process.platform === 'darwin' ? ['computerUse'] : []), 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onRunBrowserPick', 'onRunBrowserState', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
+    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations',
+    ...(process.platform === 'darwin' ? ['onComputerUseAccess'] : []), 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onRunBrowserPick', 'onRunBrowserState', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'runBrowserAction', 'runBrowserPreview', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'showRunBrowser', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a missing run has no browser preview', page['missingPreview'] === true);
   if (process.platform === 'darwin') {
     expect('Computer Use starts off and the renderer cannot request screenshots',
-      page['computerUse'] === 'off' && page['capture'] === 'refused');
+      page['computerUse'] === 'off' && page['capture'] === 'refused' && page['noRequest'] === true && page['grant'] === 'refused');
   }
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);

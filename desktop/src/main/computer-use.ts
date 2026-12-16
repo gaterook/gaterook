@@ -3,31 +3,95 @@ import { ToolError } from './run-browser-cdp.ts';
 import { captureRunScreen } from './run-window.ts';
 
 type Status = 'on' | 'off' | 'needs-access';
+type Permission = 'screen' | 'control';
+type Panel = '--enable' | '--review' | '--task-screen' | '--task-control';
 
 /** Main owns the preference. Only the native window can grant access or choose a display. */
 export class ComputerUse {
   private readonly helper: string;
-  private readonly enabled: () => boolean;
+  private readonly enabled: () => boolean | undefined;
   private readonly save: (on: boolean) => void;
-  private setup?: AbortController;
+  private readonly changed: (runId: string) => void;
+  /** Each chat shows its most recent missing permission first. The other one stays independent. */
+  private readonly declined = new Map<string, Permission[]>();
+  private setup?: { controller: AbortController; runId?: string };
   private active = new AbortController();
 
-  constructor(helper: string, enabled: () => boolean, save: (on: boolean) => void) {
+  constructor(helper: string, enabled: () => boolean | undefined, save: (on: boolean) => void,
+              changed: (runId: string) => void = () => {}) {
     this.helper = helper;
     this.enabled = enabled;
     this.save = save;
+    this.changed = changed;
   }
 
   cancel(): void {
-    this.setup?.abort();
+    this.setup?.controller.abort();
     this.active.abort();
     this.active = new AbortController();
+  }
+
+  pending(runId: string): Permission | null {
+    return this.declined.get(runId)?.[0] ?? null;
+  }
+
+  private resolved(runId: string, permission: Permission): void {
+    const requests = this.declined.get(runId);
+    if (!requests?.includes(permission)) return;
+    if (requests.length === 1) this.declined.delete(runId);
+    else this.declined.set(runId, requests.filter(p => p !== permission));
+    this.changed(runId);
+  }
+
+  forget(runId: string): void {
+    if (this.setup?.runId === runId) this.setup.controller.abort();
+    if (this.declined.delete(runId)) this.changed(runId);
+  }
+
+  clear(): void {
+    for (const id of this.declined.keys()) this.forget(id);
+  }
+
+  /** Only a live desktop request can start automatic setup. A refusal leaves a user action in that chat. */
+  async prepare(runId: string, permission: Permission, lease: AbortSignal): Promise<void> {
+    if (this.setup) throw new ToolError('busy', 'Finish setting up Computer Use first.');
+    const signal = AbortSignal.any([lease, this.active.signal]);
+    const check = permission === 'screen' ? '--screen-access' : '--control-access';
+    if ((permission === 'control' || this.enabled()) && await this.native(check, signal)) {
+      this.resolved(runId, permission);
+      return;
+    }
+    if (signal.aborted) throw new ToolError('cancelled', 'The task request ended.');
+    // Missing configuration means first use. An explicit off must never raise an automatic panel.
+    const requests = this.declined.get(runId) ?? [];
+    if (!requests.length && this.enabled() !== false && await this.taskPanel(runId, permission, signal)) return;
+    if (requests[0] !== permission) {
+      this.declined.set(runId, [permission, ...requests.filter(p => p !== permission)]);
+      this.changed(runId);
+    }
+    throw new ToolError('not_granted', 'The person can choose Grant access in this task chat. Wait for them to retry.');
+  }
+
+  /** A click may reopen setup. It never replays the operation that asked for access. */
+  async retry(runId: string): Promise<void> {
+    const permission = this.pending(runId);
+    if (!permission) throw new Error('This task has no pending access request.');
+    if (await this.taskPanel(runId, permission, this.active.signal)) this.resolved(runId, permission);
+  }
+
+  private async taskPanel(runId: string, permission: Permission, signal: AbortSignal): Promise<boolean> {
+    const panel = permission === 'screen' ? '--task-screen' : '--task-control';
+    const done = await this.open(panel, signal, runId);
+    if (signal.aborted) throw new ToolError('cancelled', 'The task request ended.');
+    if (done && permission === 'screen' && !this.enabled()) this.save(true);
+    return done;
   }
 
   async settings(action: unknown): Promise<Status> {
     if (process.platform !== 'darwin') throw new Error('Computer Use requires macOS.');
     if (action === 'disable') {
       this.cancel();
+      this.clear();
       this.save(false);
       return 'off';
     }
@@ -38,28 +102,35 @@ export class ComputerUse {
     }
     if (action !== 'enable' && action !== 'review') throw new Error('Unknown Computer Use action.');
     if (action === 'review' && !this.enabled()) throw new Error('Computer Use is off.');
-    if (this.setup) throw new Error('Finish setting up Computer Use first.');
-    const setup = this.setup = new AbortController();
+    const done = await this.open(action === 'enable' ? '--enable' : '--review', this.active.signal);
+    if (!done) return this.settings('status');
+    if (action === 'enable') this.save(true);
+    for (const id of this.declined.keys()) this.resolved(id, 'screen');
+    return 'on';
+  }
+
+  private async open(panel: Panel, signal: AbortSignal, runId?: string): Promise<boolean> {
+    if (this.setup) throw new ToolError('busy', 'Finish setting up Computer Use first.');
+    const controller = new AbortController();
+    this.setup = { controller, runId };
+    const active = AbortSignal.any([signal, controller.signal]);
     try {
-      const done = await this.native(action === 'enable' ? '--enable' : '--review', setup.signal);
-      if (setup.signal.aborted) throw new Error('Computer Use setup was cancelled.');
-      if (!done) return this.settings('status');
-      if (action === 'enable') this.save(true);
-      return 'on';
+      return await this.native(panel, active);
     } finally {
       this.setup = undefined;
     }
   }
 
-  private native(action: '--enable' | '--review' | '--screen-access', signal: AbortSignal): Promise<boolean> {
-    const check = action === '--screen-access';
+  private native(action: Panel | '--screen-access' | '--control-access', signal: AbortSignal): Promise<boolean> {
+    const check = action === '--screen-access' || action === '--control-access';
     return new Promise((resolve, reject) => {
       execFile(this.helper, [action, String(process.pid)], {
         signal, timeout: check ? 5_000 : 600_000, maxBuffer: 1024,
       }, (error, stdout) => {
         // These modes never return data. A cancel, missing grant or failure cannot turn the switch on.
-        if (!stdout && !signal.aborted && !error) resolve(true);
-        else if (!stdout && !signal.aborted && error?.code === (check ? 2 : 1)) resolve(false);
+        if (signal.aborted) reject(new ToolError('cancelled', 'Computer Use setup was cancelled.'));
+        else if (!stdout && !error) resolve(true);
+        else if (!stdout && error?.code === (check ? 2 : 1)) resolve(false);
         else reject(new Error('GateRook could not check macOS permissions. Try again.'));
       });
     });

@@ -62,6 +62,7 @@ import { pictureSrc } from './attachment-image';
 import { GwRunStart, placeholderPreview, previewFolderIds, previewFolders } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
+import { GwComputerUseAccess } from './computer-use-access';
 import { GwTaskDelivery } from './task-delivery';
 import { TaskWorkspaceResize } from './task-workspace-resize';
 import { GwIssueFieldEditor } from './issue-field-editor';
@@ -111,6 +112,7 @@ interface ReplyTarget {
     GwAgentAccountPicker,
     GwRunTimeline,
     GwRunBrowser,
+    GwComputerUseAccess,
     GwRunComposer,
     GwRunStart,
     GwReviewBranchAction,

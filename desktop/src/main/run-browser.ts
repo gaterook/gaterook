@@ -27,7 +27,7 @@ import { request as httpRequest, type ClientRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { copyTabPreferences, UserTabShare, type Preferences } from './run-user-tab.ts';
-import { manageRunWindow } from './run-window.ts';
+import { manageRunWindow, validateWindowAction } from './run-window.ts';
 import type { ComputerUse } from './computer-use.ts';
 import { signRequest } from '@gaterook/broker';
 import { IPC, type PaneRect, type RunBrowserPick, type RunBrowserState } from '../shared/contract.ts';
@@ -246,6 +246,7 @@ export class RunBrowserHost {
   /** The core went away. The runs' pages stay; the next commands bring their sites again. */
   disconnect(): void {
     this.stopPersonalControl();
+    this.options.computerUse?.clear();
     this.generation++;
     this.core = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -492,10 +493,17 @@ export class RunBrowserHost {
       const remaining = Math.max(1, Math.min(115_000, expiresAt - Date.now()));
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]);
       try {
+        const use = this.options.computerUse;
+        if (!use) throw new ToolError('unavailable', 'Computer Use requires macOS.');
+        if (action !== 'screenshot') validateWindowAction(action, args['button']);
+        if (Object.keys(args).length !== (action === 'press_button' ? 2 : 1)) {
+          throw new ToolError('invalid_request', 'Only the person can select a display or window.');
+        }
+        await use.prepare(runId, action === 'screenshot' ? 'screen' : 'control', signal);
+        if (signal.aborted || !this.options.window() || this.options.decisionScreen()
+            || powerMonitor.getSystemIdleState(1) === 'locked') throw new ToolError('cancelled', 'The task request ended.');
         if (action === 'screenshot') {
-          if (Object.keys(args).length !== 1) throw new ToolError('invalid_request', 'Only the person can select a display.');
-          if (!this.options.computerUse) throw new ToolError('unavailable', 'Computer Use requires macOS.');
-          const shot = await this.options.computerUse.capture(runId, signal, label, expiresAt);
+          const shot = await use.capture(runId, signal, label, expiresAt);
           if (signal.aborted || !this.options.window() || this.options.decisionScreen()
               || powerMonitor.getSystemIdleState(1) === 'locked') throw new ToolError('cancelled', 'Screen sharing ended.');
           return shot;
@@ -897,6 +905,7 @@ export class RunBrowserHost {
   /** Closes the run's browser: its tabs, its sign-ins and its sites. */
   closeRun(id: string): void {
     this.cancelPersonalControl(id);
+    this.options.computerUse?.forget(id);
     const run = this.runs.get(id);
     if (!run) return;
     for (const tabId of [...run.tabs.keys()]) this.closeTab(run, tabId);
@@ -910,6 +919,7 @@ export class RunBrowserHost {
 
   closeAll(): void {
     this.stopPersonalControl();
+    this.options.computerUse?.clear();
     for (const id of [...this.runs.keys()]) this.closeRun(id);
   }
 

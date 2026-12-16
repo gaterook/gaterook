@@ -26,7 +26,7 @@ import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
 import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, pasteAgentFiles, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
-import { developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
+import { developmentRunId, developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
 import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
 import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
@@ -394,14 +394,14 @@ export class Desktop {
     } });
     const native = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist'), 'native');
     if (process.platform === 'darwin') {
-      this.computerUse = new ComputerUse(join(native, 'gaterook-window'), () => this.config.computerUse === true,
+      this.computerUse = new ComputerUse(join(native, 'gaterook-window'), () => this.config.computerUse,
         computerUse => {
           const next = { ...this.config, computerUse };
           // A failed write must never enable capture or leave it active for this session after a withdrawal.
           if (!computerUse) this.config = next;
           writeDesktopConfig(this.layout.home, next);
           this.config = next;
-        });
+        }, id => this.send(IPC.computerUseAccessChanged, id));
     }
     this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
       // A development run reads with the permissions of the app that started it, which macOS names instead.
@@ -1003,14 +1003,20 @@ export class Desktop {
       }
       return null; // the run's browser didn't change
     });
-    handle(IPC.computerUse, (...args) => {
+    handle(IPC.computerUse, async (...args) => {
       const core = this.supervisor.endpoint();
-      if (!this.computerUse || args.length !== 1 || !core || core.locked
+      const [action, id] = args;
+      const task = action === 'pending' || action === 'grant';
+      if (!this.computerUse || args.length !== (task ? 2 : 1) || !core || core.locked
           || this.readyDeliveredFor !== core.instanceNonce || !this.window
-          || (args[0] !== 'status' && (!this.window.win.isFocused() || this.window.decisionScreen()))) {
+          || (action !== 'status' && action !== 'pending' && (!this.window.win.isFocused() || this.window.decisionScreen()))) {
         throw new Error('Change Computer Use from the unlocked GateRook window.');
       }
-      return this.computerUse.settings(args[0]);
+      if (!task) return this.computerUse.settings(action);
+      const runId = developmentRunId(id);
+      if (!runId) throw new Error('Choose a task.');
+      if (action === 'grant') await this.computerUse.retry(runId);
+      return this.computerUse.pending(runId);
     });
     handle(IPC.browserSignIns, (...args) => {
       if (args.length < 1 || args.length > 2) throw new Error('A sign-in action takes the action and one argument only.');

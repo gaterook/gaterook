@@ -51,6 +51,93 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     assert.equal(enabled(), false);
   });
 
+  it('asks once per task, offers a manual retry after refusal and never replays the task action', async () => {
+    let enabled: boolean | undefined;
+    const changed: string[] = [];
+    const use = new ComputerUse(helper, () => enabled, on => { enabled = on; }, id => changed.push(id));
+    fake('test "$1" = --task-screen || exit 7; exit 1');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted', message: /Grant access/ });
+    assert.equal(use.pending(run), 'screen');
+    assert.equal(enabled, undefined);
+    fake('exit 7');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
+    await assert.rejects(use.retry('dr_000000000000'));
+    assert.deepEqual(changed, [run]);
+    fake('test "$1" = --task-screen || exit 7; exit 1');
+    await use.retry(run);
+    assert.equal(use.pending(run), 'screen');
+    fake('test "$1" = --task-screen || exit 7');
+    await use.retry(run);
+    assert.equal(enabled, true);
+    assert.equal(use.pending(run), null);
+    assert.deepEqual(changed, [run, run]);
+    await assert.rejects(use.retry(run));
+    fake('test "$1" = --screen-access || exit 7');
+    await use.prepare(run, 'screen', signal);
+  });
+
+  it('a first-use approval enables Computer Use but still requires a separate Share once decision', async () => {
+    let enabled: boolean | undefined;
+    const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
+    fake('test "$1" = --task-screen || exit 7');
+    await use.prepare(run, 'screen', signal);
+    assert.equal(enabled, true);
+    fake('test "$2" = screenshot || exit 7; exit 1');
+    await assert.rejects(use.capture(run, signal), { code: 'denied' });
+    assert.equal(use.pending(run), null);
+  });
+
+  it('detects withdrawn access and requires a click after an explicit opt-out', async () => {
+    const { use, enabled } = setup(true);
+    fake('case "$1" in --screen-access) exit 2;; --task-screen) exit 1;; *) exit 7;; esac');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'screen');
+    await use.settings('disable');
+    assert.equal(use.pending(run), null);
+    fake('exit 7');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
+    assert.equal(enabled(), false);
+    assert.equal(use.pending(run), 'screen');
+    use.forget(run);
+    assert.equal(use.pending(run), null);
+    await assert.rejects(use.retry(run));
+  });
+
+  it('targets the most recent missing permission without requiring an unrelated grant', async () => {
+    let enabled: boolean | undefined;
+    const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
+    fake('case "$1" in --control-access) exit 2;; --task-control) exit 1;; *) exit 7;; esac');
+    await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'control');
+    fake('exit 7');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'screen');
+    fake('test "$1" = --task-screen || exit 7');
+    await use.retry(run);
+    assert.equal(enabled, true);
+    fake('test "$1" = --control-access || exit 7; exit 2');
+    await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'control');
+  });
+
+  it('handles window control separately and cancels task setup on revocation', async () => {
+    const use = new ComputerUse(helper, () => undefined, () => assert.fail('no screenshot opt-in'));
+    fake('case "$1" in --control-access) exit 2;; --task-control) exit 1;; *) exit 7;; esac');
+    await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'control');
+    fake('test "$1" = --task-control || exit 7');
+    await use.retry(run);
+    assert.equal(use.pending(run), null);
+    fake('test "$1" = --control-access || exit 7');
+    await use.prepare(run, 'control', signal);
+    fake('exec /bin/sleep 10');
+    const lease = new AbortController();
+    const waiting = use.prepare(run, 'screen', lease.signal);
+    lease.abort();
+    await assert.rejects(waiting, { code: 'cancelled' });
+    assert.equal(use.pending(run), null);
+  });
+
   it('refuses unexpected replies and never exposes raw errors', async () => {
     const { use, enabled } = setup();
     for (const bad of ['echo private-field', 'echo private-path >&2; exit 7']) {
