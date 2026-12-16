@@ -130,7 +130,7 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan' | 'background' | 'replySolved'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'plan' | 'background' | 'replySolved' | 'mergeQueue'> & { readonly approvals?: number };
 
 /**
  * Whether the agent's turn ended while work it left running in the background goes on: its program goes on by itself
@@ -154,8 +154,8 @@ export function needsYou(run: RunState): boolean {
 /** {@link needsYou} for a run whose issue's status is known: done or not. */
 export function needsYouOn(run: RunState, issueDone: boolean): boolean {
   if (active(run) && (run.waiting !== null || !!run.approvals)) return true;
-  // An agent with work running in the background goes on by itself when it ends.
-  if (inBackground(run)) return false;
+  // The queue and background work continue without another decision.
+  if (run.mergeQueue || inBackground(run)) return false;
   return (run.state === 'idle' || run.state === 'ready') && !run.needsContext && !run.replySolved && !issueDone;
 }
 
@@ -228,6 +228,8 @@ export function runStatus(run: RunState, issueDone = false): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  if (run.mergeQueue && (run.state === 'idle' || run.state === 'ready'))
+    return { label: 'In merge queue', tone: 'info', icon: 'git-merge', badge: false, fragment: null, rank: 3 };
   if (inBackground(run))
     return { label: 'Working in the background', tone: 'success', icon: null, badge: false, fragment: null, rank: 3 };
   if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
@@ -835,6 +837,11 @@ export function decisionLabel(e: {
 
 type ConversationItem = Pick<RunItem, 'itemId' | 'kind' | 'at' | 'payload'> & { readonly done?: boolean };
 
+/** Only the first task in a merge group gets an agent turn. Every participant records the approval. */
+function mergeApproved(item: ConversationItem): boolean {
+  return item.kind === 'notice' && item.itemId.startsWith('merge-queue-approved-');
+}
+
 export interface ChatQuestion {
   readonly title: string;
   readonly options: readonly string[];
@@ -871,7 +878,7 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
       if (p['by'] === 'gaterook' || p['gateRook'] === true) continue;
       return null;
     }
-    if (item.kind === 'question' || item.kind === 'permission' || item.kind === 'agent-switch') return null;
+    if (item.kind === 'question' || item.kind === 'permission' || item.kind === 'agent-switch' || mergeApproved(item)) return null;
     if (item.kind !== 'text') continue;
     const generation = Number(/^(\d+)@/.exec(item.itemId)?.[1] ?? 0);
     if (generation !== (run.agentGeneration ?? 0)) return null;
@@ -951,7 +958,7 @@ export function nextSteps(items: readonly RunItem[], queue: readonly QueuedMessa
   const ordered = conversationItems(items, queue);
   for (let i = ordered.length - 1; i >= 0; i--) {
     const item = ordered[i];
-    if (item.kind === 'user' || item.kind === 'followup' || item.kind === 'agent-switch') return null;
+    if (item.kind === 'user' || item.kind === 'followup' || item.kind === 'agent-switch' || mergeApproved(item)) return null;
     if (item.kind !== 'next-steps') continue;
     const p = item.payload;
     const stage = NEXT_STAGES.get(str(p, 'stage'));

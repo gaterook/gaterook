@@ -419,7 +419,7 @@ class RunsApiIT {
   }
 
   private static boolean idle(JsonNode run) {
-    return "idle".equals(run.get("state").asString());
+    return "idle".equals(run.get("state").asString()) && !run.path("mergeQueue").isString();
   }
 
   private static void sleep(long millis) {
@@ -4161,6 +4161,140 @@ class RunsApiIT {
         TestRepos.git(ledger, "branch", "-D", "develop");
       }
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"pass", "fail", "stale", "limit", "unavailable"})
+  void approvedMergesShareOneCheckoutAndNotifyEveryParticipant(String outcome) throws Exception {
+    boolean limited = "limit".equals(outcome) || "unavailable".equals(outcome);
+    boolean twoChats = "pass".equals(outcome);
+    String target = "shared-" + outcome;
+    String original = TestRepos.head(repo);
+    TestRepos.git(repo, "branch", target, original);
+    String first = start(limited ? "say First agent only" : "wait", "bypass", ",\"confirm\":\"bypass-permissions\"")
+        .at("/run/id").asString();
+    String second = start(twoChats ? "wait" : "say Ready.", "bypass", ",\"confirm\":\"bypass-permissions\"")
+        .at("/run/id").asString();
+    if (limited) awaitRun(first, RunsApiIT::idle, "the first review");
+    else awaitItem(first, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    if (twoChats) awaitItem(second, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    else awaitRun(second, RunsApiIT::idle, "the other approval");
+    Path firstTree = Path.of(run(first).get("worktree").asString());
+    Path secondTree = Path.of(run(second).get("worktree").asString());
+    TestRepos.commit(firstTree, "one", "first", "One");
+    Files.writeString(secondTree.resolve("two"), "second");
+    String server = "gaterook_tickets";
+    String url = mcpUrl(first, server);
+    String leader = token(first, server);
+    String follower = token(second, server);
+    Path hold = base.resolve("bin/merge.hold");
+    Path limit = base.resolve("bin/merge.limit");
+    Path transcript = base.resolve("codex-fallback.jsonl");
+    Path alternate = null;
+    try {
+      if (limited) {
+        Files.createFile(hold);
+        Files.createFile(limit);
+        approveMerge(first, target, original);
+      }
+      JsonNode queued = ticketCall(url, leader, limited ? "wait_for_merge" : "queue_merge",
+          limited ? Map.of() : Map.of("target", target)).required("structuredContent");
+      assertThat(queued.path("state").asString()).isEqualTo("queued");
+      String key = queued.get("requestId").asString();
+      if (twoChats) {
+        assertThat(ticketCall(url, follower, "queue_merge", Map.of("target", target))
+            .at("/structuredContent/state").asString()).isEqualTo("queued");
+      } else {
+        approveMerge(second, target, original);
+      }
+      assertThat(ticketCall(url, follower, "wait_for_merge", Map.of("requestId", key)).path("isError").asBoolean()).isTrue();
+      JsonNode test = ticketCall(url, leader, "wait_for_merge", Map.of("requestId", key,
+          "after", queued.get("revision").asLong())).required("structuredContent");
+      if ("timedOut".equals(test.path("state").asString())) {
+        test = ticketCall(url, leader, "wait_for_merge", Map.of("requestId", key,
+            "after", queued.get("revision").asLong())).required("structuredContent");
+      }
+      assertThat(test.path("state").asString()).as(test.toString()).isEqualTo("test");
+      String sha = test.get("sha").asString();
+      Path checkout;
+      try (var files = Files.list(scratchpad(first))) {
+        checkout = files.filter(p -> p.getFileName().toString().startsWith("merge-")).findFirst().orElseThrow();
+      }
+      assertThat(test.get("message").asString()).contains(checkout.toString(), sha);
+      assertThat(TestRepos.head(checkout)).isEqualTo(sha);
+      assertThat(Files.readString(checkout.resolve("one"))).isEqualTo("first");
+      assertThat(Files.readString(checkout.resolve("two"))).isEqualTo("second");
+      assertThat(TestRepos.git(repo, "rev-parse", target)).isEqualTo(original);
+      assertThat(TestRepos.git(secondTree, "status", "--porcelain")).isEmpty();
+      assertThat(said(second)).hasSize(1);
+      if (limited) {
+        awaitPrompt(first, 1);
+        if ("limit".equals(outcome)) {
+          Path script = Files.writeString(base.resolve("codex-fallback.json"), """
+              [{"expect":"initialize"},{"reply":"initialize","result":{}},
+               {"expect":"thread/start"},{"reply":"thread/start","result":{"thread":{"id":"new-thread"}}},
+               {"expect":"turn/start"},{"reply":"turn/start","result":{"turn":{"id":"new-turn"}}}]
+              """);
+          alternate = fakeAgent("codex", script, transcript);
+        }
+        Files.delete(hold);
+        if ("unavailable".equals(outcome)) {
+          awaitRun(first, RunsApiIT::idle, "the limit with no replacement agent");
+          assertThat(ticketCall(url, follower, "wait_for_merge", Map.of("wait", false))
+              .at("/structuredContent/state").asString()).isEqualTo("failed");
+          assertThat(TestRepos.git(repo, "rev-parse", target)).isEqualTo(original);
+          assertThat(checkout).doesNotExist();
+          return;
+        }
+        JsonNode next = awaitRun(first, r -> "codex".equals(r.path("agent").asString())
+            && "working".equals(r.path("state").asString()) && !r.path("needsContext").asBoolean(), "Codex to take over");
+        assertThat(next.path("agentGeneration").asLong()).isOne();
+        assertThat(initialize(url, leader)).isEqualTo(401);
+        var frames = lines(transcript);
+        var prompt = frames.stream().filter(f -> "turn/start".equals(f.path("method").asString())).findFirst().orElseThrow();
+        assertThat(prompt.toString()).contains(key, sha).doesNotContain("First agent only");
+        leader = frames.stream().filter(f -> "thread/start".equals(f.path("method").asString())).findFirst().orElseThrow()
+            .at("/params/config/mcp_servers.gaterook_tickets/http_headers/Authorization").asString().substring(7);
+        assertThat(ticketCall(url, leader, "wait_for_merge", Map.of("requestId", key))
+            .at("/structuredContent/sha").asString()).isEqualTo(sha);
+      }
+      var pass = Map.of("requestId", key, "sha", sha, "passed", !"fail".equals(outcome), "summary", "Shared checks");
+      assertThat(ticketCall(url, follower, "report_merge_checks", pass).path("isError").asBoolean()).isTrue();
+      assertThat(ticketCall(url, leader, "report_merge_checks", Map.of("requestId", key, "sha", original,
+          "passed", true, "summary", "Wrong candidate")).path("isError").asBoolean()).isTrue();
+      JsonNode status = ticketCall(url, follower, "wait_for_merge", Map.of("wait", false)).required("structuredContent");
+      assertThat(status.path("state").asString()).isEqualTo("checking");
+      assertThat(status.path("sha").asString()).isEqualTo(sha);
+      var waiting = CompletableFuture.supplyAsync(() -> ticketCall(url, follower, "wait_for_merge",
+          Map.of("requestId", status.get("requestId").asString(), "after", status.get("revision").asLong())));
+      if ("stale".equals(outcome)) Files.writeString(secondTree.resolve("two"), "changed after approval");
+      JsonNode result = ticketCall(url, leader, "report_merge_checks", pass).required("structuredContent");
+      String state = twoChats || limited ? "merged" : "failed";
+      assertThat(result.get("state").asString()).as(result.toString()).isEqualTo(state);
+      assertThat(waiting.get(20, TimeUnit.SECONDS).at("/structuredContent/state").asString()).isEqualTo(state);
+      assertThat(ticketCall(url, leader, "report_merge_checks", pass).path("isError").asBoolean()).isTrue();
+      assertThat(TestRepos.git(repo, "rev-parse", target)).isEqualTo("merged".equals(state) ? sha : original);
+      assertThat(checkout).doesNotExist();
+      awaitItem(second, "notice", i -> i.path("itemId").asString().startsWith("merge-queue-result-"));
+      assertThat(run(second).path("mergeQueue").isNull()).isTrue();
+    } finally {
+      Files.deleteIfExists(hold);
+      Files.deleteIfExists(limit);
+      if (alternate != null) Files.deleteIfExists(alternate);
+      for (String id : List.of(first, second)) api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+      TestRepos.git(repo, "branch", "-D", target);
+    }
+  }
+
+  private static void approveMerge(String id, String target, String original) {
+    JsonNode plan = plan(id);
+    String route = "/api/development/runs/" + id + "/agent-publication";
+    var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration", 0)
+        .put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
+    request.putObject("targets").putObject(plan.at("/repositories/0/id").asString())
+        .put("branch", target).put("sha", original);
+    assertThat(api.expect(200, HttpMethod.POST, route, request).at("/run/mergeQueue").asString()).contains("Queued");
+    api.expect(409, HttpMethod.POST, route, request);
   }
 
   /** Chooses develop at the tip the choices show for both repositories of a run, with the review they belong to. */

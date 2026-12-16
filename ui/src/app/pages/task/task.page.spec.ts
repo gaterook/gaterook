@@ -2513,6 +2513,12 @@ describe('Task: completed agent turn', () => {
     await click(opener);
     const chooser = group.querySelector<HTMLElement>(`#${opener.getAttribute('aria-controls')}`)!;
     expect(chooser.hidden).toBe(false);
+    if (action === 'merge') {
+      expect(chooser.textContent).toContain('first task’s agent');
+      expect(chooser.textContent).toContain('commit reviewed changes locally');
+    } else {
+      expect(chooser.textContent).not.toContain('one test run');
+    }
     expect(el.querySelector<HTMLElement>(`#tk-review-${action}-chooser`)!.hidden).toBe(true);
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await click(chooser.querySelector('.gw-popover__footer button'));
@@ -2645,6 +2651,41 @@ describe('Task: completed agent turn', () => {
     return { trigger, panel, fields, label, confirm, options };
   };
 
+  it('shows the approved merge in both Quick actions locations and refreshes a waiting participant on completion', async () => {
+    setupRepos();
+    const queued = { ...idle({ repositories }), mergeQueue: 'Waiting to merge into develop.' };
+    api['runActions'].mockResolvedValue({ ...PLAN, repositories: [plans[0]] });
+    api['publishWithAgent'].mockResolvedValue({ run: queued, queued: true, warnings: [] });
+    const { el, text, click, lastToast, settle } = await open(workspace);
+    const merge = branchAction(el, 'merge');
+    await click(merge.trigger);
+    expect(merge.panel.textContent).toContain('one test run');
+    api['runs'].mockResolvedValue([queued]);
+    await click(merge.confirm());
+    expect(lastToast()).toMatchObject({ tone: 'info', title: 'Merge queued', body: queued.mergeQueue });
+    expect(text('#tk-review [role="status"]')).toBe(queued.mergeQueue);
+    expect(text('#tk-chat-actions [role="status"]')).toBe(queued.mergeQueue);
+    expect(el.querySelector('gw-review-branch-action')).toBeNull();
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    expect(create.getAttribute('aria-disabled')).toBe('true');
+    await click(create);
+    expect(api['publishWithAgent']).toHaveBeenCalledTimes(1);
+
+    // Another agent ran the tests. The participant itself never left idle.
+    const store = TestBed.inject(DevelopmentStore);
+    const testing = { ...queued, mergeQueue: 'Checking the combined merge for develop.' };
+    api['runs'].mockResolvedValue([testing]);
+    await store.refreshRuns();
+    await settle();
+    expect(text('#tk-review [role="status"]')).toBe(testing.mergeQueue);
+    api['runActions'].mockResolvedValue({ ...PLAN, localMergeProblems: ['There are no changes to merge.'] });
+    api['runs'].mockResolvedValue([{ ...queued, mergeQueue: null }]);
+    await store.refreshRuns();
+    await settle();
+    expect(text('#tk-review-merge-reason')).toBe('There are no changes to merge.');
+    expect(branchAction(el, 'pr').trigger.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('offers a local merge only for repositories that still differ from the target', async () => {
     const unchanged = {
       id: 'web', folderDisplay: 'web', branch: 'gaterook/ord-482', baseBranch: 'develop',
@@ -2764,6 +2805,8 @@ describe('Task: completed agent turn', () => {
     const { trigger, fields, label, confirm } = branchAction(el, 'merge');
     await click(trigger);
     expect(fields().map(label)).toEqual(['app', 'web']);
+    expect(el.querySelector('#tk-review-merge-queue')?.textContent).toContain('separately');
+    expect(el.querySelector('#tk-review-merge-queue')?.textContent).not.toContain('one test run');
     expect(fields().map(field => field.value)).toEqual(['develop', 'main']);
     expect(squash(confirm().textContent)).toBe('Merge into develop and main · Claude Code');
     await click(confirm());

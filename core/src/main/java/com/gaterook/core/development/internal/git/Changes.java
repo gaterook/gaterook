@@ -333,17 +333,40 @@ public final class Changes {
       throw new GitException(target + " has these changes already.");
     }
     String merge = mergeCommit(worktree, tree, targetSha, commit, "Merge " + branch + " into " + target);
-    Path checkout = new Worktrees(git).checkedOut(worktree, target);
+    return moveMerge(worktree, target, targetSha, merge, null);
+  }
+
+  /** A queued merge supplies the scratchpad used for testing. Only the tested tip may receive that merge. */
+  Merged moveMerge(Path worktree, String target, String targetSha, String merge, Path testScratch)
+      throws GitException, Stale {
+    String ref = "refs/heads/" + target;
+    Worktrees trees = new Worktrees(git);
+    Path checkout = trees.checkedOut(worktree, target);
+    if (testScratch != null) {
+      // A linked target checkout may have its own hooks configuration, different from the primary checkout.
+      Path writer = checkout == null ? worktree : trees.recordedProject(checkout);
+      Path common = trees.commonDir(worktree);
+      if (!common.equals(trees.commonDir(writer))) throw new Stale();
+      Worktrees.checkMetadataPath(common, ref);
+      Worktrees.checkMetadataPath(common, "logs/" + ref);
+      checkNativeGit(writer, List.of(worktree.resolve(Worktrees.FOLDER), testScratch));
+      if (!java.util.Objects.equals(checkout, trees.checkedOut(worktree, target))) throw new Stale();
+    }
     if (checkout != null) {
-      if (!pointsAt(checkout, "HEAD", targetSha)) {
+      if (!ref.equals(headRef(checkout)) || !pointsAt(checkout, "HEAD", targetSha)) {
         throw new Stale();
       }
       List<String> ff = new ArrayList<>(ownHooks(checkout));
-      ff.addAll(List.of("merge", "--no-autostash", "--ff-only", "--quiet", merge));
+      ff.addAll(List.of("--no-replace-objects", "merge", "--no-autostash", "--no-squash", "--no-overwrite-ignore",
+          "--ff-only", "--quiet", merge));
       GitRunner.Result moved = git.run(checkout, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), ff.toArray(String[]::new));
       if (!moved.ok()) {
         throw new GitException("git could not update " + target + " in " + checkout + ": " + moved.problem());
       }
+    } else if (testScratch != null) {
+      GitRunner.Result moved = withOwnHooks(worktree, "update-ref", "--no-deref", "-m",
+          "GateRook tested merge", ref, merge, targetSha);
+      if (!moved.ok()) throw new GitException("git could not update " + target + ": " + moved.problem());
     } else {
       // Fetching from the repository itself moves a branch only forward, and never one a worktree is using.
       List<String> fetch = new ArrayList<>(ownHooks(worktree));
@@ -449,7 +472,7 @@ public final class Changes {
   }
 
   /** The tree a merge of {@code theirs} into {@code ours} makes, worked out among git's objects. */
-  private String plannedMerge(Path worktree, String ours, String theirs, String target) throws GitException {
+  String plannedMerge(Path worktree, String ours, String theirs, String target) throws GitException {
     GitRunner.Result planned = git.run(worktree, GitRunner.TIMEOUT, Map.of("LC_ALL", "C"), "--no-replace-objects",
         "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs);
     String[] out = planned.out().split("\0", -1);
@@ -462,7 +485,7 @@ public final class Changes {
     return out[0];
   }
 
-  private String mergeCommit(Path worktree, String tree, String first, String second, String message)
+  String mergeCommit(Path worktree, String tree, String first, String second, String message)
       throws GitException {
     List<String> args = new ArrayList<>(List.of("--no-replace-objects", "commit-tree", tree, "-p", first, "-p", second,
         "-m", message));

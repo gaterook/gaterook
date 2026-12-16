@@ -424,21 +424,50 @@ public final class Worktrees {
     return new Created(real, branch, baseBranch, sha.line(), warnings);
   }
 
-  /** The worktree of {@code worktree}'s repository that has {@code branch} checked out, or {@code null}. */
+  /** Never advance a branch checked out twice. Updating one checkout would leave the other's index behind. */
   public Path checkedOut(Path worktree, String branch) throws GitException {
     GitRunner.Result list = git.run(worktree, "worktree", "list", "--porcelain", "-z");
     if (!list.ok() || list.cut()) {
       throw new GitException("Git could not list the repository's worktrees: " + list.problem());
     }
     String path = null;
+    Path found = null;
     for (String line : list.out().split("\0", -1)) {
       if (line.startsWith("worktree ")) {
         path = line.substring("worktree ".length());
       } else if (path != null && line.equals("branch refs/heads/" + branch)) {
-        return Path.of(path);
+        if (found != null) {
+          throw new GitException(branch + " is checked out in multiple worktrees. Release the extra checkouts "
+              + "before merging so every index stays in sync.");
+        }
+        found = Path.of(path);
       }
     }
-    return null;
+    // A rebase temporarily detaches HEAD. Git then omits the branch from both this list and %(worktreepath).
+    if (list.out().contains("\0detached\0")) {
+      Path common = commonDir(worktree);
+      checkDetachedOperation(common, branch);
+      Path records = common.resolve("worktrees");
+      if (Files.isDirectory(records, LinkOption.NOFOLLOW_LINKS)) {
+        try (var dirs = Files.newDirectoryStream(records)) {
+          for (Path dir : dirs) {
+            if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) checkDetachedOperation(dir, branch);
+          }
+        } catch (IOException e) {
+          throw new GitException("Could not check worktrees for a pending operation on " + branch + ".");
+        }
+      }
+    }
+    return found;
+  }
+
+  private static void checkDetachedOperation(Path dir, String branch) throws GitException {
+    String ref = "refs/heads/" + branch;
+    if (ref.equals(oneLine(dir.resolve("rebase-merge/head-name")))
+        || ref.equals(oneLine(dir.resolve("rebase-apply/head-name")))
+        || branch.equals(oneLine(dir.resolve("BISECT_START")))) {
+      throw new GitException("Finish the rebase or bisect of " + branch + " before merging.");
+    }
   }
 
   /**
@@ -614,7 +643,7 @@ public final class Worktrees {
   }
 
   /** Do not create refs, reflogs or linked worktrees through repository-controlled symbolic links. */
-  private static void checkMetadataPath(Path common, String relative) throws GitException {
+  static void checkMetadataPath(Path common, String relative) throws GitException {
     Path current = common;
     for (Path component : Path.of(relative)) {
       current = current.resolve(component);

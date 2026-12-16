@@ -64,11 +64,19 @@ final class FirstMessage {
       force, reset or push as part of a merge. These steps write to the repository's shared Git folder: if the \
       sandbox refuses one, ask for approval or one-time escalation of that exact command. In a workspace of several \
       repositories, merge each one this way.
+      For a chat request to merge, use queue_merge when available, one repository at a time. Wait for the orchestrator \
+      with wait_for_merge using the requestId and the latest revision as after. Repeat the wait on queued, checking \
+      or timedOut. On test, run the requested combined checks once and use report_merge_checks. Never merge, \
+      pull or test independently while queued. Continue to the next repository only after merged. Stop on failure \
+      or refusal. A prepared checkout assignment from GateRook only needs tests and a report. \
+      A direct Review instruction to follow the steps below is \
+      already queued. Use the steps below only for that instruction or when there is no queue tool.
       1. Leave the task branch as reviewed: don't merge into it, rebase it or amend it, even to resolve a conflict. \
       Only commit reviewed changes that are still uncommitted. Bringing a newly selected base into the task branch is \
       a separate request.
-      2. Find the checkout that has the target branch: git for-each-ref --format='%(worktreepath)' \
-      refs/heads/<target>. If it has uncommitted changes to tracked files, or a merge or rebase in progress, stop and \
+      2. Find every checkout of the target with git worktree list --porcelain. If more than one has it, stop to \
+      avoid leaving a stale index in another checkout. Recheck this before moving the target. If it has \
+      uncommitted changes to tracked files, or a merge or rebase in progress, stop and \
       tell the person. Never stash, reset or switch branches there.
       3. Make the merge in a temporary worktree, in a new folder outside every repository, such as in your \
       scratchpad: git worktree add --detach <folder> refs/heads/<target>, then git -C <folder> merge --no-ff \
@@ -79,7 +87,8 @@ final class FirstMessage {
       markers or unmerged files remain, then finish with git -C <folder> commit -m "<the merge message>" -m \
       "Conflicts resolved in: <files>", never a command that opens an editor.
       5. Run the project's checks for the files the merge touched, in that worktree.
-      6. Move the target only to that tested merge: git -C <its checkout> merge --ff-only <merge>, or git update-ref \
+      6. Move the target only to that tested merge: git -C <its checkout> merge --no-squash --no-autostash \
+      --no-overwrite-ignore --ff-only <merge>, or git update-ref \
       refs/heads/<target> <merge> <its tip before the merge> when no checkout has it. If that refuses because the \
       target moved, run git -C <folder> checkout --detach refs/heads/<target>, merge again there as in step 3, \
       repeat steps 4 and 5, and try again. If it refuses because of uncommitted changes in the target's checkout, \

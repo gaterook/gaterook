@@ -90,6 +90,9 @@ public final class ActiveRun implements SessionSink {
      */
     default void turnEnded(ActiveRun run, String stopReason) {}
 
+    /** A provider refused a turn for lack of quota. The transition to idle has been persisted. */
+    default void usageLimited(ActiveRun run) {}
+
     /** The turn ended and {@code messages} waited for that: together they start the next turn. Under the run's lock. */
     void send(ActiveRun run, List<Queued> messages);
 
@@ -211,6 +214,12 @@ public final class ActiveRun implements SessionSink {
   private volatile long workerEpoch;
   private volatile boolean workerGrantsRevoked;
   private volatile boolean turnInProgress;
+  private volatile long turnNumber;
+
+  /** A queued Git operation belongs to a single live turn, including when two turns run without an idle gap. */
+  public long activeTurn() {
+    return turnInProgress && !workerGrantsRevoked && !ending() ? turnNumber : -1;
+  }
 
   public synchronized void revokeWorkerGrants() {
     workerEpoch++;
@@ -420,6 +429,7 @@ public final class ActiveRun implements SessionSink {
   }
 
   private void begin(Instant at) {
+    turnNumber++;
     turnInProgress = true;
     turnStart = at;
     answering = false;
@@ -916,8 +926,12 @@ public final class ActiveRun implements SessionSink {
     List<Queued> next = sendNow != null && !queue.isEmpty() ? List.of(queue.removeFirst())
         : "end_turn".equals(end.stopReason()) ? takeTurn() : List.of();
     sendNow = null;
-    if (next.isEmpty()) state(IDLE, null);
-    else host.send(this, next);
+    if (next.isEmpty()) {
+      state(IDLE, null);
+    } else {
+      host.send(this, next);
+    }
+    if ("usage_limit".equals(end.stopReason())) host.usageLimited(this);
   }
 
   @Override

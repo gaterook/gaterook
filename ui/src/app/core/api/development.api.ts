@@ -699,6 +699,8 @@ export interface Run {
   readonly replySolved?: boolean;
   /** The person's messages awaiting delivery to this agent, in dispatch order. */
   readonly queue?: readonly QueuedMessage[];
+  /** The local merge status while this run waits or takes part in a shared merge. */
+  readonly mergeQueue?: string | null;
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
   readonly stopsSubagents?: boolean;
   /** The turn in progress still runs in the mode the run had before; `applyRunMode` moves it at once. */
