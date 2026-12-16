@@ -861,7 +861,8 @@ export function quotedQuestion(title: string): string {
  * A nonblocking question is answered by an ordinary message. Codex and Cursor offer suggested answers in chat;
  * Claude Code uses AskUserQuestion, which pauses for a dedicated answer form. Stop offering once the person replies.
  */
-export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedMessage[], run: Run): ChatQuestions | null {
+export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedMessage[], run: Run,
+  structuredOnly = false): ChatQuestions | null {
   if (run.agent !== 'codex' && run.agent !== 'cursor') return null;
   const ordered = conversationItems(items, queue);
   for (let i = ordered.length - 1; i >= 0; i--) {
@@ -899,7 +900,7 @@ export function chatQuestions(items: readonly RunItem[], queue: readonly QueuedM
       }
       return { itemId: item.itemId, questions, body };
     }
-    if (!item.done || text.length > 10_000) continue;
+    if (structuredOnly || !item.done || text.length > 10_000) continue;
     // Earlier Codex app-servers: a call-ID text item with the title first and plain bullet labels only.
     if (run.agent === 'codex') {
       if (!/^(?:\d+@)?call_[\w-]+$/.test(item.itemId)) continue;

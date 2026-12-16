@@ -5,6 +5,8 @@ import {
   DestroyRef,
   ElementRef,
   Injector,
+  OnChanges,
+  SimpleChanges,
   TemplateRef,
   afterNextRender,
   computed,
@@ -113,7 +115,7 @@ import { ChatQuestions, Entry, NextStep, NextSteps, PermissionOption, Working, Q
     .gw-timeline__diagnostic, .chat-answer-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
   `,
 })
-export class GwRunTimeline {
+export class GwRunTimeline implements OnChanges {
   protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
@@ -209,6 +211,23 @@ export class GwRunTimeline {
     afterNextRender(() => (this.customAnswer() ?? this.stepTitle())?.nativeElement.focus(), { injector: this.injector });
   }
 
+  /** The same question can move to the summary while the person is typing in a grouped answer. */
+  ngOnChanges(changes: SimpleChanges): void {
+    const field = this.customAnswer()?.nativeElement;
+    if (!field || field !== field.ownerDocument.activeElement || field.closest('#tk-summary')) return;
+    const moved = this.summaryQuestions();
+    const previous: Run = changes['run']?.previousValue ?? this.run();
+    if (!moved || previous.id !== this.run().id || previous.agentGeneration !== this.run().agentGeneration ||
+        !sameChatQuestions(moved, changes['chatQuestions']?.previousValue ?? moved)) return;
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    afterNextRender(() => {
+      const next = this.customAnswer()?.nativeElement;
+      if (!next || next.ownerDocument.activeElement !== next.ownerDocument.body || this.summaryQuestions() !== moved) return;
+      next.focus();
+      next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }, { injector: this.injector });
+  }
+
   protected readonly queueAction = computed(() => this.draft().pendingQueueItem());
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {
@@ -241,9 +260,21 @@ export class GwRunTimeline {
   );
   protected readonly decisionLabel = decisionLabel;
   protected readonly choiceOf = choiceOf;
-  protected readonly shown = computed(() =>
-    folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
-  );
+  /** A turn can end with a separate message (or a tool) after asking for a reply. Keep one answer form at the wait. */
+  protected readonly summaryQuestions = computed(() => {
+    const last = this.entries().at(-1);
+    const prompt = this.chatQuestions();
+    return last?.kind === 'finished' && prompt && (last.open !== undefined || prompt.itemId === this.summaryItemId())
+      ? prompt : null;
+  });
+  protected readonly shown = computed(() => {
+    const moved = this.summaryQuestions()?.itemId;
+    const messagesOnly = this.messagesOnly();
+    const entries = this.entries();
+    return folded(moved || messagesOnly
+      ? entries.filter(e => !(e.kind === 'agent' && e.id === moved) && !(messagesOnly && isStep(e)))
+      : entries);
+  });
   protected readonly tracker = computed(() => trackerName(this.run().trackerKind));
   protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
   /** The first request or question that waits: `#tk-waiting` takes the person there, unless the page's alert has it. */

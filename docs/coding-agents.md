@@ -410,6 +410,8 @@ The conversation is a list of items: the person's messages, the agent's text, to
 
 Codex and Cursor can suggest answers in the conversation. For a single question, select a suggestion to send it immediately or choose **Write your own answer** to draft a reply in the message box. A question that pauses the agent has its own answer form.
 
+When an agent with an unfinished plan is **Waiting for your reply**, its latest unanswered structured question appears below its last message, even if it used a tool or posted a separate summary after asking. GateRook only shows the options supplied with the question. Quoted choices in ordinary prose stay as text.
+
 When a message contains several questions, GateRook shows them one at a time. Select a suggestion to move to the next question, or type your own answer in the question card and select **Next**. Use **Back** to change an answer. After the last question, review your answers and select **Send All** to send each question with its answer in one message. Nothing is sent until you select **Send All**. Your draft and attachments in the message box stay there.
 
 During a run, each follow-up appears as your message in the conversation. While it waits, **Queued** appears below it alongside **Send now** and **Remove**, and **Edit** for a message without attachments. The message keeps its ID and its place in the conversation when the agent receives it.
