@@ -373,6 +373,15 @@ describe('DesktopBridge: Computer Use', () => {
     await expect(mac.computerUse('status')).rejects.toThrow('Computer Use');
     expect(request.mock.calls).toEqual([['status'], ['review'], ['status']]);
   });
+
+  it('only accepts a known task permission from the Mac and passes the run ID on retry', async () => {
+    const request = vi.fn().mockResolvedValueOnce('control').mockResolvedValueOnce(null).mockResolvedValueOnce('other');
+    const mac = bridge('darwin', request);
+    expect(await mac.computerUseAccess('run_1', 'pending')).toBe('control');
+    expect(await mac.computerUseAccess('run_1', 'grant')).toBeNull();
+    await expect(mac.computerUseAccess('run_1', 'pending')).rejects.toThrow('access');
+    expect(request.mock.calls).toEqual([['pending', 'run_1'], ['grant', 'run_1'], ['pending', 'run_1']]);
+  });
 });
 
 /** What main answers a sign-ins action with when macOS refused a read: data from another process, checked before it is shown. */

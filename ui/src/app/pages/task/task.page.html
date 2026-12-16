@@ -711,6 +711,9 @@
         <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [nextSteps]="nextSteps()" (pickNextStep)="pickNextStep($event)" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           [finishedActions]="showChatActions() ? chatActions : undefined"
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
+        @if (chatRun.state !== 'discarded') {
+          <gw-computer-use-access [runId]="chatRun.id" />
+        }
       </div>
     } @else if (workspace()) {
       <p class="gw-text-small gw-fg-muted" role="status">{{ itemsLoaded() ? 'No messages in this run yet.' : 'Reading conversation…' }}</p>

@@ -18,7 +18,8 @@ test('a process outside GateRook cannot request Accessibility access through the
     assert.ifError(result.error);
     assert.equal(result.status, 7);
     assert.equal(result.stdout, '');
-    for (const args of [['--enable'], ['--review'], ['--screen-access'], ['dr_123456789abc', 'screenshot']]) {
+    for (const args of [['--enable'], ['--review'], ['--screen-access'], ['--control-access'], ['--task-control'],
+      ['--task-screen'], ['dr_123456789abc', 'screenshot']]) {
       const denied = spawnSync(join(dist, 'native', 'gaterook-window'), [...args, String(process.pid)], {
         input: JSON.stringify({ expiresAtMs: Date.now() + 30_000 }), encoding: 'utf8', timeout: 5000,
       });

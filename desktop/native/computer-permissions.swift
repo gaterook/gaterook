@@ -133,6 +133,7 @@ struct PermissionContent: View {
     let failed: Bool
     let select: (MacPermission?) -> Void
     let finish: () -> Void
+    var task: MacPermission? = nil
 
     var body: some View {
         content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -176,7 +177,13 @@ struct PermissionContent: View {
                         .frame(width: 64, height: 64).accessibilityHidden(true)
                 }
                 Text("Computer Use on Mac").font(.system(size: 26, weight: .bold))
-                Text("Choose what GateRook can do in your tasks.").font(.system(size: 14))
+                Group {
+                    switch task {
+                    case .control: Text("Your task agent needs permission to work with a window.")
+                    case .screen: Text("Your task agent is asking for a screenshot.")
+                    case nil: Text("Choose what GateRook can do in your tasks.")
+                    }
+                }.font(.system(size: 14))
                 VStack(spacing: 14) {
                     ForEach(MacPermission.allCases, id: \.self) { permission in
                         PermissionRow(permission: permission, granted: grants.allows(permission)) { select(permission) }
@@ -186,13 +193,18 @@ struct PermissionContent: View {
                 HStack {
                     if failed {
                         Text("Open Privacy & Security in System Settings and try again.").foregroundStyle(.red)
+                    } else if task == .control {
+                        Text("You approve each window action separately.").foregroundStyle(.secondary)
+                    } else if task == .screen {
+                        Text("Continue enables Computer Use. You approve each screenshot.").foregroundStyle(.secondary)
                     } else if !grants.screen {
                         Text("Screen Recording is required for screenshots.").foregroundStyle(.secondary)
                     } else if !grants.control {
                         Text("You can continue with screenshots only.").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Continue", action: finish).keyboardShortcut(.defaultAction).disabled(!grants.screen)
+                    Button("Continue", action: finish).keyboardShortcut(.defaultAction)
+                        .disabled(!grants.allows(task ?? .screen))
                 }.padding(.horizontal, 22)
             }.padding(.top, 44).padding(.bottom, 22)
         }
@@ -204,6 +216,7 @@ struct PermissionContent: View {
 @MainActor
 final class PermissionPanel: NSObject, NSWindowDelegate {
     private let bundle: URL
+    private let task: MacPermission?
     private let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
     private var grants: MacGrants
@@ -212,9 +225,10 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private var previousSettings: CGRect?
     private var overview = CGRect(x: 0, y: 0, width: 592, height: 472)
 
-    init(bundle: URL, grants: MacGrants) {
+    init(bundle: URL, grants: MacGrants, task: MacPermission? = nil) {
         self.bundle = bundle
         self.grants = grants
+        self.task = task
         super.init()
         panel.title = "GateRook Computer Use"
         panel.titleVisibility = .hidden
@@ -236,9 +250,9 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private func render() {
         let view = PermissionContent(bundle: bundle, grants: grants, selection: selected, failed: failed,
             select: { [weak self] in self?.choose($0) }, finish: { [weak self] in
-                guard self?.selected == nil, CGPreflightScreenCaptureAccess() else { return }
+                guard let self, self.selected == nil, MacGrants().allows(self.task ?? .screen) else { return }
                 NSApp.stopModal(withCode: .OK)
-            })
+            }, task: task)
         if let host = panel.contentView as? NSHostingView<PermissionContent> {
             host.rootView = view
         } else {

@@ -226,6 +226,49 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311', waitForWork
 }
 
 describe('Task: the agent at work', () => {
+  it('removes Grant access when the desktop closes the task during a retry', async () => {
+    let update!: (id: string) => void;
+    const pending = vi.fn().mockResolvedValueOnce('control').mockImplementationOnce(async () => {
+      update('run_1');
+      throw new Error('Task closed');
+    }).mockResolvedValueOnce(null);
+    Object.assign(desktop, {
+      computerUseAvailable: true,
+      computerUseAccess: pending,
+      onComputerUseAccess: (cb: (id: string) => void) => { update = cb; return () => undefined; },
+    });
+    const { el, button, click } = await open();
+    expect(el.querySelector('#tk-chat')?.textContent).toContain('window control');
+    await click(button('Grant access'));
+    expect(button('Grant access')).toBeNull();
+    expect(el.querySelector('#tk-chat')?.textContent).not.toContain('Access granted');
+  });
+
+  it('offers Grant access in the matching chat and reopens setup only from the button', async () => {
+    let update!: (id: string) => void;
+    const pending = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce('screen')
+      .mockResolvedValueOnce('screen').mockResolvedValueOnce(null);
+    Object.assign(desktop, {
+      computerUseAvailable: true,
+      computerUseAccess: pending,
+      onComputerUseAccess: (cb: (id: string) => void) => { update = cb; return () => undefined; },
+    });
+    const { el, button, click, settle } = await open();
+    expect(button('Grant access')).toBeNull();
+    update('run_2');
+    await settle();
+    expect(button('Grant access')).toBeNull();
+    update('run_1');
+    await settle();
+    expect(el.querySelector('#tk-chat')?.textContent).toContain('Screen Recording');
+    await click(button('Grant access'));
+    expect(button('Grant access')).not.toBeNull();
+    await click(button('Grant access'));
+    expect(button('Grant access')).toBeNull();
+    expect(pending.mock.calls).toEqual([['run_1', 'pending'], ['run_1', 'pending'], ['run_1', 'grant'], ['run_1', 'grant']]);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('shows a queued message in the conversation as soon as it is accepted and sends the selected message now', async () => {
     const first = { ...waiting('queued-1', 'Check the logs'), afterSeq: 6, attachments: [{ kind: 'file', name: 'error.log' }] };
     const second = { ...waiting('queued-2', 'Also add a test'), afterSeq: 21, at: '2026-10-22T12:29:00Z' };
