@@ -1522,6 +1522,32 @@ describe('Task: the agent at work', () => {
     expect(el.querySelector('#tk-working .gw-spinner')).not.toBeNull();
   });
 
+  it('replaces a merge wait tool name with live coordinator progress until the wait ends', async () => {
+    const mergeQueue = 'ORD-490 is running unit tests for develop.';
+    api['runs'].mockResolvedValue([run({ waiting: null, mergeQueue })]);
+    const wait = item(2, 'tool', { kind: 'other', title: 'gaterook_tickets: wait_for_merge', status: 'in_progress' });
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [ITEMS[0], wait], seq: 2, more: false });
+    const { el, settle, text } = await open();
+    const store = TestBed.inject(DevelopmentStore);
+    expect(text('#tk-working [role="status"]')).toBe(mergeQueue);
+    expect(text('#tk-working')).not.toContain('wait_for_merge');
+    const next = 'Checks passed. Verifying the branches before updating develop.';
+    api['runs'].mockResolvedValue([run({ waiting: null, mergeQueue: next })]);
+    await store.refreshRuns();
+    await settle();
+    expect(text('#tk-working [role="status"]')).toBe(next);
+    api['runs'].mockResolvedValue([run({ waiting: 'permission', mergeQueue: next })]);
+    await store.refreshRuns();
+    await settle();
+    expect(el.querySelector('#tk-working')).toBeNull();
+    api['runs'].mockResolvedValue([run({ waiting: null, mergeQueue: null })]);
+    await store.refreshRuns();
+    await settle();
+    expect(el.querySelector('#tk-working [role="status"]')).toBeNull();
+    expect(text('#tk-working')).not.toContain(next);
+    expect(text('#tk-working')).toContain('Waiting for a merge update');
+  });
+
   it('says the agent works only while its turn goes on and it waits for nobody', async () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'question'), seq: 9, more: false });
     const { el, settle } = await open();
@@ -2563,12 +2589,14 @@ describe('Task: completed agent turn', () => {
   };
 
   it('shows the approved merge in both Quick actions locations and refreshes a waiting participant on completion', async () => {
+    setupRepos();
     const queued = { ...idle({ repositories }), mergeQueue: 'Waiting to merge into develop.' };
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: [plans[0]] });
     api['publishWithAgent'].mockResolvedValue({ run: queued, queued: true, warnings: [] });
     const { el, text, click, lastToast, settle } = await open(workspace);
     const merge = branchAction(el, 'merge');
     await click(merge.trigger);
+    expect(merge.panel.textContent).toContain('merges directly');
     expect(merge.panel.textContent).toContain('one test run');
     api['runs'].mockResolvedValue([queued]);
     await click(merge.confirm());

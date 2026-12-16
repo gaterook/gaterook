@@ -153,20 +153,36 @@ class RunTicketController {
     actionFields.putObject("description").put("type", "string").put("maxLength", RunService.MAX_NEXT_DESCRIPTION);
     action.putArray("required").add("label");
     ((ArrayNode) suggest.at("/inputSchema/required")).add("stage").add("actions");
-    ObjectNode queue = tool("queue_merge", "Queue this task for an authorized local merge into the target branch. "
-        + "GateRook combines compatible requests and moves the target only after shared checks pass. Nothing is "
-        + "pushed. Use wait_for_merge with the returned requestId and revision." + repositoryHint, false);
+    ObjectNode queue = tool("queue_merge", "Request a local merge. On direct, prepare the merge yourself and call "
+        + "merge_checkpoint before checks. Only competing merges use the coordinator. On queued, use wait_for_merge "
+        + "with the returned requestId and revision. Nothing is pushed." + repositoryHint, false);
     string(queue, "target", 255, true);
     string(queue, "repository", 255, false);
+    ObjectNode checkpoint = tool("merge_checkpoint", "For your direct merge, call before_checks after preparing the "
+        + "merge, target_moved if the target advanced while testing, or finished after landing and cleanup. On "
+        + "direct continue yourself. On queued stop direct work, remove only your own temporary worktree and use "
+        + "wait_for_merge. Never retry a moving target independently.", false);
+    string(checkpoint, "requestId", 128, true);
+    string(checkpoint, "action", 32, true);
+    ((ObjectNode) checkpoint.at("/inputSchema/properties/action")).putArray("enum")
+        .add("before_checks").add("target_moved").add("finished");
     ObjectNode wait = tool("wait_for_merge", "Read this task's merge message. Pass the last revision as after to "
         + "wait for a change, or wait=false to read immediately. Repeat for queued, checking (another task is "
         + "testing) or timedOut. Only on test, run checks once in the assigned checkout and call report_merge_checks "
-        + "with the exact requestId and sha. Do not update Git. Stop on merged or failed.", true);
+        + "with the exact requestId and sha. On direct follow merge_checkpoint. Stop on merged or failed.", true);
     string(wait, "requestId", 128, false);
     ObjectNode waitProperties = (ObjectNode) wait.at("/inputSchema/properties");
     waitProperties.putObject("after").put("type", "integer").put("minimum", 0).put("maximum", Long.MAX_VALUE)
         .put("default", 0);
     waitProperties.putObject("wait").put("type", "boolean").put("default", true);
+    ObjectNode progress = tool("report_merge_progress", "As the assigned coordinator, tell participating chats when "
+        + "a shared check starts. Use the assigned requestId and sha. This does not submit a result.", false);
+    string(progress, "requestId", 128, true);
+    string(progress, "sha", 64, true);
+    ((ObjectNode) progress.at("/inputSchema/properties/sha")).put("pattern", "^[0-9a-f]{40}([0-9a-f]{24})?$");
+    string(progress, "phase", 32, true);
+    ((ObjectNode) progress.at("/inputSchema/properties/phase")).putArray("enum")
+        .add("dependencies").add("build").add("lint").add("unit").add("integration").add("e2e");
     ObjectNode report = tool("report_merge_checks", "Report the result of the assigned shared checks for the exact "
         + "combined commit. Set passed=false if any required check failed or could not run. GateRook handles the "
         + "local merge and cleanup. Use wait_for_merge until merged or failed.", false);
@@ -177,7 +193,7 @@ class RunTicketController {
     ((ArrayNode) report.at("/inputSchema/required")).add("passed");
     string(report, "summary", 1000, true);
     List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, plan,
-        storeMemory, searchMemories, notes, saveNote, suggest, conversation, queue, wait, report));
+        storeMemory, searchMemories, notes, saveNote, suggest, conversation, queue, checkpoint, wait, progress, report));
     if (legacyGitTools) main.addAll(List.of(merge, update));
     tools = List.copyOf(main);
 
@@ -359,8 +375,12 @@ class RunTicketController {
             .put("masked", access.comment(key, args.get("body").asString(), env.id().toString()));
         case "queue_merge" -> json.valueToTree(runs.queueMerge(access, args.path("repository").asString(null),
             args.get("target").asString(), env.id().toString()));
+        case "merge_checkpoint" -> json.valueToTree(runs.mergeCheckpoint(access, args.get("requestId").asString(),
+            args.get("action").asString()));
         case "wait_for_merge" -> json.valueToTree(runs.waitForMerge(access, args.path("requestId").asString(null),
             args.path("after").asLong(0), args.path("wait").asBoolean(true)));
+        case "report_merge_progress" -> json.createObjectNode().put("updated", runs.reportMergeProgress(access,
+            args.get("requestId").asString(), args.get("sha").asString(), args.get("phase").asString()));
         case "report_merge_checks" -> json.valueToTree(runs.reportMergeChecks(access, args.get("requestId").asString(),
             args.get("sha").asString(), args.get("passed").asBoolean(), args.get("summary").asString()));
         case "merge_branch" -> json.createObjectNode().put("merged", true).put("message",

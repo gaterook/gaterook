@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test;
 
 class MergeInboxTest {
   @Test
+  void anAgentNeverWaitsForItselfToAct() throws Exception {
+    var inbox = new MergeInbox(0);
+    for (String state : java.util.List.of("direct", "test")) {
+      var assignment = inbox.send(state, "Your next step", null);
+      assertThat(CompletableFuture.supplyAsync(() -> inbox.read(assignment.revision(), true))
+          .get(2, TimeUnit.SECONDS)).isEqualTo(assignment);
+    }
+  }
+
+  @Test
   void waitersSeeTheNextMessageEvenIfItArrivesBeforeTheyBlock() throws Exception {
     var inbox = new MergeInbox(2);
     var queued = inbox.send("queued", "In queue", null);

@@ -525,7 +525,11 @@
     <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
     <div class="gw-timeline__content">
       <p class="gw-timeline__title">{{ agent() }} is {{ w.starting ? 'starting' : 'working' }}</p>
-      @if (w.now; as n) {
+      @if (run().mergeQueue; as progress) {
+        <p class="gw-timeline__meta gw-wrap-anywhere" role="status">{{ progress }}</p>
+      }
+      @let activity = run().mergeQueue && !w.now?.isCommand ? null : w.now;
+      @if (activity; as n) {
         <p class="gw-timeline__meta" [class.gw-truncate]="n.isCommand" [attr.title]="n.isCommand ? n.code : null">
           {{ n.text }}@if (n.code) { <code class="gw-code">{{ n.code }}</code>}
         </p>

@@ -797,8 +797,8 @@ public final class FakeClaude {
     }
     Path report = home.resolve(stage + ".json");
     boolean check = List.of("tests", "code-review", "security").contains(stage);
-    say(Files.exists(report) ? stage + " " + report(check ? "report_check" : "report_" + stage.replace('-', '_'),
-        JSON.readTree(Files.readString(report))) : "no report");
+    String tool = check ? "report_check" : "merge".equals(stage) ? "report_merge_checks" : "report_" + stage.replace('-', '_');
+    say(Files.exists(report) ? stage + " " + report(tool, JSON.readTree(Files.readString(report))) : "no report");
     turnResult(List.of(turn), 0);
   }
 

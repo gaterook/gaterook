@@ -564,6 +564,10 @@ describe('the conversation', () => {
       workingOf([...turn, { ...item(4, kind, payload), done }]).now;
 
     expect(now('tool', { kind: 'execute', command: 'npm test', status: 'in_progress' })).toEqual({ text: 'Running', code: 'npm test', isCommand: true });
+    expect(now('tool', { kind: 'mcp', title: 'mcp__gaterook_tickets__wait_for_merge', status: 'in_progress' }))
+      .toEqual({ text: 'Waiting for a merge update', code: '' });
+    expect(now('tool', { kind: 'mcp', title: 'gaterook_tickets: wait_for_merge', status: 'completed' }))
+      .toEqual({ text: 'Received a merge update', code: '' });
     expect(now('tool', { kind: 'execute', command: 'npm test', status: 'failed' })).toEqual({ text: 'Ran', code: 'npm test', isCommand: true });
     expect(now('tool', { kind: 'read', paths: ['src/a.ts', 'src/b.ts', 'c.ts'], status: 'pending' })).toEqual({ text: 'Reading', code: 'a.ts and 2 more' });
     expect(now('tool', { kind: 'edit', paths: ['src/a.ts'], status: 'completed' })).toEqual({ text: 'Changed', code: 'a.ts' });

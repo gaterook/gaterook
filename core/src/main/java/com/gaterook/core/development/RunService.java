@@ -489,8 +489,7 @@ public class RunService {
   private record RequestedPublication(long generation, List<AgentPublication.Repository> selections,
       CompletableFuture<Void> ended) {}
   private final Map<String, RequestedPublication> requestedPublications = new ConcurrentHashMap<>();
-  private final MergeQueue merges = new MergeQueue(CompletableFuture.delayedExecutor(10, TimeUnit.SECONDS),
-      Thread::startVirtualThread, this::executeMerge, this::mergeFinished);
+  private final MergeQueue merges = new MergeQueue(Thread::startVirtualThread, this::executeMerge, this::mergeFinished);
   private final Cache<String, MergeInbox> mergeResults = CacheBuilder.newBuilder().maximumSize(1024)
       .expireAfterWrite(Duration.ofHours(24)).build();
   private final Map<String, MergeChecks> checking = new ConcurrentHashMap<>();
@@ -3120,8 +3119,20 @@ public class RunService {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
       }
       if (local) {
-        enqueueMerge(row, localSelections, null, 0);
-        return new Sent(get(id), 0, List.of(), true);
+        var admission = enqueueMerge(row, localSelections, null, 0);
+        if (!"direct".equals(admission.state())) return new Sent(get(id), 0, List.of(), true);
+        var job = merges.direct(id);
+        if (job == null) throw publicationBusy();
+        try {
+          var request = new RequestedPublication(generation, List.copyOf(selected), new CompletableFuture<>());
+          String message = AgentPublication.merge(row.getIssueKey(), selected);
+          if (selected.size() == 1) message += "\n\nDirect merge requestId " + admission.requestId() + ".";
+          boolean queued = startPublication(row, request, message);
+          return new Sent(get(id), 0, List.of(), queued);
+        } catch (RuntimeException e) {
+          if (merges.release(job)) job.inbox().send("failed", "The agent could not start the merge.", null);
+          throw e;
+        }
       }
       var request = new RequestedPublication(generation, List.copyOf(selected), new CompletableFuture<>());
       boolean queued = startPublication(row, request, AgentPublication.message(row.getIssueKey(), selected, prMode));
@@ -3162,6 +3173,16 @@ public class RunService {
   private void endPublication(ActiveRun run, boolean limited) {
     RequestedPublication request = requestedPublications.remove(run.id());
     if (request != null) request.ended().complete(null);
+    var job = merges.current(run.id());
+    if (job != null && (job.caller() == run || job.caller() == null && request != null)
+        && merges.release(job)) {
+      // Also release stopped turns and older agents that do not send a final checkpoint.
+      Thread.startVirtualThread(() -> finishDirect(job));
+    } else if (job != null && job.caller() == run && merges.cancelWaiting(job)) {
+      String reason = "The requesting turn ended before the merge started. Review the changes again.";
+      job.inbox().send("failed", reason, null);
+      Thread.startVirtualThread(() -> mergeFinished(job, new MergeQueue.Result(false, reason, null)));
+    }
     MergeChecks checks = checking.get(run.id());
     if (checks != null && !limited) checks.cancel();
   }
@@ -3186,11 +3207,10 @@ public class RunService {
     MergeInbox inbox = new MergeInbox(row.getAgentGeneration());
     var approval = new MergeQueue.Approval(id, row.getIssueKey(), row.getConnectionId(), row.getScopeKey(),
         row.getAgentGeneration(), row.getMode(), List.copyOf(selections), caller, epoch, inbox);
-    String targets = selections.stream().map(s -> s.review().target()).distinct().collect(Collectors.joining(", "));
-    var message = inbox.send("queued", "Queued for local merge into " + targets + ". Wait for the coordinator.", null);
-    merges.submit(approval);
+    boolean direct = merges.submit(approval);
     mergeResults.put(id, inbox);
-    mergeNotice(approval, "approved", RunItem.Notice.Level.INFO, message.message());
+    var message = inbox.read(0, false);
+    if (!direct) mergeNotice(approval, "approved", RunItem.Notice.Level.INFO, message.message());
     return message;
   }
 
@@ -3200,17 +3220,29 @@ public class RunService {
     ActiveRun run = access.activeRun();
     DevelopmentRunEntity seen = access.verifiedRun();
     long epoch = run.activeTurn();
-    if (epoch < 0 || requestedPublications.containsKey(id)) throw publicationBusy();
-    merges.requireFree(id);
+    if (epoch < 0) throw publicationBusy();
+    var existing = merges.current(id);
+    if (existing != null) {
+      // Review may have started this very turn. Repeating its request must not queue behind itself.
+      requireRecipient(run, seen, existing.generation());
+      mergeOwner(existing);
+      if (existing.selections().stream().noneMatch(s -> s.review().target().equals(target)
+          && (repository == null || repository.isBlank() ? repositories(seen).size() == 1
+              : Path.of(s.repo().worktree()).getFileName().toString().equals(repository)))) {
+        throw ProblemException.conflict("Merge pending", "This task already has a different merge. Use wait_for_merge to read it.");
+      }
+      return existing.inbox().read(0, false);
+    }
+    if (requestedPublications.containsKey(id)) throw publicationBusy();
     requirePublicationMode(seen);
     checkWorkersProcessed(seen);
     Reviewed t = agentRepository(seen, repository);
     var selected = agentMergeSelection(seen, t, target);
     return access.approveMerge(requestId, () -> allowAgent(access, seen,
-        "Queue " + t.repo().branch() + " for local merge into " + target,
-        t.changes().files().size() + " changed files. GateRook commits this reviewed work locally. The first "
-            + "approved task's agent checks the combined changes. At its usage limit GateRook switches that task "
-            + "to another agent without chat history. Nothing is pushed.", "Queue merge", true), check -> {
+        "Merge " + t.repo().branch() + " locally into " + target,
+        t.changes().files().size() + " changed files. Your agent merges directly. If merges compete, GateRook "
+            + "can commit reviewed work locally and assign combined checks to the first task. At its usage limit "
+            + "another agent can take over without chat history. Nothing is pushed.", "Merge", true), check -> {
       synchronized (lock(id)) {
         DevelopmentRunEntity now = access.verifiedRun();
         requireRecipient(run, now, seen.getAgentGeneration());
@@ -3233,6 +3265,72 @@ public class RunService {
         t.changes().headSha(), t.changes().treeSha(), target, tip, null));
   }
 
+  /** The direct agent pauses before checks or after a failed fast-forward. Only it can yield its target. */
+  public MergeMessage mergeCheckpoint(RunTickets.Access access, String requestId, String action) {
+    String id = access.runId();
+    synchronized (lock(id)) {
+      var row = access.verifiedRun();
+      var run = access.activeRun();
+      var job = merges.direct(id);
+      if (job == null || requestId == null || job.selections().size() != 1 || run.activeTurn() < 0
+          || job.caller() == null && requestedPublications.get(id) == null) throw stale();
+      requireRecipient(run, row, job.generation());
+      job.inbox().verify(requestId, job.generation());
+      mergeOwner(job);
+      if ("finished".equals(action)) {
+        try {
+          return finishDirect(job);
+        } finally {
+          merges.release(job);
+        }
+      }
+      if (!"before_checks".equals(action) && !"target_moved".equals(action)) throw stale();
+      var selected = job.selections().getFirst();
+      var review = selected.review();
+      String tip = localBranches(selected.repo()).get(review.target());
+      boolean moved = !review.targetSha().equals(tip);
+      if (tip == null || !moved && "target_moved".equals(action)) throw stale();
+      try {
+        var source = directSource(row, selected);
+        if (source.changes().uncommitted() || !changes.contains(Path.of(selected.repo().worktree()), tip, review.targetSha())) {
+          throw stale();
+        }
+        // The direct agent may have committed the originally approved tree on its reviewed HEAD.
+        var bound = new AgentPublication.Repository(review.worktree(), review.branch(), review.baseSha(),
+            source.changes().headSha(), review.reviewedTree(), review.target(), review.targetSha(), null);
+        var current = new MergeQueue.Selection(selected.common(), selected.repo(), bound);
+        var owner = new MergeQueue.Approval(id, job.issue(), job.connection(), job.scope(), job.generation(),
+            job.mode(), List.of(current), run, run.activeTurn(), job.inbox());
+        if (!merges.handoff(job, owner, moved)) {
+          return job.inbox().send("direct", "Run checks yourself. On a target update call merge_checkpoint with "
+              + "target_moved. After landing and cleanup call it with finished.", null);
+        }
+        // The same Review turn still needs its reviewed-command checks, including during checkout cleanup.
+        // It keeps its original approval until the turn ends. The shared assignment adds the combined HEAD check.
+        mergeNotice(owner, "approved", RunItem.Notice.Level.INFO, moved
+            ? "The target moved. GateRook is coordinating the merge into " + owner.targets() + "."
+            : "Another task is merging into " + owner.targets() + ". GateRook is combining the approved changes.");
+        return owner.inbox().read(0, false);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Merge unavailable", shown(e.getMessage()));
+      }
+    }
+  }
+
+  private Reviewed directSource(DevelopmentRunEntity row, MergeQueue.Selection selected) throws GitException {
+    RunRepository repo = repository(row, selected.repo().id());
+    if (!repo.equals(selected.repo())) throw stale();
+    checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
+    var source = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
+    var review = selected.review();
+    Path tree = Path.of(repo.worktree());
+    if (!source.changes().treeSha().equals(review.reviewedTree()) || !source.changes().baseSha().equals(review.baseSha())
+        || !source.changes().headSha().equals(review.reviewedHead())
+            && !parentsMatch(tree, source.changes().headSha(), review.reviewedHead())
+        || !selected.equals(mergeSelection(repo, review)) || MergeWorkspace.operationPending(git, tree)) throw stale();
+    return source;
+  }
+
   /** Bounded long poll. No run monitor, transaction or repository lock is held while the caller sleeps. */
   public MergeMessage waitForMerge(RunTickets.Access access, String requestId, long after, boolean wait) {
     DevelopmentRunEntity row = access.verifiedRun();
@@ -3253,14 +3351,15 @@ public class RunService {
 
   private record MergeChecks(MergeQueue.Approval owner, List<MergeQueue.Approval> group, MergeWorkspace workspace,
       RequestedPublication publication, CompletableFuture<Verdict> verdict) {
-    MergeChecks(MergeQueue.Approval owner, List<MergeQueue.Approval> group, MergeWorkspace workspace) {
-      this(owner, group, workspace, owner.caller() == null ? new RequestedPublication(owner.generation(),
-          List.of(owner.selections().getFirst().review()), new CompletableFuture<>()) : null, new CompletableFuture<>());
-    }
-
     void cancel() {
       verdict.complete(new Verdict(false, "The coordinator ended before reporting the shared checks."));
     }
+  }
+
+  private MergeChecks mergeChecks(MergeQueue.Approval owner, List<MergeQueue.Approval> group, MergeWorkspace workspace) {
+    var publication = owner.caller() == null ? new RequestedPublication(owner.generation(),
+        List.of(owner.selections().getFirst().review()), new CompletableFuture<>()) : requestedPublications.get(owner.id());
+    return new MergeChecks(owner, group, workspace, publication, new CompletableFuture<>());
   }
 
   private void requireCoordinator(MergeChecks checks) {
@@ -3271,22 +3370,51 @@ public class RunService {
     requireRecipient(run, mergeOwner(owner), owner.generation());
   }
 
+  private MergeChecks assignedChecks(RunTickets.Access access, String requestId, String sha) {
+    DevelopmentRunEntity row = access.verifiedRun();
+    MergeChecks checks = checking.get(row.getId());
+    if (checks == null || active.get(row.getId()) != access.activeRun() || requestId == null
+        || !checks.workspace().sha().equals(sha) || checks.verdict().isDone()) throw stale();
+    requireCoordinator(checks);
+    var inbox = checks.owner().inbox();
+    inbox.verify(requestId, row.getAgentGeneration());
+    if (!"test".equals(inbox.read(0, false).state())) throw stale();
+    return checks;
+  }
+
+  /** Participants see a phase, never another chat's commands, paths or tool output. */
+  public boolean reportMergeProgress(RunTickets.Access access, String requestId, String sha, String phase) {
+    MergeChecks checks;
+    synchronized (lock(access.runId())) {
+      checks = assignedChecks(access, requestId, sha);
+    }
+    String activity = switch (phase) {
+      case "dependencies" -> "installing dependencies";
+      case "build" -> "building the combined changes";
+      case "lint" -> "running lint checks";
+      case "unit" -> "running unit tests";
+      case "integration" -> "running integration tests";
+      case "e2e" -> "running end-to-end tests";
+      default -> throw stale();
+    };
+    var owner = checks.owner();
+    String status = owner.issue() + " is " + activity + " for " + owner.targets() + ".";
+    return mergeProgress(checks.group(), status, sha);
+  }
+
   /** Only the assigned agent may report on the exact prepared commit. A report can be consumed only once. */
   public MergeMessage reportMergeChecks(RunTickets.Access access, String requestId, String sha, boolean passed,
       String summary) {
     MergeInbox inbox;
     MergeMessage assignment;
     synchronized (lock(access.runId())) {
-      DevelopmentRunEntity row = access.verifiedRun();
-      MergeChecks checks = checking.get(row.getId());
-      if (checks == null || active.get(row.getId()) != access.activeRun() || requestId == null
-          || !checks.workspace().sha().equals(sha)) throw stale();
-      requireCoordinator(checks);
+      MergeChecks checks = assignedChecks(access, requestId, sha);
       inbox = checks.owner().inbox();
-      inbox.verify(requestId, row.getAgentGeneration());
-      assignment = inbox.read(0, false);
-      if (!"test".equals(assignment.state()) || !checks.verdict().complete(new Verdict(passed,
-          mask(text(summary, 1000, "/summary")).text()))) throw stale();
+      String message = mask(text(summary, 1000, "/summary")).text();
+      synchronized (inbox) {
+        if (!checks.verdict().complete(new Verdict(passed, message))) throw stale();
+        assignment = inbox.send("checking", "Report received. Waiting for the merge result.", sha);
+      }
     }
     MergeMessage result = inbox.read(assignment.revision(), true);
     inbox.verify(requestId, access.verifiedRun().getAgentGeneration());
@@ -3354,7 +3482,7 @@ public class RunService {
   private MergeQueue.Result executeMerge(List<MergeQueue.Approval> group) {
     MergeQueue.Approval first = group.getFirst();
     try {
-      if (group.size() == 1 && first.caller() == null) return singleMerge(first);
+      if (first.selections().size() > 1) return workspaceMerge(first);
       return sharedMerge(first, group);
     } catch (ProblemException | GitException e) {
       return new MergeQueue.Result(false, shown("Merge stopped. " + e.getMessage()), null);
@@ -3364,28 +3492,47 @@ public class RunService {
     }
   }
 
-  /** A lone Review request keeps the agent's existing conflict-resolution workflow and owns the queue for its turn. */
-  private MergeQueue.Result singleMerge(MergeQueue.Approval job) throws GitException {
+  /** A workspace blocked by another merge keeps all its repositories together for one agent turn. */
+  private MergeQueue.Result workspaceMerge(MergeQueue.Approval job) throws GitException {
     List<AgentPublication.Repository> reviews = job.selections().stream().map(MergeQueue.Selection::review).toList();
     var request = new RequestedPublication(job.generation(), reviews, new CompletableFuture<>());
     synchronized (lock(job.id())) {
       for (var selection : job.selections()) queuedReview(job, selection);
+      MergeQueue.assignDirect(job);
       startPublication(mergeOwner(job), request, AgentPublication.merge(job.issue(), reviews));
     }
     request.ended().join();
+    return verifyDirect(job);
+  }
+
+  private MergeMessage finishDirect(MergeQueue.Approval job) {
+    MergeQueue.Result result;
+    try {
+      result = verifyDirect(job);
+    } catch (GitException | RuntimeException e) {
+      result = new MergeQueue.Result(false, "Could not verify the direct merge. Check the branches.", null);
+    }
+    var message = job.inbox().send(result.success() ? "merged" : "failed", result.message(), result.sha());
+    if (!result.success()) mergeFinished(job, result);
+    return message;
+  }
+
+  private MergeQueue.Result verifyDirect(MergeQueue.Approval job) throws GitException {
+    String sha = null;
     for (var selected : job.selections()) {
       RunRepository repo = selected.repo();
       DevelopmentRunEntity row = mergeable(job.id());
-      checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
-      var now = reviewed(row, repo, Scope.ENTIRE_WORKSPACE);
+      var now = directSource(row, selected);
       var bound = selected.review();
       Path tree = Path.of(repo.worktree());
-      if (now.changes().uncommitted() || !bound.reviewedTree().equals(now.changes().treeSha())
-          || !new Worktrees(git).containsOnTaskBranch(tree, bound.target(), now.changes().headSha())) {
+      sha = localBranches(repo).get(bound.target());
+      if (now.changes().uncommitted() || sha == null || !changes.contains(tree, sha, bound.targetSha())
+          || !changes.contains(tree, sha, now.changes().headSha())) {
         return new MergeQueue.Result(false, "Merge into " + bound.target() + " was not confirmed. Check the agent's reply.", null);
       }
     }
-    return new MergeQueue.Result(true, "Verified the local merge of " + job.issue() + ".", null);
+    return new MergeQueue.Result(true, "Verified the local merge of " + job.issue() + ".",
+        job.selections().size() == 1 ? sha : null);
   }
 
   private MergeQueue.Result sharedMerge(MergeQueue.Approval first, List<MergeQueue.Approval> group) throws GitException {
@@ -3395,6 +3542,8 @@ public class RunService {
     Path scratch = scratch(first.id());
     if (scratch == null) throw new GitException("A private scratchpad is required for a shared merge.");
     List<MergeWorkspace.Source> sources = new ArrayList<>();
+    String count = group.size() + (group.size() == 1 ? " task" : " tasks");
+    mergeProgress(group, first.issue() + " is preparing " + count + " for " + target + ".", null);
     // Validate the full group before checkpointing. Check each participant again at its own write boundary.
     for (var job : group) queuedReview(job, job.selections().getFirst());
     String tip = localBranches(destination.repo()).get(target);
@@ -3416,13 +3565,14 @@ public class RunService {
     try (var workspace = MergeWorkspace.prepare(git, project, scratch, target, tip, sources)) {
       String instruction = publicationText(AgentPublication.sharedMerge(first.issue(), target, tip, workspace, sources,
           first.inbox().read(0, false).requestId()));
-      var checks = new MergeChecks(first, group, workspace);
+      var checks = mergeChecks(first, group, workspace);
       try {
-        notifyFollowers(checks, "Checking the combined merge into " + target + " with " + first.issue() + ".");
+        String work = group.size() == 1 ? "the updated merge" : count + " together";
+        mergeProgress(group, first.issue() + " is checking " + work + " for " + target + ".", workspace.sha());
         synchronized (lock(first.id())) {
           var owner = mergeOwner(first);
           checking.put(first.id(), checks);
-          if (checks.publication() != null) startPublication(owner, checks.publication(), instruction);
+          if (first.caller() == null) startPublication(owner, checks.publication(), instruction);
           first.inbox().send("test", instruction, workspace.sha());
         }
         Verdict verdict = awaitChecks(checks);
@@ -3433,12 +3583,13 @@ public class RunService {
         }
         if (!verdict.passed()) return new MergeQueue.Result(false, "Merge into " + target + " stopped. "
             + verdict.summary(), null);
+        mergeProgress(checks.group(), "Checks passed. Verifying the branches before updating " + target + ".", workspace.sha());
         checkParticipants(checks);
         synchronized (lock(first.id())) {
           requireCoordinator(checks);
           workspace.land();
         }
-        landed = new MergeQueue.Result(true, "Merged " + group.size() + (group.size() == 1 ? " task" : " tasks")
+        landed = new MergeQueue.Result(true, "Merged " + count
             + " into " + target + " at " + workspace.sha().substring(0, 12) + ". " + verdict.summary(), workspace.sha());
         return landed;
       } finally {
@@ -3455,12 +3606,13 @@ public class RunService {
         new Verdict(false, "The coordinator timed out before reporting checks."), 2, TimeUnit.HOURS).join();
   }
 
-  private void notifyFollowers(MergeChecks checks, String status) {
-    for (var job : checks.group()) {
-      if (job == checks.owner()) continue;
-      job.inbox().send("checking", status, checks.workspace().sha());
-      mergeNotice(job, "checking", RunItem.Notice.Level.INFO, status);
+  private boolean mergeProgress(List<MergeQueue.Approval> group, String status, String sha) {
+    String message = mask(status).text();
+    var updates = merges.progress(group, message, sha);
+    for (var update : updates) {
+      mergeNotice(update.approval(), "checking", RunItem.Notice.Level.INFO, update.message());
     }
+    return !updates.isEmpty();
   }
 
   /** One provider change per batch, only on a typed account limit. No history or prior grants cross providers. */
@@ -3484,7 +3636,7 @@ public class RunService {
           old.mode(), old.selections(), null, 0, old.inbox());
       var group = new ArrayList<>(previous.group());
       group.set(0, owner);
-      next = new MergeChecks(owner, List.copyOf(group), previous.workspace());
+      next = mergeChecks(owner, List.copyOf(group), previous.workspace());
       var change = new AgentChange(fallback.agent(), fallback.id(), row.getAgent(), row.getAccountId(),
           row.getVersion(), null, false);
       status = "The coordinator reached its usage limit. "
@@ -3498,7 +3650,7 @@ public class RunService {
       });
       if (checking.get(id) != next) throw stale();
     }
-    notifyFollowers(next, status);
+    mergeProgress(next.group(), status, next.workspace().sha());
     return next;
   }
 

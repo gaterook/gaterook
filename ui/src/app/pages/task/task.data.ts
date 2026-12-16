@@ -508,6 +508,8 @@ function stepOf(p: Readonly<Record<string, unknown>>): Activity {
   const files = paths.length > 1 ? `${paths[0]} and ${paths.length - 1} more` : (paths[0] ?? '');
   const title = str(p, 'title');
   const command = str(p, 'command');
+  if (title === 'gaterook_tickets: wait_for_merge' || title === 'mcp__gaterook_tickets__wait_for_merge')
+    return { text: now ? 'Waiting for a merge update' : 'Received a merge update', code: '' };
   switch (str(p, 'kind')) {
     case 'execute':
       if (command || title)

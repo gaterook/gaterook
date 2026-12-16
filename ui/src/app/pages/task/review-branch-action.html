@@ -29,8 +29,8 @@
           @if (multiple()) {
             This merge runs separately when all selected repositories are free.
           } @else {
-            Each repository handles one group at a time. For tasks queued together on this branch, the first task’s agent checks the combined changes in one test run.
-            If that agent reaches its usage limit, GateRook switches the lead task to another available agent without sharing chat history.
+            Your agent merges directly. If tasks compete for this branch, the first task’s agent checks the combined changes in one test run. Each chat shows progress.
+            If that agent reaches its usage limit, another available agent can take over without sharing chat history.
           }
         </p>
       }
