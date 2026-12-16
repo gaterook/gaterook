@@ -126,6 +126,7 @@ async function start(text) {
 let started = Date.now();
 const seenNonces = new Set();
 const streams = new Set();
+const consents = new Map();
 const recorded = [];
 // Restore or Create of the master key unlocks the core without a restart, as secrets.MasterKeyService does.
 let locked = control.locked ?? null;
@@ -232,6 +233,7 @@ async function handle(req, res) {
     return json(res, 200, p.endsWith('restore') ? { secretsReadable: 3 } : { needValue: [] });
   }
   if (p === '/api/nav/counters') return json(res, 200, { pendingApprovals: control.pendingApprovals ?? 0, tunnel: 'off' });
+  if (p === '/api/oauth/consents') return json(res, 200, [...consents.values()]);
   if (p === '/api/settings/general') {
     return json(res, 200, { name: 'general', values: { openAtLogin: true, startHidden: true, autoUpdate: true,
       betaUpdates: false, singleKeyShortcuts: true }, version: 1, updatedAt: null });
@@ -270,6 +272,8 @@ async function handle(req, res) {
 async function controlRoute(req, res, url) {
   if (url.pathname === '/fake/emit' && req.method === 'POST') {
     const { event, data } = await readBody(req);
+    if (event === 'oauth.consent.requested') consents.set(data.id, data);
+    if (event === 'oauth.consent.resolved') consents.delete(data.id);
     for (const s of streams) s.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     return json(res, 200, { streams: streams.size });
   }

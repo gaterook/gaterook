@@ -18,6 +18,8 @@ export interface DesktopConfig {
   readonly autoUpdate?: boolean;
   /** General › "Get beta versions" as the core last said it. */
   readonly betaUpdates?: boolean;
+  /** Opt-in only. The native helper checks macOS authorization separately on every capture. */
+  readonly computerUse?: boolean;
 }
 
 export const DEFAULT_PORT = 7465;
@@ -109,6 +111,7 @@ export function readDesktopConfig(home: string): { config: DesktopConfig; proble
     ...(typeof r['startHidden'] === 'boolean' ? { startHidden: r['startHidden'] } : {}),
     ...(typeof r['autoUpdate'] === 'boolean' ? { autoUpdate: r['autoUpdate'] } : {}),
     ...(typeof r['betaUpdates'] === 'boolean' ? { betaUpdates: r['betaUpdates'] } : {}),
+    ...(typeof r['computerUse'] === 'boolean' ? { computerUse: r['computerUse'] } : {}),
   };
   const problem = port === null && r['port'] !== undefined ? `desktop.json has an invalid port; using ${config.port}` : null;
   return { config, problem };
@@ -129,6 +132,7 @@ export function writeDesktopConfig(home: string, config: DesktopConfig): void {
     ...(config.startHidden !== undefined ? { startHidden: config.startHidden } : {}),
     ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
     ...(config.betaUpdates !== undefined ? { betaUpdates: config.betaUpdates } : {}),
+    ...(config.computerUse !== undefined ? { computerUse: config.computerUse } : {}),
   };
   writeFileAtomic(desktopConfigPath(home), JSON.stringify(body, null, 2) + '\n', 0o600);
 }

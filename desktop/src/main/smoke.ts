@@ -249,6 +249,11 @@ async function hardening(host: SmokeHost): Promise<void> {
     try { out.clipboardRead = await navigator.clipboard.readText(); } catch (e) { out.clipboardRead = e.name; }
     try { await window.gwDesktop.pasteAgentFiles(); out.unsolicitedFilePaste = 'allowed'; }
     catch { out.unsolicitedFilePaste = 'refused'; }
+    if (window.gwDesktop.computerUse) {
+      out.computerUse = await window.gwDesktop.computerUse('status');
+      try { await window.gwDesktop.computerUse('screenshot'); out.capture = 'allowed'; }
+      catch { out.capture = 'refused'; }
+    }
     await new Promise((r) => setTimeout(r, 300));
     out.violations = violations;
     return out;
@@ -257,11 +262,16 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    'allowIncomingConnections', 'applyGeneral', 'browserSignIns', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    'allowIncomingConnections', 'applyGeneral', 'browserSignIns', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile',
+    ...(process.platform === 'darwin' ? ['computerUse'] : []), 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
     'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onRunBrowserPick', 'onRunBrowserState', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'runBrowserAction', 'runBrowserPreview', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'showRunBrowser', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a missing run has no browser preview', page['missingPreview'] === true);
+  if (process.platform === 'darwin') {
+    expect('Computer Use starts off and the renderer cannot request screenshots',
+      page['computerUse'] === 'off' && page['capture'] === 'refused');
+  }
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);
   expect('a direct fetch to the core\'s port is blocked by the CSP', page['direct'] === 'TypeError'
@@ -381,7 +391,7 @@ async function fakeScenario(host: SmokeHost): Promise<void> {
   const free = answers['free'] as number;
   expect('findFreePort skips the taken port and the tunnel\'s', typeof free === 'number' && free !== busyPort && free !== publicPort, answers);
   expect('usePort refuses a taken port, the tunnel\'s, a privileged one', /in use/.test(String(answers['busy']))
-    && /tunnel/.test(String(answers['tunnel'])) && /1024/.test(String(answers['low'])), answers);
+    && String(answers['tunnel']).includes(`${publicPort} is reserved by GateRook`) && /1024/.test(String(answers['low'])), answers);
   await inPage(host, `await window.gwDesktop.usePort(${free}); return true;`);
   let endpoint = await ready(host);
   const config = readDesktopConfig(home).config;
@@ -475,7 +485,9 @@ async function fakeScenario(host: SmokeHost): Promise<void> {
   await inputGuard(host, 'approvals/ap_cccccccccccc');
   // A sign-in that arrives while the request is on screen (protected already) is a new decision: the 700 ms again.
   await until('the guard to settle', () => host.window()?.gate.ready() === true, 5000);
-  await fakeEmit(endpoint.port, 'oauth.consent.requested', { id: 'oc_smoke', code: 'ABC-123', clientHost: 'claude.ai', endpoint: 'dev' });
+  await fakeEmit(endpoint.port, 'oauth.consent.requested', {
+    id: 'oc_smoke', ingress: 'LOCAL', code: 'ABC-123', clientHost: 'claude.ai', endpoint: 'dev',
+  });
   const rearmed = await until('the guard to rearm', () => (host.window()?.gate.remaining() ?? 0) > 0, 5000, 10).catch(() => false);
   expect('a sign-in on a protected screen rearms the 700 ms guard', rearmed && host.consents().includes('oc_smoke'), host.consents());
   await fakeEmit(endpoint.port, 'oauth.consent.resolved', { id: 'oc_smoke', decision: 'deny' });

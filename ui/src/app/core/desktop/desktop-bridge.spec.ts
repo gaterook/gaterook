@@ -350,6 +350,31 @@ describe('DesktopBridge: links in a conversation', () => {
   });
 });
 
+describe('DesktopBridge: Computer Use', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (platform: string, computerUse?: (action: string) => Promise<unknown>) => {
+    host.gwDesktop = { platform, computerUse };
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => { delete host.gwDesktop; });
+
+  it('requires a macOS shell with Computer Use support and accepts only known permission states', async () => {
+    const request = vi.fn().mockResolvedValueOnce('needs-access').mockResolvedValueOnce('on').mockResolvedValueOnce(true);
+    expect(bridge('darwin').computerUseAvailable).toBe(false);
+    const other = bridge('win32', request);
+    expect(other.computerUseAvailable).toBe(false);
+    await expect(other.computerUse('enable')).rejects.toThrow('macOS');
+    const mac = bridge('darwin', request);
+    expect(mac.computerUseAvailable).toBe(true);
+    expect(await mac.computerUse('status')).toBe('needs-access');
+    expect(await mac.computerUse('review')).toBe('on');
+    await expect(mac.computerUse('status')).rejects.toThrow('Computer Use');
+    expect(request.mock.calls).toEqual([['status'], ['review'], ['status']]);
+  });
+});
+
 /** What main answers a sign-ins action with when macOS refused a read: data from another process, checked before it is shown. */
 describe('DesktopBridge: browser sign-ins', () => {
   const host = window as unknown as { gwDesktop?: unknown };

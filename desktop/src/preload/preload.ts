@@ -50,6 +50,14 @@ window.addEventListener('paste', event => {
 
 const gwDesktop = {
   platform,
+  ...(platform === 'darwin' ? {
+    computerUse(action: 'status' | 'enable' | 'disable' | 'review'): Promise<'on' | 'off' | 'needs-access'> {
+      if (action !== 'status' && !navigator.userActivation?.isActive) {
+        return Promise.reject(new Error('Change Computer Use from the GateRook window.'));
+      }
+      return ipcRenderer.invoke(IPC.computerUse, action);
+    },
+  } : {}),
   multiTeamInvitations: true,
   shareAudienceChanges: true,
   windowsStore: platform === 'win32' && process.windowsStore === true,

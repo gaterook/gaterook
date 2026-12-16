@@ -3,7 +3,7 @@ import ApplicationServices
 
 // The parent passes one fixed action and run id. Window identity never crosses the process boundary.
 enum Action: String {
-    case focus, left, right, maximize
+    case focus, left, right, maximize, screenshot
     case listButtons = "list_buttons", pressButton = "press_button"
     var usesButtons: Bool { self == .listButtons || self == .pressButton }
     var description: String {
@@ -12,6 +12,7 @@ enum Action: String {
         case .left: return "move the chosen window to the left half of its screen"
         case .right: return "move the chosen window to the right half of its screen"
         case .maximize: return "expand the chosen window to its screen's available space"
+        case .screenshot: return "share a screenshot of one display"
         case .listButtons: return "send the visible button names in the chosen window to the task agent and its model provider"
         case .pressButton: return "press one button in the chosen window"
         }
@@ -205,11 +206,25 @@ private func setFrame(_ frame: CGRect, on window: Window, request: Request) thro
     else { throw Failure.unsupported }
 }
 
-private func perform(_ request: Request) throws {
+@MainActor
+private func perform(_ request: Request) async throws {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     NSApp.finishLaunching()
     try request.check()
+    if request.action == .screenshot {
+        func check() throws {
+            try request.check()
+            guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
+            guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+        }
+        try check()
+        guard let display = try TaskDisplay.choose(for: request.run) else { throw Failure.denied }
+        let jpeg = try await display.screenshot(check: check)
+        try check()
+        FileHandle.standardOutput.write(jpeg)
+        return
+    }
     if !AXIsProcessTrusted() {
         let alert = NSAlert()
         alert.messageText = "Allow GateRook to request Accessibility access?"
@@ -278,8 +293,30 @@ func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) th
 
 @main
 private struct WindowMain {
-    static func main() {
-        do { try perform(Request(CommandLine.arguments)) }
+    @MainActor
+    static func setup(_ args: [String]) throws {
+        guard ["--enable", "--review", "--screen-access"].contains(args[1]),
+              let pid = pid_t(args[2]), pid > 1, trustedWindowCaller(pid),
+              let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { throw Failure.invalid }
+        if args[1] == "--screen-access" {
+            guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+            return
+        }
+        let grants = MacGrants()
+        if args[1] == "--enable" && grants.complete { return }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        guard PermissionPanel(bundle: bundle, grants: grants).run() else { throw Failure.denied }
+        guard trustedWindowCaller(pid), CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+    }
+
+    static func main() async {
+        do {
+            let args = CommandLine.arguments
+            if args.count == 3 { try setup(args) }
+            else { try await perform(Request(args)) }
+        }
         catch let failure as Failure { exit(failure.rawValue) }
         catch { exit(Failure.unsupported.rawValue) }
     }

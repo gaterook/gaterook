@@ -12,7 +12,8 @@ export function buildNativeWindow({ root, dist, release }) {
   execFileSync('/usr/bin/xcrun', ['swiftc', '-swift-version', '5', '-O', '-target', arch + '-apple-macos12.0',
     '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker',
     join(root, 'native', 'WindowInfo.plist'), ...(release ? [] : ['-D', 'GATEROOK_WINDOW_DEV']),
-    ...['window-macos.swift', 'window-buttons.swift', 'window-caller.swift'].map(s => join(root, 'native', s)), '-o', target],
+    ...['window-macos.swift', 'window-buttons.swift', 'window-caller.swift', 'computer-permissions.swift', 'screen-capture.swift']
+      .map(s => join(root, 'native', s)), '-o', target],
   { stdio: 'inherit' });
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', 'ai.msrv.gaterook.window',
     '--timestamp=none', target], { stdio: 'inherit' });

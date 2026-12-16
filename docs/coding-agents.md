@@ -582,6 +582,16 @@ Ask the task agent to do something in an application window, such as press **Sav
 
 Window titles stay in the native chooser. Browser pages use tab sharing. Both personal controls require an active interactive task turn with **Browser for task agents** enabled. TurboCode runs cannot use them.
 
+#### Sharing a screenshot on macOS
+
+In **Settings › General › Task agents**, turn on **Browser for task agents** and **Computer Use**. The Mac window shows separate permissions for window control and screen recording. You can share screenshots without allowing window control.
+
+1. Choose **Allow** next to **Screen Recording**. The window shrinks to a floating panel below the permissions list in **System Settings › Privacy & Security › Screen & System Audio Recording**.
+2. Drag **GateRook** from the panel into the list and turn it on. If it is already listed, just turn it on. Use the back arrow to return to the two permissions.
+3. When GateRook detects permission, the window expands and marks the row **Done**. Choose **Continue**. If macOS asks you to reopen GateRook, return to **Computer Use** after reopening it. You can always use **Review permissions…** to check access again.
+
+During an interactive task, `desktop_window` with the `screenshot` action asks you to choose a display. Check the task, hide private information on that display and select **Share once** or **Cancel**. Each approval sends one still image to the task agent and its model provider, including in Bypass permissions. GateRook captures no audio and saves no screenshot file. Turning off **Computer Use** cancels a pending screenshot and leaves your macOS permissions unchanged.
+
 #### Sign-ins from your browser
 
 The person can let the browsers of task runs start signed in to chosen sites, with the cookies and the Local Storage of a profile of their own Chrome, Edge, Brave, Chromium or Firefox. **Import cookies…** is in the browser drawer's footer and in **Settings › General › Task agents**, which also lists the imported sites and the **Domains never imported**. Only the desktop app has it, and only main reads browsers: the page sees profiles, sites and counts, never a cookie or a stored value.
@@ -802,5 +812,6 @@ The renderer names a run, a sign-in or a connection by its id only; main asks it
 | `runBrowserAction` (`gw:run-browser-action`) | Takes a run's id, an action and a tab or an address: back, forward, reload, select or close a tab, take over, give back, open the current page in the person's browser after the same dialog as `openChatLink`, `navigate` to an `http` or `https` address the person entered, which gives them control, and `select-element` on or off. An address the person opens doesn't widen what the agent may read: the run's sites stay the core's to grant |
 | `onRunBrowserState` (`gw:run-browser-state-push`) | The state of a run's browser as it changes: its tabs, the current one, whether the agent or the person has control, a dialog that waits, whether the tab can go back or forward, and whether Select element is on |
 | `onRunBrowserPick` (`gw:run-browser-pick-push`) | An element the person picked with Select element: the run, the tab, the element's reference, its line of the snapshot and the page's address. The task page puts it into the message box |
+| `computerUse` (`gw:computer-use`) | On macOS the app window can check, enable, review or disable Computer Use. Changes require user activation. Only the native helper can ask for a display and return an image to an active task (section 6.8). |
 | `browserSignIns` (`gw:browser-sign-ins`) | Sign-ins from the person's browser (section 6.8): `state` (profiles, imported sites, the domains never imported, and why import is unavailable), `sites` of a profile with counts, `import` of chosen sites of a profile, only right after a click in the window, `remove` of imported sites, and `exclude` / `include` of a domain. Main takes the profile only from its own discovery, normalizes every domain and answers sites and counts, never a cookie or a stored value |
 | `runStorageSeed` (`gw:run-storage-seed`) | Synchronous, from the preload of a page of a run's browser, never from the app window: the Local Storage imported for the page's origin (section 6.8). Main answers only for a run tab's main frame whose document runs as the origin of its address, on an imported site the run may use, once per run and origin; anything else gets nothing |
