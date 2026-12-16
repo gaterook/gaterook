@@ -293,6 +293,7 @@ export const IPC = {
   openTrackerLink: 'gw:open-tracker-link',
   openChatLink: 'gw:open-chat-link',
   showRunBrowser: 'gw:show-run-browser',
+  runBrowserPreview: 'gw:run-browser-preview',
   runBrowserAction: 'gw:run-browser-action',
   browserSignIns: 'gw:browser-sign-ins',
   /** Synchronous, from the preload of a run browser's page only: the Local Storage imported for its origin. */

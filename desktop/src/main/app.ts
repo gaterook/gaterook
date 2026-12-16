@@ -967,6 +967,10 @@ export class Desktop {
       if (args.length < 2 || args.length > 3) throw new Error('Showing a run\'s browser takes the run, the pane\'s place and whether it waits aside only.');
       return this.runBrowser?.show(args[0], args[1], args[2]) ?? null;
     });
+    handle(IPC.runBrowserPreview, (...args) => {
+      if (args.length !== 2) return null;
+      return this.runBrowser?.preview(args[0], args[1]) ?? null;
+    });
     handle(IPC.runBrowserAction, async (...args) => {
       if (args.length < 2 || args.length > 3) throw new Error('A browser action takes the run, the action and a tab or an address only.');
       if (args[1] !== 'open-outside') return (await this.runBrowser?.action(args[0], args[1], args[2])) ?? null;

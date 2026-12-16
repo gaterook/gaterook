@@ -143,6 +143,10 @@ const gwDesktop = {
     return ipcRenderer.invoke(IPC.showRunBrowser, String(runId), rect === null ? null
       : { x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height) }, parked === true);
   },
+  /** The current tab's in-memory thumbnail as a base64 JPEG, or null when unavailable. */
+  runBrowserPreview(runId: string, tabId: string): Promise<string | null> {
+    return ipcRenderer.invoke(IPC.runBrowserPreview, String(runId), String(tabId));
+  },
   /** An action of the pane; `value` is the tab of select-tab and close-tab, the address of navigate. */
   runBrowserAction(runId: string, action: string, value?: string): Promise<RunBrowserState | null> {
     return value === undefined ? ipcRenderer.invoke(IPC.runBrowserAction, String(runId), String(action))
