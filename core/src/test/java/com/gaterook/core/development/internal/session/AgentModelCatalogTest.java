@@ -251,6 +251,22 @@ class AgentModelCatalogTest {
   }
 
   @Test
+  void cursorModelVariantOptionsRecognizeUncategorizedKnownModelParametersOnly() {
+    var entry = com.gaterook.plugin.protocol.GppJson.MAPPER.readTree("""
+        {"configOptions":[
+          {"id":"model","category":"model","type":"select","currentValue":"grok-4.7","options":[{"value":"grok-4.7"}]},
+          {"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"yolo"}]},
+          {"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]},
+          {"id":"fast","type":"select","currentValue":"false","options":[{"value":"false"},{"value":"true"}]},
+          {"id":"approval_mode","type":"select","currentValue":"ask","options":[{"value":"ask"},{"value":"yolo"}]},
+          {"id":"context","category":"other","type":"select","currentValue":"256k","options":[{"value":"256k"}]}
+        ]}
+        """);
+    var options = CursorModelVariant.options(entry);
+    assertThat(options.keySet()).containsExactly("reasoning_effort", "fast");
+  }
+
+  @Test
   void cursorReadsOnlyTheSelectedAccountPreferenceAndKeepsBothFilesIntact(@TempDir Path account) throws Exception {
     var cli = account.resolve("cli-config.json");
     String config = """

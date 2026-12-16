@@ -299,12 +299,13 @@ final class AcpSession extends JsonRpcAgentSession {
       }
       try {
         boolean ok = setMode(settings.mode());
+        boolean effortChanging = !Objects.equals(settings.effort(), configuredEffort);
         if (!Objects.equals(settings.model(), configuredModel)) {
-          boolean modelOk = setModel(settings.model());
+          boolean modelOk = setModel(settings.model(), !effortChanging);
           if (modelOk) configuredModel = settings.model();
           ok &= modelOk;
         }
-        if (!Objects.equals(settings.effort(), configuredEffort)) {
+        if (effortChanging) {
           boolean effortOk = setEffort(settings.effort());
           if (effortOk) configuredEffort = settings.effort();
           ok &= effortOk;
@@ -351,15 +352,19 @@ final class AcpSession extends JsonRpcAgentSession {
   }
 
   private boolean setModel(String model) throws SessionException {
-    if (!"cursor".equals(spec.agent().id())) return selectModel(model);
+    return setModel(model, false);
+  }
+
+  private boolean setModel(String model, boolean keepExplicitEffort) throws SessionException {
+    if (!"cursor".equals(spec.agent().id())) return selectModel(model, false);
     if (model == null && !cursorModelOverride) return true;
-    if (!selectModel(model == null ? initialCursorModel : model)) return false;
+    if (!selectModel(model == null ? initialCursorModel : model, keepExplicitEffort)) return false;
     cursorModelOverride = model != null;
     if (!cursorModelOverride) lastCursorVariant = null;
     return true;
   }
 
-  private boolean selectModel(String model) throws SessionException {
+  private boolean selectModel(String model, boolean keepExplicitEffort) throws SessionException {
     if (model == null) {
       return true;
     }
@@ -368,7 +373,8 @@ final class AcpSession extends JsonRpcAgentSession {
       String value = option.offered(model);
       if (value == null) {
         CursorModelVariant variant = "cursor".equals(spec.agent().id()) ? CursorModelVariant.parse(model) : null;
-        return variant != null && option.options().containsKey(variant.family()) && setCursorVariant(variant);
+        return variant != null && option.options().containsKey(variant.family())
+            && setCursorVariant(variant, keepExplicitEffort);
       }
       if (!value.equals(effectiveModel)) {
         setOption(option.configId(), value);
@@ -386,11 +392,18 @@ final class AcpSession extends JsonRpcAgentSession {
     return false;
   }
 
-  private boolean setCursorVariant(CursorModelVariant requested) throws SessionException {
-    AcpChoices.Select current = AcpChoices.read(cursorModelState).model();
+  private CursorModelVariant cursorSelectionFor(CursorModelVariant requested) {
+    CursorModelVariant selected = CursorCliSelection.selected(spec.accountEnv());
+    if (selected != null && requested.family().equals(selected.family())) return selected;
+    return CursorCliSelection.probe(spec.accountEnv(), requested.id()).savedRequested();
+  }
+
+  private boolean setCursorVariant(CursorModelVariant requested, boolean keepExplicitEffort) throws SessionException {
+    JsonNode state = cursorModelState;
+    AcpChoices.Select current = AcpChoices.read(state).model();
     if (current == null) return false;
     boolean switchingModel = !requested.family().equals(current.current());
-    JsonNode optionsForModel = cursorModelState;
+    JsonNode optionsForModel = state;
     if (switchingModel) {
       // Validate the entire saved variant before changing the account's selected model.
       JsonNode catalog = call(CursorModelVariant.LIST_MODELS, GppJson.object(), SHORT);
@@ -399,33 +412,51 @@ final class AcpSession extends JsonRpcAgentSession {
       if (optionsForModel == null) return false;
     }
     CursorModelVariant variant = requested.validated(CursorModelVariant.options(optionsForModel),
-        () -> switchingModel ? requested : CursorCliSelection.selected(spec.accountEnv()));
+        () -> switchingModel ? requested : cursorSelectionFor(requested));
     if (variant == null) return false;
 
     var restore = new LinkedHashMap<String, String>();
     try {
       if (switchingModel) {
-        setOption(current.configId(), variant.family());
+        state = setOption(current.configId(), variant.family());
         restore.put(current.configId(), current.current());
-        current = AcpChoices.read(cursorModelState).model();
+        current = AcpChoices.read(state).model();
         if (current == null || !variant.family().equals(current.current())) throw new SessionException("Cursor did not select the model.");
-        variant = requested.validated(CursorModelVariant.options(cursorModelState), () -> CursorCliSelection.selected(spec.accountEnv()));
+        variant = requested.validated(CursorModelVariant.options(state), () -> cursorSelectionFor(requested));
         if (variant == null) throw new SessionException("Cursor does not offer the requested model configuration.");
       }
       // A Fast toggle changes just that parameter. Keep any effort chosen independently after the original model.
       Map<String, String> previous = !switchingModel && lastCursorVariant != null
           && variant.family().equals(lastCursorVariant.family()) ? lastCursorVariant.parameters() : Map.of();
+      AcpChoices.Select effortOption = keepExplicitEffort && explicitCursorEffort != null
+          ? AcpChoices.read(state).effort() : null;
+      String explicitEffortId = effortOption != null && effortOption.offered(explicitCursorEffort) != null
+          ? effortOption.configId() : null;
       for (var parameter : variant.parameters().entrySet()) {
         String id = parameter.getKey();
         String value = parameter.getValue();
+        if (id.equals(explicitEffortId)) continue;
         if (value.equals(previous.get(id))) continue;
-        var option = CursorModelVariant.options(cursorModelState).get(id);
+        var option = CursorModelVariant.options(state).get(id);
         if (option == null || !option.options().containsKey(value)) throw new SessionException("Cursor no longer offers this model setting.");
         if (value.equals(option.current())) continue;
-        setOption(id, value);
+        state = setOption(id, value);
         restore.put(id, option.current());
-        var applied = CursorModelVariant.options(cursorModelState).get(id);
+        var applied = CursorModelVariant.options(state).get(id);
         if (applied == null || !value.equals(applied.current())) throw new SessionException("Cursor did not apply the model setting.");
+      }
+      if (switchingModel && explicitEffortId != null) {
+        var currentEffort = AcpChoices.read(state).effort();
+        String offeredEffort = currentEffort != null && explicitEffortId.equals(currentEffort.configId())
+            ? currentEffort.offered(explicitCursorEffort) : null;
+        if (offeredEffort != null && !offeredEffort.equals(currentEffort.current())) {
+          state = setOption(explicitEffortId, offeredEffort);
+          restore.put(explicitEffortId, currentEffort.current());
+          var applied = CursorModelVariant.options(state).get(explicitEffortId);
+          if (applied == null || !offeredEffort.equals(applied.current())) {
+            throw new SessionException("Cursor did not apply the model setting.");
+          }
+        }
       }
     } catch (SessionException failed) {
       // Cursor persists each successful set immediately. Restore those changes if a later parameter is refused.
@@ -461,7 +492,7 @@ final class AcpSession extends JsonRpcAgentSession {
     if (value == null) {
       return false;
     }
-    if (!value.equals(effectiveEffort)) {
+    if (!value.equals(cursor ? option.current() : effectiveEffort)) {
       setOption(option.configId(), value);
     }
     if (cursor) explicitCursorEffort = effort;
@@ -469,10 +500,16 @@ final class AcpSession extends JsonRpcAgentSession {
     return true;
   }
 
-  private void setOption(String configId, String value) throws SessionException {
+  private JsonNode setOption(String configId, String value) throws SessionException {
     JsonNode answer = call("session/set_config_option", GppJson.object().put("sessionId", sessionId).put("configId", configId)
         .put("value", value), SHORT);
-    if ("cursor".equals(spec.agent().id()) && answer != null && answer.path("configOptions").isArray()) cursorModelState = answer;
+    if ("cursor".equals(spec.agent().id()) && answer != null && answer.path("configOptions").isArray()) {
+      cursorModelState = answer;
+      AcpChoices now = AcpChoices.read(answer);
+      effectiveEffort = now.effort() != null ? now.effort().current() : null;
+      return answer;
+    }
+    return cursorModelState;
   }
 
   /** The agent says it entered {@code modeId}; one that acts without asking is left at once. */
