@@ -12,6 +12,8 @@ import tools.jackson.databind.JsonNode;
 /** Cursor's existing bracket IDs and the equivalent model parameters in its newer ACP picker. */
 record CursorModelVariant(String family, Map<String, String> parameters) {
   static final String LIST_MODELS = "cursor/list_available_models";
+  private static final Set<String> KNOWN_PARAMETERS =
+      Set.of("context", "thinking", "reasoning", "reasoning_effort", "effort", "fast");
 
   static CursorModelVariant parse(String model) {
     if (!AgentModelCatalog.validModel(model) || !model.endsWith("]")) return null;
@@ -28,14 +30,20 @@ record CursorModelVariant(String family, Map<String, String> parameters) {
     return new CursorModelVariant(model.substring(0, bracket), Collections.unmodifiableMap(parameters));
   }
 
-  /** Only native model parameters may be applied. In particular, a variant can never set the session's mode. */
+  /**
+   * Only native model parameters may be applied. In particular, a variant can never set the session's mode.
+   * Newer Cursor ACP sessions can omit {@code category} on known model parameters (such as {@code fast}) in
+   * session responses while still tagging them {@code model_config} in {@code cursor/list_available_models}.
+   */
   static Map<String, Select> options(JsonNode entry) {
     Map<String, Select> parameters = new LinkedHashMap<>();
     for (JsonNode option : entry.path("configOptions")) {
-      String category = option.path("category").asString("");
-      if (!"model_config".equals(category) && !"thought_level".equals(category)) continue;
       Select choice = AcpChoices.select(option);
-      if (choice != null && !"mode".equals(choice.configId()) && !"model".equals(choice.configId())) {
+      if (choice == null || "mode".equals(choice.configId()) || "model".equals(choice.configId())) continue;
+      String category = option.path("category").asString("");
+      boolean allowed = "model_config".equals(category) || "thought_level".equals(category)
+          || (category.isEmpty() && KNOWN_PARAMETERS.contains(choice.configId()));
+      if (allowed) {
         parameters.put(choice.configId(), choice);
       }
     }
@@ -56,7 +64,7 @@ record CursorModelVariant(String family, Map<String, String> parameters) {
       if (option != null) {
         if (!option.options().containsKey(entry.getValue())) return null;
       } else {
-        if (!Set.of("context", "thinking", "reasoning", "reasoning_effort", "effort", "fast").contains(entry.getKey())) return null;
+        if (!KNOWN_PARAMETERS.contains(entry.getKey())) return null;
         if (selected == null) selected = nativeSelection.get();
         if (selected == null || !family.equals(selected.family()) || !entry.getValue().equals(selected.parameters().get(entry.getKey()))) return null;
         configurable.remove(entry.getKey());

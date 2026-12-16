@@ -35,6 +35,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -435,6 +436,131 @@ class AcpSessionTest {
     assertThat(session.configure(new Settings(Mode.ASK, "sol[reasoning=high,fast=true]", null))).isTrue();
     assertThat(session.configure(new Settings(Mode.ASK, null, null))).isTrue();
     assertThat(configOptions()).containsExactly("reasoning=low", "reasoning=high", "fast=true", "fast=false");
+  }
+
+  @Test
+  void cursorSwitchesModelsWhenSessionConfigOmitsCategoryOnFastOption() throws Exception {
+    String modelChoices = "'options':[{'value':'grok-4.7'},{'value':'claude-opus-5-5'},{'value':'composer-2.5'}]";
+    String grokOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'grok-4.7'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'%s','options':[{'value':'false'},{'value':'true'}]},"
+        + "{'id':'approval_mode','type':'select','currentValue':'ask','options':[{'value':'ask'},{'value':'yolo'}]}]";
+    String opusOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'claude-opus-5-5'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'medium','options':[{'value':'medium'},{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'%s','options':[{'value':'false'},{'value':'true'}]}]";
+    String composerOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'composer-2.5'," + modelChoices + "},"
+        + "{'id':'fast','type':'select','currentValue':'%s','options':[{'value':'false'},{'value':'true'}]}]";
+    String catalog = "{'expect':'cursor/list_available_models'},{'reply':'cursor/list_available_models','result':{'models':["
+        + "{'value':'grok-4.7','name':'Grok 4.7','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]},"
+        + "{'value':'claude-opus-5-5','name':'Claude Opus 5.5','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'medium','options':[{'value':'medium'},{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]},"
+        + "{'value':'composer-2.5','name':'Composer 2.5','configOptions':[{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]}]}}";
+    String set = "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{";
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + CURSOR_MODES + "," + grokOpts.formatted("false") + "}}",
+        catalog,
+        set + opusOpts.formatted("false") + "}}",
+        set + opusOpts.formatted("true") + "}}",
+        catalog,
+        set + composerOpts.formatted("false") + "}}",
+        catalog,
+        set + grokOpts.formatted("false") + "}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.BYPASS, null, null), null,
+        Map.of("CURSOR_CONFIG_DIR", dir.toString())), sink, fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+
+    // Uncategorized non-model options must still be rejected.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "grok-4.7[approval_mode=yolo,fast=false]", null))).isFalse();
+    // Switch to another model whose session config omits category on fast.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "claude-opus-5-5[reasoning_effort=medium,fast=false]", null))).isTrue();
+    // Toggle fast on the same model when session config omits category on fast.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "claude-opus-5-5[reasoning_effort=medium,fast=true]", null))).isTrue();
+    // Switch to a model that has only fast and no reasoning_effort.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "composer-2.5[fast=false]", null))).isTrue();
+    // Return to Default (original grok-4.7 with fast=false).
+    assertThat(session.configure(new Settings(Mode.BYPASS, null, null))).isTrue();
+    assertThat(configOptions()).containsExactly("model=claude-opus-5-5", "fast=true", "model=composer-2.5", "model=grok-4.7");
+  }
+
+  @Test
+  void cursorKeepsExplicitEffortWhenSwitchingToModelThatOffersItAndUpdatesEffectiveEffort() throws Exception {
+    String modelChoices = "'options':[{'value':'grok-4.7'},{'value':'claude-opus-5-5'},{'value':'composer-2.5'}]";
+    String grokOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'grok-4.7'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'%s','options':[{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]";
+    String opusOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'claude-opus-5-5'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'%s','options':[{'value':'medium'},{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]";
+    String composerOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'composer-2.5'," + modelChoices + "},"
+        + "{'id':'fast','type':'select','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]";
+    String catalog = "{'expect':'cursor/list_available_models'},{'reply':'cursor/list_available_models','result':{'models':["
+        + "{'value':'grok-4.7','name':'Grok 4.7','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]},"
+        + "{'value':'claude-opus-5-5','name':'Claude Opus 5.5','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'medium','options':[{'value':'medium'},{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]},"
+        + "{'value':'composer-2.5','name':'Composer 2.5','configOptions':[{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]}]}}";
+    String set = "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{";
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + CURSOR_MODES + "," + grokOpts.formatted("high") + "}}",
+        set + grokOpts.formatted("xhigh") + "}}",
+        catalog,
+        set + opusOpts.formatted("medium") + "}}",
+        set + opusOpts.formatted("xhigh") + "}}",
+        catalog,
+        set + composerOpts + "}}",
+        catalog,
+        set + opusOpts.formatted("medium") + "}}",
+        set + opusOpts.formatted("xhigh") + "}}",
+        set + opusOpts.formatted("high") + "}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.BYPASS, null, null), null,
+        Map.of("CURSOR_CONFIG_DIR", dir.toString())), sink, fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+
+    assertThat(session.configure(new Settings(Mode.BYPASS, null, "xhigh"))).isTrue();
+    // Switching to claude-opus-5-5 preserves explicit xhigh effort since claude-opus-5-5 offers it.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "claude-opus-5-5[reasoning_effort=medium,fast=false]", "xhigh"))).isTrue();
+    // Switching to composer-2.5 (which has no effort option) still succeeds.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "composer-2.5[fast=false]", "xhigh"))).isTrue();
+    // Switching back to claude-opus-5-5 and changing effort to high applies reasoning_effort=high.
+    assertThat(session.configure(new Settings(Mode.BYPASS, "claude-opus-5-5[reasoning_effort=medium,fast=false]", "xhigh"))).isTrue();
+    assertThat(session.configure(new Settings(Mode.BYPASS, "claude-opus-5-5[reasoning_effort=medium,fast=false]", "high"))).isTrue();
+    assertThat(configOptions()).containsExactly("reasoning_effort=xhigh", "model=claude-opus-5-5",
+        "reasoning_effort=xhigh", "model=composer-2.5", "model=claude-opus-5-5", "reasoning_effort=xhigh",
+        "reasoning_effort=high");
+  }
+
+  @Test
+  void cursorSwitchesModelsDuringActiveTurnWithConfigOptionUpdatesAndStaleCliConfig() throws Exception {
+    Path cursorConfig = dir.resolve("cursor-config");
+    Files.createDirectories(cursorConfig);
+    Files.writeString(cursorConfig.resolve("cli-config.json"), """
+        {"selectedModel":{"modelId":"claude-opus-5-5","parameters":[{"id":"context","value":"300k"},{"id":"effort","value":"xhigh"},{"id":"fast","value":"false"}]}}
+        """);
+    String modelChoices = "'options':[{'value':'grok-4.7'},{'value':'claude-opus-5-5'},{'value':'gpt-6.2-sol'}]";
+    String grokOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'grok-4.7'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]";
+    String solOpts = "'configOptions':[{'id':'model','category':'model','currentValue':'gpt-6.2-sol'," + modelChoices + "},"
+        + "{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},"
+        + "{'id':'fast','type':'select','currentValue':'%s','options':[{'value':'false'},{'value':'true'}]}]";
+    String catalog = "{'expect':'cursor/list_available_models'},{'reply':'cursor/list_available_models','result':{'models':["
+        + "{'value':'grok-4.7','name':'Grok 4.7','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]},"
+        + "{'value':'gpt-6.2-sol','name':'GPT-6.2 Sol','configOptions':[{'id':'reasoning_effort','category':'thought_level','currentValue':'high','options':[{'value':'high'},{'value':'xhigh'}]},{'id':'fast','category':'model_config','currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]}]}}";
+    String set = "{'expect':'session/set_config_option'},{'reply':'session/set_config_option','result':{";
+    fake.script(INIT, "{'expect':'session/new'},{'reply':'session/new','result':{'sessionId':'s-1',"
+        + CURSOR_MODES + "," + grokOpts + "}}",
+        "{'expect':'session/prompt'}",
+        catalog,
+        set + solOpts.formatted("false") + "}}",
+        update("{'sessionUpdate':'config_option_update'," + solOpts.formatted("false") + "}"),
+        set + solOpts.formatted("true") + "}}",
+        update("{'sessionUpdate':'config_option_update'," + solOpts.formatted("true") + "}"),
+        "{'reply':'session/prompt','result':{'stopReason':'end_turn'}}");
+    session = new AcpSession(fake.spec("cursor", new Settings(Mode.BYPASS, null, null), null,
+        Map.of("CURSOR_CONFIG_DIR", cursorConfig.toString())), sink, fake.launcher(), this::statusSaysSignedIn);
+    session.open();
+
+    session.prompt(new Prompt("Work on task", List.of()));
+    assertThat(session.configure(new Settings(Mode.BYPASS, "gpt-6.2-sol[reasoning_effort=high,fast=true]", null))).isTrue();
+    sink.awaitTurnEnd(1);
+    assertThat(configOptions()).containsExactly("model=gpt-6.2-sol", "fast=true");
   }
 
   @Test

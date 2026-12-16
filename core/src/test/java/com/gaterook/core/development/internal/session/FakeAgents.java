@@ -75,8 +75,12 @@ final class FakeAgents {
   }
 
   Spec spec(String agentId, Settings settings, String resumeId) {
+    return spec(agentId, settings, resumeId, Map.of());
+  }
+
+  Spec spec(String agentId, Settings settings, String resumeId, Map<String, String> accountEnv) {
     return new Spec("run-1", agent(agentId), Path.of(System.getProperty("java.home"), "bin", "java"), worktree(),
-        runDir(), Map.of(), settings, List.of(ENDPOINT), List.of(), resumeId);
+        runDir(), accountEnv, settings, List.of(ENDPOINT), List.of(), resumeId);
   }
 
   /** What the session sent, one message per line, as the fake received it. */
