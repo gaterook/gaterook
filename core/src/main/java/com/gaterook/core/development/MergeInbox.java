@@ -37,9 +37,11 @@ final class MergeInbox {
       throw ProblemException.conflict("Merge unavailable", "Read the current merge status first.");
     }
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-    while (wait && last.revision() == after && !last.state().equals("merged") && !last.state().equals("failed")) {
+    // An agent that polls its own assignment must see what it needs to do, even at the latest cursor.
+    while (wait && last.revision() == after && (last.state().equals("queued") || last.state().equals("checking"))) {
       long left = deadline - System.nanoTime();
-      if (left <= 0) return new MergeMessage(id, after, "timedOut", "Wait again with the same revision.", null);
+      if (left <= 0) return new MergeMessage(id, after, "timedOut",
+          last.message() + " Wait again with the same revision.", null);
       try {
         TimeUnit.NANOSECONDS.timedWait(this, left);
       } catch (InterruptedException e) {

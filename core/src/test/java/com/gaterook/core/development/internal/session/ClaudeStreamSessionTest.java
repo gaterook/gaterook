@@ -395,7 +395,8 @@ class ClaudeStreamSessionTest {
             "mcp__gaterook_tickets__get_skill",
             "mcp__gaterook_tickets__update_plan", "mcp__gaterook_tickets__store_memory",
             "mcp__gaterook_tickets__search_memories", "mcp__gaterook_tickets__read_conversation",
-            "mcp__gaterook_tickets__queue_merge", "mcp__gaterook_tickets__wait_for_merge",
+            "mcp__gaterook_tickets__queue_merge", "mcp__gaterook_tickets__merge_checkpoint",
+            "mcp__gaterook_tickets__wait_for_merge", "mcp__gaterook_tickets__report_merge_progress",
             "mcp__gaterook_tickets__report_merge_checks"));
         if (e.mode() == Mode.EDIT) {
           allowed.add("mcp__payments");

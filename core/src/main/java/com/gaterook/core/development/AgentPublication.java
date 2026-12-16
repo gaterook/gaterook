@@ -24,7 +24,8 @@ final class AgentPublication {
    */
   static final String MERGE_REMINDER = "Follow the merge steps in your task instructions: leave the task branch as "
       + "reviewed, make and test the merge in a temporary worktree, and move the target only by fast-forward to that "
-      + "merge, merging again on its new tip when another agent moved it.";
+      + "merge. Merge it yourself. If given a direct requestId, call merge_checkpoint before testing and hand "
+      + "off competing merges to GateRook. Never retry a moving target independently with a requestId.";
 
   private AgentPublication() {}
 
@@ -100,7 +101,8 @@ final class AgentPublication {
         .append("\nCombined commit ").append(workspace.sha())
         .append("\n\nVerify the detached HEAD. In that checkout run the project's checks once for the full diff ")
         .append("from the target tip to the combined commit. Do not pull, merge, edit tracked files, change refs, ")
-        .append("push, remove the checkout or start another merge. Report the actual checks and their outcome with ")
+        .append("push, remove the checkout or start another merge. Send report_merge_progress at the start of each ")
+        .append("check phase using the same requestId and sha. Report the actual checks and their outcome with ")
         .append("report_merge_checks using requestId ").append(quote(requestId)).append(" and sha ").append(workspace.sha())
         .append(". Set passed to false on any failure, missing check or uncertainty. If necessary use wait_for_merge ")
         .append("until merged or failed. Report the result to the person.").toString();
