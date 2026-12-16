@@ -9,6 +9,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   viewChild,
 } from '@angular/core';
@@ -39,7 +40,7 @@ export interface PaletteOption {
   /** An app route: the row is a link. */
   readonly route?: string;
   /** A button action instead of a route. */
-  readonly action?: 'copy' | 'theme';
+  readonly action?: 'copy' | 'theme' | 'new-issue';
   readonly copyText?: string;
   readonly env?: string | null;
   readonly counter?: number | null;
@@ -111,7 +112,8 @@ export function paletteOptions(result: SearchResult, opts: { readonly pending: n
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
   for (const a of [...result.actions].sort((x, y) => rank(x.id) - rank(y.id))) {
     const meta = ACTIONS[a.id] ?? { label: a.label, icon: 'circle-dot', hint: '', keywords: '' };
-    out.push({ id: a.id, group: 'actions', label: meta.label, icon: meta.icon, hint: meta.hint, route: a.route, keywords: meta.keywords });
+    out.push({ id: a.id, group: 'actions', ...meta,
+      ...(a.id === 'new-issue' ? { action: 'new-issue' as const } : { route: a.route }) });
   }
   const first = result.endpoints[0];
   if (first) {
@@ -194,6 +196,8 @@ export class GwCommandPalette implements OnInit {
   private readonly announcer = inject(Announcer);
   private readonly router = inject(Router);
 
+  readonly newTicket = output<void>();
+
   /** Rows to show instead of asking the core (the gallery's demo data). */
   readonly result = input<SearchResult | null>(null);
   /** The approvals counter on "Approvals" instead of the live one (the gallery). */
@@ -227,7 +231,7 @@ export class GwCommandPalette implements OnInit {
     return result ? paletteOptions(result, { pending: this.pending() ?? this.approvals.pendingCount(), address: this.address() }) : [];
   });
   protected readonly visible = computed(() => this.options().filter((o) => matches(o, this.query())));
-  /** Each row's route as a URL tree: a route may carry a query (`/tasks?dialog=new-issue`) or a fragment. */
+  /** Each row's route as a URL tree: a route may carry a query or a fragment. */
   protected readonly links = computed(
     () => new Map<string, UrlTree>(this.options().flatMap((o) => (o.route ? [[o.id, this.router.parseUrl(o.route)] as const] : []))),
   );
@@ -335,6 +339,10 @@ export class GwCommandPalette implements OnInit {
   }
 
   protected run(o: PaletteOption): void {
+    if (o.action === 'new-issue') {
+      this.dialog()?.close('new-issue');
+      return;
+    }
     if (o.action === 'theme') this.theme.toggle();
     this.close();
     // Copy after closing: an announcement made inside the palette's dialog would go silent with it, and the
@@ -348,10 +356,11 @@ export class GwCommandPalette implements OnInit {
     else this.announcer.announce(COPY_FAILED, { assertive: true });
   }
 
-  protected onClosed(): void {
+  protected onClosed(result: string): void {
     this.query.set('');
     if (this.field()) this.field()!.nativeElement.value = '';
     this.activeId.set(this.options()[0]?.id ?? null);
+    if (result === 'new-issue') this.newTicket.emit();
   }
 
   private setActive(id: string, scroll: boolean): void {

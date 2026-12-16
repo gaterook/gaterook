@@ -1,14 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { TrackerScope } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwAgentLogo } from '../../kit/elements/shared/agent-logo';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { problem } from '../tasks/trackers.data';
 import { AttachmentDraft, GwDraftAttachments, taskFileHint } from './draft-attachments';
-import { TaskDraftStore } from './task-draft.store';
+import type { TaskDraftInput } from './task-draft.store';
 import { startChoices } from './task.data';
 
 interface DraftDestination {
@@ -43,17 +42,15 @@ interface DraftDestination {
 export class GwTaskComposer {
   protected readonly store = inject(DevelopmentStore);
   private readonly time = inject(TimeService);
-  private readonly router = inject(Router);
-  private readonly draft = inject(TaskDraftStore);
+  readonly prepared = output<TaskDraftInput>();
 
   readonly destination = input.required<DraftDestination | null>();
   readonly loadingProjects = input.required<boolean>();
   readonly focusPrompt = input(false);
   readonly text = signal('');
   readonly files = new AttachmentDraft();
-  readonly creating = signal(false);
-  readonly busy = computed(() => this.creating() || this.files.pending());
-  readonly error = signal<{ readonly title: string; readonly detail: string } | null>(null);
+  readonly busy = this.files.pending;
+  readonly empty = computed(() => !this.text() && !this.files.items().length && !this.busy());
   protected readonly fileHint = computed(() =>
     taskFileHint(this.files.items(), !!this.destination()?.publishImages, !!this.agent()));
 
@@ -82,7 +79,6 @@ export class GwTaskComposer {
 
   projectChanged(): void {
     this.chosenAgent.set('');
-    this.error.set(null);
   }
 
   protected pickAgent(value: string): void {
@@ -91,18 +87,16 @@ export class GwTaskComposer {
 
   protected key(e: KeyboardEvent): void {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-    void this.prepare(e);
+    this.prepare(e);
   }
 
   /** Keep the entire request and local file grants in memory as the AI prepares this task. */
-  async prepare(event: Event): Promise<void> {
+  prepare(event: Event): void {
     event.preventDefault();
     const where = this.destination();
     const agent = this.agent();
     if (!this.ready() || !where || !agent) return;
-    this.error.set(null);
-    this.creating.set(true);
-    const request = {
+    this.prepared.emit({
       prompt: this.text().trim(),
       connection: where.connection,
       scope: where.scope.key,
@@ -112,17 +106,6 @@ export class GwTaskComposer {
       agentLabel: agent.agentName,
       files: this.files.items(),
       publishImages: where.publishImages,
-    };
-    this.draft.current.set(request);
-    try {
-      if (!(await this.router.navigate(['/tasks/draft']))) {
-        this.error.set({ title: 'The task draft didn’t open', detail: 'Try again. Your request and files are still here.' });
-      }
-    } catch (err) {
-      this.error.set(problem(err, 'The task draft didn’t open'));
-    } finally {
-      if (this.error() && this.draft.current() === request) this.draft.clear();
-      this.creating.set(false);
-    }
+    });
   }
 }

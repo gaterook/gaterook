@@ -1,15 +1,6 @@
-@if (error(); as failure) {
-  <div class="gw-alert gw-alert--danger gw-alert--compact" id="tk-new-ai-error" role="alert">
-    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-    <div class="gw-alert__content">
-      <p class="gw-alert__title">{{ failure.title }}</p>
-      <p class="gw-alert__body">{{ failure.detail }}</p>
-    </div>
-  </div>
-}
 <div class="gw-card gw-composer__box">
   @if (files.items().length) {
-    <ul gwDraftAttachments aria-label="Task attachments" [attachments]="files.items()" [locked]="creating()"
+    <ul gwDraftAttachments aria-label="Task attachments" [attachments]="files.items()"
       (removed)="files.remove($event); description.focus()"></ul>
     <p class="gw-text-caption gw-fg-muted">{{ fileHint() }}</p>
   }
@@ -19,13 +10,13 @@
   <div class="gw-composer__row">
     @if (files.desktop.agentFilesPickerAvailable) {
       <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Attach files for the agent" title="Attach files for the agent"
-        [disabled]="creating()" (click)="files.chooseFiles()"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+        (click)="files.chooseFiles()"><svg lucideIcon="plus" class="gw-icon"></svg></button>
     }
     <label class="gw-sr-only" for="tk-new-text">Describe the task</label>
     <!-- The desktop preload accepts pasted files only in prompts it names by id (tk-new-text among them). -->
     <textarea #description class="gw-composer__input" id="tk-new-text" [attr.autofocus]="focusPrompt() ? '' : null" rows="2" maxlength="10000" placeholder="Describe what you want to do&#10;Press Enter to prepare a task with AI"
-      aria-describedby="tk-new-keys" [readOnly]="creating()" [value]="text()" (input)="text.set(description.value)" (keydown)="key($event)"
-      (paste)="!creating() && files.paste($event)"></textarea>
+      aria-describedby="tk-new-keys" [value]="text()" (input)="text.set(description.value)" (keydown)="key($event)"
+      (paste)="files.paste($event)"></textarea>
   </div>
 </div>
 <div class="gw-composer__options" role="group" aria-label="Drafting account">

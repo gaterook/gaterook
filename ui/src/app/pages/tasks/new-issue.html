@@ -1,11 +1,16 @@
 <dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed($event)"
   (cancel)="onCancel($event)">
-  <form method="dialog" novalidate (submit)="submit($event)">
-    <header class="gw-dialog__header">
-      <h2 class="gw-dialog__title" id="tk-new-t">New ticket</h2>
-      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" [disabled]="locked()" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
-    </header>
-    @if (shown()) {
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="tk-new-t">New ticket</h2>
+    @if (active(); as draft) {
+      <p class="gw-dialog__description">{{ preparing() ? draft.input.projectLabel + ' · ' : '' }}{{ draft.input.agentLabel }}</p>
+    }
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" [disabled]="locked()" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  @if (preparing(); as draft) {
+    <form gwTaskDraft method="dialog" [draft]="draft" (readyForReview)="review(draft)"></form>
+  } @else if (shown()) {
+    <form method="dialog" novalidate (submit)="submit($event)">
       <div class="gw-dialog__body gw-stack" [inert]="locked()">
         @if (!agentDraft()) {
           <div class="gw-tabs">
@@ -56,7 +61,16 @@
 
         @if (!agentDraft()) {
           <div id="tk-new-ai" role="tabpanel" aria-labelledby="tk-new-ai-tab" [hidden]="!ai()" class="gw-stack gw-stack--sm">
-            <gw-task-composer [destination]="draftDestination()" [loadingProjects]="readingScopes()" [focusPrompt]="!!initialTracker()" />
+            <gw-task-composer [destination]="draftDestination()" [loadingProjects]="readingScopes()"
+              [focusPrompt]="!!initialTracker()" (prepared)="prepare($event)" />
+            @if (saved(); as draft) {
+              @if (draft.phase() !== 'creating' && composer()?.empty()) {
+                <div class="gw-toolbar">
+                  <button class="gw-btn gw-btn--sm" type="button" (click)="resume(draft)">Resume draft</button>
+                  <span class="gw-text-small gw-fg-muted gw-truncate">{{ draft.reviewFields()?.projectLabel ?? draft.input.projectLabel }}</span>
+                </div>
+              }
+            }
             <p class="gw-field__hint">Describe the task and add any screenshots. You can review the title and description before creating the ticket.</p>
           </div>
         }
@@ -157,20 +171,20 @@
           }
         </div>
       </div>
-    }
-    <footer class="gw-dialog__footer">
-      @if (!ai() && !agentDraft()) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-new-another" [checked]="another()" (change)="another.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Create another</span></label>
-      }
-      <button class="gw-btn" type="button" [disabled]="locked()" gwDialogClose>Cancel</button>
-      @if (ai()) {
-        <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-prepare" aria-describedby="tk-new-keys"
-          [attr.aria-disabled]="composer()?.ready() ? null : 'true'" [attr.aria-busy]="composer()?.busy() ? 'true' : null">
-          @if (composer()?.busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Prepare with AI
-        </button>
-      } @else {
-        <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-create" [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create</button>
-      }
-    </footer>
-  </form>
+      <footer class="gw-dialog__footer">
+        @if (!ai() && !agentDraft()) {
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-new-another" [checked]="another()" (change)="another.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Create another</span></label>
+        }
+        <button class="gw-btn" type="button" [disabled]="locked()" gwDialogClose>Cancel</button>
+        @if (ai()) {
+          <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-prepare" aria-describedby="tk-new-keys"
+            [attr.aria-disabled]="composer()?.ready() ? null : 'true'" [attr.aria-busy]="composer()?.busy() ? 'true' : null">
+            @if (composer()?.busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Prepare with AI
+          </button>
+        } @else {
+          <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-create" [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create</button>
+        }
+      </footer>
+    </form>
+  }
 </dialog>

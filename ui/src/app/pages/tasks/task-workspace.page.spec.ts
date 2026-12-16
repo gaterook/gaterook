@@ -2,7 +2,7 @@ import { Component, input, output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { taskWorkspaceMatcher } from '../../app.routes';
+import { routes, taskWorkspaceMatcher } from '../../app.routes';
 import { DevelopmentApi, Issue, IssuePage, IssueQuery, Run } from '../../core/api/development.api';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -11,6 +11,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { AGENTS, ISSUE, JIRA, run } from '../task/task.fixtures';
 import { TaskPage } from '../task/task.page';
 import { TaskSectionFolds } from './task-sections';
+import { GwNewIssue } from './new-issue';
 import { TaskWorkspacePage } from './task-workspace.page';
 import { LIST_FRESH_MS } from './issue-refresh';
 import { WorkspaceIssues } from './workspace-issues';
@@ -776,7 +777,16 @@ it('waits for the initial lists and binds a stable selection to the URL', async 
   await vi.waitFor(() => expect(TestBed.inject(Router).parseUrl(TestBed.inject(Router).url).queryParams['key']).toBe(ISSUE.key));
 });
 
-it('opens AI ticket creation from the command palette with its requested tracker', async () => {
+it('opens the New ticket dialog from a bookmark to the old draft page', async () => {
+  const router = TestBed.inject(Router);
+  const legacy = routes.flatMap(route => route.children ?? []).find(route => route.path === 'tasks/draft')!;
+  router.resetConfig([...router.config, legacy]);
+  const { get } = await open('/tasks/draft');
+  await vi.waitFor(() => expect(get('#tk-new[open] #tk-new-text')).not.toBeNull());
+  expect(router.url.split('?')[0]).toBe('/tasks');
+});
+
+it('opens AI ticket creation from a direct link with its requested tracker', async () => {
   const { get } = await open('/tasks?dialog=new-issue&where=github');
   await vi.waitFor(() => expect(get<HTMLSelectElement>('#tk-new-destination')?.value).toBe(JSON.stringify([github.id, 'acme/web'])));
   expect(text(get('#tk-new[open] [role=tab][aria-selected=true]'))).toBe('Create with AI');
@@ -790,6 +800,33 @@ it('opens AI ticket creation from the workspace toolbar using the selected taskâ
   get<HTMLButtonElement>('[aria-label="New ticket"]').click();
   await vi.waitFor(() => expect(get<HTMLSelectElement>('#tk-new-destination')?.value).toBe(JSON.stringify([JIRA.id, 'PAY'])));
   expect(text(get('#tk-new[open] [role=tab][aria-selected=true]'))).toBe('Create with AI');
+});
+
+it('shows the task linked from a notification when a narrow workspace was on the list', async () => {
+  const { harness, pane, get } = await open('/tasks?connection=tc_1&key=PAY-311');
+  pane()!.paneChange.emit('list');
+  await harness.fixture.whenStable();
+  expect(get('.gw-split--workspace').dataset['pane']).toBe('list');
+  const samePage = harness.routeNativeElement;
+  await harness.navigateByUrl('/tasks/task?connection=tc_3&key=acme%2Fweb%23419&agent=claude-code&account=ac_cc_2');
+  expect(harness.routeNativeElement).toBe(samePage);
+  expect(get('.gw-split--workspace').dataset['pane']).toBe('chat');
+  expect([pane()?.connection(), pane()?.key(), pane()?.account()]).toEqual([github.id, 'acme/web#419', 'ac_cc_2']);
+});
+
+it('does not select a first task when creation refreshes an empty workspace', async () => {
+  api.issues.mockResolvedValue(page([]));
+  api.runs.mockResolvedValue([]);
+  const { harness, pane, get, rows } = await open('/tasks');
+  await vi.waitFor(() => expect(get('[aria-label="New ticket"]')).toBeTruthy());
+  const dialog = harness.routeDebugElement!.query(node => node.componentInstance instanceof GwNewIssue).componentInstance as GwNewIssue;
+  api.issues.mockResolvedValue(page([stock]));
+  dialog.created.emit({ ref: stock, url: stock.url, masked: 0, warnings: [] });
+  await vi.waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  expect(pane()).toBeUndefined();
+  expect(TestBed.inject(Router).url).toBe('/tasks');
+  rows()[0].click();
+  await vi.waitFor(() => expect(pane()?.key()).toBe(stock.key));
 });
 
 /** PAY plans in sprints; WEB has none: its tasks to do are up next, PAY's without a sprint are its backlog. */

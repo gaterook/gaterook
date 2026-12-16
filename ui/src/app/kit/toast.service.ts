@@ -1,4 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
+import type { UrlTree } from '@angular/router';
 import { DialogStack } from './dialog';
 
 export type ToastTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'brand';
@@ -6,6 +7,7 @@ export type ToastTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 
 export interface ToastAction {
   readonly label: string;
   readonly onClick?: () => void;
+  readonly route?: UrlTree;
 }
 
 export interface ToastOptions {

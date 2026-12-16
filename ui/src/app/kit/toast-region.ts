@@ -8,6 +8,7 @@ import {
   input,
   OnDestroy,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { LucideDynamicIcon } from '@lucide/angular';
 import { DialogStack } from './dialog';
 import { Toast, ToastService, ToastTone } from './toast.service';
@@ -100,7 +101,7 @@ export class GwToastTimer implements OnDestroy {
  */
 @Component({
   selector: 'gw-toast-region',
-  imports: [LucideDynamicIcon, GwToastTimer],
+  imports: [LucideDynamicIcon, GwToastTimer, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-toast-region',
@@ -124,7 +125,11 @@ export class GwToastTimer implements OnDestroy {
           @if (t.actions.length) {
             <div class="gw-toast__actions">
               @for (a of t.actions; track a.label) {
-                <button class="gw-btn gw-btn--sm" type="button" (click)="act(t, a.onClick)">{{ a.label }}</button>
+                @if (a.route) {
+                  <a class="gw-link" [routerLink]="a.route" (click)="act(t, a.onClick)">{{ a.label }}</a>
+                } @else {
+                  <button class="gw-btn gw-btn--sm" type="button" (click)="act(t, a.onClick)">{{ a.label }}</button>
+                }
               }
             </div>
           }

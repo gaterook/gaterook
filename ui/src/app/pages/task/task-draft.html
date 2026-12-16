@@ -1,0 +1,49 @@
+@let request = draft();
+@let phase = request.phase();
+<div class="gw-dialog__body gw-stack">
+  <section class="gw-stack gw-stack--sm" aria-labelledby="request-heading">
+    <h3 class="gw-text-ui" id="request-heading" tabindex="-1" #title>Your request</h3>
+    <p class="draft-text">{{ request.input.prompt }}</p>
+    @if (request.files().length) {
+      <ul gwDraftAttachments aria-label="Task attachments" [attachments]="request.files()"
+        [locked]="phase !== 'question' && phase !== 'draft-error'"
+        (removed)="remove($event); title.focus()"></ul>
+      <p class="gw-text-caption gw-fg-muted">{{ fileHint(request.files(), request.input.publishImages, true) }}</p>
+    }
+  </section>
+  @for (turn of request.clarifications(); track $index) {
+    <div class="gw-stack gw-stack--sm">
+      <h3 class="gw-text-ui">{{ turn.question }}</h3>
+      <p class="draft-text">{{ turn.answer }}</p>
+    </div>
+  }
+  @if (request.error(); as failure) {
+    <div class="gw-alert gw-alert--danger" role="alert" #status tabindex="-1">
+      <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ failure.title }}</p>
+        <p class="gw-alert__body">{{ failure.detail }}</p>
+      </div>
+    </div>
+  } @else if (phase === 'question') {
+    <div class="gw-field">
+      <label class="gw-field__label" for="task-draft-answer">{{ request.question() }}</label>
+      <textarea #reply class="gw-textarea" id="task-draft-answer" rows="3" maxlength="4000" [value]="request.answer()"
+        (input)="request.answer.set(reply.value)" (keydown)="answerKey(request, $event)"
+        aria-describedby="task-draft-answer-keys" required></textarea>
+      <p class="gw-field__hint" id="task-draft-answer-keys">Shift+Enter sends your answer. Enter starts a new line.</p>
+    </div>
+  } @else if (phase === 'drafting') {
+    <p class="gw-status gw-status--checking" role="status" #status tabindex="-1">
+      <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>The agent is drafting the issue…
+    </p>
+  }
+</div>
+<footer class="gw-dialog__footer">
+  <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+  @if (phase === 'question') {
+    <button class="gw-btn gw-btn--primary" type="submit" aria-keyshortcuts="Shift+Enter" [disabled]="!request.answer().trim()">Send answer</button>
+  } @else if (phase === 'draft-error') {
+    <button class="gw-btn gw-btn--primary" type="button" (click)="generate(request)">Try again</button>
+  }
+</footer>

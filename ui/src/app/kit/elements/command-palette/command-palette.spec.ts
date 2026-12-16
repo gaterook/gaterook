@@ -125,21 +125,26 @@ describe('command palette: Tasks', () => {
     expect(options.filter((o) => matches(o, 'copilot')).map((o) => o.id)).toEqual(['clients']);
   });
 
-  it('links New ticket to Tasks with its dialog open, and keeps fragments of other rows', async () => {
+  it('hands off New ticket in place and keeps the routes and fragments of other rows', async () => {
     @Component({
       imports: [GwCommandPalette],
-      template: `<gw-command-palette [result]="result" />`,
+      template: `<gw-command-palette [result]="result" (newTicket)="requested()" />`,
     })
     class DevelopmentHost {
       readonly result = result;
+      readonly requested = vi.fn();
+      readonly palette = viewChild.required(GwCommandPalette);
     }
     const fixture = TestBed.createComponent(DevelopmentHost);
     fixture.detectChanges();
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
-    expect(el.querySelector('#cmdk-o-new-issue')!.getAttribute('href')).toBe(
-      '/tasks?dialog=new-issue',
-    );
+    fixture.componentInstance.palette().open();
+    const action = el.querySelector<HTMLButtonElement>('button#cmdk-o-new-issue')!;
+    action.click();
+    await fixture.whenStable();
+    expect(el.querySelector<HTMLDialogElement>('#cmdk')!.open).toBe(false);
+    expect(fixture.componentInstance.requested).toHaveBeenCalledTimes(1);
     expect(el.querySelector('#cmdk-o-test-all')!.getAttribute('href')).toBe(
       '/connections#test-all',
     );
