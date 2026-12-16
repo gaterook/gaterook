@@ -3,6 +3,7 @@
 @let person = s?.owner === 'person';
 <ng-template #preview>
   @if (current(); as page) {
+    @let message = notice();
     <section class="gw-card gw-card--interactive" aria-labelledby="tk-browser-peek-t">
       <header class="gw-card__header">
         <div class="gw-card__heading">
@@ -12,8 +13,13 @@
         <div class="gw-card__actions"><svg lucideIcon="panel-right-open" class="gw-icon gw-fg-secondary" aria-hidden="true"></svg></div>
       </header>
       <button #opener class="gw-card__body gw-card__link browser-preview" type="button" aria-haspopup="dialog"
-        [attr.aria-label]="'Open ' + agent() + '’s browser: ' + (page.title || page.url)" (click)="openAt('', '', opener)">
-        @if (thumbnail(); as image) {
+        [attr.aria-label]="'Open ' + agent() + '’s browser: ' + (page.title || page.url) + (message ? '. ' + message.title : '')" (click)="openAt('', '', opener)">
+        @if (message) {
+          <span class="gw-alert gw-alert--compact" [class.gw-alert--warning]="!page.waitingForResponse" [class.gw-alert--neutral]="page.waitingForResponse">
+            @if (!page.waitingForResponse) {<svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon" aria-hidden="true"></svg>}
+            <span class="gw-alert__content"><span class="gw-alert__title">{{ message.title }}</span></span>
+          </span>
+        } @else if (thumbnail(); as image) {
           <img [src]="image" alt="" draggable="false">
         } @else {
           <span class="gw-text-small gw-fg-brand">Open browser</span>
@@ -40,7 +46,7 @@
     <div class="browser-toolbar" role="toolbar" aria-label="Browser" aria-controls="tk-browser-pane">
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Back" [attr.aria-disabled]="!s?.canGoBack || busy() ? 'true' : null" (click)="s?.canGoBack && act('back')"><svg lucideIcon="arrow-left" class="gw-icon"></svg></button>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Forward" [attr.aria-disabled]="!s?.canGoForward || busy() ? 'true' : null" (click)="s?.canGoForward && act('forward')"><svg lucideIcon="arrow-right" class="gw-icon"></svg></button>
-      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Reload" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('reload')"><svg lucideIcon="rotate-cw" class="gw-icon"></svg></button>
+      <button #reloadButton class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Reload" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('reload')"><svg lucideIcon="rotate-cw" class="gw-icon"></svg></button>
       <form class="browser-address" (submit)="go($event, address.value)">
         <input #address class="gw-input gw-input--sm gw-input--mono" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="Address" aria-describedby="tk-browser-address-h" placeholder="Enter an address" [value]="tab?.url ?? ''" (focus)="address.select()">
         <span class="gw-sr-only" id="tk-browser-address-h">Enter opens the page in a tab of your own.</span>
@@ -48,7 +54,7 @@
       @if (tab?.loading) {
         <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Loading"></span>
       }
-      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Select element" title="Select element: mention it in your message" [attr.aria-pressed]="s?.selecting ? 'true' : 'false'" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('select-element')"><svg lucideIcon="square-dashed" class="gw-icon"></svg></button>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Select element" title="Select element: mention it in your message" [attr.aria-pressed]="s?.selecting ? 'true' : 'false'" [attr.aria-disabled]="!tab || paneNotice() || busy() ? 'true' : null" (click)="tab && !paneNotice() && act('select-element')"><svg lucideIcon="square-dashed" class="gw-icon"></svg></button>
       @if (person) {
         <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="act('give-back')"><svg lucideIcon="hand" class="gw-icon gw-icon--sm"></svg> Give back</button>
       } @else {
@@ -68,12 +74,32 @@
     }
     @if (tab?.crashed) {
       <p class="gw-text-small browser-note" role="status">The page stopped working. Reload it.</p>
+    } @else if (showingResponse()) {
+      <p class="gw-text-small browser-note" role="status">{{ notice()?.title }}</p>
     }
     @if (s?.dialog; as d) {
       <p class="gw-text-small browser-note" role="status">The page asks: {{ d }}@if (!person) { · {{ agent() }} answers it.}</p>
     }
     <div #pane class="browser-pane" id="tk-browser-pane" role="region" aria-label="The page">
-      @if (!tab) {
+      @if (paneNotice(); as message) {
+        <div class="gw-empty gw-empty--compact">
+          @if (tab?.waitingForResponse) {
+            <span class="gw-spinner" aria-hidden="true"></span>
+          } @else {
+            <span class="gw-empty__icon"><svg lucideIcon="circle-alert" class="gw-icon" aria-hidden="true"></svg></span>
+          }
+          <h3 class="gw-empty__title" aria-live="polite">{{ message.title }}</h3>
+          <p class="gw-empty__text">{{ message.detail }}</p>
+          <div class="gw-empty__actions">
+            <button type="button" class="gw-btn gw-btn--primary gw-btn--sm" [attr.aria-disabled]="busy() ? 'true' : null" (click)="reloadButton.focus(); act('reload')">
+              <svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm" aria-hidden="true"></svg> Try again
+            </button>
+            @if ((tab?.loadError ?? 0) >= 400) {
+              <button type="button" class="gw-btn gw-btn--sm" (click)="reloadButton.focus(); showingResponse.set(true)">Show response</button>
+            }
+          </div>
+        </div>
+      } @else if (!tab) {
         <p class="gw-text-small gw-fg-muted">@if (view()?.enabled === false) {Browser for task agents is off in Settings › General.} @else if (view()?.available === false) {The desktop app isn’t running the browser now.} @else {{{ agent() }} hasn’t opened a page yet. Enter an address to open one yourself.}</p>
       }
     </div>

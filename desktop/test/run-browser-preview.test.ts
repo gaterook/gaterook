@@ -21,7 +21,7 @@ function browser(width = 1280, height = 800) {
     getURL: () => 'https://example.test/',
     capturePage: async (): Promise<NativeImage> => { captures++; return image; },
   };
-  const tab = { id: 't1', crashed: false, cdp: { contents } };
+  const tab = { id: 't1', crashed: false, load: { error: undefined as number | undefined }, cdp: { contents } };
   const state = { current: tab as typeof tab | undefined, blocked: false };
   const preview = runBrowserPreviews((runId) => runId === id && !state.blocked ? state.current : undefined);
   return { contents, tab, state, preview, captures: () => captures, resized };
@@ -46,6 +46,9 @@ test('missing, inactive and unavailable pages are never captured', async () => {
   b.tab.crashed = true;
   assert.equal(await b.preview(id, 't1'), null);
   b.tab.crashed = false;
+  b.tab.load.error = -102;
+  assert.equal(await b.preview(id, 't1'), null);
+  b.tab.load.error = undefined;
   b.contents.isLoadingMainFrame = () => true;
   assert.equal(await b.preview(id, 't1'), null);
   b.contents.isLoadingMainFrame = () => false;
@@ -63,13 +66,14 @@ test('captures do not overlap while a preview is being prepared', async () => {
 });
 
 test('a preview cannot follow navigation or survive a change of page', async () => {
-  for (const change of ['close', 'reopen', 'navigate', 'crash', 'block', 'destroy']) {
+  for (const change of ['close', 'reopen', 'navigate', 'crash', 'block', 'destroy', 'http-error']) {
     const b = browser();
     const pending = b.preview(id, 't1');
     if (change === 'close') b.state.current = undefined;
     if (change === 'reopen') b.state.current = { ...b.tab };
     if (change === 'navigate') b.contents.getURL = () => 'https://example.test/next';
     if (change === 'crash') b.tab.crashed = true;
+    if (change === 'http-error') b.tab.load.error = 404;
     if (change === 'block') b.state.blocked = true;
     if (change === 'destroy') b.contents.isDestroyed = () => true;
     assert.equal(await pending, null, change);

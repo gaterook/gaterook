@@ -4,6 +4,7 @@ import { developmentRunId } from './development-runs.ts';
 interface PreviewTab {
   readonly id: string;
   readonly crashed: boolean;
+  readonly load: { readonly error?: number };
   readonly cdp: { readonly contents: Pick<WebContents, 'capturePage' | 'getURL' | 'isDestroyed' | 'isLoadingMainFrame'> };
 }
 
@@ -19,7 +20,7 @@ export function runBrowserPreviews(current: (runId: string) => PreviewTab | unde
     const tab = current(id);
     if (!tab || tab.id !== tabId) return null;
     const contents = tab.cdp.contents;
-    const available = () => !tab.crashed && !contents.isDestroyed() && !contents.isLoadingMainFrame();
+    const available = () => !tab.crashed && tab.load.error === undefined && !contents.isDestroyed() && !contents.isLoadingMainFrame();
     capturing = true;
     try {
       if (!available()) return null;

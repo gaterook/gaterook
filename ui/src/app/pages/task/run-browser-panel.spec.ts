@@ -171,6 +171,90 @@ it('keeps Open available without a picture and ignores a capture from the previo
   expect(el.querySelector('dialog[open]')).toBeTruthy();
 });
 
+for (const [loadError, message] of [
+  [404, 'Page not found'], [503, 'Server error'], [-102, 'Connection refused'], [-118, 'Connection timed out'],
+] as const) {
+  it(`explains ${loadError} in the card and drawer, then restores the same tab on retry`, async () => {
+    const failed = { ...STATE, tabs: [{ ...STATE.tabs[0]!, loadError }] };
+    desktop['showRunBrowser'].mockResolvedValue(failed);
+    const fixture = await make();
+    const el: HTMLElement = fixture.nativeElement;
+    const preview = el.querySelector<HTMLButtonElement>('.browser-preview')!;
+    expect(preview.textContent).toContain(message);
+    expect(preview.getAttribute('aria-label')).toContain(message);
+    expect(preview.querySelector('img')).toBeNull();
+    expect(desktop['runBrowserPreview']).not.toHaveBeenCalled();
+    preview.click();
+    fixture.detectChanges();
+    await frame(fixture);
+    const pane = el.querySelector<HTMLElement>('#tk-browser-pane')!;
+    expect(pane.textContent).toContain(message);
+    expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', expect.anything(), true);
+    if (loadError > 0) {
+      expect(pane.textContent).toContain('HTTP ' + loadError);
+      expect(preview.textContent).toContain('HTTP ' + loadError);
+    } else {
+      expect(button(pane, 'Show response')).toBeUndefined();
+    }
+    desktop['showRunBrowser'].mockResolvedValue(STATE);
+    button(pane, 'Try again').click();
+    await fixture.whenStable();
+    await frame(fixture);
+    expect(desktop['runBrowserAction']).toHaveBeenCalledExactlyOnceWith('run_1', 'reload', undefined);
+    expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', expect.anything(), false);
+    expect(pane.textContent).not.toContain(message);
+    button(el, 'Collapse the browser').click();
+    await fixture.whenStable();
+    expect(preview.querySelector('img')).toBeTruthy();
+  });
+}
+
+it('allows inspection of an HTTP response without reloading or suppressing errors in another tab', async () => {
+  const failed = { ...STATE, tabs: STATE.tabs.map(t => ({ ...t, loadError: 404 })) };
+  desktop['showRunBrowser'].mockResolvedValue(failed);
+  const fixture = await make();
+  const el: HTMLElement = fixture.nativeElement;
+  fixture.componentInstance.browser().openAt();
+  fixture.detectChanges();
+  await frame(fixture);
+  button(el, 'Show response').click();
+  await frame(fixture);
+  expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', expect.anything(), false);
+  expect(desktop['runBrowserAction']).not.toHaveBeenCalled();
+  button(el, 'Collapse the browser').click();
+  await fixture.whenStable();
+  fixture.componentInstance.browser().openAt();
+  fixture.detectChanges();
+  await frame(fixture);
+  expect(el.querySelector('#tk-browser-pane')?.textContent).toContain('Page not found');
+  button(el, 'Show response').click();
+  await frame(fixture);
+  const other = { ...failed, current: 't2' };
+  desktop['showRunBrowser'].mockResolvedValue(other);
+  pushState(other);
+  await frame(fixture);
+  expect(el.querySelector('#tk-browser-pane')?.textContent).toContain('Page not found');
+  expect(desktop['showRunBrowser']).toHaveBeenLastCalledWith('run_1', expect.anything(), true);
+});
+
+it('replaces stale pixels with progress during a pending request and then with the failure', async () => {
+  const fixture = await make();
+  const el: HTMLElement = fixture.nativeElement;
+  const preview = el.querySelector<HTMLButtonElement>('.browser-preview')!;
+  expect(preview.querySelector('img')).toBeTruthy();
+  pushState({ ...STATE, tabs: [{ ...STATE.tabs[0]!, loading: true, waitingForResponse: true }] });
+  await fixture.whenStable();
+  expect(preview.textContent).toContain('Waiting for the server');
+  expect(preview.querySelector('img')).toBeNull();
+  preview.click();
+  fixture.detectChanges();
+  expect(el.querySelector('#tk-browser-pane')?.textContent).toContain('Waiting for the server');
+  pushState({ ...STATE, tabs: [{ ...STATE.tabs[0]!, loadError: -105 }] });
+  await fixture.whenStable();
+  expect(el.querySelector('#tk-browser-pane')?.textContent).toContain('Server not found');
+  expect(desktop['runBrowserPreview']).toHaveBeenCalledTimes(1);
+});
+
 it('drops an old picture on navigation and only refreshes a visible preview', async () => {
   const fixture = await make();
   const el: HTMLElement = fixture.nativeElement;
