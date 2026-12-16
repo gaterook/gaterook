@@ -333,6 +333,15 @@ public final class ActiveRun implements SessionSink {
     return broker.anyWaiting() ? "permission" : questions.isEmpty() ? null : "question";
   }
 
+  /** Only the live agent's free-text questions can use a draft. Browser handovers need a personal decision. */
+  public Question questionForDraft(String itemId) {
+    WaitingQuestion pending = questions.get(itemId);
+    if (pending == null || pending.answer().isDone() || ending()) return null;
+    Question question = pending.question();
+    return Boolean.FALSE.equals(question.allowOther()) || question.itemId().startsWith("browser-takeover-")
+        ? null : question;
+  }
+
   /** The provider has no active turn, even if a final steering acknowledgment is still outstanding. */
   public synchronized boolean betweenTurns() {
     return IDLE.equals(state) || deferredEnd != null;

@@ -74,7 +74,7 @@ final class ToolFreeAgent {
             : AgentModelCatalog.compressionModel(process.stdout(), process.stdin(), model));
         if (selected == null) return null;
         String accountHome = account.env().get("CODEX_HOME");
-        if (!lightweight && accountHome != null && !Files.isSameFile(Path.of(accountHome), selected.accountHome())) {
+        if (accountHome != null && !Files.isSameFile(Path.of(accountHome), selected.accountHome())) {
           return null;
         }
         if (!pictures.isEmpty() && !selected.acceptsImages()) {

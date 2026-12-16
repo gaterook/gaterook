@@ -3,6 +3,7 @@ package com.gaterook.core.development.internal.run;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.development.DevelopmentAgents;
 import com.gaterook.core.development.IssueDrafts;
+import com.gaterook.core.development.ReplySuggestions;
 import com.gaterook.core.development.RunContextCompressor;
 import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunBrowser;
@@ -133,6 +134,11 @@ class RunsConfiguration {
       Masker masker, Clock clock) {
     return new RunContextMaintenance(runs,
         new RunContextCompressor(launcher, paths.tmp(), masker, RunContextCompressor.TIMEOUT), clock);
+  }
+
+  @Bean
+  ReplySuggestions replySuggestions(RunService runs, AgentProcessLauncher launcher, GatewayPaths paths, Masker masker) {
+    return new ReplySuggestions(runs, launcher, paths.tmp(), masker);
   }
 
   @Bean

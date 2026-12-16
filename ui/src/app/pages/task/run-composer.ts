@@ -5,6 +5,7 @@ import {
   DestroyRef,
   ElementRef,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
@@ -49,6 +50,7 @@ export interface Refusal {
   },
   templateUrl: './run-composer.html',
   styles: `
+    .gw-composer__row > .gw-kbd { align-self: center; }
     .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
     .continue-row textarea { grid-column: 2; }
     .continue-row .send { grid-column: 1 / -1; justify-self: end; }
@@ -74,6 +76,8 @@ export class GwRunComposer {
   /** The run's turn ended: the message asks for changes. */
   readonly review = input(false);
   readonly asked = input<'usage-limit' | null>(null);
+  /** Identifies an unfinished turn while the agent waits for a reply. */
+  readonly replySeq = input<number | null>(null);
   /** The question that waits for an answer: the text answers it. */
   readonly question = input<string | null>(null);
   /** A request that waits; when no question does, the text refuses it with a note, as in Claude Desktop. */
@@ -173,6 +177,36 @@ export class GwRunComposer {
   /** The message can wait for the end of the agent's turn in progress instead of joining it. */
   protected readonly canWait = computed(() => this.run().state === 'working' && !this.replyItem());
 
+  private readonly replyWait = computed(() => {
+    const run = this.run();
+    if ((run.agent !== 'codex' && run.agent !== 'claude-code') || run.needsContext || run.approvals || run.queue?.length ||
+        this.refusing() || this.review() || this.asked()) return null;
+    if (this.question()) return run.state === 'working' && run.waiting === 'question' ? this.question() : null;
+    return (run.state === 'idle' || run.state === 'ready') && !run.waiting && !run.replySolved ? this.replySeq() : null;
+  });
+  /** One request per wait. Ordinary refreshes and edits leave its result in place. */
+  private readonly replyOffer = linkedSignal({
+    source: () => [this.recipient(), this.replyWait()],
+    computation: (): { readonly text: string | null } | null => null,
+  });
+  protected readonly hint = computed(() => this.text() || this.busy() ? null : this.replyOffer()?.text);
+
+  constructor() {
+    effect(() => {
+      const wait = this.replyWait();
+      if (wait === null || this.replyOffer() || this.busy() || this.text()) return;
+      const run = this.run();
+      const pending = { text: null };
+      this.replyOffer.set(pending);
+      const target = typeof wait === 'string' ? { questionId: wait } : { replySeq: wait };
+      void this.api.suggestReply(run.id, run.agentGeneration ?? 0, target).then(reply => {
+        if (reply?.text && !this.owner.destroyed && this.replyOffer() === pending) this.replyOffer.set(reply);
+      }).catch(() => {
+        // A suggestion is optional. Keep the usual placeholder and keyboard navigation.
+      });
+    });
+  }
+
   /** Puts the keyboard in the text: Ask for changes, a link to `#tk-reply`. */
   focus(): void {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
@@ -217,7 +251,17 @@ export class GwRunComposer {
   }
 
   protected key(e: KeyboardEvent): void {
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (e.isComposing || e.shiftKey || e.defaultPrevented) return;
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) {
+      const hint = this.hint();
+      const box = e.currentTarget as HTMLTextAreaElement;
+      if (hint && !box.value && box.placeholder === hint) {
+        e.preventDefault();
+        this.writeDraft(hint);
+      }
+      return;
+    }
+    if (e.key !== 'Enter') return;
     e.preventDefault();
     this.submit(e, (e.metaKey || e.ctrlKey) && this.canWait());
   }
@@ -239,6 +283,7 @@ export class GwRunComposer {
     const owner = this.draft();
     const stillHere = () => !this.owner.destroyed && this.draft() === owner;
     const question = this.question();
+    const wait = this.replyWait();
     const refusal = this.refusing();
     const item = this.replyItem();
     const entry = suggestion ? undefined : owner.texts().get(item);
@@ -274,6 +319,7 @@ export class GwRunComposer {
         updated = sent.run;
       }
       // Settle the original submission even after navigation. Later edits and additions belong to the next message.
+      if (stillHere() && wait !== null && this.replyWait() === wait) this.replyOffer.set({ text: null });
       if (entry && owner.texts().get(item) === entry) owner.write(item, '');
       if (added.length) owner.attachments.update(now => now.filter(a => !added.includes(a)));
       if (stillHere()) this.sent.emit(updated);

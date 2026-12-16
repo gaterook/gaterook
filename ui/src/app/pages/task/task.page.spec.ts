@@ -105,6 +105,7 @@ beforeEach(() => {
     runDelivery: vi.fn().mockResolvedValue({ pullRequests: [], requests: [] }),
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
+    suggestReply: vi.fn().mockResolvedValue({ text: null }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
     runFileDiff: vi.fn(),
     runApprovals: vi.fn().mockResolvedValue([]),
@@ -3245,6 +3246,29 @@ describe('Task: completed agent turn', () => {
       const { el, text } = await open(workspace);
       expect(text('#tk-summary')).toContain('Implement and test');
       expect(el.querySelector('.chat-answer-options')).toBeNull();
+    });
+
+    it('offers a draft only for the active reply wait and drops it when the wait is marked solved', async () => {
+      const current = codex('idle', 4);
+      api['runs'].mockResolvedValue([current]);
+      const suggestion = 'Please add a timeout test.';
+      api['suggestReply'].mockResolvedValue({ text: suggestion });
+      const { el, button, click, settle } = await open(workspace);
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      expect(api['suggestReply']).toHaveBeenCalledExactlyOnceWith(current.id, 0, { replySeq: 4 });
+      expect(box.placeholder).toBe(suggestion);
+      expect(box.value).toBe('');
+      await click(el.querySelector('[aria-label="More actions"][aria-haspopup="menu"]'));
+      await click(button('Mark as solved'));
+      expect(box.placeholder).toBe('Message Codex');
+      api['runs'].mockResolvedValue([idle({ state: 'ready', plan: { done: 5, total: 5, current: null } })]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 6, more: false, items: [
+        item(5, 'plan', { steps: steps('completed') }), item(6, 'text', { text: 'All done.' }),
+      ] });
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      await settle();
+      expect(api['suggestReply']).toHaveBeenCalledTimes(1);
+      expect(api['sendMessage']).not.toHaveBeenCalled();
     });
 
     it('marks only the displayed reply wait as solved and can restore it without sending anything', async () => {

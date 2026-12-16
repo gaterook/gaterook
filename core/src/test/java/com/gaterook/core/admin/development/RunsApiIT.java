@@ -1258,6 +1258,64 @@ class RunsApiIT {
   }
 
   @Test
+  void replySuggestionsUseTheCurrentWaitOnceAndNeverSendAnAnswer() throws Exception {
+    String id = start("todo\nsay Which tests should I add? " + LEAKED, "edit", ",\"skills\":[]").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    String suggest = path + "/reply-suggestion";
+    Path log = base.resolve("bin/reply-suggestions.log");
+    int initial = Files.exists(log) ? Files.readAllLines(log).size() : 0;
+    try {
+      long seq = awaitRun(id, RunsApiIT::idle, "the agent to ask for a reply").get("replySeq").asLong();
+      var wait = Map.of("agentGeneration", 0, "replySeq", seq);
+      assertThat(api.sendUnsigned(HttpMethod.POST, suggest, wait).status()).isEqualTo(401);
+      api.expect(422, HttpMethod.POST, suggest, Map.of("agentGeneration", 0, "replySeq", seq, "prompt", "Injected"));
+      api.expect(422, HttpMethod.POST, suggest, Map.of("agentGeneration", 0, "replySeq", seq, "questionId", "x"));
+      api.expect(409, HttpMethod.POST, suggest, Map.of("agentGeneration", 1, "replySeq", seq));
+      api.expect(409, HttpMethod.POST, suggest, Map.of("agentGeneration", 0, "replySeq", seq + 1));
+      var reply = api.expect(200, HttpMethod.POST, suggest, wait);
+      assertThat(reply.path("text").asString()).isEqualTo("Please include a timeout test.");
+      assertThat(api.expect(200, HttpMethod.POST, suggest, wait)).isEqualTo(reply);
+      assertThat(Files.readAllLines(log)).hasSize(initial + 1).last().asString()
+          .contains("Which tests should I add?", "‹masked›").doesNotContain(LEAKED, "gaterook_tickets");
+      assertThat(run(id).get("replySeq").asLong()).isEqualTo(seq);
+      assertThat(items(id, "user")).hasSize(1);
+      assertThat(core.jdbc().queryForObject("select count(*) from development_usage_sample where run_id = ? and model = ?",
+          Integer.class, id, "haiku")).isEqualTo(1);
+
+      api.expect(200, HttpMethod.POST, path + "/messages", Map.of("text", "ask Which file?"));
+      String question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()))
+          .get("itemId").asString();
+      var target = Map.of("agentGeneration", 0, "questionId", question);
+      api.expect(409, HttpMethod.POST, suggest, wait);
+      api.expect(409, HttpMethod.POST, suggest, Map.of("agentGeneration", 0, "questionId", "wrong"));
+      assertThat(api.expect(200, HttpMethod.POST, suggest, target)).isEqualTo(reply);
+      assertThat(Files.readAllLines(log)).hasSize(initial + 2).last().asString().contains("Which file?");
+      assertThat(run(id).path("waiting").asString()).isEqualTo("question");
+      api.expect(200, HttpMethod.POST, path + "/answers", Map.of("itemId", question, "text", "Choose later"));
+      api.expect(409, HttpMethod.POST, suggest, target);
+    } finally {
+      api.send(HttpMethod.POST, path + "/stop", null);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"text", "plan"})
+  void replySuggestionsRejectTamperedDialogueEvenOnACacheHit(String kind) throws Exception {
+    String id = start("todo\nsay Confirm the test plan", "edit", ",\"skills\":[]").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    try {
+      JsonNode run = awaitRun(id, RunsApiIT::idle, "the turn to end");
+      var wait = Map.of("agentGeneration", 0, "replySeq", run.get("replySeq").asLong());
+      api.expect(200, HttpMethod.POST, path + "/reply-suggestion", wait);
+      assertThat(core.jdbc().update("update development_run_item set payload = payload || ' ' "
+          + "where run_id = ? and kind = ?", id, kind)).isPositive();
+      api.expect(409, HttpMethod.POST, path + "/reply-suggestion", wait);
+    } finally {
+      api.send(HttpMethod.POST, path + "/stop", null);
+    }
+  }
+
+  @Test
   void anOpenPlansReplySequenceIgnoresNoticesButAdvancesWithTheNextTurn() {
     String id = start("todo\nsay Please confirm", "edit", "").at("/run/id").asString();
     String path = "/api/development/runs/" + id;

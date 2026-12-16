@@ -1,6 +1,7 @@
 package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.BranchTip;
+import com.gaterook.core.development.ReplySuggestions;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.platform.ProblemException;
@@ -42,7 +43,7 @@ import tools.jackson.databind.JsonNode;
     RunService.ActionChoices.class, RunService.RepositoryPlan.class, RunService.PullReview.class,
     RunService.PullStatus.class, RunService.PullView.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.DeliveryView.class, RunService.DeliveryRequest.class,
-    RunService.SwitchContext.class,
+    RunService.SwitchContext.class, ReplySuggestions.Suggestion.class,
     RunsController.WorktreePath.class, RunsController.RememberedMode.class})
 class RunsController {
 
@@ -53,9 +54,11 @@ class RunsController {
   record RememberedMode(String mode) {}
 
   private final RunService runs;
+  private final ReplySuggestions suggestions;
 
-  RunsController(RunService runs) {
+  RunsController(RunService runs, ReplySuggestions suggestions) {
     this.runs = runs;
+    this.suggestions = suggestions;
   }
 
   /**
@@ -153,6 +156,18 @@ class RunsController {
     var image = runs.attachmentImage(id, itemId, index);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
         .contentType(MediaType.parseMediaType(image.mimeType())).body(image.data());
+  }
+
+  /** The renderer identifies a wait. It cannot supply a model, a recipient or a prompt. */
+  @PostMapping("/api/development/runs/{id}/reply-suggestion")
+  ReplySuggestions.Suggestion suggestReply(@PathVariable String id, @RequestBody JsonNode body) {
+    var b = StrictBody.object(body, Set.of("agentGeneration", "replySeq", "questionId"));
+    if (b.has("replySeq") == b.has("questionId")) {
+      throw ProblemException.unprocessable("Reply suggestion", "Identify one reply or question.", null);
+    }
+    return suggestions.suggest(id, StrictBody.number(b, "agentGeneration"),
+        b.has("replySeq") ? StrictBody.number(b, "replySeq") : null,
+        b.has("questionId") ? StrictBody.text(b, "questionId") : null);
   }
 
   /** A message may include one-time file or folder grants and pasted PNG screenshots. */
