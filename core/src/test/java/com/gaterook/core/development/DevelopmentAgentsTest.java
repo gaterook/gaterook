@@ -126,6 +126,9 @@ class DevelopmentAgentsTest {
         null, null, null, Instant.EPOCH, 1, true);
     var accounts = mock(AgentAccounts.class);
     when(accounts.lastUsed()).thenReturn(Optional.of(account));
+    var limited = new AgentAccounts.Account("cx_2", "codex", "Limited", null, false, true,
+        null, null, Instant.MAX, Instant.EPOCH, 1, true);
+    when(accounts.list("codex")).thenReturn(List.of(limited, account));
     when(accounts.get(account.id())).thenReturn(account);
     var status = mock(AccountStatus.class);
     when(status.check(any(), any(), any())).thenReturn(
@@ -133,8 +136,10 @@ class DevelopmentAgentsTest {
     try (var service = new DevelopmentAgents(detector, accounts, status, null, null, null, null, Map::of, dir,
         (id, removal) -> removal.run(), null)) {
       assertThat(service.lastUsedAccount()).contains(account);
+      assertThat(service.mergeFallback("codex")).contains(account);
       service.checkSignIn(account.id());
       assertThat(service.lastUsedAccount()).isEmpty();
+      assertThat(service.mergeFallback("codex")).isEmpty();
     }
   }
 

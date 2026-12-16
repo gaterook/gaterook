@@ -284,7 +284,7 @@ export class TaskPage {
   private readonly messageDrafts = inject(RunMessageDrafts);
   protected readonly publicationPending = computed(() => {
     const run = this.run();
-    return !!run && (this.publishing().includes(run.id) || this.messageDrafts.for(run).sending());
+    return !!run && (!!run.mergeQueue || this.publishing().includes(run.id) || this.messageDrafts.for(run).sending());
   });
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
@@ -754,7 +754,7 @@ export class TaskPage {
   /** The next steps the agent offered for its ticket's new stage, until the person sends anything after them. */
   protected readonly nextSteps = computed(() => {
     const run = this.suggestionRun();
-    if (!run) return null;
+    if (!run || run.mergeQueue) return null;
     const offered = nextSteps(this.agentItems(), this.queue(), run);
     return offered?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : offered;
   });
@@ -941,8 +941,9 @@ export class TaskPage {
     let previous: Run | null = null;
     effect(() => {
       const r = this.run();
+      // A shared merge can finish in another task without starting a turn here.
       const phaseChanged = r?.id !== previous?.id || r?.state !== previous?.state ||
-        r?.agentGeneration !== previous?.agentGeneration;
+        r?.agentGeneration !== previous?.agentGeneration || (!!previous?.mergeQueue && !r?.mergeQueue);
       const planChanged = phaseChanged || r?.version !== previous?.version ||
         r?.seq !== previous?.seq;
       previous = r;
@@ -1877,7 +1878,12 @@ export class TaskPage {
       if (!current()) return true;
       this.messageChanged(sent.run);
       if (!request.prMode) this.arrive('tk-reply');
-      if (sent.warnings.length) this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
+      if (sent.run.mergeQueue) {
+        this.toasts.show({ tone: sent.warnings.length ? 'warning' : 'info', title: 'Merge queued',
+          body: [sent.run.mergeQueue, ...sent.warnings].join(' ') });
+      } else if (sent.warnings.length) {
+        this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
+      }
       return true;
     } catch (error) {
       if (!current()) return false;

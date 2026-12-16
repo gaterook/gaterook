@@ -71,6 +71,22 @@ class RunTicketsTest {
   }
 
   @Test
+  void aCancelledMergeCannotEnterTheQueueEvenIfTheApprovalArrivedFirst() {
+    when(clock.instant()).thenReturn(start);
+    var access = tickets.authenticate(tickets.endpoints(run, List.of(), false).getFirst().token()).orElseThrow();
+    assertThatThrownBy(() -> access.approveMerge("1", () -> {}, check -> {
+      access.cancelWrite("1");
+      check.run();
+      return "queued";
+    })).isInstanceOf(ProblemException.class).hasMessage("The client cancelled this merge.");
+    String result = access.approveMerge("1", () -> {}, check -> {
+      check.run();
+      return "queued";
+    });
+    assertThat(result).isEqualTo("queued");
+  }
+
+  @Test
   void cancellationWithdrawsOnlyThisGrantsWaitingCommentAndPreventsLaterApproval() throws Exception {
     when(clock.instant()).thenReturn(start);
     PermissionBroker broker = new PermissionBroker(Mode.ASK, null);

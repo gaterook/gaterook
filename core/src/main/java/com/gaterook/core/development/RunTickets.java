@@ -318,6 +318,26 @@ public final class RunTickets {
       }
     }
 
+    /** The merge approval has its own Git checks and asks even in Edit. Honour cancellation until enqueue. */
+    <T> T approveMerge(String requestId, Runnable ask, Function<Runnable, T> submit) {
+      WriteRequest request = new WriteRequest("merge");
+      if (writes.putIfAbsent(requestId, request) != null) {
+        throw ProblemException.conflict("Duplicate request", "Choose a new request ID for this merge.");
+      }
+      try {
+        request.beginWait();
+        try {
+          ask.run();
+        } finally {
+          request.endWait();
+        }
+        request.check();
+        return submit.apply(request::check);
+      } finally {
+        writes.remove(requestId, request);
+      }
+    }
+
     public int comment(String key, String body, String requestId) {
       if (key == null || key.isBlank() || key.length() > 160 || body == null || body.isBlank()
           || body.length() > MAX_COMMENT) {

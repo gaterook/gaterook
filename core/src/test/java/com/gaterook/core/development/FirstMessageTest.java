@@ -107,10 +107,13 @@ class FirstMessageTest {
     // What makes merges work while other agents merge into the same branch, as Claude Desktop's sessions merge.
     assertThat(FirstMessage.MERGE_STEPS).startsWith("To merge the task branch into another branch")
         .contains("Other agents may merge into the same branch at any time", "in the foreground",
+            "queue_merge", "one repository at a time", "wait_for_merge", "report_merge_checks",
+            "Never merge, pull or test independently while queued", "git worktree list --porcelain",
             "Leave the task branch as reviewed", "Never stash, reset or switch branches there",
             "git worktree add --detach <folder> refs/heads/<target>", "merge --no-ff refs/heads/<task branch>",
             "keeping the intent of both sides", "only when a conflict needs a product decision",
-            "no conflict markers or unmerged files remain", "merge --ff-only <merge>",
+            "no conflict markers or unmerged files remain",
+            "merge --no-squash --no-autostash --no-overwrite-ignore --ff-only <merge>",
             "git update-ref refs/heads/<target> <merge>", "Remove the temporary worktree",
             "local target", "short IDs for the merge commit and its parents", "Briefly mention any conflicts")
         .containsSubsequence("1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ");

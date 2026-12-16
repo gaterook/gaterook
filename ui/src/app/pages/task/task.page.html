@@ -593,7 +593,11 @@
 
 <ng-template #actionControls let-inline>
   @if (r) {
-    @if (planError(); as error) {
+    @if (r.mergeQueue; as status) {
+      <p class="gw-text-small gw-wrap-anywhere" role="status">
+        <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span> {{ status }}
+      </p>
+    } @else if (planError(); as error) {
       <div class="gw-alert gw-alert--danger" role="alert"><div class="gw-alert__content"><p class="gw-alert__title">{{ error.title }}</p><p class="gw-alert__body">{{ error.detail }}</p></div></div>
       <button type="button" class="gw-btn gw-btn--sm" (click)="readPlan(r.id)">Refresh branches</button>
     } @else if (plan(); as targets) {

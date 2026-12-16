@@ -25,6 +25,8 @@ const item = (seq: number, kind: string, payload: Record<string, unknown>): RunI
   at: `2026-10-22T12:${String(seq).padStart(2, '0')}:00Z`,
 });
 
+const mergeApproval = { ...item(4, 'notice', {}), itemId: 'merge-queue-approved-example' };
+
 describe('nonblocking chat questions', () => {
   const current = run({ agent: 'codex', agentGeneration: 2 });
   const text = 'Which scope?\n- Project\n- Repository';
@@ -44,6 +46,7 @@ describe('nonblocking chat questions', () => {
     for (const kind of ['user', 'permission', 'question', 'agent-switch']) {
       expect(chatQuestions([question, item(2, kind, {})], [], current)).toBeNull();
     }
+    expect(chatQuestions([question, mergeApproval], [], current)).toBeNull();
     expect(chatQuestions([question], [], { ...current, agent: 'claude-code' })).toBeNull();
   });
 
@@ -140,6 +143,13 @@ describe('next steps the agent offers', () => {
     expect(nextSteps([], [], current)).toBeNull();
   });
 
+  it('retires earlier suggestions on merge approval, even when a different task handles the merge', () => {
+    const result = { ...item(6, 'notice', {}), itemId: 'merge-queue-result-example' };
+    expect(nextSteps([offered, mergeApproval, result], [], current)).toBeNull();
+    const later = item(5, 'next-steps', { ...offered.payload, stage: 'stage' });
+    expect(nextSteps([offered, mergeApproval, later, result], [], current)?.itemId).toBe(later.itemId);
+  });
+
   it('offers nothing it can’t show as the agent meant it', () => {
     const steps = (actions: unknown) => ({ ...offered, payload: { ...offered.payload, actions } });
     for (const malformed of [
@@ -191,6 +201,18 @@ describe('a run’s status', () => {
     expect([working, asked, review].map(needsYou)).toEqual([false, true, true]);
     // An ended run waits for nothing, whatever its last request was.
     expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
+  });
+
+  it('counts a queued merge as work until it finishes, with approvals and questions still first', () => {
+    const queued = { ...run({ state: 'idle' }), mergeQueue: 'Waiting to merge into develop.' };
+    for (const state of ['idle', 'ready'] as const) {
+      const participant = { ...queued, state };
+      expect(runStatus(participant)).toMatchObject({ label: 'In merge queue', fragment: null });
+      expect(atWork(participant)).toBe(true);
+      expect(needsYou(participant)).toBe(false);
+    }
+    expect(runStatus({ ...queued, waiting: 'permission' }).fragment).toBe('tk-waiting');
+    expect(needsYou({ ...queued, waiting: 'question' })).toBe(true);
   });
 
   it('replaces only the finished review prompt when the issue is done', () => {

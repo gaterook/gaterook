@@ -465,6 +465,13 @@ public class DevelopmentAgents implements AutoCloseable {
     return lastUsedAccount().map(AgentAccounts.Account::id).orElse(null);
   }
 
+  /** A different provider's default or usual account, with no known sign-in or quota problem. */
+  Optional<AgentAccounts.Account> mergeFallback(String agent) {
+    return accounts.list(agent).stream().filter(a -> a.isDefault() || a.usual()).filter(this::canUseAccount)
+        .filter(a -> a.limitedUntil() == null || !a.limitedUntil().isAfter(clock.instant()))
+        .sorted(java.util.Comparator.comparing(AgentAccounts.Account::isDefault).reversed()).findFirst();
+  }
+
   private boolean canUseAccount(AgentAccounts.Account account) {
     if (!account.verified()) return false;
     AccountStatus.Result signIn = signIns.get(account.id());
