@@ -145,7 +145,7 @@ export class TasksPage {
   private readonly injector = inject(Injector);
   private readonly destroy = inject(DestroyRef);
 
-  /** `?dialog=new-issue` (the palette's New ticket) opens New ticket, `&where=github` on a GitHub connection. */
+  /** `?dialog=new-issue` opens New ticket, `&where=github` on a GitHub connection. */
   readonly dialog = input<string | undefined>();
   readonly where = input<string | undefined>();
   protected readonly newIssue = viewChild.required(GwNewIssue);
@@ -355,7 +355,7 @@ export class TasksPage {
       if (this.dialog() !== 'new-issue' || this.store.connections() === null) return;
       const where = this.where() ?? null;
       untracked(() => {
-        // Cleared, so the palette's New ticket opens it again from this page.
+        // Consume this deep link once.
         void this.router.navigate([], {
           queryParams: { dialog: null, where: null },
           queryParamsHandling: 'merge',

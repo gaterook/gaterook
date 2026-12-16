@@ -13,6 +13,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NavigationStart, Router } from '@angular/router';
 import {
   CreateMeta,
   CreatedIssue,
@@ -30,10 +32,13 @@ import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
 import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from '../task/draft-attachments';
 import { GwTaskComposer } from '../task/task-composer';
+import { GwTaskDraft } from '../task/task-draft';
+import { TaskDraftInput, TaskDraftStore, TaskPreparation } from '../task/task-draft.store';
 import { TaskStartAttachments } from '../task/task-start-attachments';
 import { GwIssueDescription, IssueEditorDraft } from './issue-description';
 import { base64Bytes, issueImageLimit } from './issue-image-limits';
 import { issueTitleLimit, preferredTaskType, priorityMark } from './issues.data';
+import { NewTicket } from './new-ticket';
 import { problem, trackerChoices } from './trackers.data';
 
 interface ScopeList {
@@ -52,7 +57,6 @@ export interface AgentIssueDraft {
 export interface IssueReviewFields extends AgentIssueDraft {
   readonly connection: string;
   readonly projectLabel: string | null;
-  readonly publishImages: boolean | null;
   readonly typeId: string;
   readonly picks: Readonly<Record<string, string>>;
   readonly checked: Readonly<Record<string, readonly string[]>>;
@@ -91,7 +95,7 @@ interface Picker {
 /** Creates an issue in one tracker project or repository, using the fields available at that destination. */
 @Component({
   selector: 'gw-new-issue',
-  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwTabs, GwTaskComposer, GwIssueDescription, GwDraftAttachments],
+  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwTabs, GwTaskComposer, GwTaskDraft, GwIssueDescription, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './new-issue.html',
 })
@@ -103,12 +107,15 @@ export class GwNewIssue {
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly injector = inject(Injector);
   private readonly handoff = inject(TaskStartAttachments);
+  private readonly router = inject(Router);
+  private readonly drafts = inject(TaskDraftStore);
+  protected readonly saved = this.drafts.progress;
+  protected readonly active = signal<TaskPreparation | null>(null);
+  protected readonly preparing = computed(() => this.agentDraft() ? null : this.active());
 
   private readonly owner = inject(DestroyRef);
-  /** The preparation page can follow publication to completion even when navigation destroys this dialog. */
-  readonly publishing = output<Promise<CreatedIssue>>();
   readonly created = output<CreatedIssue>();
-  readonly closed = output<IssueReviewFields | null>();
+  readonly closed = output<void>();
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
   protected readonly composer = viewChild(GwTaskComposer);
@@ -135,7 +142,7 @@ export class GwNewIssue {
   protected readonly checked = signal<Readonly<Record<string, readonly string[]>>>({});
   protected readonly another = signal(false);
   protected readonly busy = signal(false);
-  protected readonly locked = computed(() => !!this.composer()?.creating() || (!!this.agentDraft() && this.busy()));
+  protected readonly locked = computed(() => !!this.agentDraft() && this.busy());
   protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
@@ -324,6 +331,11 @@ export class GwNewIssue {
 
   constructor() {
     const menus = inject(MenuService);
+    inject(NewTicket).register(this, this.owner);
+    // Snapshot before the rich editor and its local images are torn down by navigation.
+    this.router.events.pipe(takeUntilDestroyed()).subscribe(event => {
+      if (event instanceof NavigationStart) this.saveReview();
+    });
     // The menu can already be open when the sprint list grows beyond the space under the button.
     afterRenderEffect(() => {
       if (menus.current?.panel.id === 'tk-new-sprint' && !this.sprints.isLoading()) menus.place();
@@ -331,11 +343,41 @@ export class GwNewIssue {
   }
 
   /** A task filter or deep link can supply the initial tracker connection. */
-  open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null,
-    review: IssueReviewFields | null = null): boolean {
-    if (this.locked()) return false;
+  open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null): boolean {
+    if (this.shown() || this.busy() || !this.trackers().length) return false;
+    this.shown.set(true);
+    this.loadForm(where, draft, null);
+    this.dialog().openAfterRender(opener);
+    return true;
+  }
+
+  protected prepare(input: TaskDraftInput): void {
+    if (this.active() || !this.ai()) return;
+    this.drafts.current.set(input);
+    this.resume(this.drafts.progress()!);
+  }
+
+  protected resume(draft: TaskPreparation): void {
+    if (draft.phase() === 'creating') return;
+    // Ignore any project and field reads from the initial form while the agent drafts.
+    this.scopeRead++;
+    this.metaRead++;
+    this.manualStarted.set(false);
+    this.active.set(draft);
+  }
+
+  protected review(draft: TaskPreparation): void {
+    if (draft !== this.preparing() || !this.dialog().element.open) return;
+    const edits = draft.reviewFields();
+    this.loadForm(edits?.connection ?? draft.input.connection, edits ?? {
+      scope: draft.input.scope, summary: draft.summary(), description: draft.generated()?.text ?? '',
+      editor: draft.generated(), files: draft.files(),
+    }, edits);
+    afterNextRender(() => this.host.querySelector<HTMLElement>('#tk-new-title')?.focus(), { injector: this.injector });
+  }
+
+  private loadForm(where: string | null, draft: AgentIssueDraft | null, review: IssueReviewFields | null): void {
     const trackers = this.trackers();
-    if (!trackers.length) return false;
     const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
     this.initialTracker.set(draft ? where ?? '' : preferred?.c.id ?? '');
     this.agentDraft.set(draft);
@@ -352,27 +394,24 @@ export class GwNewIssue {
     this.destinationValue.set('');
     this.meta.set(null);
     this.loadError.set(null);
-    this.shown.set(true);
-    this.dialog().openAfterRender(opener);
     const read = ++this.scopeRead;
     this.metaRead++;
     this.scopeLists.set(Object.fromEntries(trackers.map((t) => [t.c.id, null])));
     for (const t of trackers) void this.loadScopes(t.c.id, read);
-    return true;
   }
 
-  snapshot(): IssueReviewFields | null {
+  private saveReview(): void {
+    const active = this.active();
     const draft = this.agentDraft();
-    if (!draft) return null;
+    if (!active || !draft || active.phase() === 'creating') return;
     const destination = this.destination();
     const editor = this.editor()?.snapshot() ?? this.initialEditor();
-    return {
+    active.reviewFields.set({
       connection: destination?.tracker.c.id ?? this.initialTracker(), scope: destination?.scope.key ?? draft.scope,
       projectLabel: destination?.label ?? this.initialReview()?.projectLabel ?? null,
-      publishImages: destination ? this.withImages() : this.initialReview()?.publishImages ?? null,
       summary: this.title(), description: editor?.text ?? draft.description, files: draft.files, editor,
       typeId: this.typeId(), picks: this.picks(), checked: this.checked(),
-    };
+    });
   }
 
   protected onCancel(event: Event): void {
@@ -388,13 +427,14 @@ export class GwNewIssue {
   }
 
   protected onClosed(result: string): void {
-    const review = result === 'created' ? null : this.snapshot();
+    if (result !== 'created') this.saveReview();
+    this.active.set(null);
     this.scopeRead++;
     this.metaRead++;
     this.shown.set(false);
     this.agentDraft.set(null);
     this.initialReview.set(null);
-    this.closed.emit(review);
+    this.closed.emit();
   }
 
   protected removeAgentFile(file: DraftAttachment): void {
@@ -515,7 +555,7 @@ export class GwNewIssue {
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.ai()) {
-      await this.composer()?.prepare(e);
+      this.composer()?.prepare(e);
       return;
     }
     const where = this.where();
@@ -551,34 +591,46 @@ export class GwNewIssue {
         fields[p.field] = this.picks()[p.id];
       }
     }
+    const draft = this.active();
+    this.saveReview();
+    draft?.phase.set('creating');
     this.busy.set(true);
     this.error.set(null);
     try {
-      const request = this.api.createIssue({
+      const made = await this.api.createIssue({
         connection: where.c.id,
         scope: this.scopeKey(),
         type: type.id,
         summary: this.title().trim(),
         ...body,
         fields,
-      }).then(made => {
-        if (agentFiles?.length && made.ref.connectionId === where.c.id) {
-          const firstTaskImage = body.images.length - taskImages.length;
-          const files = filesForRun(agentFiles, publishImages, made.unconfirmedImageIndexes, firstTaskImage);
-          this.handoff.set(made.ref.connectionId, made.ref.key, files);
-        }
-        return made;
       });
-      this.publishing.emit(request);
-      const made = await request;
+      if (draft && draft === this.saved()) this.drafts.clear();
+      if (agentFiles?.length && made.ref.connectionId === where.c.id) {
+        const firstTaskImage = body.images.length - taskImages.length;
+        const files = filesForRun(agentFiles, publishImages, made.unconfirmedImageIndexes, firstTaskImage);
+        this.handoff.set(made.ref.connectionId, made.ref.key, files);
+      }
       const another = !agentFiles && opening === this.scopeRead && this.another();
       const masked = made.masked
         ? ` GateRook masked ${made.masked} ${made.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : '';
+      const route = this.router.createUrlTree(['/tasks/task'], {
+        queryParams: {
+          connection: made.ref.connectionId, key: made.ref.key,
+          ...(draft && { agent: draft.input.agent, account: draft.input.accountId }),
+        },
+      });
       this.toasts.show({
         tone: 'success',
         title: `${made.ref.key} created ${where.github ? 'on GitHub' : 'in Jira'}`,
-        body: `${agentFiles ? 'Opening the task for the agent.' : another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
+        body: `${another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
+        actions: [{
+          label: 'Open task', route,
+          onClick: another ? () => {
+            if (!this.owner.destroyed && opening === this.scopeRead) this.dialog().close();
+          } : undefined,
+        }],
       });
       if (made.warnings.length)
         this.toasts.show({
@@ -600,8 +652,9 @@ export class GwNewIssue {
         injector: this.injector,
       });
     } catch (err) {
+      draft?.phase.set('generated');
       const failure = issueCreationError(err);
-      if (opening === this.scopeRead) this.error.set(failure);
+      if (!this.owner.destroyed && opening === this.scopeRead) this.error.set(failure);
       else this.toasts.show({ tone: 'danger', title: failure.title, body: failure.detail });
     } finally {
       this.busy.set(false);

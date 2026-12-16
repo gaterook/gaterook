@@ -10,7 +10,7 @@
     [id]="p()"
     [attr.aria-labelledby]="p() + '-title'"
     [attr.aria-describedby]="p() + '-keys'"
-    (closed)="onClosed()"
+    (closed)="onClosed($event)"
   >
     <h2 class="gw-sr-only" [id]="p() + '-title'">Command palette</h2>
     <ng-container *ngTemplateOutlet="body" />

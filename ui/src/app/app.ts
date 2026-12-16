@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ViewContainerRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -29,6 +29,7 @@ import { GwThemeControl } from './kit/theme';
 import { GwToastRegion } from './kit/toast-region';
 import { ToastService } from './kit/toast.service';
 import { CoreStartingPage } from './pages/core-starting/core-starting.page';
+import { NewTicket } from './pages/tasks/new-ticket';
 import { GwAccountMenu } from './shell/account-menu';
 import { deepLinkUrl, uiOpenUrl } from './shell/deep-links';
 import { DesktopNoticeToasts } from './shell/desktop-notice-toasts';
@@ -263,6 +264,8 @@ export class App {
     this.core.warnings().map((w) => ({ ...w, icon: WARNING_ICONS[w.kind] ?? 'triangle-alert' })),
   );
   private readonly palette = viewChild(GwCommandPalette);
+  protected readonly newTicket = inject(NewTicket);
+  protected readonly ticketHost = viewChild.required('ticketOutlet', { read: ViewContainerRef });
   /** Whether the core has run once in this window: from then on the frame stays under the status screen. */
   protected readonly mounted = signal(false);
 

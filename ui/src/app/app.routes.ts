@@ -211,7 +211,7 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
-        // ?dialog=new-issue opens New ticket (the palette's action), as the kit's tasks.html?dialog=new-issue.
+        // Direct links with ?dialog=new-issue open New ticket on the workspace.
         matcher: taskWorkspaceMatcher,
         title: 'Tasks',
         data: data('Tasks'),
@@ -223,12 +223,7 @@ export const routes: Routes = [
         data: data('Tasks'),
         loadComponent: () => import('./pages/tasks/trackers.page').then((m) => m.TrackersPage),
       },
-      {
-        path: 'tasks/draft',
-        title: 'Prepare task',
-        data: data('Tasks'),
-        loadComponent: () => import('./pages/task/task-draft.page').then(m => m.TaskDraftPage),
-      },
+      { path: 'tasks/draft', pathMatch: 'full', redirectTo: '/tasks?dialog=new-issue' },
       {
         path: 'agents/skills',
         title: 'Skill sets',

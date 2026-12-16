@@ -179,7 +179,8 @@
       <router-outlet />
 
       @if (frame() === 'app') {
-        <gw-command-palette [address]="core.address()" />
+        <gw-command-palette [address]="core.address()" (newTicket)="newTicket.open(ticketHost())" />
+        <ng-container #ticketOutlet />
       }
     </main>
   </div>

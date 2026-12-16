@@ -1,5 +1,4 @@
 import { Injectable, computed, signal } from '@angular/core';
-import type { CreatedIssue } from '../../core/api/development.api';
 import type { DraftAttachment } from './draft-attachments';
 import type { IssueAdfNode } from '../tasks/issue-adf';
 import type { IssueEditorDraft } from '../tasks/issue-description';
@@ -17,7 +16,7 @@ export interface TaskDraftInput {
   readonly publishImages: boolean;
 }
 
-type Phase = 'new' | 'drafting' | 'question' | 'draft-error' | 'generated' | 'review' | 'creating' | 'opening' | 'created';
+type Phase = 'new' | 'drafting' | 'question' | 'draft-error' | 'generated' | 'creating';
 
 const LIST_ITEM = /^[ \t]*(?:[-*+•]|\d+[.)])[ \t]+\S/;
 
@@ -57,8 +56,6 @@ export class TaskPreparation {
   readonly summary = signal('');
   readonly generated = signal<IssueEditorDraft | null>(null);
   readonly reviewFields = signal<IssueReviewFields | null>(null);
-  readonly description = computed(() => this.reviewFields()?.description ?? this.generated()?.text ?? '');
-  readonly issue = signal<CreatedIssue['ref'] | null>(null);
   readonly error = signal<{ title: string; detail: string } | null>(null);
 
   constructor(readonly input: TaskDraftInput) {
@@ -71,7 +68,7 @@ export class TaskPreparation {
 export class TaskDraftStore {
   readonly current = signal<TaskDraftInput | null>(null);
 
-  /** A return to the page rejoins any request in flight, including creation in the tracker. */
+  /** Resume the same draft on reopening New ticket, even if the agent was still writing when it closed. */
   readonly progress = computed(() => {
     const input = this.current();
     return input ? new TaskPreparation(input) : null;

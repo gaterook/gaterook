@@ -5,7 +5,8 @@ import { CreatedIssue, DevelopmentApi, IssueDraftReply } from '../../core/api/de
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { provideKitIcons } from '../../kit/icons';
 import { JIRA } from './task.fixtures';
-import { TaskDraftPage } from './task-draft.page';
+import { ToastService } from '../../kit/toast.service';
+import { GwNewIssue } from '../tasks/new-issue';
 import { TaskDraftInput, TaskDraftStore } from './task-draft.store';
 import { TaskStartAttachments } from './task-start-attachments';
 
@@ -37,12 +38,17 @@ describe('Preparing a task from New ticket', () => {
   beforeAll(() => import('../tasks/issue-description'), 60000);
   let api: Record<'draftIssue' | 'createMeta' | 'createIssue' | 'scopes', ReturnType<typeof vi.fn>>;
   const kinds = signal([{ kind: 'jira', capabilities: { attachments: true, priority: true } }]);
-  const fixture = () => TestBed.createComponent(TaskDraftPage);
-  async function show(f: ComponentFixture<TaskDraftPage>) {
+  const fixture = () => TestBed.createComponent(GwNewIssue);
+  async function show(f: ComponentFixture<GwNewIssue>) {
     document.body.append(f.nativeElement);
     f.detectChanges();
     await f.whenStable();
-    return f.nativeElement as HTMLElement;
+    f.componentInstance.open();
+    await f.whenStable();
+    const el = f.nativeElement as HTMLElement;
+    click(el, 'Resume draft');
+    await f.whenStable();
+    return el;
   }
   function click(el: HTMLElement, text: string) {
     const button = [...el.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!;
@@ -89,7 +95,7 @@ describe('Preparing a task from New ticket', () => {
       providers: [
         provideRouter([{ path: 'overview', children: [] }]), provideKitIcons(), { provide: DevelopmentApi, useValue: api },
         { provide: DevelopmentStore, useValue: {
-          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds,
+          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds, agents: signal([]), runs: signal([]),
         } },
       ],
     });
@@ -110,12 +116,15 @@ describe('Preparing a task from New ticket', () => {
     expect(api.draftIssue).toHaveBeenCalledExactlyOnceWith({
       prompt: input.prompt, agent: 'codex', accountId: 'ac_1', clarifications: [], images: [before, after],
     });
-    first.destroy();
+    click(firstEl, 'Cancel');
+    await first.whenStable();
     writing.resolve(generated);
     await writing.promise;
     expect(api.createIssue).not.toHaveBeenCalled();
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
 
+    expect(firstEl.querySelector('dialog[open]')).toBeNull();
+    first.destroy();
     const second = fixture();
     const el = await show(second);
     const dialog = await reviewDialog(el);
@@ -141,19 +150,19 @@ describe('Preparing a task from New ticket', () => {
       description: expect.stringContaining('Match the refund to its receipt.'), images: [after], fields: {},
       descriptionDoc: { type: 'doc' },
     });
-    second.destroy();
-    const third = fixture();
-    const thirdEl = await show(third);
-    expect(thirdEl.textContent).toContain('Creating the issue');
-    expect(thirdEl.querySelector('dialog')).toBeNull();
+    await second.whenStable();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tk-new-create')?.getAttribute('aria-busy')).toBe('true');
+    click(dialog, 'Create');
+    expect(api.createIssue).toHaveBeenCalledTimes(1);
     creating.resolve(made);
-    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/tasks/task'], {
-      queryParams: { connection: 'tr_1', key: 'PAY-2', agent: 'codex', account: 'ac_1' }, replaceUrl: true,
-    }));
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
+    expect(TestBed.inject(ToastService).toasts()).toMatchObject([{
+      tone: 'success', timeout: 0, actions: [{ label: 'Open task' }],
+    }]);
     expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([log]);
-    third.destroy();
-    const lastEl = await show(fixture());
-    expect(lastEl.textContent).toContain('PAY-2 was created');
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
     expect(api.createIssue).toHaveBeenCalledTimes(1);
   }, 20000);
@@ -167,18 +176,18 @@ describe('Preparing a task from New ticket', () => {
       ...generated, description: description.replace('- Location', '\n \t\n- Location').replaceAll('\n', '\r\n'),
     });
     TestBed.inject(TaskDraftStore).current.set({ ...input, files: [] });
-    const el = await show(fixture());
+    const f = fixture();
+    const el = await show(f);
     const dialog = await reviewDialog(el);
-    const preview = () => el.querySelector('[aria-labelledby="draft-heading"] .draft-text')?.textContent;
-    expect.soft(preview()).toBe(description);
     // A blank paragraph already occupies a line. Extra margins on either side double the gap.
     const paragraphs = dialog.querySelectorAll('#tk-new-desc > p');
     expect(paragraphs[1].textContent).toBe('');
     for (const p of paragraphs) expect(getComputedStyle(p).marginBlock).toBe('0px');
     click(dialog, 'Cancel');
-    await vi.waitFor(() => expect(el.querySelector('button[aria-haspopup="dialog"]:enabled')).not.toBeNull());
-    expect.soft(preview()).toBe(description);
-    click(el, 'Review ticket fields');
+    await f.whenStable();
+    f.componentInstance.open();
+    await f.whenStable();
+    click(el, 'Resume draft');
     click(await reviewDialog(el), 'Create');
 
     const request = api.createIssue.mock.calls[0][0];
@@ -205,9 +214,9 @@ describe('Preparing a task from New ticket', () => {
       .mockRejectedValueOnce(new Error('The agent was unavailable.'));
     const f = fixture();
     const el = await show(f);
-    await vi.waitFor(() => expect(el.querySelector('form label')?.textContent).toContain('Which payment provider'));
+    await vi.waitFor(() => expect(el.querySelector('label[for=task-draft-answer]')?.textContent).toContain('Which payment provider'));
     expect(api.createIssue).not.toHaveBeenCalled();
-    const reply = el.querySelector('textarea')!;
+    const reply = el.querySelector<HTMLTextAreaElement>('#task-draft-answer')!;
     expect(document.activeElement).toBe(reply);
     el.querySelector<HTMLButtonElement>('[aria-label="Remove before.jpg"]')!.click();
     reply.value = 'The test provider';
@@ -234,8 +243,8 @@ describe('Preparing a task from New ticket', () => {
     api.draftIssue.mockReturnValueOnce(nextTurn.promise);
     const f = fixture();
     const el = await show(f);
-    await vi.waitFor(() => expect(el.querySelector('textarea')).not.toBeNull());
-    const reply = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    await vi.waitFor(() => expect(el.querySelector<HTMLTextAreaElement>('#task-draft-answer')).not.toBeNull());
+    const reply = el.querySelector<HTMLTextAreaElement>('#task-draft-answer')!;
     type(reply, '  ');
     pressEnter(reply, { shiftKey: true });
     type(reply, 'The second refund');
@@ -264,7 +273,8 @@ describe('Preparing a task from New ticket', () => {
     const dialog = await reviewDialog(await show(fixture()));
     expect(api.createIssue).not.toHaveBeenCalled();
     click(dialog, 'Create');
-    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
     expect(api.draftIssue.mock.calls[0][0].images).toEqual([before, after]);
     expect(api.createIssue.mock.calls[0][0].images).toEqual([]);
     expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual(input.files);
@@ -274,7 +284,8 @@ describe('Preparing a task from New ticket', () => {
     api.createIssue.mockResolvedValueOnce({ ...made, unconfirmedImageIndexes: [1], warnings: ['Screenshot 2 upload failed.'] });
     const dialog = await reviewDialog(await show(fixture()));
     click(dialog, 'Create');
-    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
     expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([input.files[1], log]);
   });
 
@@ -306,7 +317,8 @@ describe('Preparing a task from New ticket', () => {
     expect(api.createIssue).toHaveBeenCalledTimes(1);
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
     click(dialog, 'Create');
-    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
     expect(api.createIssue).toHaveBeenCalledTimes(2);
     expect(api.createIssue.mock.calls[1]).toEqual(api.createIssue.mock.calls[0]);
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
@@ -340,30 +352,27 @@ describe('Preparing a task from New ticket', () => {
     await vi.waitFor(() => expect(original.querySelector('img')?.getAttribute('src')).toBe(src));
     if (exit === 'Cancel') {
       click(dialog, 'Cancel');
-      await vi.waitFor(() => expect(el.querySelector('dialog')).toBeNull());
+      await vi.waitFor(() => expect(el.querySelector('dialog[open]')).toBeNull());
     } else {
       await TestBed.inject(Router).navigateByUrl('/overview');
     }
     expect(api.createIssue).not.toHaveBeenCalled();
     first.destroy();
 
+    if (exit === 'Cancel') {
+      const loadingScopes = pending<typeof scopes>();
+      api.scopes.mockReturnValue(loadingScopes.promise);
+      const interim = fixture();
+      const nextEl = await show(interim);
+      await vi.waitFor(() => expect(nextEl.querySelector('dialog[open]')?.textContent).toContain('Loading projects'));
+      click(nextEl, 'Cancel');
+      await interim.whenStable();
+      interim.destroy();
+      loadingScopes.resolve(scopes);
+    }
     const nextEl = await show(fixture());
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
     expect(api.createIssue).not.toHaveBeenCalled();
-    if (exit === 'Cancel') {
-      const loadingScopes = pending<typeof scopes>();
-      api.scopes.mockReturnValueOnce(loadingScopes.promise);
-      click(nextEl, 'Review ticket fields');
-      await vi.waitFor(() => expect(nextEl.querySelector('dialog[open]')?.textContent).toContain('Loading projects'));
-      click(nextEl.querySelector<HTMLDialogElement>('dialog[open]')!, 'Cancel');
-      await vi.waitFor(() => {
-        expect(nextEl.querySelector('dialog')).toBeNull();
-        expect(nextEl.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"].gw-btn--primary')?.disabled).toBe(false);
-      });
-      loadingScopes.resolve(scopes);
-      expect(api.createIssue).not.toHaveBeenCalled();
-    }
-    click(nextEl, 'Review ticket fields');
     const reopened = await reviewDialog(nextEl);
     expect(reopened.querySelector<HTMLInputElement>('#tk-new-title')?.value).toBe('Reviewed refund receipt');
     expect(reopened.querySelector('#tk-new-desc')?.textContent).toContain('receipt_id');
@@ -383,13 +392,22 @@ describe('Preparing a task from New ticket', () => {
     });
   }, 20000);
 
-  it('opens Overview from a draft link that has no request in this window', async () => {
-    TestBed.inject(TaskDraftStore).clear();
-    const el = await show(fixture());
-    expect(el.textContent).toContain('No task draft in this window');
-    // Overview has no prompt of its own: a task is described in its New ticket, as on Tasks.
-    expect(el.querySelector('.gw-empty__text')?.textContent).toBe('Describe a task in New ticket to prepare a new issue.');
-    expect(el.querySelector('.gw-empty a')?.getAttribute('href')).toBe('/overview');
-    expect(api.draftIssue).not.toHaveBeenCalled();
+  it('leaves a fresh form alone when a cancelled request finishes late', async () => {
+    const writing = pending<IssueDraftReply>();
+    api.draftIssue.mockReturnValueOnce(writing.promise);
+    const f = fixture();
+    const el = await show(f);
+    click(el, 'Cancel');
+    await f.whenStable();
+    f.componentInstance.open();
+    await f.whenStable();
+    const prompt = el.querySelector<HTMLTextAreaElement>('#tk-new-text')!;
+    type(prompt, 'New request');
+    writing.resolve(generated);
+    await f.whenStable();
+    expect(el.querySelector('#tk-new-text')).toBe(prompt);
+    expect(prompt.value).toBe('New request');
+    expect(api.createIssue).not.toHaveBeenCalled();
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
   });
 });

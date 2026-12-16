@@ -75,7 +75,10 @@ export class TaskWorkspacePage {
   private readonly destroy = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly newIssue = viewChild(GwNewIssue);
-  protected readonly pane = signal<Pane>('chat');
+  // Direct task links reuse this workspace. Reveal the new chat even when the list covered the previous one.
+  protected readonly pane = linkedSignal({
+    source: () => [this.connection(), this.key()], computation: (): Pane => 'chat',
+  });
   protected readonly query = signal('');
   protected readonly attentionOnly = signal(false);
   protected readonly siteFilter = linkedSignal({
@@ -402,6 +405,8 @@ export class TaskWorkspacePage {
     const row = connection && key ? this.rows().find(row => row.issue.connectionId === connection && row.issue.key === key) : null;
     return row && row.issue.status !== 'Unavailable' ? row.issue : null;
   });
+  // Creating the first ticket should populate the list without opening its detail.
+  private readonly keepUnselected = linkedSignal({ source: this.key, computation: () => false });
   protected readonly selected = computed<IssueRef | null>(() => {
     const key = this.key();
     const connection = this.connection();
@@ -416,6 +421,7 @@ export class TaskWorkspacePage {
       if (matches.length === 1) return matches[0].issue;
       return this.sources().length === 1 ? { connectionId: this.sources()[0].id, key } : null;
     }
+    if (this.keepUnselected()) return null;
     const first = (row: { readonly issue: Issue }) => !connection || row.issue.connectionId === connection;
     return (this.inThisView().find(first) ?? this.rows().find(first))?.issue ?? null;
   });
@@ -511,6 +517,11 @@ export class TaskWorkspacePage {
     this.known.remember(issue);
     this.listing.updateIssue(issue);
     this.doneListing.updateIssue(issue);
+  }
+
+  protected onCreated(): void {
+    if (!this.selected()) this.keepUnselected.set(true);
+    this.listing.refresh();
   }
 
   protected select(issue: IssueRef): void {
