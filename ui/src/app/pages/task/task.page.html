@@ -449,31 +449,36 @@
     @if (workspace()) {
       <gw-task-delivery [run]="r" [items]="items()" [busy]="!!busy() || publicationPending()"
         [pendingReply]="!!replyTarget() || !!approvals()" (askInChat)="askInChat()" (sent)="pull()" />
-      <section class="work-section" aria-labelledby="tk-changes-t">
+      @let shown = visibleRepositoryIds();
+      @let readingChanges = !diff() && !diffError() && r.state !== 'changed' && !!r.worktree;
+      <section class="work-section" aria-labelledby="tk-changes-t"
+        [hidden]="!shown.size && !changedCount() && !diffError() && !readingChanges">
         <h3 id="tk-changes-t">Changes</h3>
         @if (diffError(); as error) {
           <p class="gw-text-small gw-fg-danger" role="alert">{{ error.title }} {{ error.detail }}</p>
         }
         @if (repositoryRows().length) {
-          <ul class="work-details-stack">
+          <ul class="work-details-stack" [hidden]="!shown.size">
             @for (repo of repositoryRows(); track repo.key) {
               @let name = fileName(multiRepo ? repo.worktree : repo.folder);
-              <li>
-                <gw-repository-pr [run]="r" [repo]="repo" [name]="name" [plan]="planError() ? null : plan()"
-                  [publish]="publishWithAgent" [activity]="pullActivity()" [enabled]="showActions() && !busy() && !publicationPending()">
-                  <ng-container [ngTemplateOutlet]="diffButton"
-                    [ngTemplateOutletContext]="{ $implicit: repo.totals, name, scope: repo.scope, available: repo.hasFiles }" />
+              <li [hidden]="!shown.has(repo.id)">
+                <gw-repository-pr [run]="r" [repo]="repo" [hasFiles]="repo.hasFiles" [name]="name" [plan]="planError() ? null : plan()"
+                  [publish]="publishWithAgent" [activity]="pullActivity()" [enabled]="showActions() && !busy() && !publicationPending()"
+                  (focusOutside)="focusAfterPull()">
+                  @if (repo.hasFiles) {
+                    <ng-container [ngTemplateOutlet]="diffButton"
+                      [ngTemplateOutletContext]="{ $implicit: repo.totals, name, scope: repo.scope }" />
+                  }
                 </gw-repository-pr>
               </li>
             }
           </ul>
-        } @else if (changedCount()) {
+        }
+        @if (!shown.size && changedCount()) {
           <ng-container [ngTemplateOutlet]="diffButton"
-            [ngTemplateOutletContext]="{ $implicit: diff(), name: fileName(r.folder ?? ''), scope: null, available: true }" />
-        } @else if (!diffError()) {
-          @if (diff()) {<p class="gw-text-small gw-fg-muted">No changes in the worktree.</p>}
-          @else if (r.state === 'changed' || !r.worktree) {<p class="gw-text-small gw-fg-muted">No worktree changes reported.</p>}
-          @else {<p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>}
+            [ngTemplateOutletContext]="{ $implicit: diff(), name: fileName(r.folder ?? ''), scope: null }" />
+        } @else if (!shown.size && readingChanges) {
+          <p class="gw-text-small gw-fg-muted" role="status">Reading changes…</p>
         }
       </section>
       <ng-container [ngTemplateOutlet]="quickActions" />
@@ -594,13 +599,12 @@
   }
 </ng-template>
 
-<ng-template #diffButton let-totals let-name="name" let-scope="scope" let-available="available">
+<ng-template #diffButton let-totals let-name="name" let-scope="scope">
   <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff"
-    [attr.aria-label]="(name ? 'View diff for ' + name : 'View diff') + (totals ? ', ' + totals.insertions + ' added, ' + totals.deletions + ' removed' : '')"
-    [title]="name" [disabled]="!available" (click)="openDiff($any($event.currentTarget), scope)">
+    [attr.aria-label]="(name ? 'View diff for ' + name : 'View diff') + ', ' + totals.insertions + ' added, ' + totals.deletions + ' removed'"
+    [title]="name" (click)="openDiff($any($event.currentTarget), scope)">
     <svg lucideIcon="file-diff" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
-    @if (totals) {<ng-container [ngTemplateOutlet]="lineTotals" [ngTemplateOutletContext]="{ $implicit: totals }" />}
-    @else {<span class="gw-fg-muted">…</span>}
+    <ng-container [ngTemplateOutlet]="lineTotals" [ngTemplateOutletContext]="{ $implicit: totals }" />
   </button>
 </ng-template>
 <ng-template #lineTotals let-totals>
