@@ -9,6 +9,28 @@ struct PermissionChecks {
         precondition(!neither.complete && !neither.allows(.screen) && !neither.allows(.control))
         precondition(screen.allows(.screen) && !screen.complete && !screen.allows(.control))
         precondition(both.complete && both.allows(.screen) && both.allows(.control))
+        // A modal helper can retain an old privacy decision. Consume the latest independent
+        // preflight without blocking the window or keeping a grant after revocation.
+        let pipe = Pipe()
+        var live = neither
+        func update(_ values: [UInt8]) {
+            pipe.fileHandleForWriting.write(Data(values))
+            precondition(live.refresh(from: pipe.fileHandleForReading.fileDescriptor))
+        }
+        precondition(live.refresh(from: pipe.fileHandleForReading.fileDescriptor))
+        precondition(live == neither)
+        update([screen.status])
+        precondition(live == screen && live.allows(.screen))
+        update([both.status, MacGrants(control: true, screen: false).status])
+        precondition(!live.screen && live.control)
+        update([both.status])
+        precondition(live.complete)
+        update([0xff])
+        precondition(live == neither)
+        update([screen.status])
+        pipe.fileHandleForWriting.closeFile()
+        precondition(!live.refresh(from: pipe.fileHandleForReading.fileDescriptor))
+        precondition(live == neither)
         precondition(MacPermission.control.settings.absoluteString.hasSuffix("?Privacy_Accessibility"))
         precondition(MacPermission.screen.settings.absoluteString.hasSuffix("?Privacy_ScreenCapture"))
 

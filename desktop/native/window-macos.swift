@@ -282,9 +282,13 @@ func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) th
 private struct WindowMain {
     @MainActor
     static func setup(_ args: [String]) throws {
-        guard ["--enable", "--review", "--screen-access", "--control-access", "--task-screen", "--task-control"].contains(args[1]),
+        guard ["--enable", "--review", "--permissions", "--screen-access", "--control-access", "--task-screen", "--task-control"].contains(args[1]),
               let pid = pid_t(args[2]), pid > 1, trustedWindowCaller(pid),
               let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { throw Failure.invalid }
+        if args[1] == "--permissions" {
+            FileHandle.standardOutput.write(Data([MacGrants().status]))
+            return
+        }
         if args[1] == "--screen-access" || args[1] == "--control-access" {
             let granted = args[1] == "--screen-access" ? CGPreflightScreenCaptureAccess() : AXIsProcessTrusted()
             guard granted else { throw Failure.permission }
@@ -297,7 +301,9 @@ private struct WindowMain {
         NSApp.setActivationPolicy(.accessory)
         NSApp.finishLaunching()
         guard PermissionPanel(bundle: bundle, grants: grants, task: task).run() else { throw Failure.denied }
-        guard trustedWindowCaller(pid), MacGrants().allows(task ?? .screen) else { throw Failure.permission }
+        // Main verifies the requested permission in a fresh helper after Continue. An action
+        // still checks its own permission here before touching a window or sharing a display.
+        guard trustedWindowCaller(pid) else { throw Failure.invalid }
     }
 
     static func main() async {

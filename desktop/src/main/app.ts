@@ -63,6 +63,8 @@ import { APP_URL, createAppWindow, hardenAllContents, safeUrl, type AppWindow } 
 /** Replaced by esbuild: true in a development bundle, false in a release (scripts/build.mjs). */
 declare const __GW_DEV_BUILD__: boolean;
 const DEV_BUILD = typeof __GW_DEV_BUILD__ === 'boolean' ? __GW_DEV_BUILD__ : false;
+const macDevCwd = typeof __GW_DEV_BUILD__ === 'boolean' && __GW_DEV_BUILD__
+  && !app.isPackaged && process.platform === 'darwin' && process.env['GW_DEV_LAUNCH_CWD'];
 
 /** The Windows AppUserModelID: electron-builder's appId, so notifications belong to the installed app. */
 export const APP_ID = 'ai.msrv.gaterook.desktop';
@@ -78,6 +80,11 @@ const REVIEWS: Readonly<Record<DetailedKind, readonly [string, string]>> = {
 };
 
 export function main(): Desktop | null {
+  // Launch Services starts the app in /, while relative development paths belong to the caller.
+  if (macDevCwd && __GW_DEV_BUILD__) {
+    process.chdir(macDevCwd);
+    delete process.env['GW_DEV_LAUNCH_CWD'];
+  }
   const layout = resolveLayout({ devBuild: DEV_BUILD, packaged: app.isPackaged, appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath, homedir: homedir(), platform: process.platform, env: process.env });
   const log = createLogger(layout.home, layout.dev);
@@ -119,6 +126,11 @@ export function main(): Desktop | null {
   app.on('before-quit', (event) => desktop.beforeQuit(event));
   // A terminal's Ctrl+C or the system's SIGTERM quits like the menu does: the core is stopped, not orphaned.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => app.quit());
+  if (macDevCwd && __GW_DEV_BUILD__) {
+    // The development launcher owns the other end of this private pipe. Stop on Ctrl+C or launcher exit.
+    process.stdin.on('data', () => app.quit());
+    process.stdin.once('end', () => app.quit());
+  }
   // A bug in main is logged, not shown as Electron's modal error box (which would hold the app, and the core's
   // clients, behind a dialog nobody may be there to close).
   process.on('uncaughtException', (e) => log(`uncaught: ${e.stack ?? e.message}`));
@@ -404,8 +416,9 @@ export class Desktop {
         }, id => this.send(IPC.computerUseAccessChanged, id));
     }
     this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
-      // A development run reads with the permissions of the app that started it, which macOS names instead.
-      environment: { platform: process.platform, home: homedir(), env: process.env, app: app.isPackaged ? app.getName() : undefined },
+      // Launch Services attributes file access to the signed development bundle too.
+      environment: { platform: process.platform, home: homedir(), env: process.env,
+        app: app.isPackaged ? app.getName() : macDevCwd ? 'GateRook' : undefined },
       keys: (source) => browserKeys(source, { platform: process.platform,
         helper: process.platform === 'darwin' ? join(native, 'gaterook-browser-key') : null }),
       openSettings: () => shell.openExternal(MAC_FILES_AND_FOLDERS) });

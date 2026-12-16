@@ -14,12 +14,13 @@
 // `mvn -B -ntp -pl app -am -DskipTests -Pall-bundled package` for app/target/app.jar. The development build keeps its own
 // Chromium profile in <home>/electron and its own Keychain entry ("GateRook Dev Safe Storage"); it never registers
 // itself at login or as the gaterook:// handler. Ctrl+C quits; the core follows (stdin EOF).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareDevRuntime } from './dev-runtime.mjs';
+import { launchDevRuntime } from './dev-launch.mjs';
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(desktop, '..');
@@ -39,8 +40,12 @@ const jar = join(repo, 'app', 'target', 'app.jar');
 // development bundle is kept: a release one ignores the development variables, GW_HOME among them (build.mjs tells the
 // two apart by the same marker).
 const bundle = join(desktop, 'dist', 'main.cjs');
-const keepBundle = flag('--no-build') && existsSync(bundle)
-  && readFileSync(bundle, 'utf8').includes('GW_DEV_ALLOW_NO_SANDBOX');
+const existing = flag('--no-build') && existsSync(bundle) ? readFileSync(bundle, 'utf8') : '';
+const keepBundle = existing.includes('GW_DEV_ALLOW_NO_SANDBOX');
+if (keepBundle && process.platform === 'darwin' && !existing.includes('GW_DEV_LAUNCH_CWD')) {
+  console.error('This macOS dev build predates the current launcher. Stop other instances and run once without --no-build.');
+  process.exit(1);
+}
 if (!keepBundle && spawnSync(process.execPath, [join(desktop, 'scripts', 'build.mjs')], { stdio: 'inherit' }).status !== 0) {
   process.exit(1);
 }
@@ -66,9 +71,4 @@ if (binary) {
 }
 console.log(`[dev] home ${home}; core ${binary ?? jar}${keepBundle ? '; desktop/dist as built (--no-build)' : ''}`);
 const runtime = prepareDevRuntime(electron, join(desktop, '.dev', 'runtime'));
-const child = spawn(runtime, [desktop, ...(process.env.GW_DEV_ALLOW_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
-  { env, stdio: 'inherit' });
-const stop = () => child.kill('SIGTERM');
-process.on('SIGINT', stop);
-process.on('SIGTERM', stop);
-child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+launchDevRuntime(runtime, [desktop, ...(env.GW_DEV_ALLOW_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])], env);

@@ -23,6 +23,28 @@ struct MacGrants: Equatable {
     var complete: Bool { control && screen }
 
     func allows(_ permission: MacPermission) -> Bool { permission == .control ? control : screen }
+
+    // One ASCII digit per preflight on the private pipe. Screen Recording and Accessibility
+    // are independent. The panel uses these snapshots only for display and navigation.
+    var status: UInt8 { UInt8(ascii: "0") + (screen ? 1 : 0) + (control ? 2 : 0) }
+
+    mutating func refresh(from fd: Int32) -> Bool {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        var bytes = [UInt8](repeating: 0, count: 64)
+        // Never block the modal run loop. Drain queued changes before showing the result.
+        while true {
+            let ready = poll(&descriptor, 1, 0)
+            if ready == 0 { return true }
+            let count = ready > 0 ? read(fd, &bytes, bytes.count) : -1
+            guard count > 0 else {
+                self = MacGrants(control: false, screen: false)
+                return false
+            }
+            let value = bytes[count - 1]
+            screen = value == UInt8(ascii: "1") || value == UInt8(ascii: "3")
+            control = value == UInt8(ascii: "2") || value == UInt8(ascii: "3")
+        }
+    }
 }
 
 // Window Server coordinates start at the top left of the primary screen. Before Accessibility is
@@ -250,7 +272,9 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private func render() {
         let view = PermissionContent(bundle: bundle, grants: grants, selection: selected, failed: failed,
             select: { [weak self] in self?.choose($0) }, finish: { [weak self] in
-                guard let self, self.selected == nil, MacGrants().allows(self.task ?? .screen) else { return }
+                guard let self, self.selected == nil else { return }
+                self.refresh()
+                guard self.grants.allows(self.task ?? .screen) else { return }
                 NSApp.stopModal(withCode: .OK)
             }, task: task)
         if let host = panel.contentView as? NSHostingView<PermissionContent> {
@@ -307,9 +331,12 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     }
 
     @objc private func refresh() {
-        let current = MacGrants()
-        if current != grants {
-            grants = current
+        let previous = grants
+        guard grants.refresh(from: STDIN_FILENO) else {
+            NSApp.stopModal(withCode: .cancel)
+            return
+        }
+        if grants != previous {
             if let selected, grants.allows(selected) { choose(nil) }
             else { render() }
         }
