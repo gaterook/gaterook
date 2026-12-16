@@ -1940,11 +1940,98 @@ describe('Task: completed agent turn', () => {
     title: 'fix(search): keep broader titles on mobile', additions: 686, deletions: 39,
     headSha: 'b'.repeat(40), draft: false, state: 'open' };
   const pullMenu = (row: Element, n = 42) => row.querySelector('button[aria-label^="Actions for PR #' + n + ' "]');
+  const workspaceDiff = {
+    ...DIFF,
+    files: DIFF.files.map((file, index) => ({ ...file, path: repositories[index].id + '/' + file.path })),
+    repositoryPatches: [
+      { id: 'app', prefix: 'app', offset: 0, length: RETRY_PATCH.length, insertions: 12, deletions: 2 },
+      { id: 'web', prefix: 'web', offset: RETRY_PATCH.length, length: TEST_PATCH.length, insertions: 2, deletions: 1 },
+    ],
+  } satisfies RunDiff;
+  const cleanDiff: RunDiff = {
+    ...DIFF, files: [], diff: '', uncommitted: false, insertions: 0, deletions: 0,
+    repositoryPatches: workspaceDiff.repositoryPatches.map(({ id, prefix }) =>
+      ({ id, prefix, offset: 0, length: 0, insertions: 0, deletions: 0 })),
+  };
+  const changes = '[aria-labelledby="tk-changes-t"]:not([hidden])';
   const setupRepos = () => {
     api['runs'].mockResolvedValue([idle({ repositories })]);
+    api['runDiff'].mockResolvedValue(workspaceDiff);
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: plans });
     api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories, state: 'working' }), warnings: [] });
   };
+
+  it.each([1, 2])('hides workspace Changes when all repositories are clean and no PR is open (count: %i)', async count => {
+    setupRepos();
+    api['runs'].mockResolvedValue([idle({ repositories: repositories.slice(0, count) })]);
+    api['runDiff'].mockResolvedValue(count === 1 ? { ...cleanDiff, repositoryPatches: [] } : cleanDiff);
+    api['repositoryPull'].mockImplementation(async (_id, repo) =>
+      ({ pull: repo === 'web' ? { ...pull, state: 'merged' } : null }));
+    const { el } = await open(workspace);
+    expect(el.querySelector(changes)).toBeNull();
+    expect(el.querySelector('gw-repository-pr .gw-btn-group')).toBeNull();
+    expect(el.querySelector('#tk-review-merge')).not.toBeNull();
+  });
+
+  it('updates workspace Changes by changed file, including a binary file with zero line counts', async () => {
+    setupRepos();
+    api['runDiff'].mockResolvedValue({
+      ...cleanDiff, files: [{ ...file('web/app/icon.png', 0, 0), binary: true }], uncommitted: true,
+    });
+    const { el, click, text, settle } = await open(workspace);
+    const rows = () => el.querySelectorAll(changes + ' li:not([hidden]) gw-repository-pr');
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].querySelector('.gw-btn-group')?.getAttribute('aria-label')).toContain('acme/web');
+    expect(text('.gw-fg-success', rows()[0])).toBe('+0');
+    expect(text('.gw-fg-danger', rows()[0])).toBe('−0');
+    await click(rows()[0].querySelector('[aria-controls="tk-diff"]'));
+    expect(text('#tk-diff .gw-diff__filename')).toContain('icon.png');
+    await click(el.querySelector('#tk-diff button[aria-label="Close"]'));
+    api['runDiff'].mockResolvedValue(cleanDiff);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(el.querySelector(changes)).toBeNull();
+    api['runDiff'].mockResolvedValue(workspaceDiff);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(rows()).toHaveLength(2);
+  });
+
+  it.each(['Dismiss', 'Merge PR'])('keeps only the verified PR in workspace Changes without files until %s', async action => {
+    setupRepos();
+    api['runDiff'].mockResolvedValue(cleanDiff);
+    const verified = { ...pull, base: 'release/2.4', draft: action === 'Dismiss' };
+    api['mergePull'].mockResolvedValue({ ...verified, state: 'merged' });
+    let finish!: (value: unknown) => void;
+    api['repositoryPull'].mockImplementation(async (_id, repo) => repo === 'web'
+      ? new Promise(resolve => { finish = resolve; }) : { pull: null });
+    const { el, click, button, settle } = await open(workspace);
+    expect(el.querySelector(changes)).toBeNull();
+    finish({ pull: verified,
+      otherPulls: [{ ...pull, number: 43, url: pull.url.replace('/42', '/43'), state: 'closed' }] });
+    await settle();
+    const section = el.querySelector(changes)!;
+    expect(section.querySelectorAll('article')).toHaveLength(1);
+    expect(section.querySelector('article')?.closest('[hidden]')).toBeNull();
+    expect(section.querySelector('[role="status"]')?.textContent).toContain(verified.draft ? 'Draft' : 'Open');
+    expect(section.querySelector('[aria-controls="tk-diff"], .gw-btn-group')).toBeNull();
+    await click(pullMenu(section));
+    await click(button(action, section));
+    if (action === 'Merge PR') await click(section.querySelector('dialog[open] .gw-btn--danger'));
+    expect(el.querySelector(changes)).toBeNull();
+    expect(document.activeElement?.id).toBe('tk-review-t');
+  });
+
+  it('returns focus to the remaining repository after dismissing a PR without files', async () => {
+    setupRepos();
+    api['runDiff'].mockResolvedValue({ ...workspaceDiff, files: [workspaceDiff.files[0]] });
+    api['repositoryPull'].mockImplementation(async (_id, repo) => ({ pull: repo === 'web' ? pull : null }));
+    const { el, click, button } = await open(workspace);
+    const section = el.querySelector(changes)!;
+    await click(pullMenu(section));
+    await click(button('Dismiss', section));
+    expect(document.activeElement).toBe(section.querySelector('[aria-controls="tk-diff"]'));
+  });
 
   it.each(['regular', 'draft', 'manual'] as const)('requests a %s PR for only the chosen Changes repository', async mode => {
     setupRepos();
@@ -2501,9 +2588,11 @@ describe('Task: completed agent turn', () => {
 
   it.each(['empty', 'error'])('keeps the guide available with an %s diff without suggesting staging', async state => {
     if (state === 'error') api['runDiff'].mockRejectedValue(new Error('Unavailable'));
-    else api['runDiff'].mockResolvedValue({ ...DIFF, files: [], diff: '' });
+    else api['runDiff'].mockResolvedValue(cleanDiff);
     const { el, click, button } = await open('/tasks/task?workspace=true&connection=tc_1&key=ORD-482');
-    expect(button('View diff', el.querySelector('[aria-labelledby="tk-changes-t"]')!)).toBeNull();
+    if (state === 'empty') expect(el.querySelector(changes)).toBeNull();
+    else expect(el.querySelector(changes + ' [role="alert"]')?.textContent).toContain('The changes didn’t load');
+    expect(el.querySelector(changes + ' [aria-controls="tk-diff"]')).toBeNull();
     await click(el.querySelector('[aria-controls="tk-more"]'));
     const more = el.querySelector('#tk-more')!;
     expect(button('Staging options', more)).toBeNull();

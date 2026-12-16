@@ -1,5 +1,5 @@
 @let rows = visible();
-@if (!rows.length) {
+@if (hasFiles() && !rows.length) {
   <div class="gw-section__title">
     <ng-content />
     <div class="gw-toolbar gw-toolbar__end gw-menu-host">

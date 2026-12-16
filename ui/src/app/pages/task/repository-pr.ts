@@ -1,7 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import {
   ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input,
-  signal, untracked, viewChild,
+  output, signal, untracked, viewChild,
 } from '@angular/core';
 import { DevelopmentApi, RepositoryPull, Run, RunActions, RunItem } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
@@ -50,13 +50,16 @@ export function pullActivity(previous: ReadonlyMap<string, number>, items: reado
 export class GwRepositoryPr {
   readonly run = input.required<Run>();
   readonly repo = input.required<NonNullable<Run['repositories']>[number]>();
+  readonly hasFiles = input.required<boolean>();
   readonly name = input.required<string>();
   readonly plan = input.required<RunActions | null>();
   readonly activity = input.required<ReadonlyMap<string, number>>();
   readonly enabled = input.required<boolean>();
   readonly publish = input.required<(request: ReviewBranches) => Promise<boolean>>();
+  readonly focusOutside = output<void>();
 
   private readonly api = inject(DevelopmentApi);
+  private readonly host: HTMLElement = inject(ElementRef).nativeElement;
   private readonly drafts = inject(RunMessageDrafts);
   private readonly desktop = inject(DesktopBridge);
   private readonly owner = inject(DestroyRef);
@@ -94,11 +97,12 @@ export class GwRepositoryPr {
   protected readonly error = signal('');
   private readonly session = computed(() => this.drafts.for(this.run()));
   private readonly pulls = signal<readonly RepositoryPull[]>([]);
-  protected readonly visible = computed(() => {
+  private readonly relevant = computed(() => this.hasFiles() ? this.pulls() : this.pulls().filter(pr => pr.state === 'open'));
+  readonly visible = computed(() => {
     const hidden = this.session().dismissedPulls();
-    return this.pulls().filter(pr => !hidden.has(this.repo().id + ':' + pr.url));
+    return this.relevant().filter(pr => !hidden.has(this.repo().id + ':' + pr.url));
   });
-  protected readonly hasHidden = computed(() => this.visible().length < this.pulls().length);
+  protected readonly hasHidden = computed(() => this.visible().length < this.relevant().length);
   protected readonly hasTargetPull = computed(() =>
     this.pulls().some(pr => pr.state === 'open' && pr.base === this.branch()));
   private awaitingForm = false;
@@ -107,7 +111,7 @@ export class GwRepositoryPr {
   protected readonly disabled = computed(() => this.busy() || !this.enabled() || !this.idle() || !this.reviewedOrigin());
   protected readonly blocked = computed(() => {
     const target = this.target();
-    return this.disabled() || !target?.pr || !!target.pr.problem || !this.branch() || this.hasTargetPull();
+    return !this.hasFiles() || this.disabled() || !target?.pr || !!target.pr.problem || !this.branch() || this.hasTargetPull();
   });
   protected readonly hintText = computed(() => {
     if (!this.idle()) return 'Wait for the agent to finish its turn.';
@@ -204,7 +208,11 @@ export class GwRepositoryPr {
   }
 
   private focusActions(): void {
-    afterNextRender(() => (this.primary() ?? this.firstMenu())?.nativeElement.focus(), { injector: this.injector });
+    afterNextRender(() => {
+      const target = this.primary() ?? this.firstMenu();
+      if (target) target.nativeElement.focus();
+      else this.focusOutside.emit();
+    }, { injector: this.injector });
   }
 
   protected restore(): void {
@@ -300,6 +308,10 @@ export class GwRepositoryPr {
         return;
       }
       this.pulls.update(pulls => pulls.map(item => item === pr ? result : item));
+      // The user may already have moved on while GitHub was merging.
+      if (!this.hasFiles() && result.state !== 'open' && this.host.contains(this.host.ownerDocument.activeElement)) {
+        this.focusActions();
+      }
     } catch (e) {
       if (!this.owner.destroyed && this.pulls().includes(pr)) {
         this.report(e, kind === 'merge' ? 'Could not merge the pull request' : 'Could not convert to draft');

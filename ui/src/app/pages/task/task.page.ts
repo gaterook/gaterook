@@ -17,6 +17,7 @@ import {
   signal,
   untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -610,13 +611,22 @@ export class TaskPage {
       const multi = repos.length > 1;
       const totals = multi ? diff?.repositoryPatches?.find(part => part.id === repo.id) : diff;
       const hasFiles = totals && 'prefix' in totals
-        ? diff?.files.some(file => file.path.startsWith(totals.prefix + '/'))
+        ? !!diff?.files.some(file => file.path.startsWith(totals.prefix + '/'))
         : !!totals?.files.length;
       return {
         ...repo, key: [run.id, run.agentGeneration, repo.id, repo.branch, repo.baseBranch].join(':'),
         totals, hasFiles, scope: multi ? repo.id : null,
       };
     }) ?? [];
+  });
+  // Keep each lookup mounted so a PR opened by the agent can appear after an empty diff.
+  private readonly pullRows = viewChildren(GwRepositoryPr);
+  protected readonly visibleRepositoryIds = computed(() => {
+    const ids = new Set(this.repositoryRows().filter(repo => repo.hasFiles).map(repo => repo.id));
+    for (const row of this.pullRows()) {
+      if (row.visible().length) ids.add(row.repo().id);
+    }
+    return ids;
   });
   protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
   /** The issue's pictures the start review offers, as the From card shows them. */
@@ -1554,6 +1564,12 @@ export class TaskPage {
     const byId = new Map(this.items().map((i) => [i.itemId, i]));
     for (const i of items) byId.set(i.itemId, i);
     this.items.set([...byId.values()].sort((a, b) => a.position - b.position));
+  }
+
+  protected focusAfterPull(): void {
+    this.pageEl.querySelector<HTMLElement>(
+      '[aria-labelledby="tk-changes-t"] li:not([hidden]) button, #tk-review-t, button[aria-controls="tk-run"]',
+    )?.focus();
   }
 
   /** One read at a time: changes while it reads ask for one more after it, not one each. */
