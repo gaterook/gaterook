@@ -351,6 +351,7 @@
   @if (r && canCompose()) {
     @let target = replyTarget();
     <form gwRunComposer [run]="r" [usage]="usage()" [agent]="agentName()" [sticky]="!workspace()" [attr.aria-describedby]="workspace() ? 'tk-reply-recipient' : null"
+      [replySeq]="turnOpen() && !r.pendingWork && itemsState() === 'ready' ? r.replySeq ?? null : null"
       [question]="target?.refusal ? null : target?.itemId ?? null"
       [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
       [review]="ph === 'review'" [asked]="retryShown() ? 'usage-limit' : null" [confirmBypass]="confirmBypass"

@@ -21,6 +21,7 @@ import { item, run } from './task.fixtures';
     [usage]="usage()"
     [agent]="agent()"
     [review]="review()"
+    [replySeq]="replySeq()"
     [question]="question()"
     [refusal]="refusal()"
     [confirmBypass]="confirm"
@@ -33,6 +34,7 @@ class Host {
   readonly usage = signal<RunUsage | null>(null);
   readonly agent = signal('Claude Code');
   readonly review = signal(false);
+  readonly replySeq = signal<number | null>(null);
   readonly question = signal<string | null>(null);
   readonly refusal = signal<Refusal | null>(null);
   readonly confirm = vi.fn().mockResolvedValue(true);
@@ -46,6 +48,7 @@ let desktop: Record<string, unknown>;
 beforeEach(() => {
   api = {
     accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'account-model', label: 'My model' }], message: null }),
+    suggestReply: vi.fn().mockResolvedValue({ text: null }),
     sendMessage: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
     answer: vi.fn().mockResolvedValue(run()),
     decide: vi.fn().mockResolvedValue(run()),
@@ -103,7 +106,136 @@ function paste(box: HTMLTextAreaElement, ...files: File[]): Event {
   return event;
 }
 
+function tab(box: HTMLTextAreaElement, modifiers: KeyboardEventInit = {}): boolean {
+  const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...modifiers });
+  box.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 describe('Message box', () => {
+  it('offers a reply as a placeholder and accepts it with plain Tab without sending the answer', async () => {
+    const reply = 'Run both checks.';
+    api['suggestReply'].mockResolvedValue({ text: reply });
+    const { box, el, type, settle } = await render(h => {
+      h.run.set(run({ state: 'working', waiting: 'question', agentGeneration: 2 }));
+      h.question.set('2@question:checks');
+    });
+    expect(box.placeholder).toBe(reply);
+    expect(box.value).toBe('');
+    expect(el.querySelector('button[type=submit]')?.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('.gw-composer__row kbd')?.textContent).toBe('Tab');
+    expect(el.querySelector('#tk-reply-keys')?.textContent).toContain('Tab');
+    box.focus();
+    for (const key of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey', 'isComposing', 'repeat']) {
+      expect(tab(box, { [key]: true })).toBe(false);
+    }
+    expect(tab(box)).toBe(true);
+    await settle();
+    expect(box.value).toBe(reply);
+    expect(document.activeElement).toBe(box);
+    expect(el.querySelector('.gw-composer__row kbd')).toBeNull();
+    expect(tab(box)).toBe(false);
+    expect(api['answer']).not.toHaveBeenCalled();
+    await type(reply + ' Include lint.');
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(api['answer']).toHaveBeenCalledExactlyOnceWith('run_1', '2@question:checks', reply + ' Include lint.');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(tab(box)).toBe(false);
+    expect(api['suggestReply']).toHaveBeenCalledExactlyOnceWith('run_1', 2, { questionId: '2@question:checks' });
+  });
+
+  it('waits until a restored draft is empty and keeps normal Tab behavior for an empty result', async () => {
+    const first = await render();
+    await first.type('My own reply');
+    first.fixture.destroy();
+    const { box, type } = await render(h => {
+      h.run.set(run({ state: 'idle' }));
+      h.replySeq.set(9);
+    });
+    expect(box.value).toBe('My own reply');
+    expect(tab(box)).toBe(false);
+    expect(api['suggestReply']).not.toHaveBeenCalled();
+    await type('');
+    expect(api['suggestReply']).toHaveBeenCalledOnce();
+    expect(box.placeholder).toBe('Message Claude Code');
+    expect(tab(box)).toBe(false);
+  });
+
+  it('requests one suggestion per reply wait across refreshes and edits, and keeps the normal send path', async () => {
+    const waiting = run({ agent: 'codex', state: 'ready', seq: 20 });
+    api['suggestReply'].mockResolvedValue({ text: 'Please run the tests.' });
+    const { box, host, settle, type } = await render(h => {
+      h.run.set(waiting);
+      h.agent.set('Codex');
+      h.replySeq.set(19);
+    });
+    expect(box.placeholder).toBe('Please run the tests.');
+    host.run.set({ ...waiting, seq: 21 });
+    await type(' ');
+    expect(tab(box)).toBe(false);
+    await type('');
+    expect(tab(box)).toBe(true);
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith('run_1', 'Please run the tests.', [], 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: true });
+    expect(api['suggestReply']).toHaveBeenCalledExactlyOnceWith('run_1', 0, { replySeq: 19 });
+  });
+
+  it('ignores late replies after a new turn or agent switch and never overwrites a draft', async () => {
+    const pending: ((text: string) => void)[] = [];
+    api['suggestReply'].mockImplementation(() => new Promise(resolve => pending.push(text => resolve({ text }))));
+    const { box, host, type, settle } = await render(h => {
+      h.run.set(run({ state: 'idle' }));
+      h.replySeq.set(7);
+    });
+    expect(tab(box)).toBe(false);
+    host.replySeq.set(8);
+    await settle();
+    pending[0]('Prior turn');
+    await settle();
+    expect(tab(box)).toBe(false);
+    host.run.set(run({ state: 'idle', agentGeneration: 1 }));
+    await settle();
+    pending[1]('Prior agent');
+    await settle();
+    expect(tab(box)).toBe(false);
+    await type('Keep my draft');
+    pending[2]('New suggestion');
+    await settle();
+    expect(api['suggestReply']).toHaveBeenCalledTimes(3);
+    expect(tab(box)).toBe(false);
+    expect(box.value).toBe('Keep my draft');
+  });
+
+  it('leaves Tab to the browser outside a reply wait or when a suggestion is unavailable', async () => {
+    const { host, box, settle, lastToast } = await render();
+    host.run.set(run({ waiting: 'permission' }));
+    host.refusal.set({ itemId: 'permit', optionId: 'no' });
+    await settle();
+    host.refusal.set(null);
+    host.run.set(run({ state: 'idle' }));
+    await settle();
+    host.replySeq.set(3);
+    for (const change of [{ needsContext: true }, { agent: 'cursor' }, { replySolved: true }, { approvals: 1 },
+      { queue: [{ id: 'q', text: 'Already sent', at: run().createdAt, attachments: [] }] }]) {
+      host.run.set(run({ state: 'idle', ...change }));
+      await settle();
+      expect(tab(box)).toBe(false);
+    }
+    expect(api['suggestReply']).not.toHaveBeenCalled();
+    api['suggestReply'].mockRejectedValueOnce(new Error('Unavailable'));
+    host.run.set(run({ state: 'idle' }));
+    await settle();
+    expect(api['suggestReply']).toHaveBeenCalledOnce();
+    expect(box.placeholder).toBe('Message Claude Code');
+    expect(tab(box)).toBe(false);
+    expect(lastToast()).toBeUndefined();
+  });
+
   it.each([
     ['claude-code', 'Claude Code'], ['codex', 'Codex'],
   ])('keeps %s usage controls available when either reading is missing', async (agent, name) => {

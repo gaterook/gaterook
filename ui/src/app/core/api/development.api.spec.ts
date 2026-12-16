@@ -274,6 +274,15 @@ describe('DevelopmentApi', () => {
     expect(http.delete).toHaveBeenCalledWith('/api/development/skill-sets/ss%2Fa');
   });
 
+  it('requests a reply suggestion using only the recipient and the current turn or question', async () => {
+    await api.suggestReply('run/1', 0, { replySeq: 12 });
+    await api.suggestReply('run/1', 2, { questionId: '2@question:checks' });
+    expect(http.post.mock.calls).toEqual([
+      ['/api/development/runs/run%2F1/reply-suggestion', { agentGeneration: 0, replySeq: 12 }],
+      ['/api/development/runs/run%2F1/reply-suggestion', { agentGeneration: 2, questionId: '2@question:checks' }],
+    ]);
+  });
+
   it('reads runs and their items, talks to a run and changes it', async () => {
     await api.runs();
     await api.run('run/1');

@@ -57,6 +57,13 @@ describe('nonblocking chat questions', () => {
     expect(chatQuestions([question], [{ ...queued, afterSeq: 0 }], current)?.itemId).toBe(question.itemId);
   });
 
+  it('only promotes explicit questions to a reply wait, even if the final text looks like a list of answers', () => {
+    const earlier = { ...question, itemId: '2@first', payload: { text: '', questions: [{ title: 'Why?', options: [] }] } };
+    expect(chatQuestions([question], [], current, true)).toBeNull();
+    expect(chatQuestions([earlier, question], [], current, true)?.itemId).toBe(earlier.itemId);
+    expect(chatQuestions([earlier, item(3, 'user', { text: 'Done' }), question], [], current, true)).toBeNull();
+  });
+
   it('keeps introductory text without repeating the whole structured question group above the current step', () => {
     const questions = [{ title: 'Which scope?', options: ['Project', 'Repository'] }, { title: 'Why?', options: [] }];
     const payload = { text: 'Two decisions.\r\n\r\nWhich scope?\r\n- Project\r\n- Repository\r\n\r\nWhy?', questions };

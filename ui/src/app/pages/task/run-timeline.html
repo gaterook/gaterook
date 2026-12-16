@@ -377,6 +377,7 @@
     @case ('finished') {
       @let background = e.background === true;
       @let open = e.open !== undefined;
+      @let prompt = summaryQuestions();
       <li class="gw-timeline__item agent-message" id="tk-summary" [attr.aria-current]="open || background ? 'step' : null">
         @if (background) {
           <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
@@ -391,16 +392,23 @@
             <p class="gw-text-small">It goes on by itself when the work it left running in the background ends. You can still send a message.</p>
           } @else if (open) {
             <h3 class="gw-timeline__title message-author">{{ name }} is waiting for your reply</h3>
-            <p class="gw-text-small">@if (e.open) {Its turn ended at “{{ e.open }}”.} @else {Its turn ended before its plan was done.} Read its last message@if (changed()) { and the changes}, then reply in the message box to go on.@if (changed() && run().state !== 'discarded') { <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button>}</p>
+            <p class="gw-text-small">
+              @if (e.open) {Its turn ended at “{{ e.open }}”.} @else {Its turn ended before its plan was done.}&ngsp;
+              @if (prompt) {Answer below to go on.} @else {Read its last message@if (changed()) { and the changes}, then reply in the message box to go on.}
+              @if (changed() && run().state !== 'discarded') {
+                &ngsp;<button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button>
+              }
+            </p>
           } @else {
             <h3 class="gw-timeline__title message-author">{{ name }} finished</h3>
           }
-          @if (e.summary) {
+          @if (e.summary || prompt) {
             <p class="gw-timeline__meta">{{ open || background ? 'Its last message, unverified' : 'Its summary, unverified' }}</p>
-            @if (chatQuestions() && chatQuestions()?.itemId === summaryItemId()) {
-              <ng-container [ngTemplateOutlet]="chatAnswers" />
-            } @else {
+            @if (e.summary && (!prompt || prompt.itemId !== summaryItemId())) {
               <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
+            }
+            @if (prompt) {
+              <ng-container [ngTemplateOutlet]="chatAnswers" />
             }
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>

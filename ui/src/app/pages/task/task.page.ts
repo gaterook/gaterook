@@ -743,7 +743,8 @@ export class TaskPage {
   protected readonly chatQuestions = computed(() => {
     const run = this.suggestionRun();
     if (!run) return null;
-    const prompt = chatQuestions(this.agentItems(), this.queue(), run);
+    // At a reply wait only explicit questions may offer one-click answers below the agent's final message.
+    const prompt = chatQuestions(this.agentItems(), this.queue(), run, this.turnOpen());
     return prompt?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : prompt;
   });
 

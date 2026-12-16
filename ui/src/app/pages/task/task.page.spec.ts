@@ -105,6 +105,7 @@ beforeEach(() => {
     runDelivery: vi.fn().mockResolvedValue({ pullRequests: [], requests: [] }),
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
+    suggestReply: vi.fn().mockResolvedValue({ text: null }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
     runFileDiff: vi.fn(),
     runApprovals: vi.fn().mockResolvedValue([]),
@@ -3195,6 +3196,122 @@ describe('Task: completed agent turn', () => {
       expect(el.textContent).not.toContain(', in progress');
       expect(el.querySelector('#tk-review')).toBeNull();
       expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
+    });
+
+    const approval = { title: 'Do you approve this plan?', options: ['Implement and test', 'Revise the plan'] };
+    const prompt = item(4, 'text', { text: approval.title, questions: [approval] });
+    const codex = (state: 'idle' | 'ready', seq: number) => idle({
+      agent: 'codex', accountId: 'ac_cx_1', state, seq, replySeq: seq, plan: { done: 4, total: 5, current: gate },
+    });
+
+    it.each(['idle', 'ready'] as const)('brings the structured question to the %s wait after a separate final message', async state => {
+      const current = codex(state, 6);
+      const summaryText = 'The plan is ready. Choose **“Implement and test”** or tell me what to change.';
+      const items = [...asked.slice(0, 2), prompt, item(5, 'notice', { text: 'Saved a workflow note.' }),
+        item(6, 'text', { text: summaryText })];
+      api['runs'].mockResolvedValue([current]);
+      api['runItems'].mockImplementation(async (runId: string, after: number) =>
+        ({ runId, seq: items.at(-1)!.seq, items: items.filter(i => i.seq > after), more: false }));
+      api['sendMessage'].mockImplementation(async (_id: string, text: string) => {
+        items.push(item(7, 'user', { text }));
+        return { run: { ...current, state: 'working', seq: 7 }, queued: false };
+      });
+      const { el, button, click, text } = await open(workspace);
+      const summary = el.querySelector('#tk-summary')!;
+      expect(text('#tk-summary h3')).toBe('Codex is waiting for your reply');
+      expect(text('#tk-summary gw-chat-markdown')).toContain('The plan is ready.');
+      expect(text('#tk-summary .gw-alert__title')).toBe(approval.title);
+      expect(el.querySelectorAll('.chat-answer-options')).toHaveLength(1);
+      expect(text('#tk-chat')?.match(/Do you approve this plan\?/g)).toHaveLength(1);
+      for (const label of [...approval.options, 'Write your own answer']) expect(button(label, summary)).not.toBeNull();
+      await click(button(approval.options[0], summary));
+      expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, approval.options[0], [], 0,
+        { onlyAfterSwitch: false, resumeIfNeeded: state === 'ready' });
+      expect(api['answer']).not.toHaveBeenCalled();
+      expect(el.querySelector('.chat-answer-options')).toBeNull();
+      expect(text('#tk-chat')).toContain(approval.title);
+    });
+
+    it('preserves the active answer and selection when the grouped questions move to the wait', async () => {
+      const current = codex('idle', 5);
+      api['runs'].mockResolvedValue([{ ...current, state: 'working', seq: 4, replySeq: null }]);
+      const questions = [approval, { title: 'Which tests?', options: [] }];
+      const items = [...asked.slice(0, 2), item(4, 'text', { text: '', questions })];
+      api['runItems'].mockImplementation(async (runId: string, after: number) =>
+        ({ runId, seq: items.at(-1)!.seq, items: items.filter(i => i.seq > after), more: false }));
+      const { el, button, click, settle, emit } = await open(workspace);
+      await click(button(approval.options[0]));
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-chat textarea')!;
+      expect(document.activeElement).toBe(box);
+      box.value = 'Include tests';
+      box.dispatchEvent(new Event('input'));
+      await settle();
+      box.setSelectionRange(8, 13);
+      items.push(item(5, 'text', { text: 'Please review.' }));
+      api['runs'].mockResolvedValue([current]);
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      emit('development.run', { runId: current.id, state: 'idle', waiting: null, seq: 5 });
+      await settle();
+      const moved = el.querySelector<HTMLTextAreaElement>('#tk-summary textarea')!;
+      expect(moved.value).toBe('Include tests');
+      expect(document.activeElement === moved).toBe(true);
+      expect([moved.selectionStart, moved.selectionEnd]).toEqual([8, 13]);
+      expect(api['sendMessage']).not.toHaveBeenCalled();
+    });
+
+    it('keeps a structured question with no text at the wait after a tool and accepts a custom reply', async () => {
+      const current = codex('idle', 5);
+      api['runs'].mockResolvedValue([current]);
+      api['runItems'].mockResolvedValue({ runId: current.id, seq: 5, more: false, items: [
+        ...asked.slice(0, 2), item(4, 'text', { text: '', questions: [approval] }), item(5, 'tool', { kind: 'mcp' }),
+      ] });
+      const { el, button, click, text, settle } = await open(workspace);
+      expect(text('#tk-summary .gw-alert__title')).toBe(approval.title);
+      expect(text('#tk-summary')).not.toContain('without a message');
+      await click(button('Write your own answer', el.querySelector('#tk-summary')!));
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      expect(document.activeElement).toBe(box);
+      expect(api['sendMessage']).not.toHaveBeenCalled();
+      box.value += 'Include a timeout test.';
+      box.dispatchEvent(new Event('input'));
+      await settle();
+      api['sendMessage'].mockResolvedValue({ run: { ...current, state: 'working' }, queued: false });
+      await click(el.querySelector('#tk-reply button[type=submit]'));
+      expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(current.id, '> Do you approve this plan?\n\nInclude a timeout test.',
+        [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
+    });
+
+    it('leaves an ordinary request in the last message as text without inventing buttons', async () => {
+      api['runs'].mockResolvedValue([codex('idle', 4)]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 4, more: false, items: [
+        ...asked.slice(0, 2), item(4, 'text', { text: 'Choose **“Implement and test”** or tell me what to change.' }),
+      ] });
+      const { el, text } = await open(workspace);
+      expect(text('#tk-summary')).toContain('Implement and test');
+      expect(el.querySelector('.chat-answer-options')).toBeNull();
+    });
+
+    it('offers a draft only for the active reply wait and drops it when the wait is marked solved', async () => {
+      const current = codex('idle', 4);
+      api['runs'].mockResolvedValue([current]);
+      const suggestion = 'Please add a timeout test.';
+      api['suggestReply'].mockResolvedValue({ text: suggestion });
+      const { el, button, click, settle } = await open(workspace);
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      expect(api['suggestReply']).toHaveBeenCalledExactlyOnceWith(current.id, 0, { replySeq: 4 });
+      expect(box.placeholder).toBe(suggestion);
+      expect(box.value).toBe('');
+      await click(el.querySelector('[aria-label="More actions"][aria-haspopup="menu"]'));
+      await click(button('Mark as solved'));
+      expect(box.placeholder).toBe('Message Codex');
+      api['runs'].mockResolvedValue([idle({ state: 'ready', plan: { done: 5, total: 5, current: null } })]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', seq: 6, more: false, items: [
+        item(5, 'plan', { steps: steps('completed') }), item(6, 'text', { text: 'All done.' }),
+      ] });
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      await settle();
+      expect(api['suggestReply']).toHaveBeenCalledTimes(1);
+      expect(api['sendMessage']).not.toHaveBeenCalled();
     });
 
     it('marks only the displayed reply wait as solved and can restore it without sending anything', async () => {

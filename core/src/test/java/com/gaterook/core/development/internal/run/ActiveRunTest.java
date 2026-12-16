@@ -349,6 +349,7 @@ class ActiveRunTest {
     try {
       visible.get(5, TimeUnit.SECONDS);
       assertThat(stored(id).get("allowOther").asBoolean()).isFalse();
+      assertThat(live.questionForDraft(id)).isNull();
       assertThatThrownBy(() -> live.answer(id, "another-branch")).isInstanceOf(ProblemException.class);
       assertThat(live.waiting()).isEqualTo("question");
       live.answer(id, "develop");
@@ -379,7 +380,9 @@ class ActiveRunTest {
     assertThat(stored.get("multiple").asBoolean()).isTrue();
     assertThat(stored.get("descriptions")).extracting(JsonNode::asString).containsExactly("", "Unit and integration");
     assertThat(List.of(stored.get("position").asInt(), stored.get("count").asInt())).containsExactly(2, 3);
+    assertThat(run.questionForDraft(itemId)).isEqualTo(asked);
     run.answer(itemId, "Lint\nTests");
+    assertThat(run.questionForDraft(itemId)).isNull();
     assertThat(answered.get(5, TimeUnit.SECONDS)).isEqualTo("Lint\nTests");
   }
 

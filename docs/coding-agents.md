@@ -414,6 +414,12 @@ The conversation is a list of items: the person's messages, the agent's text, to
 
 Codex and Cursor can suggest answers in the conversation. For a single question, select a suggestion to send it immediately or choose **Write your own answer** to draft a reply in the message box. A question that pauses the agent has its own answer form.
 
+When an agent with an unfinished plan is **Waiting for your reply**, its latest unanswered structured question appears below its last message, even if it used a tool or posted a separate summary after asking. GateRook only shows the options supplied with the question. Quoted choices in ordinary prose stay as text.
+
+For Codex and Claude Code, the empty message box can also suggest a reply while the agent waits for you or asks a question that accepts free text. Press **Tab** to insert the suggestion, edit it if needed, then press **Enter** to send. You can type your own answer at any time. Permission requests never get a suggested decision.
+
+Suggestions use a small model available to the current Codex account or Claude Haiku on the current Claude Code account. This call counts toward the account's usage. It receives the question and a short, masked excerpt from the current conversation, without draft text, attachments or tool results. If no suggestion is available, the message box works as usual.
+
 When a message contains several questions, GateRook shows them one at a time. Select a suggestion to move to the next question, or type your own answer in the question card and select **Next**. Use **Back** to change an answer. After the last question, review your answers and select **Send All** to send each question with its answer in one message. Nothing is sent until you select **Send All**. Your draft and attachments in the message box stay there.
 
 During a run, each follow-up appears as your message in the conversation. While it waits, **Queued** appears below it alongside **Send now** and **Remove**, and **Edit** for a message without attachments. The message keeps its ID and its place in the conversation when the agent receives it.
@@ -749,6 +755,7 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | `POST /api/development/runs/{id}/queue/{messageId}/send`, `DELETE /api/development/runs/{id}/queue/{messageId}` | Send prioritizes a waiting message: when the run reports `takesInput`, the turn in progress reads it at its next step, otherwise Send interrupts the turn. Delete removes a waiting message. Both return 409 during delivery and 404 after the message leaves the queue. Send also returns 409 during startup. |
 | `POST /api/development/runs/{id}/subagents/{itemId}/stop` | Stops one of the agent's subagents, the item of its call; the turn goes on. 409 when the agent can't, or the subagent ended |
 | `POST /api/development/runs/{id}/answers` `{itemId, text}`, `POST /api/development/runs/{id}/permissions/{itemId}` `{optionId, message?}` | An answer to the agent's question or a decision on its permission request. A refusal can include a message of up to 10,000 characters. |
+| `POST /api/development/runs/{id}/reply-suggestion` | Send `agentGeneration` with either the current `replySeq` or the pending free-text `questionId`. Returns optional `text` for the message box. A stale wait returns 409. This request never submits an answer. |
 | `PATCH /api/development/runs/{id}` `{mode, model, effort, ultraMode, fastMode, confirm, agentGeneration}` | Updates settings for the indicated agent generation. A resumable run stores its model, effort and speed settings for the next launch. An empty model or effort restores the agent default. Changing mode requires a live session, and switching to Bypass requires `confirm`. Older clients may omit the generation until the first switch. |
 | `POST /api/development/runs/{id}/interrupt`, `POST /api/development/runs/{id}/stop` | Stops the current turn; stops the run and keeps its worktree |
 | `POST /api/development/runs/{id}/resume` | Reopens a ready, stopped, failed, interrupted or handed-off run. |

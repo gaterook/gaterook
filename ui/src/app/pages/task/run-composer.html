@@ -20,7 +20,8 @@
         </div>
       </div>
     }
-    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() || refusing() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="writeDraft($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
+    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() || refusing() ? 10000 : 100000" [placeholder]="hint() || label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="writeDraft($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
+    @if (hint()) { <kbd class="gw-kbd" aria-hidden="true" title="Insert suggested reply">Tab</kbd> }
     <button class="gw-btn send" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!quiet() || offerContinuation()" [class.gw-btn--secondary]="quiet() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.title]="canWait() ? (run().takesInput ? agent() + ' reads it at its next step' : agent() + ' reads it once this turn ends') : null" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
       @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
       @if (offerContinuation()) {Continue in {{ agent() }}?}
@@ -58,4 +59,4 @@
     <div [gwRunUsage]="reading"></div>
   }
 </div>
-<p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (canWait()) {While {{ agent() }} works, Command+Enter or Control+Enter sends the message after this turn. }@if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>
+<p class="gw-sr-only" id="tk-reply-keys">@if (hint(); as reply) {Tab inserts the suggested reply “{{ reply }}”. }Enter sends, Shift+Enter starts a new line. @if (canWait()) {While {{ agent() }} works, Command+Enter or Control+Enter sends the message after this turn. }@if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>

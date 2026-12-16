@@ -1347,6 +1347,12 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/items`, { after });
   }
 
+  /** The core reads the current conversation. A draft never leaves the composer for a suggestion. */
+  suggestReply(id: string, agentGeneration: number, target: { replySeq: number } | { questionId: string }):
+      Promise<{ readonly text: string | null }> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/reply-suggestion`, { agentGeneration, ...target });
+  }
+
   /** File and folder choices travel as grant tokens. A clipboard screenshot carries its PNG bytes. */
   sendMessage(
     id: string,

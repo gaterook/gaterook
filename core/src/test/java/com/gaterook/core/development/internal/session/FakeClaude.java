@@ -120,6 +120,17 @@ public final class FakeClaude {
         compileTurboAssignment();
         return;
       }
+      if ("".equals(arg(argv, "--tools")) && "haiku".equals(arg(argv, "--model"))
+          && arg(argv, "--input-format") == null) {
+        JsonNode request = JSON.readTree(System.in);
+        Files.writeString(Path.of(System.getProperty("fake.claude.home"), "reply-suggestions.log"),
+            request + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        var result = object().put("type", "result").put("subtype", "success").put("is_error", false)
+            .put("result", "{\"text\":\"Please include a timeout test.\"}");
+        result.putObject("modelUsage").putObject("haiku").put("inputTokens", 30).put("outputTokens", 5);
+        emit(result);
+        return;
+      }
       if ("".equals(arg(argv, "--tools")) && "stream-json".equals(arg(argv, "--input-format"))) {
         var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         JsonNode request = JSON.readTree(input.readLine());

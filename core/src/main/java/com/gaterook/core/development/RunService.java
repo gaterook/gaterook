@@ -891,6 +891,44 @@ public class RunService {
     }
   }
 
+  /** Bind a draft to the same recipient and wait the person sees. Never hold a run lock during inference. */
+  ReplySuggestions.Source replySource(ReplySuggestions.Target target) {
+    var owner = verified(target.id());
+    var current = view(owner);
+    if (current.agentGeneration() != target.generation() || current.needsContext()
+        || current.approvals() > 0 || !current.queue().isEmpty()) throw ReplySuggestions.stale();
+    SessionSink.Question question = null;
+    if (target.questionId() != null) {
+      ActiveRun live = active.get(target.id());
+      if (!"question".equals(current.waiting()) || !ActiveRun.WORKING.equals(current.state())
+          || live == null || live.items().generation() != target.generation()) throw ReplySuggestions.stale();
+      question = live.questionForDraft(target.questionId());
+      if (question == null) throw ReplySuggestions.stale();
+    } else {
+      if (current.pendingWork() || current.replySeq() == null || !current.replySeq().equals(target.replySeq())) {
+        throw ReplySuggestions.stale();
+      }
+      // A displayed plan can predate a switch or be unverified. Only a signed, open plan can trigger inference.
+      var plan = rows.lastItem(target.id(), "plan").orElseThrow(ReplySuggestions::stale);
+      if (!Long.valueOf(target.generation()).equals(plan.getContextGeneration())) throw ReplySuggestions.stale();
+      if (!rows.verifiedContextItem(plan)) throw RunRows.changedOutside();
+      var status = planSummary(plan.getPayload());
+      if (status == null || status.done() >= status.total()) throw ReplySuggestions.stale();
+    }
+    if (!ToolFreeAgent.supports(current.agent()) || current.accountId() == null) return null;
+    var launch = AgentCatalog.find(current.agent()).map(agent -> textModelLaunch(
+        programs.recent(agent, clock.instant(), AGENT_REUSE), current.accountId())).orElse(null);
+    if (launch == null) return null;
+    var recent = rows.signedDialogueBefore(target.id(), target.generation(), List.of("user", "text"),
+        rows.memory(owner).start(), Long.MAX_VALUE, 6);
+    return new ReplySuggestions.Source(current.agent(), current.accountId(), launch, recent, question);
+  }
+
+  void recordReplyUsage(ReplySuggestions.Target target, String agent, String sampleId, RunItem.ModelUsage usage) {
+    tryRecordUsage(target.id(), () -> usageLedger.record(target.id(), target.generation(), agent,
+        "reply-suggestion", sampleId + "/" + usage.model(), usage, false, false));
+  }
+
   /** Use only the person's selected, currently verified account for authoring a new issue. */
   AgentCatalog.Launch draftLaunch(String agentId, String accountId) {
     var agent = AgentCatalog.find(agentId).orElseThrow(() ->
