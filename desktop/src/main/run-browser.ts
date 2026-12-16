@@ -35,6 +35,7 @@ import { callCore } from './core-client.ts';
 import { developmentRunId } from './development-runs.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { CdpTab, ToolError, type Picture } from './run-browser-cdp.ts';
+import { RunBrowserLoad } from './run-browser-load.ts';
 import { runBrowserPreviews } from './run-browser-preview.ts';
 import {
   judge, localAddress, localName, NO_SITES, needsAddress, policyOf, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
@@ -99,6 +100,7 @@ interface Tab {
   readonly view: WebContentsView;
   /** Its contents are `cdp.contents`: the view lets go of them once a page closes itself. */
   readonly cdp: CdpTab;
+  readonly load: RunBrowserLoad;
   crashed: boolean;
   /** The person took the tab over or opened it: the agent neither reads nor uses it until they give it back. */
   person: boolean;
@@ -782,7 +784,7 @@ export class RunBrowserHost {
       if (!guest) await contents.loadURL('about:blank');
       await tab.cdp.attach();
     })().then(() => {
-      if (!guest) void contents.loadURL(url).catch(() => undefined);
+      if (!guest) void tab.load.open(url).catch(() => undefined);
     }, () => this.closeTab(run, tab.id));
     if (select) this.select(run, tab.id);
     this.changed(run.id);
@@ -802,7 +804,8 @@ export class RunBrowserHost {
       pointed: (x, y) => this.pointAt(tab, x, y),
       picked: (pick) => this.options.picked({ runId: run.id, tabId: id, ...pick }),
       ...(this.options.signIns ? { storage: (origin: string, change: StorageChange) => this.storageChanged(run, tab, origin, change) } : {}) });
-    const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, person, opener: null, notes: [] };
+    const tab: Tab = { id, contentsId: contents.id, view, cdp, load: new RunBrowserLoad(contents),
+      crashed: false, person, opener: null, notes: [] };
     run.tabs.set(id, tab);
     this.byContents.set(contents.id, { run: run.id, tab: id });
     contents.setAudioMuted(true);
@@ -833,7 +836,8 @@ export class RunBrowserHost {
       tab.crashed = true;
       this.changed(run.id);
     });
-    for (const name of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'] as const) {
+    for (const name of ['did-navigate', 'did-fail-load', 'did-navigate-in-page', 'page-title-updated',
+      'did-start-loading', 'did-stop-loading'] as const) {
       contents.on(name as 'did-stop-loading', () => this.changed(run.id));
     }
     this.hostWindow().contentView.addChildView(view);
@@ -957,7 +961,7 @@ export class RunBrowserHost {
       tab.cdp.refusedHost = null;
       if (a['action'] === 'back' && history.canGoBack()) history.goBack();
       else if (a['action'] === 'forward' && history.canGoForward()) history.goForward();
-      else if (a['action'] === 'reload') contents.reload();
+      else if (a['action'] === 'reload') tab.load.reload();
       else throw new ToolError('not_found', `There is no page to go ${String(a['action'])} to.`);
       slow = !(await this.settled(tab, NAVIGATION_MS));
     }
@@ -971,7 +975,7 @@ export class RunBrowserHost {
     const cdp = tab.cdp;
     cdp.refusedHost = null;
     cdp.status = null;
-    const outcome = await Promise.race([tab.cdp.contents.loadURL(url).then(() => null, (e: Error & { code?: string }) => e),
+    const outcome = await Promise.race([tab.load.open(url).then(() => null, (e: Error & { code?: string }) => e),
       sleep(NAVIGATION_MS).then(() => 'slow' as const)]);
     if (outcome === 'slow') return true;
     if (outcome instanceof Error) {
@@ -1192,7 +1196,7 @@ export class RunBrowserHost {
         if (!reuse && this.full(run)) throw new Error('The browser has as many tabs as it may have. Close one, then try again.');
         const target = reuse ?? await this.newTab(run, true);
         target.cdp.refusedHost = null;
-        void target.cdp.contents.loadURL(url).catch(() => undefined);
+        void target.load.open(url).catch(() => undefined);
         break;
       }
       case 'select-element':
@@ -1205,7 +1209,7 @@ export class RunBrowserHost {
         if (contents?.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
         break;
       case 'reload':
-        contents?.reload();
+        if (contents) tab?.load.reload();
         break;
       case 'select-tab':
         if (typeof tabId === 'string' && run.tabs.has(tabId)) {
@@ -1246,8 +1250,12 @@ export class RunBrowserHost {
     const dialog = current?.cdp.dialog;
     return {
       runId: run.id,
-      tabs: [...run.tabs.values()].map((t) => ({ id: t.id, url: t.cdp.url(), title: t.cdp.title(),
-        loading: !t.cdp.contents.isDestroyed() && t.cdp.contents.isLoading(), crashed: t.crashed })),
+      tabs: [...run.tabs.values()].map((t) => {
+        const waiting = t.load.waitingUrl;
+        return { id: t.id, url: waiting ?? t.cdp.url(), title: waiting ? '' : t.cdp.title(),
+          loading: !t.cdp.contents.isDestroyed() && t.cdp.contents.isLoading(), crashed: t.crashed,
+          waitingForResponse: !!waiting, loadError: waiting ? undefined : t.load.error };
+      }),
       current: run.current,
       owner: current?.person ? 'person' : 'agent',
       dialog: dialog ? `${dialog.type}: ${dialog.message}` : null,

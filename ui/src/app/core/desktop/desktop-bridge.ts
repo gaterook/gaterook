@@ -160,6 +160,10 @@ export interface RunBrowserTab {
   readonly url: string;
   readonly title: string;
   readonly loading: boolean;
+  /** An address opened by GateRook is still waiting for its first response. */
+  readonly waitingForResponse?: boolean;
+  /** Main document only. HTTP error status or a negative Chromium network error code. */
+  readonly loadError?: number;
   readonly crashed: boolean;
 }
 

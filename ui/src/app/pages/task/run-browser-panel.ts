@@ -23,6 +23,7 @@ import {
   RunBrowserAction,
   RunBrowserPick,
   RunBrowserState,
+  RunBrowserTab,
 } from '../../core/desktop/desktop-bridge';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -30,6 +31,31 @@ import { GwCookieImport } from '../settings/cookie-import.dialog';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { TaskWorkspaceResize } from './task-workspace-resize';
+
+/** Both views use the same explanation. Only codes cross the bridge, never server-supplied error text. */
+function pageNotice(tab: RunBrowserTab | null): { title: string; detail: string } | null {
+  if (!tab || tab.crashed) return null;
+  if (tab.waitingForResponse) {
+    return { title: 'Waiting for the server…', detail: 'If this takes too long, check the address or try again.' };
+  }
+  const code = tab.loadError;
+  if (code === undefined) return null;
+  if (code >= 400) {
+    const title = code === 404 ? 'Page not found' : code >= 500 ? 'Server error' : 'Request failed';
+    return { title: `${title} · HTTP ${code}`, detail: code === 404
+      ? 'Check the address. The page may have moved or been removed.'
+      : 'Try again or view the response from the server.' };
+  }
+  switch (code) {
+    case -102: return { title: 'Connection refused', detail: 'Check the address and port, and make sure the server is running.' };
+    case -105: return { title: 'Server not found', detail: 'Check the site name and your network connection.' };
+    case -7:
+    case -118: return { title: 'Connection timed out', detail: 'The server took too long to respond. Try again in a moment.' };
+    case -106: return { title: 'No internet connection', detail: 'Check your network connection and try again.' };
+    case -20: return { title: 'Page blocked', detail: 'Check that the site is allowed for this run.' };
+    default: return { title: 'Page couldn’t load', detail: 'Check the address and your connection, then try again.' };
+  }
+}
 
 /** The page's elements that `selector` matches; none where this browser doesn't know the selector. */
 function all(selector: string): Element[] {
@@ -98,6 +124,7 @@ export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
     .browser-pane {
       flex: 1 1 auto;
       min-block-size: var(--gw-space-16);
+      overflow: auto;
       margin: 0 var(--gw-space-4) var(--gw-space-3);
       display: grid;
       place-items: center;
@@ -142,10 +169,20 @@ export class GwRunBrowser {
     const s = this.state();
     return s?.tabs.find((t) => t.id === s.current) ?? null;
   });
+  protected readonly notice = computed(() => pageNotice(this.current()));
+  // An HTTP error can carry a useful page of its own. Reveal only that tab's response for this opening.
+  protected readonly showingResponse = linkedSignal({
+    source: computed(() => {
+      const tab = this.current();
+      return tab?.loadError ? `${tab.id}:${tab.loadError}:${tab.url}` : null;
+    }),
+    computation: () => false,
+  });
+  protected readonly paneNotice = computed(() => this.showingResponse() ? null : this.notice());
   private readonly previewVisible = signal(false);
   private readonly page = computed(() => {
     const tab = this.current();
-    return tab && !tab.crashed ? { run: this.runId(), tab: tab.id, url: tab.url } : null;
+    return tab && !tab.crashed && !this.notice() ? { run: this.runId(), tab: tab.id, url: tab.url } : null;
   }, { equal: (a, b) => a?.run === b?.run && a?.tab === b?.tab && a?.url === b?.url });
   protected readonly thumbnail = linkedSignal({ source: this.page, computation: (): string | null => null });
 
@@ -246,6 +283,7 @@ export class GwRunBrowser {
   collapse(focus = true): void {
     if (!this.open()) return;
     this.open.set(false);
+    this.showingResponse.set(false);
     this.stop();
     if (focus && this.elementPicked()) this.returnToDraft.emit();
     this.elementPicked.set(false);
@@ -268,7 +306,7 @@ export class GwRunBrowser {
     if (!el || this.sending) return;
     const r = el.getBoundingClientRect();
     const rect: PaneRect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-    const parked = paneCovered(el, r);
+    const parked = !!this.paneNotice() || paneCovered(el, r);
     const key = `${rect.x},${rect.y},${rect.width},${rect.height},${parked}`;
     const now = performance.now();
     // Again after a second: main takes the page away while the window shows a decision.
