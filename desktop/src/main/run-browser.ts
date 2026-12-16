@@ -6,10 +6,10 @@
 //   imported from their own browsers (browser-sign-ins.ts) and nothing else, can receive the shared site's theme and
 //   language with the person's consent, and is cleared when the run's browser closes. An imported site's cookies go
 //   only to the sites the run may use.
-// - A tab is a WebContentsView in a hidden window, so it keeps painting. The task page asks for a run's current tab
-//   in its pane, a column beside the conversation (`showRunBrowser`); main then places the view over the pane, scaled
-//   to fit, and takes it back when the column folds, when another screen comes, or when the window shows a decision.
-//   While a menu, a dialog or a toast of the page lies over the column, the view waits beside the window (parked).
+// - A tab is a WebContentsView in a hidden window, so it keeps painting. Run details gets a thumbnail of the
+//   current tab. The drawer asks for the live view (`showRunBrowser`), scaled to fit. Main takes it back when the
+//   drawer closes, another screen comes or the window shows a decision. During resizing or while a menu, a dialog
+//   or a toast lies over the pane, the view waits beside the window (parked).
 // - Where the agent presses, a dot shows for a moment over the pane; it is a view of its own, never in a picture.
 // - Every request of a run's pages passes the rules of run-browser-policy.ts. Permissions, downloads, client
 //   certificates and external programs are refused. A page's new window becomes a tab of the run in the window's own
@@ -35,6 +35,7 @@ import { callCore } from './core-client.ts';
 import { developmentRunId } from './development-runs.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { CdpTab, ToolError, type Picture } from './run-browser-cdp.ts';
+import { runBrowserPreviews } from './run-browser-preview.ts';
 import {
   judge, localAddress, localName, NO_SITES, needsAddress, policyOf, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
   type BrowserPolicy,
@@ -1053,6 +1054,13 @@ export class RunBrowserHost {
   }
 
   // ── The pane ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Only the app window can ask for the run's current page while the drawer is closed. */
+  readonly preview = runBrowserPreviews((id) => {
+    if (this.pane || this.options.decisionScreen()) return undefined;
+    const run = this.runs.get(id);
+    return run?.current ? run.tabs.get(run.current) : undefined;
+  });
 
   /**
    * The task page shows a run's browser in `rect`, or stops (null). `parked` while something of the page lies over the

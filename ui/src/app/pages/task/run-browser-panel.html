@@ -1,16 +1,41 @@
 @let s = state();
 @let tab = current();
 @let person = s?.owner === 'person';
+<ng-template #preview>
+  @if (current(); as page) {
+    <section class="gw-card gw-card--interactive" aria-labelledby="tk-browser-peek-t">
+      <header class="gw-card__header">
+        <div class="gw-card__heading">
+          <h2 class="gw-card__title" id="tk-browser-peek-t">{{ agent() }}'s browser</h2>
+          <p class="gw-card__description browser-page" [title]="page.url">@if (page.loading) {<span class="gw-spinner gw-spinner--sm" role="status" aria-label="Loading"></span>}<span>{{ page.title || page.url }}</span></p>
+        </div>
+        <div class="gw-card__actions"><svg lucideIcon="panel-right-open" class="gw-icon gw-fg-secondary" aria-hidden="true"></svg></div>
+      </header>
+      <button #opener class="gw-card__body gw-card__link browser-preview" type="button" aria-haspopup="dialog"
+        [attr.aria-label]="'Open ' + agent() + '’s browser: ' + (page.title || page.url)" (click)="openAt('', '', opener)">
+        @if (thumbnail(); as image) {
+          <img [src]="image" alt="" draggable="false">
+        } @else {
+          <span class="gw-text-small gw-fg-brand">Open browser</span>
+        }
+      </button>
+    </section>
+  }
+</ng-template>
+
 @if (open()) {
-  <section class="gw-card run-browser" aria-labelledby="tk-browser-t" aria-describedby="tk-browser-d">
-    <header class="gw-card__header">
-      <div class="gw-card__heading">
-        <h2 class="gw-card__title" id="tk-browser-t" tabindex="-1" #heading>{{ agent() }}'s browser</h2>
-        <p class="gw-card__description" id="tk-browser-d" aria-live="polite">@if (s?.selecting) {Click an element of the page to mention it in your message. Escape stops.} @else if (person) {This page is yours, and {{ agent() }} goes on in its own tabs. Give back lets it use this one.} @else {{{ agent() }} uses these pages. Take over to use one yourself.}</p>
-      </div>
-      <div class="gw-card__actions">
-        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Collapse the browser" [title]="'Collapse: ' + agent() + ' goes on in the background'" (click)="collapse()"><svg lucideIcon="chevron-right" class="gw-icon"></svg></button>
-      </div>
+  <dialog gwDialog class="gw-drawer gw-drawer--resizable" id="tk-browser" aria-labelledby="tk-browser-t"
+    aria-describedby="tk-browser-d" (cancel)="cancel($event)" (closed)="collapse()">
+    <div class="gw-drawer__resize" gwTaskWorkspaceResize="drawer" aria-label="Resize browser" aria-controls="tk-browser"></div>
+    <header class="gw-drawer__header">
+      <h2 class="gw-drawer__title" id="tk-browser-t">{{ agent() }}'s browser</h2>
+      <p class="gw-drawer__description" id="tk-browser-d" aria-live="polite">
+        @if (s?.selecting) {Click an element to mention it in your message. Press Escape to stop.}
+        @else if (elementPicked()) {Element selected. Collapse the browser to return to the conversation.}
+        @else if (person) {This page is yours, and {{ agent() }} goes on in its own tabs. Give back lets it use this one.}
+        @else {{{ agent() }} uses these pages. Take over to use one yourself.}
+      </p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-drawer__close" type="button" aria-label="Collapse the browser" [title]="'Collapse: ' + agent() + ' goes on in the background'" autofocus gwDialogClose><svg lucideIcon="chevron-right" class="gw-icon"></svg></button>
     </header>
     <div class="browser-toolbar" role="toolbar" aria-label="Browser" aria-controls="tk-browser-pane">
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Back" [attr.aria-disabled]="!s?.canGoBack || busy() ? 'true' : null" (click)="s?.canGoBack && act('back')"><svg lucideIcon="arrow-left" class="gw-icon"></svg></button>
@@ -52,7 +77,7 @@
         <p class="gw-text-small gw-fg-muted">@if (view()?.enabled === false) {Browser for task agents is off in Settings › General.} @else if (view()?.available === false) {The desktop app isn’t running the browser now.} @else {{{ agent() }} hasn’t opened a page yet. Enter an address to open one yourself.}</p>
       }
     </div>
-    <footer class="gw-card__footer browser-footer">
+    <footer class="gw-drawer__footer browser-footer">
       <div class="gw-stack gw-stack--sm browser-lists">
       @if (view()?.servers?.length) {
         <div class="browser-sites">
@@ -91,17 +116,5 @@
     @if (desktop.browserSignInsAvailable) {
       <gw-cookie-import />
     }
-  </section>
-} @else if (tab) {
-  <section class="gw-card" aria-labelledby="tk-browser-peek-t">
-    <header class="gw-card__header">
-      <div class="gw-card__heading">
-        <h2 class="gw-card__title" id="tk-browser-peek-t">{{ agent() }}'s browser</h2>
-        <p class="gw-card__description browser-page" [title]="tab.url">@if (tab.loading) {<span class="gw-spinner gw-spinner--sm" role="status" aria-label="Loading"></span>}<span>{{ tab.title || tab.url }}</span></p>
-      </div>
-      <div class="gw-card__actions">
-        <button #reopen class="gw-btn gw-btn--sm" type="button" (click)="openAt()"><svg lucideIcon="panel-right-open" class="gw-icon gw-icon--sm"></svg> Open</button>
-      </div>
-    </header>
-  </section>
+  </dialog>
 }

@@ -10,7 +10,7 @@ interface Widths {
   current: number;
 }
 
-/** The shared stylesheet sets both pane limits and the responsive default. Only an explicit size is saved. */
+/** The kit sets the limits and responsive defaults. Only the workspace columns save a preference across visits. */
 @Directive({
   selector: '[gwTaskWorkspaceResize]',
   host: {
@@ -33,26 +33,40 @@ interface Widths {
   },
 })
 export class TaskWorkspaceResize {
-  readonly pane = input.required<'list' | 'inspector'>({ alias: 'gwTaskWorkspaceResize' });
+  readonly pane = input.required<'list' | 'inspector' | 'drawer'>({ alias: 'gwTaskWorkspaceResize' });
   protected readonly widths = signal<Widths | null>(null);
   private readonly handle = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private grid: HTMLElement | null = null;
   private preferred: number | null = null;
   private drag: { id: number; x: number; width: number; next: number | null } | null = null;
-  private get property(): string { return `--work-${this.pane()}-width`; }
+  private get drawer(): boolean { return this.pane() === 'drawer'; }
+  private get property(): string { return this.drawer ? '--gw-drawer-width' : `--work-${this.pane()}-width`; }
+  private get dragging(): string { return this.drawer ? 'data-resizing' : 'data-inspector-resizing'; }
   private get storageKey(): string { return `gw-task-${this.pane()}-width`; }
-  private get direction(): number { return this.pane() === 'list' ? 1 : -1; }
+  private get direction(): number {
+    return this.pane() === 'list' || (this.drawer && getComputedStyle(this.handle).direction === 'rtl') ? 1 : -1;
+  }
 
   constructor() {
     const destroy = inject(DestroyRef);
     afterNextRender(() => {
-      const grid = this.handle.closest<HTMLElement>('.gw-split--workspace');
+      const grid = this.handle.closest<HTMLElement>(this.drawer ? '.gw-drawer' : '.gw-split--workspace');
       if (!grid) return;
       this.grid = grid;
+      const observer = new ResizeObserver(() => this.measure());
+      if (this.drawer) {
+        // showModal() can run after this callback. A fixed width still has a new maximum on window resize.
+        observer.observe(grid);
+        observer.observe(document.documentElement);
+        destroy.onDestroy(() => {
+          observer.disconnect();
+          this.endDrag(false);
+        });
+        return;
+      }
       const stored = Number(safeStorage.get(this.storageKey));
       this.preferred = Number.isSafeInteger(stored) && stored > 0 ? stored : null;
       this.apply(this.preferred);
-      const observer = new ResizeObserver(() => this.measure());
       const observePanes = () => {
         observer.disconnect();
         observer.observe(grid);
@@ -75,6 +89,11 @@ export class TaskWorkspaceResize {
   private measure(): void {
     const grid = this.grid;
     if (!grid) return;
+    if (this.drawer) {
+      const min = Math.round(parseFloat(getComputedStyle(grid).minInlineSize));
+      if (Number.isFinite(min)) this.widths.set({ min, max: innerWidth, current: Math.round(grid.getBoundingClientRect().width) });
+      return;
+    }
     const gutter = this.handle.getBoundingClientRect().width;
     if (!gutter) {
       this.widths.set(null);
@@ -101,11 +120,11 @@ export class TaskWorkspaceResize {
   protected start(event: PointerEvent): void {
     this.measure();
     const widths = this.widths();
-    if (!widths || this.grid?.hasAttribute('data-inspector-resizing') || event.button !== 0 || !event.isPrimary) return;
+    if (!widths || this.grid?.hasAttribute(this.dragging) || event.button !== 0 || !event.isPrimary) return;
     this.handle.setPointerCapture(event.pointerId);
     this.handle.focus({ preventScroll: true });
     this.drag = { id: event.pointerId, x: event.clientX, width: widths.current, next: null };
-    this.grid?.setAttribute('data-inspector-resizing', this.pane());
+    this.grid?.setAttribute(this.dragging, this.pane());
     event.preventDefault();
   }
 
@@ -115,6 +134,7 @@ export class TaskWorkspaceResize {
     if (!drag || drag.id !== event.pointerId || !widths || (drag.next === null && event.clientX === drag.x)) return;
     drag.next = Math.max(widths.min, Math.min(widths.max, Math.round(drag.width + this.direction * (event.clientX - drag.x))));
     this.apply(drag.next);
+    if (this.drawer) this.widths.set({ ...widths, current: drag.next });
   }
 
   protected finish(event: PointerEvent, save: boolean): void {
@@ -127,16 +147,19 @@ export class TaskWorkspaceResize {
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
-    this.grid?.removeAttribute('data-inspector-resizing');
+    this.grid?.removeAttribute(this.dragging);
     if (this.handle.hasPointerCapture(drag.id)) this.handle.releasePointerCapture(drag.id);
     if (save && drag.next !== null && drag.next !== drag.width) this.save(drag.next);
-    else this.apply(this.preferred);
+    else {
+      this.apply(this.preferred);
+      if (this.drawer) this.measure();
+    }
   }
 
   protected key(event: KeyboardEvent): void {
     this.measure();
     const size = this.widths();
-    if (!size || this.grid?.hasAttribute('data-inspector-resizing') || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!size || this.grid?.hasAttribute(this.dragging) || event.altKey || event.ctrlKey || event.metaKey) return;
     switch (event.key) {
       case 'ArrowLeft':
       case 'ArrowRight': {
@@ -153,13 +176,13 @@ export class TaskWorkspaceResize {
   }
 
   protected reset(): void {
-    if (this.widths() && !this.grid?.hasAttribute('data-inspector-resizing')) this.save(null);
+    if (this.widths() && !this.grid?.hasAttribute(this.dragging)) this.save(null);
   }
 
   private save(width: number | null): void {
     this.preferred = width;
     this.apply(width);
-    safeStorage.set(this.storageKey, width === null ? '' : String(width));
+    if (!this.drawer) safeStorage.set(this.storageKey, width === null ? '' : String(width));
     this.measure();
   }
 

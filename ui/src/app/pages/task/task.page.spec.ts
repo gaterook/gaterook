@@ -4,7 +4,7 @@ import { Router, provideRouter, withComponentInputBinding } from '@angular/route
 import { RouterTestingHarness } from '@angular/router/testing';
 import { ApiError } from '../../core/api/api-error';
 import { ChangedFile, DevelopmentApi, QueuedMessage, Run, RunDiff, RunFileDiff, RunItem } from '../../core/api/development.api';
-import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -4541,6 +4541,55 @@ describe('Task: not started', () => {
 
 describe('Task workspace', () => {
   const page = '/tasks/task?workspace=true&pane=chat&connection=tc_1&key=';
+
+  for (const workspace of [true, false]) {
+    it('opens the browser from its preview and the timeline without changing the ' + (workspace ? 'workspace' : 'standalone split'), async (ctx) => {
+      vi.stubGlobal('IntersectionObserver', class {
+        constructor(private readonly cb: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+        observe() { this.cb([{ isIntersecting: true }]); }
+        disconnect() {}
+      });
+      ctx.onTestFinished(() => { vi.unstubAllGlobals(); });
+      const tab = { id: 't1', title: 'Sign in', url: 'http://localhost:5173/login', loading: false, crashed: false };
+      api['runs'].mockResolvedValue([run({ state: 'idle', plan: null })]);
+      api['runItems'].mockResolvedValue({ runId: 'run_1', items: [item(1, 'browser', { ...tab, tabId: tab.id })], seq: 1, more: false });
+      api['runBrowser'] = vi.fn().mockResolvedValue({ enabled: true, available: true, sites: [] });
+      let pick!: (element: RunBrowserPick) => void;
+      desktop['onRunBrowserPick'] = (cb: typeof pick) => {
+        pick = cb;
+        return () => undefined;
+      };
+      desktop['runBrowserAvailable'] = true;
+      desktop['runBrowserPreview'] = vi.fn().mockResolvedValue('/9j/2Q==');
+      desktop['showRunBrowser'] = vi.fn().mockResolvedValue({ runId: 'run_1', tabs: [tab], current: tab.id, owner: 'agent' });
+      const { el, click, button, harness } = await open(workspace ? page + ISSUE.key : undefined);
+      const details = el.querySelector<HTMLElement>(workspace ? '.work-inspector' : '.gw-split__list')!;
+      const chat = el.querySelector('.gw-split__detail');
+      const pane = vi.spyOn((harness.routeDebugElement!.componentInstance as TaskPage).paneChange, 'emit');
+      const preview = details.querySelector('button[aria-haspopup="dialog"] img');
+      expect(preview?.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/2Q==');
+      for (const opener of [preview, button('View in browser')]) {
+        await click(opener);
+        const drawer = el.querySelector('dialog.gw-drawer--resizable[open]');
+        expect(drawer?.querySelector('[aria-label="Address"]')).toBeTruthy();
+        expect(details.contains(drawer)).toBe(false);
+        expect(details.contains(preview)).toBe(true);
+        expect(el.querySelector('.gw-split__detail')).toBe(chat);
+        expect(el.querySelector('.work-inspector--browser, .tk-split--browser, .gw-split--50')).toBeNull();
+        expect(pane).not.toHaveBeenCalled();
+        if (opener !== preview) {
+          pick({ runId: 'run_1', tabId: tab.id, ref: 'e1', label: 'button "Sign in"', url: tab.url + '?token=omit' });
+          expect(pane).not.toHaveBeenCalled();
+          expect(drawer?.hasAttribute('open')).toBe(true);
+        }
+        await click(drawer!.querySelector('[aria-label="Collapse the browser"]'));
+        expect(el.querySelector('dialog.gw-drawer[open]')).toBeNull();
+      }
+      const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      expect(draft.value).toBe('[button "Sign in" · ref e1 in browser tab t1 · localhost:5173/login]');
+      expect(document.activeElement).toBe(draft);
+    });
+  }
 
   it('opens the Jira issue from the key in the workspace header during a run', async () => {
     const { el, click } = await open(page + ISSUE.key);

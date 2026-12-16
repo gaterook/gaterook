@@ -353,6 +353,8 @@ export interface GwDesktop {
    * no browser.
    */
   showRunBrowser?(runId: string, rect: PaneRect | null, parked?: boolean): Promise<RunBrowserState | null>;
+  /** A small JPEG of the run's current tab while it is in the hidden window. */
+  runBrowserPreview?(runId: string, tabId: string): Promise<string | null>;
   /** The person's toolbar in a run's browser; `value` is the tab of select-tab and close-tab, the address of navigate. */
   runBrowserAction?(runId: string, action: RunBrowserAction, value?: string): Promise<RunBrowserState | null>;
   onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
@@ -716,6 +718,15 @@ export class DesktopBridge {
       return await this.desktop.showRunBrowser(runId, rect, parked);
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not show the browser. Try again.'));
+    }
+  }
+
+  async runBrowserPreview(runId: string, tabId: string): Promise<string | null> {
+    try {
+      return await this.desktop?.runBrowserPreview?.(runId, tabId) ?? null;
+    } catch {
+      // A missing picture must not prevent opening the browser.
+      return null;
     }
   }
 

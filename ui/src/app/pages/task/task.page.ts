@@ -135,9 +135,6 @@ interface ReplyTarget {
     .work-thread > * + * { margin-block-start: var(--gw-space-4); }
     .work-composition > * + * { margin-block-start: var(--gw-space-3); }
     .work-start-issue > h3 { margin-block-end: var(--gw-space-3); }
-    .work-inspector.work-inspector--browser { overflow: hidden; }
-    .work-inspector--browser gw-run-browser { height: calc(100% - var(--gw-space-12)); }
-    .work-inspector--browser > :not(.work-inspector-head, gw-run-browser) { display: none; }
     :host .work-status-line { column-gap: var(--gw-space-4); }
     .work-status-line .gw-page-header__actions { margin-inline-start: auto; }
     #tk-chat-actions { align-items: flex-start; margin-block-start: var(--gw-space-2); }
@@ -148,22 +145,13 @@ interface ReplyTarget {
     .switch-summary { white-space: pre-wrap; }
     .tk-chat-heading { flex: 1 1 12rem; }
     @media (min-width: 1280px) {
-      .gw-split:not(.tk-split--browser) > .gw-split__list {
+      .gw-split > .gw-split__list {
         padding-inline-end: var(--gw-space-3);
         padding-block-end: var(--gw-space-3);
       }
       /* Keep the sticky composer's background inside the conversation so the last sidebar card stays clickable. */
-      .gw-split:not(.tk-split--browser) > .gw-split__detail > .gw-composer--sticky::before { content: none; }
+      .gw-split > .gw-split__detail > .gw-composer--sticky::before { content: none; }
     }
-    /* The run's browser open: beside the conversation at any width, as tall as the window, the cards out of sight. */
-    .tk-split--browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
-    .tk-split--browser > .gw-split__list {
-      position: sticky;
-      inset-block-start: calc(var(--gw-page-head-cover, 0px) + var(--gw-space-3));
-      block-size: calc(100dvh - var(--gw-layout-titlebar-height) - 2 * var(--gw-space-3) - var(--gw-page-head-cover, 0px));
-      overflow: hidden;
-    }
-    .tk-split--browser > .gw-split__list > :not(gw-run-browser) { display: none; }
   `,
 })
 export class TaskPage {
@@ -193,9 +181,7 @@ export class TaskPage {
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   private readonly composer = viewChild(GwRunComposer);
-  private readonly runBrowser = viewChild(GwRunBrowser);
-  /** The run's browser shows as a column beside the conversation. */
-  protected readonly browserOpen = computed(() => this.runBrowser()?.open() ?? false);
+  protected readonly runBrowser = viewChild(GwRunBrowser);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly transcript = viewChild<ElementRef<HTMLElement>>('transcript');
@@ -1832,9 +1818,8 @@ export class TaskPage {
     }
   }
 
-  /** View in browser from the conversation: the run's browser beside it, at the tab of that page or at the page again. */
+  /** Open the requested tab over the conversation without switching the active workspace pane. */
   protected viewBrowser(page: { tabId: string; url?: string }): void {
-    if (this.workspace()) this.paneChange.emit('details');
     this.runBrowser()?.openAt(page.tabId, page.url);
   }
 
@@ -1852,7 +1837,6 @@ export class TaskPage {
     } catch {
       // The address as it is.
     }
-    if (this.workspace()) this.askInChat();
     composer.mention(`[${pick.label} · ref ${pick.ref} in browser tab ${pick.tabId} · ${page}]`);
   }
 

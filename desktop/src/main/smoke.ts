@@ -226,6 +226,7 @@ async function hardening(host: SmokeHost): Promise<void> {
     const out = {};
     out.require = typeof require; out.process = typeof process; out.module = typeof module; out.Buffer = typeof Buffer;
     out.ipc = typeof ipcRenderer; out.keys = Object.keys(window.gwDesktop || {}).sort();
+    out.missingPreview = await window.gwDesktop.runBrowserPreview('dr_000000000000', 't1') === null;
     const violations = [];
     document.addEventListener('securitypolicyviolation', (e) => violations.push(e.violatedDirective));
     try { const s = document.createElement('script'); s.text = 'window.__injected = 1'; document.head.appendChild(s); out.inject = 'ran:' + (window.__injected ?? 'no'); }
@@ -256,10 +257,11 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
-    'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
+    'allowIncomingConnections', 'applyGeneral', 'browserSignIns', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onRunBrowserPick', 'onRunBrowserState', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
+    'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'runBrowserAction', 'runBrowserPreview', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'showRunBrowser', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
+  expect('a missing run has no browser preview', page['missingPreview'] === true);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);
   expect('a direct fetch to the core\'s port is blocked by the CSP', page['direct'] === 'TypeError'

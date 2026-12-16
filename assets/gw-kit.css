@@ -7682,6 +7682,45 @@ legend.gw-form__legend {
 .gw-drawer--lg {
   width: var(--gw-layout-drawer-lg);
 }
+.gw-drawer--resizable {
+  width: var(--gw-drawer-width, 66.6666666667vw);
+  min-inline-size: min(var(--gw-layout-dialog-sm), 66.6666666667vw);
+  padding-inline-start: var(--gw-space-3);
+  transition-property: none;
+}
+.gw-drawer--resizable > .gw-drawer__resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--gw-space-6);
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.gw-drawer--resizable > .gw-drawer__resize:focus {
+  outline: none;
+}
+.gw-drawer--resizable > .gw-drawer__resize:focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: calc(-1 * var(--gw-focus-width));
+}
+.gw-drawer--resizable > .gw-drawer__resize::after {
+  content: "";
+  inline-size: var(--gw-space-1);
+  block-size: var(--gw-space-8);
+  border-radius: var(--gw-radius-full);
+  background: var(--gw-color-border-input);
+}
+@media (forced-colors: active) {
+  .gw-drawer--resizable > .gw-drawer__resize::after {
+    border: var(--gw-border-width-strong) solid ButtonText;
+  }
+}
+.gw-drawer--resizable[data-resizing] > .gw-drawer__resize::after, .gw-drawer--resizable > .gw-drawer__resize:is(:hover, :focus-visible)::after {
+  background: var(--gw-color-brand-fg);
+}
 .gw-drawer > form {
   display: contents;
 }

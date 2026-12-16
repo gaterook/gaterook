@@ -108,7 +108,7 @@
     }
   </section>
   <div gwTaskWorkspaceResize="inspector" class="work-inspector-resize" aria-label="Resize right panel" aria-controls="work-inspector"></div>
-  <aside class="work-inspector" id="work-inspector" aria-label="Selected task details" [class.work-inspector--browser]="browserOpen()">
+  <aside class="work-inspector" id="work-inspector" aria-label="Selected task details">
     <header class="work-between work-inspector-head">
       <h2 class="gw-text-h2" id="work-details-title" tabindex="-1">{{ ph === 'start' ? 'Run setup' : 'Run details' }}</h2>
       <span class="gw-text-caption gw-mono gw-fg-muted">{{ k }}</span>
@@ -156,7 +156,7 @@
   } @else {
     <!-- Task layout: first the conversation, or the issue before a run, with the message box under it;
          last what the person checks. -->
-    <div class="gw-split gw-split--sticky gw-split--list-end" [class.gw-split--50]="browserOpen()" [class.tk-split--browser]="browserOpen()" [attr.role]="tabs() ? 'tabpanel' : null" [attr.id]="tabs() ? 'tk-run-panel' : null" [attr.aria-labelledby]="tabs() ? selectedTab() : null">
+    <div class="gw-split gw-split--sticky gw-split--list-end" [attr.role]="tabs() ? 'tabpanel' : null" [attr.id]="tabs() ? 'tk-run-panel' : null" [attr.aria-labelledby]="tabs() ? selectedTab() : null">
       <div class="gw-split__detail" #column>
         <ng-container [ngTemplateOutlet]="threadContent" />
         <ng-container [ngTemplateOutlet]="replyComposer" />
@@ -167,6 +167,11 @@
       </aside>
     </div>
   }
+}
+
+<!-- A narrow workspace hides the inspector. The conversation can still open the browser. -->
+@if (r && conversationRun(); as chatRun) {
+  <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" (returnToDraft)="canCompose() && askInChat()" />
 }
 
 <ng-template #runActions>
@@ -373,9 +378,7 @@
       </section>
     }
   } @else {
-    @if (conversationRun(); as chatRun) {
-      <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
-    }
+    <ng-container [ngTemplateOutlet]="runBrowser()?.preview() ?? null" />
     @if (!workspace()) {<ng-container [ngTemplateOutlet]="quickActions" />}
     @if (progress(); as progress) {
       @let pl = planned();
