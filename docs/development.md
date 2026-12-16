@@ -46,6 +46,10 @@ To try GateRook as several people on one computer, for example sharing between m
 
 On macOS, the development launcher caches a locally signed `GateRook.app` under the ignored `desktop/.dev/runtime/` directory so the Dock and application menu show the product name. It refreshes the cache when Electron changes and leaves the installed npm dependency untouched. Deep links use `gaterook://`; the default application data directory is `~/.gaterook`.
 
+Start the development app with `npm start` or the IDEA configurations above. They use Launch Services so macOS checks Screen Recording and Accessibility for the GateRook app you drag into System Settings. Starting the executable directly can make the terminal or IDE the permission holder. After updating the launcher, quit the running development instance and start it once without `--no-build`.
+
+Use a disposable macOS account for Computer Use development and grant access only to a trusted build. The development runtime can load other Electron code with the same permissions. Its permissions apply across development homes, and a separate demo home does not isolate macOS permissions. The installed app has a separate identity and loads its packaged code.
+
 The macOS development app uses the notification identity `ai.msrv.gaterook.desktop.dev`, separate from the installed app and generic Electron development apps. Allow notifications when macOS asks. If approval counters appear inside GateRook but system alerts or the Dock badge are missing, check **System Settings → Notifications → GateRook** and allow notifications and badges. Focus can delay banners even when notifications are allowed. After updating an older development runtime, restart with `npm start` to use the new identity; the launcher refreshes its cached runtime automatically.
 
 Run configurations must point to the actual application `package.json`: `$PROJECT_DIR$` refers to the directory opened in IDEA, which may be a parent directory. Keep machine-specific paths in local `.idea` settings, which are ignored by Git.

@@ -69,9 +69,9 @@ for (const [name, allowed] of [['preload.cjs', ['electron']], ['transport-preloa
 }
 if (release) {
   const main = readFileSync(join(dist, 'main.cjs'), 'utf8');
-  // The smoke runner (smoke.ts) and the no-sandbox opt-out exist only in development bundles; the development
+  // The smoke runner, macOS launcher and no-sandbox opt-out exist only in development bundles. The development
   // variables of layout.ts stay, but a release never reads them (resolveLayout's `dev` is false there).
-  for (const marker of ['gw-smoke-runner', 'GW_DEV_ALLOW_NO_SANDBOX']) {
+  for (const marker of ['gw-smoke-runner', 'GW_DEV_ALLOW_NO_SANDBOX', 'GW_DEV_LAUNCH_']) {
     if (main.includes(marker)) {
       console.error(`the release bundle still contains ${marker}: development code wasn't dropped`);
       process.exit(1);

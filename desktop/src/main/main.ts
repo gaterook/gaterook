@@ -3,6 +3,9 @@
 // another program (switches.ts). Chromium starts its DevTools server only after this script ran, so a refused start
 // never had one (the smoke checks the port stays closed).
 import { app } from 'electron';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { findDangerousEnv, findDangerousSwitches, refusalMessage, REFUSED_EXIT_CODE, sanitizeEnvironment } from './switches.ts';
 
 /** Replaced by esbuild (scripts/build.mjs): true in a development bundle, false in a release, where every branch on it
@@ -15,6 +18,17 @@ const allowNoSandbox = __GW_DEV_BUILD__ && !app.isPackaged && process.env['GW_DE
 const refused = [...findDangerousSwitches(process.argv, (name) => app.commandLine.hasSwitch(name), { allowNoSandbox }),
   ...findDangerousEnv(process.env)];
 sanitizeEnvironment(process.env);
+if (__GW_DEV_BUILD__ && !app.isPackaged && process.platform === 'darwin') {
+  // Launch Services does not propagate the app's exit code to the development launcher.
+  const dir = process.env['GW_DEV_LAUNCH_DIR'];
+  delete process.env['GW_DEV_LAUNCH_DIR'];
+  if (dir && dirname(dir) === tmpdir() && /^gw-dev-[a-zA-Z0-9]{6}$/.test(basename(dir))) {
+    process.on('exit', code => {
+      try { writeFileSync(join(dir, 'exit-code'), String(code), { flag: 'wx', mode: 0o600 }); }
+      catch { /* The launcher may already have stopped. A missing result counts as failure. */ }
+    });
+  }
+}
 if (refused.length > 0) {
   process.stderr.write(`${refusalMessage(refused)}\n`);
   process.exit(REFUSED_EXIT_CODE);

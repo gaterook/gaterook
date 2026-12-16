@@ -115,7 +115,9 @@ export class ComputerUse {
     this.setup = { controller, runId };
     const active = AbortSignal.any([signal, controller.signal]);
     try {
-      return await this.native(panel, active);
+      if (!await this.native(panel, active)) return false;
+      // Continue expresses intent. Verify the actual capability again before saving it or clearing a refusal.
+      return await this.native(panel === '--task-control' ? '--control-access' : '--screen-access', active);
     } finally {
       this.setup = undefined;
     }
@@ -124,7 +126,7 @@ export class ComputerUse {
   private native(action: Panel | '--screen-access' | '--control-access', signal: AbortSignal): Promise<boolean> {
     const check = action === '--screen-access' || action === '--control-access';
     return new Promise((resolve, reject) => {
-      execFile(this.helper, [action, String(process.pid)], {
+      const child = execFile(this.helper, [action, String(process.pid)], {
         signal, timeout: check ? 5_000 : 600_000, maxBuffer: 1024,
       }, (error, stdout) => {
         // These modes never return data. A cancel, missing grant or failure cannot turn the switch on.
@@ -133,7 +135,30 @@ export class ComputerUse {
         else if (!stdout && error?.code === (check ? 2 : 1)) resolve(false);
         else reject(new Error('GateRook could not check macOS permissions. Try again.'));
       });
+      if (!check && child.stdin) {
+        const updates = new AbortController();
+        child.once('close', () => updates.abort());
+        child.stdin.on('error', () => updates.abort());
+        this.refreshPanel(child.stdin, AbortSignal.any([signal, updates.signal]));
+      }
     });
+  }
+
+  // A running panel can keep the permission state from before the person changed System Settings.
+  // Use the same signed helper as the next action, launched directly by the verified desktop.
+  private refreshPanel(input: NodeJS.WritableStream, signal: AbortSignal): void {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      if (signal.aborted) return;
+      execFile(this.helper, ['--permissions', String(process.pid)], { signal, timeout: 5000, maxBuffer: 1024 },
+        (error, stdout) => {
+          if (signal.aborted) return;
+          input.write(!error && /^[0-3]$/.test(stdout) ? stdout : '0');
+          this.refreshPanel(input, signal);
+        });
+    }, 1000);
+    const cancel = () => clearTimeout(timer);
+    signal.addEventListener('abort', cancel, { once: true });
   }
 
   async capture(runId: string, signal: AbortSignal, taskLabel?: string, expiresAtMs = Date.now() + 115_000) {

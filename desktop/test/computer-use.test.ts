@@ -28,6 +28,44 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     writeFileSync(helper, '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
   }
 
+  it('refreshes the open panel from new helper processes and validates the grant after Continue', async () => {
+    const { use, enabled } = setup();
+    fake(`case "$1" in
+      --enable) read -r -t 7 -n 1 first && read -r -t 7 -n 1 second && test "$first$second" = 01 || exit 7;;
+      --permissions)
+        if [ -f "$0.probed" ]; then printf 1; else touch "$0.probed"; printf 0; fi;;
+      --screen-access) test "$2" = "$PPID" || exit 7;;
+      *) exit 7;;
+    esac`);
+    assert.equal(await use.settings('enable'), 'on');
+    assert.equal(enabled(), true);
+  });
+
+  it('does not enable or clear a request if access was revoked at Continue', async () => {
+    let enabled: boolean | undefined;
+    const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
+    fake('case "$1" in --task-screen|--task-control|--enable) exit 0;; --screen-access|--control-access) exit 2;; *) exit 7;; esac');
+    assert.equal(await use.settings('enable'), 'off');
+    await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
+    await use.retry(run);
+    assert.equal(use.pending(run), 'screen');
+    assert.equal(enabled, undefined);
+    use.forget(run);
+    await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
+    assert.equal(use.pending(run), 'control');
+  });
+
+  it('discards a malformed status instead of forwarding a false grant to the open panel', async () => {
+    const { use, enabled } = setup();
+    fake(`case "$1" in
+      --enable) read -r -t 7 -n 1 status && test "$status" = 0 || exit 7; exit 1;;
+      --permissions) printf 33;;
+      *) exit 7;;
+    esac`);
+    assert.equal(await use.settings('enable'), 'off');
+    assert.equal(enabled(), false);
+  });
+
   it('keeps the setup separate from the task and stores only a completed choice', async () => {
     const { use, enabled } = setup();
     assert.equal(await use.settings('status'), 'off');
@@ -37,12 +75,12 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     fake('exit 1');
     assert.equal(await use.settings('enable'), 'off');
     assert.equal(enabled(), false);
-    fake('test "$1" = --enable && test "$2" = "$PPID" || exit 7');
+    fake('test "$2" = "$PPID" && { test "$1" = --enable || test "$1" = --screen-access; } || exit 7');
     assert.equal(await use.settings('enable'), 'on');
     assert.equal(enabled(), true);
     fake('test "$1" = --screen-access || exit 7; exit 2');
     assert.equal(await use.settings('status'), 'needs-access');
-    fake('test "$1" = --review || exit 7');
+    fake('test "$1" = --review || test "$1" = --screen-access || exit 7');
     assert.equal(await use.settings('review'), 'on');
     assert.equal(await use.settings('disable'), 'off');
     assert.equal(enabled(), false);
@@ -66,7 +104,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     fake('test "$1" = --task-screen || exit 7; exit 1');
     await use.retry(run);
     assert.equal(use.pending(run), 'screen');
-    fake('test "$1" = --task-screen || exit 7');
+    fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
     await use.retry(run);
     assert.equal(enabled, true);
     assert.equal(use.pending(run), null);
@@ -79,7 +117,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
   it('a first-use approval enables Computer Use but still requires a separate Share once decision', async () => {
     let enabled: boolean | undefined;
     const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
-    fake('test "$1" = --task-screen || exit 7');
+    fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
     await use.prepare(run, 'screen', signal);
     assert.equal(enabled, true);
     fake('test "$2" = screenshot || exit 7; exit 1');
@@ -112,7 +150,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     fake('exit 7');
     await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
     assert.equal(use.pending(run), 'screen');
-    fake('test "$1" = --task-screen || exit 7');
+    fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
     await use.retry(run);
     assert.equal(enabled, true);
     fake('test "$1" = --control-access || exit 7; exit 2');
@@ -125,7 +163,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     fake('case "$1" in --control-access) exit 2;; --task-control) exit 1;; *) exit 7;; esac');
     await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
     assert.equal(use.pending(run), 'control');
-    fake('test "$1" = --task-control || exit 7');
+    fake('test "$1" = --task-control || test "$1" = --control-access || exit 7');
     await use.retry(run);
     assert.equal(use.pending(run), null);
     fake('test "$1" = --control-access || exit 7');
