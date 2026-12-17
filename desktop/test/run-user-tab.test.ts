@@ -124,6 +124,8 @@ test('a task preference is host-only and temporary, and an existing cookie is pr
     return allowed;
   }));
   assert.deepEqual(written, []);
-  await copyTabPreferences(tab, site, values, () => true);
+  assert.equal(await copyTabPreferences(tab, site, values, () => true), true);
+  assert.equal(await copyTabPreferences(tab, site, { language: 'es' }, () => true), false, 'no refresh for an existing cookie');
+  assert.equal(await copyTabPreferences(tab, site, {}, () => true), false, 'no refresh for an empty import');
   assert.deepEqual(written, [{ path: '/', name: 'theme', value: 'dark', sameSite: 'strict' }]);
 });

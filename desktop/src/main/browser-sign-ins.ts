@@ -75,6 +75,19 @@ export interface CookieJar {
   clearStorageData(options: { origin: string; storages: 'localstorage'[] }): Promise<void>;
 }
 
+/** Lets a run refresh pages of sites that received cookies, without passing it cookie values. */
+export type RefreshImportedSites = (matches: (host: string) => boolean) => void;
+
+/** A fresh registration each time a run opens, even if Electron reuses the same session. */
+interface LiveSession {
+  readonly jar: CookieJar;
+  readonly refresh?: RefreshImportedSites;
+  /** A removal made by GateRook while replacing cookies, which is not a sign-out by the site. */
+  removing?: string;
+  /** Origins given their Local Storage. A dropped origin grew past what GateRook keeps for this session. */
+  readonly delivered: Map<string, 'kept' | 'dropped'>;
+}
+
 export interface SignInsOptions {
   /** Where its two files live: the app's user data folder. */
   readonly dir: string;
@@ -182,13 +195,8 @@ export class BrowserSignIns {
   private cookiesChanged = false;
   private storageChanged = false;
   private loading: Promise<Map<string, BrowserCookie>> | null = null;
-  /**
-   * Per open run's session, the origins whose Local Storage it had (`storageFor`): its pages' changes to them are kept.
-   * A dropped origin grew past what GateRook keeps: nothing of it is kept again while the session is open.
-   */
-  private readonly delivered = new WeakMap<CookieJar, Map<string, 'kept' | 'dropped'>>();
   /** The sessions of the runs whose browsers are open: an import or a removal reaches them at once. */
-  private readonly live = new Set<CookieJar>();
+  private readonly live = new Map<CookieJar, LiveSession>();
   private readonly watched = new WeakSet<CookieJar>();
   private queue: Promise<unknown> = Promise.resolve();
   private saveTimer: NodeJS.Timeout | null = null;
@@ -329,7 +337,7 @@ export class BrowserSignIns {
       // change to their Local Storage until its next page of the origin has the new entries.
       for (const [key, c] of store) if (chosenHost(c.host)) store.delete(key);
       for (const origin of [...storage.keys()]) if (chosenHost(hostOfOrigin(origin))) this.dropOrigin(origin);
-      for (const jar of this.live) this.undeliver(jar, chosenHost);
+      for (const session of this.live.values()) this.undeliver(session, chosenHost);
       const units = origins.reduce((n, o) => n + storageUnits(o.entries), 0);
       if (origins.length > 0 && this.storageTotal + units > TOTAL_UNITS) {
         storageError = 'The Local Storage of these sites is more than GateRook keeps. Import fewer sites at a time.';
@@ -355,15 +363,24 @@ export class BrowserSignIns {
       const at = new Date(this.now()).toISOString();
       this.meta.sites = [...this.meta.sites.filter((r) => !chosen.has(r.site)),
         ...[...got].map((site) => ({ site, from, importedAt: at, cookies: 0, storage: 0 }))].sort((a, z) => a.site.localeCompare(z.site));
+      // Only the cookies accepted into the store belong in a run, even when the import hit the limit.
+      const imported = cookies.filter((c) => store.get(keyOf(c)) === c);
       await this.save();
-      await this.everyLive(async (jar) => {
-        await this.removeFrom(jar, chosenHost);
-        await this.seed(jar, cookies);
+      const received = new Map<LiveSession, Set<string>>();
+      await this.everyLive(async session => {
+        await this.removeFrom(session, chosenHost);
+        const sites = new Set<string>();
+        await this.seed(session, imported, sites);
+        if (sites.size) received.set(session, sites);
       });
-      const imported = cookies.filter((c) => store.get(keyOf(c)) === c).length;
-      this.o.log(`browser sign-ins: imported ${imported} cookies and ${items} Local Storage items of ${got.size} sites from `
+      // Reloaded pages can renew a sign-in. Finish seeding all runs before any page can do that.
+      await this.everyLive(session => {
+        const sites = received.get(session);
+        if (sites) session.refresh?.(host => sites.has(siteOfHost(host)) && this.covers(host));
+      });
+      this.o.log(`browser sign-ins: imported ${imported.length} cookies and ${items} Local Storage items of ${got.size} sites from `
         + `${source.browser}${unreadable ? `; ${unreadable} cookies unreadable` : ''}${storageError ? '; no Local Storage' : ''}`);
-      return { sites: got.size, cookies: imported, storage: items, storageError, unreadable, state: await this.state() };
+      return { sites: got.size, cookies: imported.length, storage: items, storageError, unreadable, state: await this.state() };
     });
   }
 
@@ -409,13 +426,16 @@ export class BrowserSignIns {
       origins.push(origin);
       this.dropOrigin(origin);
     }
-    const clear = new Map<CookieJar, Set<string>>();
-    for (const jar of this.live) clear.set(jar, new Set([...origins, ...this.undeliver(jar, which)]));
+    const clear = new Map<LiveSession, Set<string>>();
+    for (const session of this.live.values()) clear.set(session, new Set([...origins, ...this.undeliver(session, which)]));
     this.cookiesChanged = true;
     await this.save();
-    await this.everyLive(async (jar) => {
-      await this.removeFrom(jar, which);
-      for (const origin of clear.get(jar) ?? []) await jar.clearStorageData({ origin, storages: ['localstorage'] });
+    await this.everyLive(async session => {
+      await this.removeFrom(session, which);
+      for (const origin of clear.get(session) ?? []) {
+        if (!this.current(session)) return;
+        await session.jar.clearStorageData({ origin, storages: ['localstorage'] });
+      }
     });
   }
 
@@ -431,14 +451,14 @@ export class BrowserSignIns {
   // ── Runs' sessions ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /** A run's browser starts: its session gets the imported cookies, and keeps what its sites change of them. */
-  async attach(jar: CookieJar): Promise<void> {
+  async attach(jar: CookieJar, refresh?: RefreshImportedSites): Promise<void> {
     // Live at once: an import made while the run's browser is open reaches it, and a detach before the store opened wins.
     this.watch(jar);
-    this.live.add(jar);
-    this.delivered.set(jar, new Map());
+    const session: LiveSession = { jar, refresh, delivered: new Map() };
+    this.live.set(jar, session);
     if (this.meta.sites.length === 0 && !existsSync(join(this.o.dir, STORE))) return;
     const store = await this.load();
-    if (!this.live.has(jar)) return;
+    if (!this.current(session)) return;
     const now = this.now() / 1000;
     let expired = false;
     for (const [key, c] of store) {
@@ -451,13 +471,16 @@ export class BrowserSignIns {
       this.cookiesChanged = true;
       this.later();
     }
-    await this.seed(jar, [...store.values()]);
+    await this.seed(session, [...store.values()]);
   }
 
   /** A run's browser closes: its session leaves before it is cleared, so the clearing removes nothing kept. */
   detach(jar: CookieJar): void {
     this.live.delete(jar);
-    this.delivered.delete(jar);
+  }
+
+  private current(session: LiveSession): boolean {
+    return this.live.get(session.jar) === session;
   }
 
   /**
@@ -468,8 +491,8 @@ export class BrowserSignIns {
    */
   storageFor(jar: CookieJar, origin: string): [string, string][] | null {
     const storage = this.storage;
-    const delivered = this.delivered.get(jar);
-    if (!storage || !delivered || !this.live.has(jar) || webOrigin(origin) === null || delivered.has(origin)) return null;
+    const delivered = this.live.get(jar)?.delivered;
+    if (!storage || !delivered || webOrigin(origin) === null || delivered.has(origin)) return null;
     if (!this.covers(hostOfOrigin(origin))) return null;
     delivered.set(origin, 'kept');
     return [...(storage.get(origin)?.entries ?? [])];
@@ -478,7 +501,7 @@ export class BrowserSignIns {
   /** A change a run's page made to an origin's Local Storage: kept once the session had the origin's entries. */
   storageChange(jar: CookieJar, origin: string, change: StorageChange): void {
     const storage = this.storage;
-    if (!storage || !this.live.has(jar) || this.delivered.get(jar)?.get(origin) !== 'kept' || !this.covers(hostOfOrigin(origin))) return;
+    if (!storage || this.live.get(jar)?.delivered.get(origin) !== 'kept' || !this.covers(hostOfOrigin(origin))) return;
     const kept = storage.get(origin);
     if (change.kind === 'clear') {
       if (!kept) return;
@@ -524,9 +547,8 @@ export class BrowserSignIns {
   /** Past what GateRook keeps: none of the origin is kept, by any open run, so no run starts from a part of it. */
   private overflow(origin: string): void {
     this.dropOrigin(origin);
-    for (const jar of this.live) {
-      const delivered = this.delivered.get(jar);
-      if (delivered?.has(origin)) delivered.set(origin, 'dropped');
+    for (const { delivered } of this.live.values()) {
+      if (delivered.has(origin)) delivered.set(origin, 'dropped');
     }
     this.o.log('browser sign-ins: a site\'s Local Storage grew past what GateRook keeps; it isn\'t kept');
     this.later();
@@ -541,12 +563,11 @@ export class BrowserSignIns {
   }
 
   /** The origins of the hosts `which` takes leave a session's delivered list; returns them. */
-  private undeliver(jar: CookieJar, which: (host: string) => boolean): string[] {
-    const delivered = this.delivered.get(jar);
+  private undeliver({ delivered }: LiveSession, which: (host: string) => boolean): string[] {
     const out: string[] = [];
-    for (const origin of [...(delivered?.keys() ?? [])]) {
+    for (const origin of delivered.keys()) {
       if (!which(hostOfOrigin(origin))) continue;
-      delivered!.delete(origin);
+      delivered.delete(origin);
       out.push(origin);
     }
     return out;
@@ -560,12 +581,14 @@ export class BrowserSignIns {
 
   private changed(jar: CookieJar, cookie: JarCookie, cause: string, removed: boolean): void {
     const store = this.store;
-    if (!store || !this.live.has(jar)) return;
+    const session = this.live.get(jar);
+    if (!store || !session) return;
     const c = fromJar(cookie);
     if (!c || !this.covers(c.host)) return;
     const key = keyOf(c);
     const kept = store.get(key);
     if (removed) {
+      if (cause === 'explicit' && session.removing === key) return;
       // The site removed it, or it ran out. An overwrite comes back as an insert; a removal of an older value (an
       // import replacing it) leaves the newer one.
       if ((cause === 'explicit' || cause === 'expired' || cause === 'expired-overwrite') && kept && kept.value === c.value) {
@@ -582,12 +605,14 @@ export class BrowserSignIns {
     this.later();
   }
 
-  private async seed(jar: CookieJar, cookies: readonly BrowserCookie[]): Promise<void> {
+  private async seed(session: LiveSession, cookies: readonly BrowserCookie[], sites?: Set<string>): Promise<void> {
     let failed = 0;
     for (const c of cookies) {
+      if (!this.current(session)) return;
       if (this.excluded(c.host)) continue;
       try {
-        await jar.cookies.set(details(c));
+        await session.jar.cookies.set(details(c));
+        sites?.add(siteOfHost(c.host));
       } catch {
         failed++;
       }
@@ -595,17 +620,30 @@ export class BrowserSignIns {
     if (failed) this.o.log(`browser sign-ins: ${failed} imported cookies didn't fit a run's browser`);
   }
 
-  private async removeFrom(jar: CookieJar, which: (host: string) => boolean): Promise<void> {
+  private async removeFrom(session: LiveSession, which: (host: string) => boolean): Promise<void> {
+    const { jar } = session;
     for (const cookie of await jar.cookies.get({}).catch(() => [] as JarCookie[])) {
+      if (!this.current(session)) return;
       const c = fromJar(cookie);
-      if (c && which(c.host)) await jar.cookies.remove(cookieUrl(c), c.name).catch(() => undefined);
+      if (!c || !which(c.host)) continue;
+      // Keep an identical cookie in place until set, but remove one with weaker attributes even if set fails.
+      const key = keyOf(c);
+      const kept = this.store?.get(key);
+      if (kept && same(kept, c)) continue;
+      session.removing = key;
+      try {
+        await jar.cookies.remove(cookieUrl(c), c.name).catch(() => undefined);
+      } finally {
+        session.removing = undefined;
+      }
     }
   }
 
-  private async everyLive(work: (jar: CookieJar) => Promise<void>): Promise<void> {
-    for (const jar of [...this.live]) {
+  private async everyLive(work: (session: LiveSession) => Promise<void> | void): Promise<void> {
+    for (const session of [...this.live.values()]) {
+      if (!this.current(session)) continue;
       try {
-        await work(jar);
+        await work(session);
       } catch (e) {
         this.o.log(`browser sign-ins: a run's browser didn't follow: ${(e as Error).message}`);
       }

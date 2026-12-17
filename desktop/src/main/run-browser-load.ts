@@ -4,6 +4,7 @@ import type { WebContents } from 'electron';
 export class RunBrowserLoad {
   private readonly contents: WebContents;
   private pending?: { url: string };
+  private readonly imports: Array<(url: URL) => boolean> = [];
   error?: number;
 
   constructor(contents: WebContents) {
@@ -16,6 +17,7 @@ export class RunBrowserLoad {
       // ERR_ABORTED is normal when a second navigation supersedes the first.
       if (main && code !== -3) this.error = code;
     });
+    contents.on('did-stop-loading', () => this.refreshIfReady());
   }
 
   async open(url: string): Promise<void> {
@@ -33,6 +35,21 @@ export class RunBrowserLoad {
     if (!this.pending && this.error === undefined) return undefined;
     if (this.contents.isDestroyed() || !this.contents.isWaitingForResponse()) return undefined;
     return this.pending?.url ?? this.contents.getURL();
+  }
+
+  /** Never interrupt a navigation or refresh the page it is leaving. Check the final address and current access. */
+  refreshAfterImport(allowed: (url: URL) => boolean): void {
+    this.imports.push(allowed);
+    this.refreshIfReady();
+  }
+
+  private refreshIfReady(): void {
+    if (!this.imports.length || this.contents.isDestroyed() || this.contents.isLoadingMainFrame()) return;
+    const imports = this.imports.splice(0);
+    const url = URL.parse(this.contents.getURL());
+    if (url && (url.protocol === 'http:' || url.protocol === 'https:') && imports.some(allowed => allowed(url))) {
+      this.contents.reloadIgnoringCache();
+    }
   }
 
   reload(): void {
