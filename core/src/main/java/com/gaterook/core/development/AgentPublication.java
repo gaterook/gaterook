@@ -24,8 +24,8 @@ final class AgentPublication {
    */
   static final String MERGE_REMINDER = "Follow the merge steps in your task instructions: leave the task branch as "
       + "reviewed, make and test the merge in a temporary worktree, and move the target only by fast-forward to that "
-      + "merge. Merge it yourself. If given a direct requestId, call merge_checkpoint before testing and hand "
-      + "off competing merges to GateRook. Never retry a moving target independently with a requestId.";
+      + "merge. Use Git directly. If the target moves forward, rebuild and retest the merge on its new tip. "
+      + "Stop for a new review if the source changes or the target history is rewritten.";
 
   private AgentPublication() {}
 

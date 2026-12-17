@@ -70,6 +70,7 @@ class AgentPublicationTest {
   void aLocalMergeRequestPointsTheAgentToTheMergeStepsOfItsTaskInstructions() {
     assertThat(AgentPublication.MERGE_REMINDER).startsWith("Follow the merge steps in your task instructions")
         .contains("leave the task branch as reviewed", "temporary worktree", "only by fast-forward",
-            "merge_checkpoint before testing", "hand off competing merges");
+            "Use Git directly", "If the target moves", "rebuild and retest")
+        .doesNotContain("merge_checkpoint", "requestId");
   }
 }

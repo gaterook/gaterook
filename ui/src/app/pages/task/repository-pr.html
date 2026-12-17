@@ -8,7 +8,8 @@
           [title]="'Show PR for ' + name()" (click)="restore()">Show PR</button>
       } @else {
         <div class="gw-btn-group gw-btn--block" role="group" [attr.aria-label]="'Pull request for ' + (origin() ?? name())">
-          <button #primary type="button" class="gw-btn gw-btn--sm gw-card--muted gw-truncate" [attr.aria-disabled]="blocked() || null"
+          <button #primary type="button" class="gw-btn gw-btn--sm gw-card--muted gw-truncate" [attr.aria-disabled]="!!blocked() || null"
+            [attr.aria-describedby]="blocked() ? id() + '-reason' : null"
             [title]="hintText()" [attr.aria-busy]="sending() || null" (click)="create()">
             @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
             <span class="gw-truncate">{{ mode().label }}</span>
@@ -37,6 +38,9 @@
       }
     </div>
   </div>
+  @if (!hasTargetPull() && blocked(); as reason) {
+    <p class="gw-text-caption gw-fg-secondary gw-wrap-anywhere" [id]="id() + '-reason'">{{ reason }}</p>
+  }
 }
 @for (pr of rows; track pr.url) {
   @let ready = pr.state === 'open' && !pr.draft;
@@ -84,7 +88,7 @@
                   <svg lucideIcon="circle-dashed" class="gw-icon gw-menu__icon"></svg>
                   <span class="gw-menu__label">Convert to draft</span>
                 </button>
-                @if (!idle()) {<p class="gw-menu__note">Wait for the agent to finish its turn.</p>}
+                @if (unavailable(); as reason) {<p class="gw-menu__note">{{ reason }}</p>}
               } @else if (pr.state === 'open') {
                 <p class="gw-menu__note">Already a draft. Mark it ready on GitHub before merging.</p>
               } @else {

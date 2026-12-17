@@ -3156,24 +3156,15 @@ public class RunService {
       if (selected.isEmpty() || selected.size() != targets.size()) {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
       }
-      if (local) {
-        var admission = enqueueMerge(row, localSelections, null, 0);
-        if (!"direct".equals(admission.state())) return new Sent(get(id), 0, List.of(), true);
-        var job = merges.direct(id);
-        if (job == null) throw publicationBusy();
-        try {
-          var request = new RequestedPublication(generation, List.copyOf(selected), new CompletableFuture<>());
-          String message = AgentPublication.merge(row.getIssueKey(), selected);
-          if (selected.size() == 1) message += "\n\nDirect merge requestId " + admission.requestId() + ".";
-          boolean queued = startPublication(row, request, message);
-          return new Sent(get(id), 0, List.of(), queued);
-        } catch (RuntimeException e) {
-          if (merges.release(job)) job.inbox().send("failed", "The agent could not start the merge.", null);
-          throw e;
-        }
-      }
+      String issue = row.getIssueKey();
       var request = new RequestedPublication(generation, List.copyOf(selected), new CompletableFuture<>());
-      boolean queued = startPublication(row, request, AgentPublication.message(row.getIssueKey(), selected, prMode));
+      if (local) {
+        // Each review goes to its own agent, even when another run is merging into the same branch.
+        var selections = List.copyOf(localSelections);
+        request.ended().thenRunAsync(() -> finishDirect(id, generation, issue, selections), Thread::startVirtualThread);
+      }
+      String message = local ? AgentPublication.merge(issue, selected) : AgentPublication.message(issue, selected, prMode);
+      boolean queued = startPublication(row, request, message);
       return new Sent(get(id), 0, List.of(), queued);
     }
   }
@@ -3191,11 +3182,26 @@ public class RunService {
     MessageDraft draft = new MessageDraft(publicationText(instruction), List.of(), false, true);
     ActiveRun run = active.get(id);
     requireIdle(row, run);
+    // Endpoint approvals and TurboCode work can outlive the turn. Check this run only, outside its monitor.
+    if (run != null) {
+      List<String> principals = liveTokens.getOrDefault(id, List.of());
+      if (!principals.isEmpty() && !tokens.pending(principals).isEmpty()) {
+        throw ProblemException.conflict("Approval pending", "Resolve the approval in the conversation before publishing.");
+      }
+    }
+    if (row.getTurboConcurrency() != null &&
+        ((run != null && turboReturns.contains(run)) || turbo.outstanding(id, request.generation()))) {
+      throw ProblemException.conflict("TurboCode work pending", "Wait for the agent to process the worker results.");
+    }
     if (coreStopping || requestedPublications.putIfAbsent(id, request) != null) throw publicationBusy();
     try {
       if (run == null) return deliverMessage(row, draft, request.generation(), false, true);
       synchronized (run) {
-        if (active.get(id) != run || !ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty()) throw publicationBusy();
+        if (active.get(id) != run) throw publicationBusy();
+        if (!run.vacant()) {
+          throw ProblemException.conflict("Agent unavailable",
+              "Resolve any pending request in the conversation and wait for the agent to finish its work.");
+        }
         return acceptMessage(run, draft, request.generation(), false);
       }
     } catch (RuntimeException e) {
@@ -3460,11 +3466,14 @@ public class RunService {
   }
 
   private void mergeNotice(MergeQueue.Approval job, String kind, RunItem.Notice.Level level, String message) {
-    String id = job.id();
+    mergeNotice(job.id(), job.generation(), kind, level, message);
+  }
+
+  private void mergeNotice(String id, long generation, String kind, RunItem.Notice.Level level, String message) {
     try {
       synchronized (lock(id)) {
         DevelopmentRunEntity row = verified(id);
-        if (row.getAgentGeneration() != job.generation() || DISCARDED.equals(row.getState())) return;
+        if (row.getAgentGeneration() != generation || DISCARDED.equals(row.getState())) return;
         ActiveRun run = active.get(id);
         String key = "merge-queue-" + kind + "-" + Ids.uuid();
         if (run != null) {
@@ -3472,7 +3481,7 @@ public class RunService {
           run.items().flush();
           announce(run);
         } else {
-          ItemWriter writer = itemWriter(id, rows.maxSeq(id), job.generation());
+          ItemWriter writer = itemWriter(id, rows.maxSeq(id), generation);
           writer.notice(key, level, message);
           writer.flush();
           rows.update(id, r -> r.setLastSeq(Math.max(r.getLastSeq(), writer.seq())));
@@ -3540,26 +3549,30 @@ public class RunService {
       startPublication(mergeOwner(job), request, AgentPublication.merge(job.issue(), reviews));
     }
     request.ended().join();
-    return verifyDirect(job);
+    return verifyDirect(job.id(), job.issue(), job.selections());
   }
 
   private MergeMessage finishDirect(MergeQueue.Approval job) {
+    var result = finishDirect(job.id(), job.generation(), job.issue(), job.selections());
+    return job.inbox().send(result.success() ? "merged" : "failed", result.message(), result.sha());
+  }
+
+  private MergeQueue.Result finishDirect(String id, long generation, String issue, List<MergeQueue.Selection> selections) {
     MergeQueue.Result result;
     try {
-      result = verifyDirect(job);
+      result = verifyDirect(id, issue, selections);
     } catch (GitException | RuntimeException e) {
       result = new MergeQueue.Result(false, "Could not verify the direct merge. Check the branches.", null);
     }
-    var message = job.inbox().send(result.success() ? "merged" : "failed", result.message(), result.sha());
-    if (!result.success()) mergeFinished(job, result);
-    return message;
+    if (!result.success()) mergeNotice(id, generation, "result", RunItem.Notice.Level.WARNING, result.message());
+    return result;
   }
 
-  private MergeQueue.Result verifyDirect(MergeQueue.Approval job) throws GitException {
+  private MergeQueue.Result verifyDirect(String id, String issue, List<MergeQueue.Selection> selections) throws GitException {
     String sha = null;
-    for (var selected : job.selections()) {
+    for (var selected : selections) {
       RunRepository repo = selected.repo();
-      DevelopmentRunEntity row = mergeable(job.id());
+      DevelopmentRunEntity row = mergeable(id);
       var now = directSource(row, selected);
       var bound = selected.review();
       Path tree = Path.of(repo.worktree());
@@ -3569,8 +3582,7 @@ public class RunService {
         return new MergeQueue.Result(false, "Merge into " + bound.target() + " was not confirmed. Check the agent's reply.", null);
       }
     }
-    return new MergeQueue.Result(true, "Verified the local merge of " + job.issue() + ".",
-        job.selections().size() == 1 ? sha : null);
+    return new MergeQueue.Result(true, "Verified the local merge of " + issue + ".", selections.size() == 1 ? sha : null);
   }
 
   private MergeQueue.Result sharedMerge(MergeQueue.Approval first, List<MergeQueue.Approval> group) throws GitException {

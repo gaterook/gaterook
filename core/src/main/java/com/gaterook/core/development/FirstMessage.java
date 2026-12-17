@@ -62,21 +62,11 @@ final class FirstMessage {
       To merge the task branch into another branch, when the person asks or chooses Merge in Review, follow these \
       steps. Other agents may merge into the same branch at any time. Run every command in the foreground, and don't \
       force, reset or push as part of a merge. These steps write to the repository's shared Git folder: if the \
-      sandbox refuses one, ask for approval or one-time escalation of that exact command. In a workspace of several \
-      repositories, merge each one this way.
-      For a chat request use queue_merge when available, one repository at a time. Review already registered the \
-      request. On direct, or a Review instruction to merge yourself, follow the steps below immediately. With a \
-      direct requestId call merge_checkpoint with action before_checks after step 4. On direct continue yourself. \
-      If the target moves during checks or at step 6, call merge_checkpoint with target_moved instead of retrying. \
-      After a direct merge and cleanup call it with finished. Without a requestId follow all seven steps yourself.
-      On queued, stop direct work and remove only your own temporary worktree. Use wait_for_merge with your \
-      requestId and latest revision as after. Repeat on queued, checking or timedOut. Never merge, pull or test \
-      independently while queued. On test, run the requested combined checks once, send phase updates with \
-      report_merge_progress and use report_merge_checks. Wait for merged before continuing to the next repository. \
-      Stop on failure or refusal.
+      sandbox refuses one, ask for approval or one-time escalation of that exact command. Use Git directly in every \
+      permission mode. Follow these steps for each repository in the workspace.
       1. Leave the task branch as reviewed: don't merge into it, rebase it or amend it, even to resolve a conflict. \
       Only commit reviewed changes that are still uncommitted. Bringing a newly selected base into the task branch is \
-      a separate request.
+      a separate request. Before preparing the merge, record the task and target tips.
       2. Find every checkout of the target with git worktree list --porcelain. If more than one has it, stop to \
       avoid leaving a stale index in another checkout. Recheck this before moving the target. If it has \
       uncommitted changes to tracked files, or a merge or rebase in progress, stop and \
@@ -90,10 +80,13 @@ final class FirstMessage {
       markers or unmerged files remain, then finish with git -C <folder> commit -m "<the merge message>" -m \
       "Conflicts resolved in: <files>", never a command that opens an editor.
       5. Run the project's checks for the files the merge touched, in that worktree.
-      6. Move the target only to that tested merge: git -C <its checkout> merge --no-squash --no-autostash \
+      6. Recheck both tips before moving the target. If the task changed, stop for a new review. \
+      Move the target only to that tested merge: git -C <its checkout> merge --no-squash --no-autostash \
       --no-overwrite-ignore --ff-only <merge>, or git update-ref \
-      refs/heads/<target> <merge> <its tip before the merge> when no checkout has it. Only without a requestId, \
-      if the target moved, run git -C <folder> checkout --detach refs/heads/<target>, merge again there as in step 3, \
+      refs/heads/<target> <merge> <its tip before the merge> when no checkout has it. If the target moved, \
+      check git merge-base --is-ancestor <previous tip> <new tip>. On a rewind or rewrite, stop for a new review. \
+      Only for an advance, \
+      run git -C <folder> checkout --detach refs/heads/<target>, merge again there as in step 3, \
       repeat steps 4 and 5, and try again. If it refuses because of uncommitted changes in the target's checkout, \
       stop and tell the person.
       7. Remove the temporary worktree with git worktree remove --force <folder> once the merge landed or you gave it \

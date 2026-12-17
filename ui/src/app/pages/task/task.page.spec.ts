@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { ApiError } from '../../core/api/api-error';
-import { ChangedFile, DevelopmentApi, QueuedMessage, Run, RunDiff, RunFileDiff, RunItem } from '../../core/api/development.api';
+import { ChangedFile, DevelopmentApi, QueuedMessage, Run, RunActions, RunDiff, RunFileDiff, RunItem } from '../../core/api/development.api';
 import { DesktopBridge, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
@@ -1252,7 +1252,8 @@ describe('Task: the agent at work', () => {
     expect(sidebar.getAttribute('aria-label')).toBe('Task and run');
     const cards = Array.from(sidebar.querySelectorAll(':scope > section'));
     expect(cards.map((card) => card.getAttribute('aria-labelledby')))
-      .toEqual(['tk-plan-t', 'tk-changes-t', 'tk-run-t']);
+      .toEqual(['tk-review-t', 'tk-plan-t', 'tk-changes-t', 'tk-run-t']);
+    expect(button('View question', sidebar)).not.toBeNull();
     expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
 
@@ -2125,6 +2126,162 @@ describe('Task: completed agent turn', () => {
     api['publishWithAgent'].mockResolvedValue({ run: idle({ repositories, state: 'working' }), warnings: [] });
   };
 
+  it.each(['working', 'idle'] as const)('links to a question while %s and allows a reviewed PR after the answer at 3/4', async state => {
+    setupRepos();
+    const plan = { current: null, done: 3, total: 4 };
+    const current = idle({ repositories, agent: 'codex', accountId: 'ac_cx_1', plan, state, waiting: 'question' });
+    const question = item(1, 'question', {
+      text: 'Which account should I use?', choices: ['Test account'], allowOther: false, state: 'waiting',
+    });
+    const reply = item(2, 'text', { text: 'Local tests passed.' });
+    api['runs'].mockResolvedValue([current]);
+    api['runItems'].mockResolvedValue({ runId: current.id, items: [question, reply], seq: 2, more: false });
+    const { el, click, button, text, settle } = await open(workspace);
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    expect(create.getAttribute('aria-disabled')).toBe('true');
+    expect(text('#' + create.getAttribute('aria-describedby'))).toMatch(/answer.*question/i);
+    expect(el.querySelector('#tk-review gw-issue-status')).not.toBeNull();
+    expect(el.querySelector('#tk-review-pr, #tk-review-merge, #tk-chat-actions')).toBeNull();
+    await click(create);
+    await click(button('View question', el.querySelector('#tk-review')!));
+    expect(document.activeElement?.id).toBe('tk-waiting');
+    await click(button('Open conversation', el.querySelector('gw-task-delivery')!));
+    expect(document.activeElement?.id).toBe('tk-waiting');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(api['answer']).not.toHaveBeenCalled();
+    expect(api['runActions']).not.toHaveBeenCalled();
+
+    const working: Run = { ...current, state: 'working', waiting: null, version: 4 };
+    api['runs'].mockResolvedValue([working]);
+    api['answer'].mockResolvedValue(working);
+    api['runItems'].mockResolvedValue({ runId: current.id, seq: 3, more: false, items: [
+      { ...question, seq: 3, payload: { ...question.payload, state: 'answered', answer: 'Test account' } },
+    ] });
+    await click(button('Test account', el.querySelector('#tk-waiting')!));
+    expect(api['answer']).toHaveBeenCalledExactlyOnceWith(current.id, question.itemId, 'Test account');
+    expect(text('#' + create.getAttribute('aria-describedby'))).toContain('finish');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+
+    TestBed.inject(DevelopmentStore).setRun({ ...working, state: 'idle', version: 5 });
+    await settle();
+    expect(text('#tk-plan-n')).toBe('3 / 4');
+    expect(el.querySelector('#tk-review-merge')?.hasAttribute('aria-disabled')).toBe(false);
+    expect(el.querySelector('#tk-review-pr')?.hasAttribute('aria-disabled')).toBe(false);
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
+    expect(create.hasAttribute('aria-disabled')).toBe(false);
+    expect(create.hasAttribute('aria-describedby')).toBe(false);
+    await click(create);
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith(current.id, {
+      action: 'pr', prMode: 'regular', agentGeneration: 0, headSha: 'head-app', treeSha: 'tree-app',
+      targets: { app: { branch: 'master', sha: 'remote-tip' } },
+    });
+  });
+
+  it('checks the branches again when an approval clears without a run revision change', async () => {
+    setupRepos();
+    const { el, click, text, settle } = await open(workspace);
+    const store = TestBed.inject(DevelopmentStore);
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    store.setRun(idle({ repositories, approvals: 1 }));
+    await settle();
+    expect(text('#tk-review')).toContain('Review request');
+    let resolve!: (plan: RunActions) => void;
+    api['runActions'].mockImplementationOnce(() => new Promise<RunActions>(done => resolve = done));
+    store.setRun(idle({ repositories }));
+    await settle();
+    expect(text('#' + create.getAttribute('aria-describedby'))).toMatch(/checking/i);
+    await click(create);
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    resolve({ ...PLAN, repositories: plans });
+    await settle();
+    expect(create.hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it('ignores a late approval list after the last approval clears on an idle run', async () => {
+    setupRepos();
+    api['runs'].mockResolvedValue([idle({ repositories, approvals: 1 })]);
+    let finish!: (rows: unknown[]) => void;
+    api['runApprovals'].mockImplementationOnce(() => new Promise<unknown[]>(resolve => finish = resolve));
+    const { el, settle } = await open(workspace);
+    api['runApprovals'].mockRejectedValue(new Error('offline'));
+    TestBed.inject(DevelopmentStore).setRun(idle({ repositories }));
+    await settle();
+    finish([{ id: 'ap_late', tool: 'deploy', endpoint: 'default', env: 'dev', summary: 'Staging' }]);
+    await settle();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    expect(el.querySelector('#tk-review-pr')?.hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it('takes the person to a question that is still loading when they select View question', async () => {
+    setupRepos();
+    api['runs'].mockResolvedValue([idle({ repositories, waiting: 'question' })]);
+    const question = item(1, 'question', { text: 'Which target?', state: 'waiting', choices: ['Test'] });
+    let finish!: () => void;
+    api['runItems'].mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ runId: 'run_1', items: [question], seq: 1, more: false });
+    })).mockResolvedValue({ runId: 'run_1', items: [], seq: 1, more: false });
+    const { el, button, click, settle } = await open(workspace);
+    await click(button('View question', el.querySelector('#tk-review')!));
+    finish();
+    await settle();
+    expect(document.activeElement?.id).toBe('tk-waiting');
+    expect(api['answer']).not.toHaveBeenCalled();
+  });
+
+  it('keeps a reviewed PR blocked while a real request, work or queued message is pending', async () => {
+    setupRepos();
+    const { el, text, click, settle } = await open(workspace);
+    const store = TestBed.inject(DevelopmentStore);
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    for (const [change, explanation] of [
+      [{ waiting: 'permission' }, /approval/i],
+      [{ approvals: 1 }, /approval/i],
+      [{ background: 1 }, /background/i],
+      [{ queue: [waiting('message', 'Run checks')] }, /queued/i],
+      [{ needsContext: true }, /message/i],
+      [{ pendingWork: true }, /work/i],
+    ] as const) {
+      store.setRun(idle({ repositories, ...change }));
+      await settle();
+      expect(create.getAttribute('aria-disabled')).toBe('true');
+      expect(text('#' + create.getAttribute('aria-describedby'))).toMatch(explanation);
+      expect(el.querySelector('#tk-review-pr, #tk-chat-pr')).toBeNull();
+      await click(create);
+    }
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    api['runActions'].mockClear();
+    store.setRun(idle({ repositories, state: 'ready', plan: { done: 1, total: 2, current: 'Check' } }));
+    await settle();
+    expect(api['runActions']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(create.hasAttribute('aria-disabled')).toBe(false);
+  });
+
+  it('explains a failed branch review in Changes and recovers on refresh', async () => {
+    setupRepos();
+    api['runActions'].mockRejectedValueOnce(new Error('Unavailable'));
+    const { el, text, button, click } = await open(workspace);
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    expect(text('#' + create.getAttribute('aria-describedby'))).toContain('Refresh branches');
+    await click(button('Refresh branches', el.querySelector('#tk-review')!));
+    expect(create.hasAttribute('aria-disabled')).toBe(false);
+    expect(create.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('reviews newly edited files when returning from an editor without an agent turn', async () => {
+    setupRepos();
+    api['runDiff'].mockResolvedValueOnce({ ...cleanDiff, treeSha: 'no-edits' });
+    api['runActions'].mockResolvedValueOnce({ ...PLAN, repositories: plans.map(p => ({
+      ...p, changed: false, pr: { ...p.pr, problem: 'No changes to publish.' },
+    })) });
+    const { el, settle } = await open(workspace);
+    expect(el.querySelector(changes)).toBeNull();
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    const create = el.querySelector(changes + ' gw-repository-pr .gw-btn-group button')!;
+    expect(create.hasAttribute('aria-disabled')).toBe(false);
+    expect(el.querySelector('#tk-review-pr')?.hasAttribute('aria-disabled')).toBe(false);
+  });
+
   it.each([1, 2])('hides workspace Changes when all repositories are clean and no PR is open (count: %i)', async count => {
     setupRepos();
     api['runs'].mockResolvedValue([idle({ repositories: repositories.slice(0, count) })]);
@@ -2290,7 +2447,10 @@ describe('Task: completed agent turn', () => {
     api['runActions'].mockResolvedValue({ ...PLAN, repositories: [{
       ...repo, defaultTarget: 'develop', pr: { ...repo.pr, targetBranch: 'develop' },
     }, plans[1]] });
-    const { el, click } = await open(workspace);
+    const { el, click, text } = await open(workspace);
+    const create = el.querySelector('gw-repository-pr .gw-btn-group button')!;
+    expect(text('#' + create.getAttribute('aria-describedby'))).toContain('Fetch main or master');
+    expect(el.querySelectorAll('gw-repository-pr')[1].textContent).not.toContain('Fetch main or master');
     for (const selector of ['gw-repository-pr .gw-btn-group button', '#tk-review-pr', '#tk-chat-pr']) {
       const control = el.querySelector(selector);
       expect(control?.getAttribute('aria-disabled')).toBe('true');
@@ -2678,7 +2838,7 @@ describe('Task: completed agent turn', () => {
     const chooser = group.querySelector<HTMLElement>(`#${opener.getAttribute('aria-controls')}`)!;
     expect(chooser.hidden).toBe(false);
     if (action === 'merge') {
-      expect(chooser.textContent).toContain('first task’s agent');
+      expect(chooser.textContent).toContain('merges directly');
       expect(chooser.textContent).toContain('commit reviewed changes locally');
     } else {
       expect(chooser.textContent).not.toContain('one test run');
@@ -2824,7 +2984,7 @@ describe('Task: completed agent turn', () => {
     const merge = branchAction(el, 'merge');
     await click(merge.trigger);
     expect(merge.panel.textContent).toContain('merges directly');
-    expect(merge.panel.textContent).toContain('one test run');
+    expect(merge.panel.textContent).not.toContain('one test run');
     api['runs'].mockResolvedValue([queued]);
     await click(merge.confirm());
     expect(lastToast()).toMatchObject({ tone: 'info', title: 'Merge queued', body: queued.mergeQueue });
@@ -2970,8 +3130,8 @@ describe('Task: completed agent turn', () => {
     const { trigger, fields, label, confirm } = branchAction(el, 'merge');
     await click(trigger);
     expect(fields().map(label)).toEqual(['app', 'web']);
-    expect(el.querySelector('#tk-review-merge-queue')?.textContent).toContain('separately');
-    expect(el.querySelector('#tk-review-merge-queue')?.textContent).not.toContain('one test run');
+    expect(el.querySelector('#tk-review-merge-hint')?.textContent).toContain('each repository');
+    expect(el.querySelector('#tk-review-merge-hint')?.textContent).not.toContain('one test run');
     expect(fields().map(field => field.value)).toEqual(['develop', 'main']);
     expect(squash(confirm().textContent)).toBe('Merge into develop and main · Claude Code');
     await click(confirm());
@@ -3322,7 +3482,8 @@ describe('Task: completed agent turn', () => {
     ] });
     const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     expect(el.querySelector('#tk-plan-t')).not.toBeNull();
-    expect(el.querySelector('#tk-review')).toBeNull();
+    expect(el.querySelector('#tk-review-pr')?.hasAttribute('aria-disabled')).toBe(false);
+    expect(el.querySelector('#tk-chat-actions')).toBeNull();
     expect(el.textContent).toContain('Which base should I use?');
     expect(el.textContent).toContain('Waiting for your reply');
     expect(el.textContent).not.toContain('Plan incomplete');
@@ -3358,7 +3519,8 @@ describe('Task: completed agent turn', () => {
       expect(text('[aria-current="step"] .gw-sr-only', el.querySelector('#tk-plan')!)).toBe(', waiting for your reply');
       expect(text('#tk-plan-waiting')).toBe('Claude Code is waiting for your reply in the conversation.');
       expect(el.textContent).not.toContain(', in progress');
-      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(el.querySelector('#tk-review-merge')?.hasAttribute('aria-disabled')).toBe(false);
+      expect(el.querySelector('#tk-chat-actions')).toBeNull();
       expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
     });
 
@@ -3498,7 +3660,8 @@ describe('Task: completed agent turn', () => {
       expect(text('#tk-plan-n')).toContain('4 of 5 done');
       expect(text('ol[gwRunTimeline]')).toContain('Proposed commit: fix(retry): cap retries at 3.');
       expect(text('ol[gwRunTimeline]')).not.toContain('waiting for your reply');
-      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(el.querySelector('#tk-review-pr')?.hasAttribute('aria-disabled')).toBe(false);
+      expect(el.querySelector('#tk-chat-actions')).toBeNull();
       expect(el.querySelector('form[gwRunComposer]')).not.toBeNull();
       const store = TestBed.inject(DevelopmentStore);
       await store.refreshRuns();

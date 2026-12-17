@@ -36,7 +36,7 @@ export class GwReviewBranchAction {
   readonly run = input.required<Run>();
   readonly agent = input.required<string>();
   readonly inline = input(false);
-  readonly sending = input(false);
+  readonly disabledReason = input<string | null>(null);
   readonly publish = output<ReviewBranches>();
 
   readonly id = computed(() => (this.inline() ? 'tk-chat-' : 'tk-review-') + this.kind());
@@ -117,7 +117,8 @@ export class GwReviewBranchAction {
   /** Why the action can't be chosen at all: its button stays unavailable, with this reason under it. */
   readonly unavailable = computed(() => {
     const plan = this.plan();
-    if (this.sending()) return 'Sending the request to the agent.';
+    const reason = this.disabledReason();
+    if (reason) return reason;
     if (!plan) return 'Loading available branches.';
     const run = this.run();
 

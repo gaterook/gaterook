@@ -77,10 +77,6 @@ const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 100;
 
-function actionsAvailable(r: Run): boolean {
-  return phaseOf(r) === 'review';
-}
-
 /** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
 type Busy = 'retry' | 'interrupt' | 'stop' | 'discard' | 'resume';
 
@@ -262,6 +258,7 @@ export class TaskPage {
     null,
   );
   protected readonly plan = signal<RunActions | null>(null);
+  protected readonly checkingBranches = signal(false);
   protected readonly planError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
@@ -291,7 +288,8 @@ export class TaskPage {
   /** The issue shown is an earlier read from {@link KnownIssues}, not yet confirmed by this page's own read. */
   private seeded = false;
   private following: string | null = null;
-  private itemRead: { again: boolean } | null = null;
+  private itemRead: { again: boolean; done: Promise<void> } | null = null;
+  private callsRead = 0;
   private arrived: string | null = null;
   /** Only a run opened in Review gets an automatic landing there. */
   private openingReview = false;
@@ -311,6 +309,7 @@ export class TaskPage {
   /** The changes shown are an earlier read from {@link RunDiffs}, not yet confirmed by a read of this page. */
   private diffSeeded = false;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
+  protected readonly active = active;
   protected readonly resumable = resumable;
   protected readonly keyText = computed(() => this.key() ?? '');
   /** The issue's runs that aren't discarded, oldest first. */
@@ -373,9 +372,12 @@ export class TaskPage {
       (this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user')));
   });
   /** Null until the runs are read. */
-  protected readonly phase = computed(() =>
-    this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run(), this.progress()),
-  );
+  protected readonly phase = computed(() => {
+    if (this.store.runs() === null) return null;
+    const r = this.run();
+    if (this.awaitingMessage() || (r && active(r) && (r.waiting || r.approvals))) return 'work';
+    return phaseOf(r, this.progress());
+  });
   private readonly connectionInfo = computed(
     () => this.store.connections()?.find((c) => c.id === this.connection()) ?? null,
   );
@@ -432,7 +434,7 @@ export class TaskPage {
   protected readonly turnOpen = computed(() => {
     const r = this.run();
     return !!r && r.id === this.conversationRun()?.id && (r.state === 'idle' || r.state === 'ready')
-      && !r.replySolved && !r.waiting && !this.awaitingMessage() && !inBackground(r) && this.phase() === 'work';
+      && !r.replySolved && !r.waiting && !r.approvals && !this.awaitingMessage() && !inBackground(r) && this.phase() === 'work';
   });
   protected readonly canToggleReply = computed(() => {
     const run = this.run();
@@ -457,6 +459,11 @@ export class TaskPage {
     const r = this.run();
     return !!r && r.id === this.conversationRun()?.id && inBackground(r) && !r.waiting && !this.awaitingMessage();
   });
+  /** A live request can outlast the turn that opened it. Old transcript items alone cannot reopen it. */
+  private readonly acceptsAnswers = computed(() => {
+    const r = this.run();
+    return r?.state === 'working' || (r?.state === 'idle' && !!r.waiting);
+  });
   protected readonly entries = computed(() => {
     const r = this.conversationRun();
     if (!r) return [];
@@ -466,13 +473,13 @@ export class TaskPage {
     const background = this.backgroundWork();
     const finished = this.phase() === 'review' || open !== undefined || background ? (r.endedAt ?? r.updatedAt) : null;
     const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review()?.itemId ?? null : null;
-    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId,
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), this.acceptsAnswers(), summaryId,
       open, background);
   });
   private readonly selectedReply = signal<string | null>(null);
   private readonly replyTargets = computed(() => {
     const targets: ReplyTarget[] = [];
-    if (this.run()?.state !== 'working') return targets;
+    if (!this.acceptsAnswers()) return targets;
     for (const e of this.entries()) {
       if (e.kind === 'agent-switch') {
         targets.length = 0;
@@ -552,9 +559,40 @@ export class TaskPage {
   });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => finalReply(this.agentItems()));
-  protected readonly showActions = computed(() => {
-    if (this.phase() !== 'review') return false;
-    return !this.run()?.turboCode || workersOf(this.agentItems()).every(w => w.status === 'processed');
+  protected readonly pendingRequest = computed(() => {
+    const r = this.run();
+    if (!r || !active(r)) return null;
+    if (r.waiting) return r.waiting;
+    if (r.state === 'working' && this.waitingQuestion()) return 'question';
+    return r.approvals || this.approvals() ? 'permission' : null;
+  });
+  /** The AI plan describes the conversation. A Git request needs a free agent and a current branch review. */
+  protected readonly branchBlock = computed(() => {
+    const r = this.run();
+    const request = this.pendingRequest();
+    if (request === 'question') return 'Answer the question in the conversation, then wait for the agent to finish.';
+    if (request) return 'Resolve the approval request in the conversation, then wait for the agent to finish.';
+    if (r?.mergeQueue) return r.mergeQueue;
+    if (!r || r.state === 'starting' || r.state === 'working') return 'Wait for the agent to finish its turn.';
+    if (r.state !== 'idle' && r.state !== 'ready') return resumable(r)
+      ? 'Continue the run and wait for the agent to finish.' : 'Start a new run to create a pull request.';
+    if (this.awaitingMessage()) return 'Send the new agent a message and wait for its reply.';
+    if (r.queue?.length) return 'Send or remove the queued messages first.';
+    if (inBackground(r)) return 'Wait for the background work to finish.';
+    if (r.turboCode && (this.itemsState() !== 'ready' || workersOf(this.agentItems()).some(w => w.status !== 'processed'))) {
+      return 'Wait for the agent to process the TurboCode results.';
+    }
+    return r.pendingWork ? 'Wait for the agent to finish its pending work.' : null;
+  });
+  protected readonly showActions = computed(() => !this.branchBlock() || !!this.pendingRequest() ||
+    !!this.run()?.mergeQueue || (this.phase() === 'review' && !!this.queue().length));
+  protected readonly publicationBlock = computed(() => {
+    const reason = this.branchBlock();
+    if (reason) return reason;
+    if (this.busy() || this.publicationPending()) return 'Wait for the current action to finish.';
+    if (this.checkingBranches()) return 'Checking the repository and target branch…';
+    if (this.planError()) return 'Branch review failed. Select Refresh branches in Quick actions.';
+    return null;
   });
   /** Both Quick actions locations show the same next status and refresh together when either menu opens. */
   protected readonly quickChoices = resource({
@@ -731,7 +769,7 @@ export class TaskPage {
   protected readonly canCompose = computed(() => {
     const r = this.run();
     if (!r || r.id !== this.conversationRun()?.id) return false;
-    if (r.state === 'working' && !this.replyTarget() && (r.waiting === 'question' || this.waitingQuestion())) {
+    if (this.acceptsAnswers() && !this.replyTarget() && (r.waiting === 'question' || this.waitingQuestion())) {
       return false;
     }
     return this.phase() === 'work' || this.phase() === 'review' || resumable(r);
@@ -758,7 +796,7 @@ export class TaskPage {
     return offered?.itemId === this.messageDrafts.for(run).answeredChatItem() ? null : offered;
   });
 
-  private readonly finishedTurn = computed(() => this.showActions() && !!this.suggestionRun() &&
+  private readonly finishedTurn = computed(() => this.phase() === 'review' && this.showActions() && !!this.suggestionRun() &&
     !this.chatQuestions() && !this.queue().length && !this.busy());
   protected readonly canGuideReview = computed(() => this.finishedTurn() && !this.publicationPending());
   protected readonly showChatActions = computed(() => {
@@ -935,24 +973,33 @@ export class TaskPage {
           void (fresh ? this.readPreview() : this.readPreview(agent, account));
       });
     });
-    // Conversation text and updates to other runs also refresh the shared list. Only a new
-    // run or phase needs a worktree scan here. New tool activity is handled by pull().
+    // Clearing a request can free the agent without changing the run version or transcript.
     let previous: Run | null = null;
+    let available = false;
     effect(() => {
       const r = this.run();
       const sameRun = r?.id === previous?.id;
       // A shared merge can finish in another task without starting a turn here.
       const phaseChanged = !sameRun || r?.state !== previous?.state ||
         r?.agentGeneration !== previous?.agentGeneration || (!!previous?.mergeQueue && !r?.mergeQueue);
-      const planChanged = phaseChanged || r?.version !== previous?.version ||
+      const planChanged = !available || phaseChanged || r?.version !== previous?.version ||
         r?.seq !== previous?.seq;
+      const approvalsChanged = sameRun && r?.approvals !== previous?.approvals;
       previous = r;
+      available = !this.branchBlock();
       untracked(() => {
         if (!r || r.state === 'changed') return;
         // On return from the browser the list can know about a question whose event the chat missed.
         if (sameRun && r.seq > this.seq) void this.pull();
+        if (approvalsChanged) {
+          if (r.approvals) void this.readCalls();
+          else {
+            this.callsRead++;
+            this.waitingCalls.set([]);
+          }
+        }
         if (phaseChanged) void this.readDiff(r.id);
-        if (planChanged && actionsAvailable(r)) void this.readPlan(r.id);
+        if (planChanged && available) void this.readPlan(r.id);
       });
     });
     onJiraRefresh(() => {
@@ -1230,6 +1277,21 @@ export class TaskPage {
     afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
   }
 
+  protected async viewRequest(): Promise<void> {
+    const id = this.following;
+    // A run update can arrive before the matching conversation item or endpoint request.
+    if (!this.doc.getElementById('tk-waiting')) {
+      await Promise.all([this.pull(), this.readCalls(), this.store.refreshRuns()]);
+      if (this.destroyRef.destroyed || id !== this.following) return;
+      if (this.pendingRequest() && !this.waitingCalls().length &&
+          !this.entries().some(e => (e.kind === 'question' || e.kind === 'permission') && e.state === 'waiting')) {
+        this.toasts.show({ tone: 'warning', title: 'The request hasn’t loaded',
+          body: this.run()?.approvals ? 'Check Approvals for this run.' : 'Reopen the task to refresh the conversation.' });
+      }
+    }
+    this.arrive('tk-waiting');
+  }
+
 
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
   private async readStart(connection: string | undefined): Promise<void> {
@@ -1447,6 +1509,7 @@ export class TaskPage {
     this.arrived = null;
     this.openingReview = !this.workspace() && phaseOf(this.run()) === 'review';
     this.itemRead = null;
+    this.callsRead++;
     this.diffRead = null;
     this.initialSeq = this.run()?.seq ?? 0;
     this.selectedReply.set(null);
@@ -1459,6 +1522,7 @@ export class TaskPage {
     this.diffSeeded = !!this.diff();
     this.diffError.set(null);
     this.plan.set(null);
+    this.checkingBranches.set(false);
     this.planError.set(null);
     this.waitingCalls.set([]);
     this.seq = 0;
@@ -1487,9 +1551,10 @@ export class TaskPage {
   private async readCalls(): Promise<void> {
     const r = this.run();
     if (!r || r.id !== this.following) return;
+    const read = ++this.callsRead;
     try {
       const rows = await this.api.runApprovals(r.id);
-      if (r.id === this.following) this.waitingCalls.set(rows.map((a) => this.callOf(a, r)));
+      if (read === this.callsRead) this.waitingCalls.set(rows.map((a) => this.callOf(a, r)));
     } catch {
       // Tasks still counts them; Approvals lists them.
     }
@@ -1521,9 +1586,10 @@ export class TaskPage {
     if (!id) return;
     if (this.itemRead) {
       this.itemRead.again = true;
-      return;
+      return this.itemRead.done;
     }
-    const read = { again: false };
+    let finish!: () => void;
+    const read = { again: false, done: new Promise<void>(resolve => finish = resolve) };
     this.itemRead = read;
     let changed = false;
     try {
@@ -1548,6 +1614,7 @@ export class TaskPage {
       if (this.itemRead === read) this.itemsError.set(problem(e, 'The conversation didn’t load'));
     } finally {
       if (this.itemRead === read) this.itemRead = null;
+      finish();
     }
   }
 
@@ -1580,6 +1647,12 @@ export class TaskPage {
         try {
           const diff = await this.api.runDiff(id);
           if (this.diffRead !== read) return;
+          const previous = this.diff();
+          // An external edit changes the reviewed tree without a new agent turn.
+          if (previous && !this.diffSeeded && !this.checkingBranches() &&
+              (diff.treeSha !== previous.treeSha || diff.headSha !== previous.headSha || diff.baseSha !== previous.baseSha)) {
+            void this.readPlan(id);
+          }
           this.diff.set(diff);
           this.diffSeeded = false;
           this.diffs.remember(id, diff);
@@ -1603,7 +1676,9 @@ export class TaskPage {
   private actionsRead = 0;
 
   protected async readPlan(id: string): Promise<void> {
+    if (id !== this.following || this.branchBlock()) return;
     const read = ++this.actionsRead;
+    this.checkingBranches.set(true);
     try {
       const plan = await this.api.runActions(id);
       if (id !== this.following || read !== this.actionsRead) return;
@@ -1611,6 +1686,8 @@ export class TaskPage {
       this.planError.set(null);
     } catch (e) {
       if (id === this.following && read === this.actionsRead) this.planError.set(problem(e, 'The available actions couldn’t be loaded'));
+    } finally {
+      if (id === this.following && read === this.actionsRead) this.checkingBranches.set(false);
     }
   }
 
@@ -1875,7 +1952,7 @@ export class TaskPage {
 
   protected readonly publishWithAgent = async (request: ReviewBranches): Promise<boolean> => {
     const run = this.run();
-    if (!run || this.busy() || this.publicationPending() || !this.showActions()) return false;
+    if (!run || this.publicationBlock() || !this.plan()) return false;
     const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
       (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
     this.publishing.update(ids => [...ids, run.id]);
