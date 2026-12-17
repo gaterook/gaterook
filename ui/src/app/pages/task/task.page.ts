@@ -940,14 +940,17 @@ export class TaskPage {
     let previous: Run | null = null;
     effect(() => {
       const r = this.run();
+      const sameRun = r?.id === previous?.id;
       // A shared merge can finish in another task without starting a turn here.
-      const phaseChanged = r?.id !== previous?.id || r?.state !== previous?.state ||
+      const phaseChanged = !sameRun || r?.state !== previous?.state ||
         r?.agentGeneration !== previous?.agentGeneration || (!!previous?.mergeQueue && !r?.mergeQueue);
       const planChanged = phaseChanged || r?.version !== previous?.version ||
         r?.seq !== previous?.seq;
       previous = r;
       untracked(() => {
         if (!r || r.state === 'changed') return;
+        // On return from the browser the list can know about a question whose event the chat missed.
+        if (sameRun && r.seq > this.seq) void this.pull();
         if (phaseChanged) void this.readDiff(r.id);
         if (planChanged && actionsAvailable(r)) void this.readPlan(r.id);
       });
@@ -1510,12 +1513,6 @@ export class TaskPage {
       decidedAt: null,
       commentPolicy: 'optional',
     };
-  }
-
-  /** A missed event can leave the run waiting for a question the conversation hasn't received yet. */
-  protected refreshConversation(): void {
-    void this.store.refreshRuns();
-    void this.pull();
   }
 
   /** The items after the last one read, page by page; an event while reading reads once more after. */
