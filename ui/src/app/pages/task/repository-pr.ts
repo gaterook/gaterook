@@ -54,7 +54,7 @@ export class GwRepositoryPr {
   readonly name = input.required<string>();
   readonly plan = input.required<RunActions | null>();
   readonly activity = input.required<ReadonlyMap<string, number>>();
-  readonly enabled = input.required<boolean>();
+  readonly unavailable = input.required<string | null>();
   readonly publish = input.required<(request: ReviewBranches) => Promise<boolean>>();
   readonly focusOutside = output<void>();
 
@@ -108,19 +108,22 @@ export class GwRepositoryPr {
   private awaitingForm = false;
   protected readonly changing = signal(false);
   protected readonly busy = computed(() => this.sending() || this.checking() || this.changing());
-  protected readonly disabled = computed(() => this.busy() || !this.enabled() || !this.idle() || !this.reviewedOrigin());
+  protected readonly disabled = computed(() => this.busy() || !!this.unavailable() || !this.idle() || !this.reviewedOrigin());
   protected readonly blocked = computed(() => {
-    const target = this.target();
-    return !this.hasFiles() || this.disabled() || !target?.pr || !!target.pr.problem || !this.branch() || this.hasTargetPull();
-  });
-  protected readonly hintText = computed(() => {
+    if (!this.hasFiles()) return 'Make changes in this repository first.';
+    if (this.unavailable()) return this.unavailable();
     if (!this.idle()) return 'Wait for the agent to finish its turn.';
+    if (this.busy()) return this.checking() ? 'Checking pull requests…' : 'Wait for the current GitHub action to finish.';
+    if (!this.plan()) return 'Checking the repository and target branch…';
     const review = this.target()?.pr;
-    if (!review) return 'Waiting for the repository review.';
+    if (!review) return 'Reopen the task to refresh the repository review.';
     if (review.problem) return review.problem;
+    if (!review.repository) return 'Set a GitHub origin with a matching push destination.';
     if (!this.branch()) return 'Fetch main or master from origin to create a PR.';
-    return this.mode().label + ' for ' + (this.origin() ?? this.name()) + ' into ' + this.branch();
+    return this.hasTargetPull() ? 'Show the existing PR for this branch.' : null;
   });
+  protected readonly hintText = computed(() => this.blocked() ??
+    this.mode().label + ' for ' + (this.origin() ?? this.name()) + ' into ' + this.branch());
   private read = 0;
   private visitedGitHub = false;
 

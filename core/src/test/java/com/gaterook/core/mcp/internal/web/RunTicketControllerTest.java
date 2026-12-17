@@ -70,10 +70,12 @@ class RunTicketControllerTest {
     JsonNode init = post(rpc("initialize"));
     assertThat(init.at("/result/protocolVersion").asString()).isEqualTo(Era.LEGACY_VERSION);
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
+    assertThat(init.at("/result/instructions").asString()).contains("Use Git directly")
+        .doesNotContain("coordinated local merges");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
         .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
             "update_plan", "store_memory", "search_memories", "get_workflow_notes", "save_workflow_note",
-            "suggest_next_steps", "read_conversation", "queue_merge", "merge_checkpoint", "wait_for_merge", "report_merge_progress", "report_merge_checks");
+            "suggest_next_steps", "read_conversation");
     assertThat(post(rpc("tools/list")).at("/result/tools").valueStream()
         .filter(t -> "get_workflow_notes".equals(t.path("name").asString())).findFirst().orElseThrow()
         .at("/annotations/readOnlyHint").asBoolean()).isTrue();
@@ -280,70 +282,20 @@ class RunTicketControllerTest {
   }
 
   @Test
-  void mergeMessagesAndCheckResultsBelongToTheAuthenticatedRun() throws Exception {
-    JsonNode tools = post(rpc("tools/list")).at("/result/tools");
-    for (String name : List.of("queue_merge", "merge_checkpoint", "wait_for_merge", "report_merge_progress", "report_merge_checks")) {
-      JsonNode tool = tools.valueStream().filter(t -> name.equals(t.path("name").asString())).findFirst().orElseThrow();
-      assertThat(tool.at("/annotations/readOnlyHint").asBoolean()).isEqualTo(name.equals("wait_for_merge"));
-    }
-    String sha = "c".repeat(40);
-    var queued = new RunService.MergeMessage("m1", 1, "queued", "Waiting for other tasks.", null);
-    var test = new RunService.MergeMessage("m1", 2, "test", "Check the combined changes.", sha);
-    var done = new RunService.MergeMessage("m1", 3, "merged", "Merged into develop.", sha);
-    when(runs.queueMerge(access, "1-shop", "develop", "1"))
-        .thenReturn(new RunService.MergeMessage("m1", 1, "direct", "Merge yourself.", null));
-    when(runs.mergeCheckpoint(access, "m1", "before_checks")).thenReturn(queued);
-    when(runs.reportMergeProgress(access, "m1", sha, "unit")).thenReturn(true);
-    when(runs.waitForMerge(access, null, 0, true)).thenReturn(queued);
-    when(runs.waitForMerge(access, "m1", 1, false)).thenReturn(test);
-    when(runs.reportMergeChecks(access, "m1", sha, true, "Unit tests passed.")).thenReturn(done);
-
-    ObjectNode queue = json.createObjectNode().put("target", "develop").put("repository", "1-shop");
-    assertThat(post(call("queue_merge", queue)).at("/result/structuredContent/state").asString()).isEqualTo("direct");
-    var checkpoint = json.createObjectNode().put("requestId", "m1").put("action", "before_checks");
-    assertThat(post(call("merge_checkpoint", checkpoint)).at("/result/structuredContent/state").asString()).isEqualTo("queued");
-    assertThat(post(call("wait_for_merge", json.createObjectNode())).at("/result/structuredContent/state").asString())
-        .isEqualTo("queued");
-    ObjectNode wait = json.createObjectNode().put("requestId", "m1").put("after", 1).put("wait", false);
-    JsonNode assignment = post(call("wait_for_merge", wait)).at("/result/structuredContent");
-    assertThat(assignment.path("revision").asLong()).isEqualTo(2);
-    assertThat(assignment.path("sha").asString()).isEqualTo(sha);
-    assertThat(assignment.path("message").asString()).isEqualTo(test.message());
-    var progress = json.createObjectNode().put("requestId", "m1").put("sha", sha).put("phase", "unit");
-    assertThat(post(call("report_merge_progress", progress)).at("/result/structuredContent/updated").asBoolean()).isTrue();
-    ObjectNode report = json.createObjectNode().put("requestId", "m1").put("sha", sha).put("passed", true)
-        .put("summary", "Unit tests passed.");
-    assertThat(post(call("report_merge_checks", report)).at("/result/structuredContent/state").asString())
-        .isEqualTo("merged");
-
-    when(runs.queueMerge(access, null, "main", "1")).thenThrow(ProblemException.conflict("Declined", "Merge declined."));
-    JsonNode denied = post(call("queue_merge", json.createObjectNode().put("target", "main"))).path("result");
-    assertThat(denied.path("isError").asBoolean()).isTrue();
-    assertThat(denied.at("/content/0/text").asString()).isEqualTo("Merge declined.");
-  }
-
-  @Test
-  void mergeToolsRejectInvalidArgumentsAndForeignRunIdsBeforeDispatch() throws Exception {
-    ObjectNode queue = json.createObjectNode().put("target", "main");
-    ObjectNode report = json.createObjectNode().put("requestId", "m1").put("sha", "d".repeat(64))
-        .put("passed", false).put("summary", "Tests failed.");
-    for (ObjectNode request : List.of(
-        call("queue_merge", json.createObjectNode()), call("queue_merge", queue.deepCopy().put("runId", "other")),
-        call("merge_checkpoint", json.createObjectNode().put("requestId", "m1").put("action", "force")),
-        call("merge_checkpoint", json.createObjectNode().put("action", "finished")),
-        call("report_merge_progress", json.createObjectNode().put("requestId", "m1").put("sha", "d".repeat(40))
-            .put("phase", "arbitrary message")),
-        call("report_merge_progress", json.createObjectNode().put("requestId", "m1").put("sha", "bad").put("phase", "unit")),
-        call("wait_for_merge", json.createObjectNode().put("after", -1)),
-        call("wait_for_merge", json.createObjectNode().put("after", 1.5)),
-        call("wait_for_merge", json.createObjectNode().put("runId", "other")),
-        call("wait_for_merge", json.createObjectNode().put("wait", "true")),
-        call("report_merge_checks", report.deepCopy().put("runId", "other")),
-        call("report_merge_checks", report.deepCopy().put("passed", "false")),
-        call("report_merge_checks", report.deepCopy().put("sha", "main")),
-        call("report_merge_checks", report.deepCopy().put("summary", "a".repeat(1001))),
-        call("report_merge_checks", report.deepCopy().put("requestId", "")))) {
-      assertThat(post(request).at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+  void mergeCoordinatorToolsCannotBeDiscoveredOrCalledEvenWithCachedNames() throws Exception {
+    var report = json.createObjectNode().put("requestId", "m1").put("sha", "d".repeat(40));
+    for (boolean turbo : List.of(false, true)) {
+      when(access.turboEnabled()).thenReturn(turbo);
+      var names = post(rpc("tools/list")).at("/result/tools").valueStream().map(t -> t.path("name").asString()).toList();
+      for (ObjectNode request : List.of(
+          call("queue_merge", json.createObjectNode().put("target", "main")),
+          call("merge_checkpoint", json.createObjectNode().put("requestId", "m1").put("action", "before_checks")),
+          call("wait_for_merge", json.createObjectNode()),
+          call("report_merge_progress", report.deepCopy().put("phase", "unit")),
+          call("report_merge_checks", report.deepCopy().put("passed", true).put("summary", "Tests passed.")))) {
+        assertThat(names).doesNotContain(request.at("/params/name").asString());
+        assertThat(post(request).at("/error/code").asInt()).isEqualTo(JsonRpc.INVALID_PARAMS);
+      }
     }
     verifyNoInteractions(runs);
   }

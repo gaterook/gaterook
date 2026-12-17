@@ -18,6 +18,7 @@ import { WorkspaceIssues } from './workspace-issues';
 
 @Component({ selector: 'gw-task-page', template: `
   <h2 id="work-title" tabindex="-1">{{connection()}} / {{key()}}</h2>
+  <div id="tk-waiting" tabindex="-1">Pending request</div>
   <textarea id="tk-reply-text"></textarea>
   <aside id="work-inspector">
     <h2 id="work-details-title" tabindex="-1">Run details</h2>
@@ -121,7 +122,7 @@ async function open(url: string) {
   return { harness, root, get, rows, pane };
 }
 
-it('keeps focus on a requested chat draft or delivery row and otherwise focuses the pane heading', async () => {
+it('keeps focus on a requested chat draft, question or delivery row and otherwise focuses the pane heading', async () => {
   const { get, pane, harness } = await open('/tasks?connection=tc_1&key=PAY-311');
   pane()!.paneChange.emit('details');
   await harness.fixture.whenStable();
@@ -133,6 +134,10 @@ it('keeps focus on a requested chat draft or delivery row and otherwise focuses 
   get('#tk-reply-text').focus();
   await harness.fixture.whenStable();
   expect(document.activeElement).toBe(get('#tk-reply-text'));
+  pane()!.paneChange.emit('chat');
+  get('#tk-waiting').focus();
+  await harness.fixture.whenStable();
+  expect(document.activeElement).toBe(get('#tk-waiting'));
   pane()!.paneChange.emit('details');
   get('#tk-staging').focus();
   await harness.fixture.whenStable();

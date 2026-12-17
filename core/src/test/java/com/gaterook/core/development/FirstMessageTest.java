@@ -107,9 +107,9 @@ class FirstMessageTest {
     // What makes merges work while other agents merge into the same branch, as Claude Desktop's sessions merge.
     assertThat(FirstMessage.MERGE_STEPS).startsWith("To merge the task branch into another branch")
         .contains("Other agents may merge into the same branch at any time", "in the foreground",
-            "queue_merge", "one repository at a time", "wait_for_merge", "report_merge_checks", "On direct",
-            "merge_checkpoint", "before_checks", "target_moved", "report_merge_progress",
-            "Never merge, pull or test independently while queued", "git worktree list --porcelain",
+            "Use Git directly", "git worktree list --porcelain", "record the task and target tips",
+            "Recheck both tips before moving the target", "stop for a new review",
+            "git merge-base --is-ancestor <previous tip> <new tip>",
             "Leave the task branch as reviewed", "Never stash, reset or switch branches there",
             "git worktree add --detach <folder> refs/heads/<target>", "merge --no-ff refs/heads/<task branch>",
             "keeping the intent of both sides", "only when a conflict needs a product decision",
@@ -117,6 +117,8 @@ class FirstMessageTest {
             "merge --no-squash --no-autostash --no-overwrite-ignore --ff-only <merge>",
             "git update-ref refs/heads/<target> <merge>", "Remove the temporary worktree",
             "local target", "short IDs for the merge commit and its parents", "Briefly mention any conflicts")
+        .doesNotContain("queue_merge", "merge_checkpoint", "wait_for_merge", "report_merge_progress",
+            "report_merge_checks", "requestId")
         .containsSubsequence("1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ");
     // Each step says how, so that an agent neither stalls nor improvises in the race or after a conflict.
     assertThat(FirstMessage.MERGE_STEPS).contains(

@@ -7,7 +7,7 @@
   </button>
   <!-- The fields keep their own keys and clicks: the chooser's menu handling would take their options as its items. -->
   <div class="gw-popover" role="dialog" gwMenu #chooser="gwMenu" [id]="id() + '-chooser'"
-    [attr.aria-labelledby]="id() + '-title'" [attr.aria-describedby]="kind() === 'merge' ? id() + '-queue' : null" hidden>
+    [attr.aria-labelledby]="id() + '-title'" [attr.aria-describedby]="kind() === 'merge' ? id() + '-hint' : null" hidden>
     <header class="gw-popover__header"><h3 class="gw-popover__title" [id]="id() + '-title'">{{ title() }}</h3></header>
     <div class="gw-popover__body">
       @for (choice of fields(); track choice.key) {
@@ -24,14 +24,10 @@
         }
       }
       @if (kind() === 'merge') {
-        <p class="gw-field__hint" [id]="id() + '-queue'">
-          GateRook can commit reviewed changes locally.
-          @if (multiple()) {
-            This merge runs separately when all selected repositories are free.
-          } @else {
-            Your agent merges directly. If tasks compete for this branch, the first task’s agent checks the combined changes in one test run. Each chat shows progress.
-            If that agent reaches its usage limit, another available agent can take over without sharing chat history.
-          }
+        <p class="gw-field__hint" [id]="id() + '-hint'">
+          Your agent merges directly using Git and can commit reviewed changes locally.
+          @if (multiple()) {The agent tests each repository separately.}
+          If a target branch advances, the agent rebuilds and retests the merge.
         </p>
       }
       @if (blocked(); as reason) {

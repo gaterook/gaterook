@@ -467,7 +467,7 @@
     }
     @if (workspace()) {
       <gw-task-delivery [run]="r" [items]="items()" [busy]="!!busy() || publicationPending()"
-        [pendingReply]="!!replyTarget() || !!approvals()" (askInChat)="askInChat()" (sent)="pull()" />
+        [pendingReply]="!!pendingRequest()" (askInChat)="viewRequest()" (sent)="pull()" />
       @let shown = visibleRepositoryIds();
       @let readingChanges = !diff() && !diffError() && r.state !== 'changed' && !!r.worktree;
       <section class="work-section" aria-labelledby="tk-changes-t"
@@ -482,7 +482,7 @@
               @let name = fileName(multiRepo ? repo.worktree : repo.folder);
               <li [hidden]="!shown.has(repo.id)">
                 <gw-repository-pr [run]="r" [repo]="repo" [hasFiles]="repo.hasFiles" [name]="name" [plan]="planError() ? null : plan()"
-                  [publish]="publishWithAgent" [activity]="pullActivity()" [enabled]="showActions() && !busy() && !publicationPending()"
+                  [publish]="publishWithAgent" [activity]="pullActivity()" [unavailable]="publicationBlock()"
                   (focusOutside)="focusAfterPull()">
                   @if (repo.hasFiles) {
                     <ng-container [ngTemplateOutlet]="diffButton"
@@ -586,7 +586,16 @@
 <ng-template #quickActions>
   @if (r && showActions()) {
     <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
-      <header class="gw-card__header"><h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Quick actions</h2></header>
+      <header class="gw-card__header">
+        <h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Quick actions</h2>
+        @if (!branchBlock() && plan() && !planError()) {
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+            aria-label="Refresh branches" title="Refresh branches" [attr.aria-disabled]="checkingBranches() || null"
+            (click)="readPlan(r.id)">
+            <svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>
+          </button>
+        }
+      </header>
       <div class="gw-card__body gw-stack">
         <ng-container [ngTemplateOutlet]="actionControls" [ngTemplateOutletContext]="{ $implicit: false }" />
       </div>
@@ -602,17 +611,23 @@
 
 <ng-template #actionControls let-inline>
   @if (r) {
-    @if (r.mergeQueue; as status) {
+    @if (pendingRequest(); as request) {
+      <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-waiting" (click)="viewRequest()">
+        {{ request === 'question' ? 'View question' : 'Review request' }}
+      </button>
+    } @else if (r.mergeQueue; as status) {
       <p class="gw-text-small gw-wrap-anywhere" role="status">
         <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span> {{ status }}
       </p>
+    } @else if (branchBlock(); as reason) {
+      <p class="gw-text-small gw-fg-secondary">{{ reason }}</p>
     } @else if (planError(); as error) {
       <div class="gw-alert gw-alert--danger" role="alert"><div class="gw-alert__content"><p class="gw-alert__title">{{ error.title }}</p><p class="gw-alert__body">{{ error.detail }}</p></div></div>
       <button type="button" class="gw-btn gw-btn--sm" (click)="readPlan(r.id)">Refresh branches</button>
     } @else if (plan(); as targets) {
       @for (kind of branchActions; track kind) {
         <gw-review-branch-action [kind]="kind" [run]="r" [plan]="targets" [agent]="agentName()" [inline]="inline"
-          [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+          [disabledReason]="publicationBlock()" (publish)="publishWithAgent($event)" />
       }
     } @else { <p class="gw-text-small" role="status">Loading branches…</p> }
     @if (issue(); as ticket) {
@@ -713,10 +728,11 @@
         <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>
       </div>
     </header>
-    @if (itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
+    @let calls = active(chatRun) ? waitingCalls() : [];
+    @if (itemsError() || entries().length || working() || calls.length) {
       <div [class.gw-card__body]="!workspace()" id="tk-chat">
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
-        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [nextSteps]="nextSteps()" (pickNextStep)="pickNextStep($event)" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="calls" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [nextSteps]="nextSteps()" (pickNextStep)="pickNextStep($event)" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           [finishedActions]="showChatActions() ? chatActions : undefined"
           (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
         @if (chatRun.state !== 'discarded') {

@@ -572,6 +572,8 @@ public final class FakeClaude {
           Thread.sleep(60_000);
         }
         case "wait" -> {
+          // The TurboCode instructions include a sentence starting with "wait".
+          if (!rest.isBlank()) continue;
           say("waiting");
           long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
           while (!interrupt && System.nanoTime() < until) {
@@ -808,7 +810,7 @@ public final class FakeClaude {
     }
     Path report = home.resolve(stage + ".json");
     boolean check = List.of("tests", "code-review", "security").contains(stage);
-    String tool = check ? "report_check" : "merge".equals(stage) ? "report_merge_checks" : "report_" + stage.replace('-', '_');
+    String tool = check ? "report_check" : "report_" + stage.replace('-', '_');
     say(Files.exists(report) ? stage + " " + report(tool, JSON.readTree(Files.readString(report))) : "no report");
     turnResult(List.of(turn), 0);
   }
