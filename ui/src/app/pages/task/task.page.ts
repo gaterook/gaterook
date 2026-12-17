@@ -1512,6 +1512,12 @@ export class TaskPage {
     };
   }
 
+  /** A missed event can leave the run waiting for a question the conversation hasn't received yet. */
+  protected refreshConversation(): void {
+    void this.store.refreshRuns();
+    void this.pull();
+  }
+
   /** The items after the last one read, page by page; an event while reading reads once more after. */
   protected async pull(): Promise<void> {
     const id = this.following;

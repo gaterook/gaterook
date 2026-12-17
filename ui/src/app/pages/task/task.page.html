@@ -171,7 +171,8 @@
 
 <!-- A narrow workspace hides the inspector. The conversation can still open the browser. -->
 @if (r && conversationRun(); as chatRun) {
-  <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" (returnToDraft)="canCompose() && askInChat()" />
+  <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)"
+    (collapsed)="refreshConversation()" (returnToDraft)="canCompose() && askInChat()" />
 }
 
 <ng-template #runActions>
@@ -718,7 +719,7 @@
         @if (itemsError()) { <ng-container [ngTemplateOutlet]="chatError" /> }
         <ol gwRunTimeline [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [chatQuestions]="chatQuestions()" [nextSteps]="nextSteps()" (pickNextStep)="pickNextStep($event)" [summaryItemId]="review()?.itemId" [changed]="changedCount() > 0" (pickAnswer)="pickAnswer($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           [finishedActions]="showChatActions() ? chatActions : undefined"
-          (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="store.refreshRuns(); pull()"></ol>
+          (runChanged)="messageChanged($event)" (edit)="editQueued()" (refresh)="refreshConversation()"></ol>
         @if (chatRun.state !== 'discarded') {
           <gw-computer-use-access [runId]="chatRun.id" />
         }
