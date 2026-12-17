@@ -1868,7 +1868,7 @@ describe('Task: scrolling', () => {
     expect(thread.scrollTop).toBe(1100);
   });
 
-  it('restores the latest question, scrolling and the draft on repeated browser collapses', async () => {
+  it.each(['before', 'during'])('restores scrolling and the draft when a question arrives %s browser collapse', async when => {
     const tab = browserTab();
     const items = Array.from({ length: 30 }, (_, i) => item(i + 1, 'text', { text: 'Earlier message ' + i }));
     items.push(item(31, 'browser', { ...tab, tabId: tab.id }));
@@ -1876,7 +1876,7 @@ describe('Task: scrolling', () => {
     api['runs'].mockImplementation(async () => [current]);
     api['runItems'].mockImplementation(async (runId: string, after: number) =>
       ({ runId, items: items.filter(i => i.seq > after), seq: current.seq, more: false }));
-    const { el, click, button, text } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=PAY-311');
+    const { el, click, button, text, settle } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=PAY-311');
     const thread = el.querySelector<HTMLElement>('.work-thread')!;
     const scroll = layout(thread, { get height() { return thread.querySelectorAll('.gw-timeline__item').length * 60; } });
     resize(thread);
@@ -1886,13 +1886,23 @@ describe('Task: scrolling', () => {
     const collapse = () => click(el.querySelector('#tk-browser [aria-label="Collapse the browser"]'));
 
     await click(button('View in browser'));
-    // The run list refreshed while the drawer was open, but the conversation missed its event.
+    // The conversation misses its event. The list can see the question before or during the refresh on collapse.
     const takeover = { ...item(32, 'question', { text: 'Take over the browser?', state: 'waiting',
       choices: ["I'm done", 'Decline'] }), itemId: 'question:browser-takeover-2', done: false };
+    let finishList!: () => void;
+    if (when === 'during') {
+      api['runs'].mockImplementationOnce(() => new Promise(resolve => { finishList = () => resolve([current]); }));
+      await collapse();
+    }
     items.push(takeover);
     current = { ...current, seq: 32, waiting: 'question' };
-    await TestBed.inject(DevelopmentStore).refreshRuns();
-    await collapse();
+    if (when === 'before') {
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      await collapse();
+    } else {
+      finishList();
+      await settle();
+    }
     expect(draft()).not.toBeNull();
     expect(text('#tk-waiting')).toContain('Take over the browser?');
     expect(thread.scrollTop).toBe(thread.scrollHeight - thread.clientHeight);
