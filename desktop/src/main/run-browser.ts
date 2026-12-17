@@ -31,6 +31,7 @@ import { manageRunWindow, validateWindowAction } from './run-window.ts';
 import type { ComputerUse } from './computer-use.ts';
 import { signRequest } from '@gaterook/broker';
 import { IPC, type PaneRect, type RunBrowserPick, type RunBrowserState } from '../shared/contract.ts';
+import type { RefreshImportedSites } from './browser-sign-ins.ts';
 import type { StorageChange } from './browser-storage.ts';
 import { callCore } from './core-client.ts';
 import { developmentRunId } from './development-runs.ts';
@@ -65,8 +66,8 @@ export interface RunBrowserOptions {
 
 /** What a run's browser needs of the imported sign-ins. */
 export interface RunSignIns {
-  /** The run's session starts with them and keeps what its sites change of them. */
-  attach(session: Session): Promise<void>;
+  /** The session starts with them and refreshes affected tabs after subsequent imports. */
+  attach(session: Session, refresh: RefreshImportedSites): Promise<void>;
   /** The run's session closes: nothing of its clearing reaches them. */
   detach(session: Session): void;
   /** Whether a request to `host` carries the cookies of an imported site. */
@@ -573,7 +574,16 @@ export class RunBrowserHost {
     if (!run || !tab) throw new Error('Open the same site in the task browser first.');
     const permitted = (): boolean => authorized() && this.runs.get(id) === run && run.tabs.get(tab.id) === tab
       && !tab.person && !tab.crashed && judge(run.policy, origin, true).allow && siteOf(tab.cdp.url()) === origin;
-    await copyTabPreferences(tab.cdp.contents, origin, values, permitted);
+    if (await copyTabPreferences(tab.cdp.contents, origin, values, permitted) && permitted()) {
+      this.refreshImported(run, (url, person) => !person && url.origin === origin && authorized());
+    }
+  }
+
+  private refreshImported(run: Run, matches: (url: URL, person: boolean) => boolean): void {
+    for (const tab of run.tabs.values()) {
+      tab.load.refreshAfterImport(url => run.tabs.get(tab.id) === tab && !tab.crashed && matches(url, tab.person)
+        && judge(run.policy, url.href, true, undefined, tab.person).allow);
+    }
   }
 
   /**
@@ -604,8 +614,10 @@ export class RunBrowserHost {
   private newRun(id: string): Run {
     const s = session.fromPartition(`gw-run-${id}`);
     const signIns = this.options.signIns;
-    const ready = signIns ? signIns.attach(s).catch((e: Error) => this.options.log(`run browser: sign-ins for ${id}: ${e.message}`))
-      : Promise.resolve();
+    const ready = signIns ? signIns.attach(s, matches => {
+      const current = this.runs.get(id);
+      if (current) this.refreshImported(current, url => matches(url.hostname));
+    }).catch((e: Error) => this.options.log(`run browser: sign-ins for ${id}: ${e.message}`)) : Promise.resolve();
     const run: Run = { id, session: s, ready, policy: NO_SITES, tabs: new Map(), current: null, agentTab: null, lastUse: Date.now(),
       nextTab: 1, addresses: new Map() };
     if (!this.prepared.has(s)) {

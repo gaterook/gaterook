@@ -42,13 +42,14 @@ function httpsOrigin(value: unknown): value is string {
   } catch { return false; }
 }
 
-/** Copy only the supported preferences to the task's in-memory jar while its same-origin tab is still available. */
+/** Copy missing preferences while the same-origin tab is available. Only a write calls for a refresh. */
 export async function copyTabPreferences(tab: Pick<WebContents, 'executeJavaScriptInIsolatedWorld'>, origin: string,
-  values: Preferences, permitted: () => boolean): Promise<void> {
+  values: Preferences, permitted: () => boolean): Promise<boolean> {
   const valid = preferences(values);
   if (!httpsOrigin(origin) || !valid || !permitted()) throw new Error('Open the same HTTPS site in the task browser first.');
   const evaluate = (code: string) => tab.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
   const sameOrigin = 'location.origin === ' + JSON.stringify(origin);
+  let copied = false;
   for (const [name, value] of Object.entries(valid)) {
     // The isolated world returns only presence. The browser enforces the document's cookie scope and HttpOnly rules
     // even if the site sets a protected cookie between this check and the write.
@@ -59,7 +60,9 @@ export async function copyTabPreferences(tab: Pick<WebContents, 'executeJavaScri
     if (await evaluate(`(${sameOrigin}) && cookieStore.set(${cookie}).then(() => true)`) !== true) {
       throw new Error('The task tab is no longer available.');
     }
+    copied = true;
   }
+  return copied;
 }
 
 function accepts(expected: string, actual: string | undefined): boolean {

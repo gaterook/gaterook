@@ -9,18 +9,62 @@ function browser() {
   const pending: Array<() => void> = [];
   const contents = Object.assign(new EventEmitter(), {
     isWaitingForResponse: (): boolean => true,
-    getURL: () => 'https://example.test/unavailable',
-    isDestroyed: () => false,
+    isLoadingMainFrame: (): boolean => false,
+    getURL: (): string => 'https://example.test/unavailable',
+    isDestroyed: (): boolean => false,
     stop: () => requests.push('stop'),
     loadURL: (url: string) => {
       requests.push(url);
       return new Promise<void>(resolve => pending.push(resolve));
     },
     reload: () => requests.push('reload'),
+    reloadIgnoringCache: () => requests.push('refresh'),
   });
   const load = new RunBrowserLoad(contents as unknown as WebContents);
   return { load, contents, requests, pending };
 }
+
+test('a cookie import refreshes the permitted page without reusing a cached response', () => {
+  const { load, contents, requests } = browser();
+  load.refreshAfterImport(url => url.hostname === 'example.test');
+  load.refreshAfterImport(() => false);
+  contents.getURL = () => 'about:blank';
+  load.refreshAfterImport(() => true);
+  contents.getURL = () => 'https://example.test/';
+  contents.isDestroyed = () => true;
+  load.refreshAfterImport(() => true);
+  assert.deepEqual(requests, ['refresh']);
+});
+
+test('an import during navigation checks the destination and permission after the page settles', () => {
+  const { load, contents, requests } = browser();
+  let permitted = true;
+  for (const target of ['https://other.test/', 'https://example.test/revoked', 'https://example.test/allowed']) {
+    contents.isLoadingMainFrame = () => true;
+    contents.getURL = () => 'https://example.test/';
+    permitted = true;
+    load.refreshAfterImport(url => permitted && url.hostname === 'example.test');
+    assert.deepEqual(requests, []);
+    contents.getURL = () => target;
+    permitted = !target.endsWith('/revoked');
+    contents.isLoadingMainFrame = () => false;
+    contents.emit('did-stop-loading');
+  }
+  contents.emit('did-stop-loading');
+  assert.deepEqual(requests, ['refresh']);
+});
+
+test('overlapping imports while a page is loading need only one refresh and keep all affected sites', () => {
+  const { load, contents, requests } = browser();
+  contents.isLoadingMainFrame = () => true;
+  load.refreshAfterImport(url => url.hostname === 'example.test');
+  load.refreshAfterImport(url => url.hostname === 'example.test');
+  load.refreshAfterImport(url => url.hostname === 'other.test');
+  contents.isLoadingMainFrame = () => false;
+  contents.emit('did-stop-loading');
+  contents.emit('did-stop-loading');
+  assert.deepEqual(requests, ['refresh']);
+});
 
 test('the main document HTTP status survives load completion and clears on success', () => {
   const { load, contents } = browser();

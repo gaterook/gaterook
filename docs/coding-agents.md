@@ -572,6 +572,8 @@ Ask the task agent to use an HTTPS page that is already open in your browser. Th
 
 The extension uses the browser's current sign-in on that tab. To copy display preferences into the embedded task browser as well, first open the same HTTPS origin there in an agent-controlled tab. Select **Copy theme and language cookies to this task browser** before sharing. GateRook accepts `theme` values `light`, `dark` and `system`, and `language` values `en`, `es`, `fr`, `de`, `ru`, `it` and `pt`. Supported values fill missing preferences in the task's temporary cookie jar. Sign-in cookies remain in the personal browser.
 
+When the extension copies a missing preference, GateRook refreshes the agent's tabs on that HTTPS origin in the paired task. Tabs you control and other tasks stay as they were.
+
 To skip future preference imports for a site, open **Cookie import exclusions** in the extension popup and select **Exclude this domain**. You can also enter a parent domain. For example, excluding `example.com` covers both `example.com` and `portal.example.com` on any port. You can still share those tabs. Remove the matching exclusion to make the copy option available again. Each browser profile keeps its own list. If the popup still shows the older controls after updating GateRook, reload the bundled extension in the browser’s extensions manager.
 
 Select **Stop sharing** or close the popup to reclaim the tab. A grant covers one document for up to two minutes and expires when the turn ends. The extension talks to a loopback listener on the same computer. Pairing exchanges the one-time link for an in-memory token bound to the extension and the selected site. The run can release the tab and request a new connection.
@@ -599,6 +601,8 @@ In **Settings › General › Task agents**, turn on **Browser for task agents**
 During an interactive task, `desktop_window` with the `screenshot` action asks you to choose a display. Check the task, hide private information on that display and select **Share once** or **Cancel**. Each approval sends one still image to the task agent and its model provider, including in Bypass permissions. GateRook captures no audio and saves no screenshot file. Turning off **Computer Use** cancels a pending screenshot and leaves your macOS permissions unchanged.
 
 #### Sign-ins from your browser
+
+Save any unfinished work on the sites you plan to import. Once task browsers receive the new cookies, GateRook automatically reloads permitted tabs for those sites across open runs, including background tabs. If a tab is navigating, GateRook checks its destination and permissions when it finishes loading.
 
 The person can let the browsers of task runs start signed in to chosen sites, with the cookies and the Local Storage of a profile of their own Chrome, Edge, Brave, Chromium or Firefox. **Import cookies…** is in the browser drawer's footer and in **Settings › General › Task agents**, which also lists the imported sites and the **Domains never imported**. Only the desktop app has it, and only main reads browsers: the page sees profiles, sites and counts, never a cookie or a stored value.
 

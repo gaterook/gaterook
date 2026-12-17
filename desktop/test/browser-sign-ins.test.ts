@@ -113,6 +113,113 @@ test('an import keeps the chosen sites only; the page sees counts, the disk no p
   assert.ok(!logs.join('\n').includes('synthetic'));
 });
 
+test('an import refreshes each open browser once with the new cookies and only for the imported sites', async (t) => {
+  const { make, dir } = setup(t);
+  const s = make();
+  await s.action('import', { profile: 'chrome:Default', sites: ['other.example'] });
+  await s.action('exclude', 'mail.example.com');
+  const a = new Jar(), b = new Jar();
+  const seen: [string[], string | undefined, string | undefined][] = [];
+  for (const jar of [a, b]) {
+    await s.attach(jar, matches => {
+      const sites = ['example.com', 'www.example.com', 'mail.example.com', 'other.example', 'missing.test', 'notexample.com'];
+      seen.push([sites.filter(matches), a.value('sid'), b.value('sid')]);
+    });
+  }
+  assert.deepEqual(seen, [], 'opening a browser is not an import');
+  const selection = { profile: 'chrome:Default', sites: ['example.com', 'missing.test'] };
+  await s.action('import', selection);
+  const first = [['example.com', 'www.example.com'], 'synthetic-a', 'synthetic-a'];
+  assert.deepEqual(seen, [first, first]);
+
+  s.detach(b);
+  const db = new DatabaseSync(join(dir, 'Cookies'));
+  db.exec("UPDATE cookies SET value = 'synthetic-new' WHERE name = 'sid'");
+  db.close();
+  await s.action('import', selection);
+  assert.deepEqual(seen, [first, first, [['example.com', 'www.example.com'], 'synthetic-new', 'synthetic-a']]);
+});
+
+test('closing a browser while an import is applying cookies stops later writes and the refresh', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  const jar = new Jar();
+  let refreshes = 0;
+  await s.attach(jar, () => refreshes++);
+  const set = jar.cookies.set;
+  jar.cookies.set = async details => {
+    await set(details);
+    s.detach(jar);
+    jar.store.clear();
+    jar.cookies.set = set;
+  };
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  assert.equal(jar.store.size, 0);
+  assert.equal(refreshes, 0);
+});
+
+test('a rejected replacement leaves no weaker cookie in the browser or sign-out in the store', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  const jar = new Jar();
+  await jar.cookies.set({ name: 'sid', url: 'https://example.com/', domain: '.example.com', path: '/', value: 'synthetic-a',
+    httpOnly: false, secure: false, sameSite: 'lax' });
+  await s.attach(jar);
+  jar.cookies.set = async () => { throw new Error('Cookie rejected'); };
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  assert.equal(jar.value('sid'), undefined);
+  const later = new Jar();
+  await s.attach(later);
+  assert.equal(later.value('sid'), 'synthetic-a');
+});
+
+test('reimporting unchanged cookies keeps them in the result and in the next browser', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  const selection = { profile: 'chrome:Default', sites: ['example.com'] };
+  await s.action('import', selection);
+  await s.attach(new Jar());
+  const result = await s.action('import', selection) as CookieImportResult;
+  assert.equal(result.cookies, 2);
+  await s.flush();
+  const later = new Jar();
+  await make().attach(later);
+  assert.equal(later.value('sid'), 'synthetic-a');
+  assert.equal(later.value('m'), 'synthetic-b');
+});
+
+test('a sign-out still clears the saved cookie after another run extended its expiry', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const a = new Jar(), b = new Jar();
+  await s.attach(a);
+  await s.attach(b);
+  const sid = a.store.get('.example.com|/|sid')!;
+  a.events.emit('changed', {}, { ...sid, expirationDate: NOW / 1000 + 172_800 }, 'inserted', false);
+  await b.cookies.remove('https://example.com/', 'sid');
+  await s.flush();
+  const later = new Jar();
+  await make().attach(later);
+  assert.equal(later.value('sid'), undefined);
+});
+
+test('failed or empty imports and changes to exclusions do not refresh any page', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  const jar = new Jar();
+  let refreshes = 0;
+  await s.attach(jar, () => refreshes++);
+  await s.action('exclude', 'bank.example');
+  await assert.rejects(s.action('import', { profile: 'chrome:Default', sites: ['bank.example'] }), /never imported/);
+  await s.action('import', { profile: 'chrome:Default', sites: ['missing.test'] });
+  await s.action('include', 'bank.example');
+  jar.cookies.set = async () => { throw new Error('Cookie rejected'); };
+  await s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  await s.action('remove', ['example.com']);
+  assert.equal(refreshes, 0);
+});
+
 test('a run\'s browser starts signed in; what its site renews or signs out of lasts to the next run', async (t) => {
   const { make } = setup(t);
   const s = make();
