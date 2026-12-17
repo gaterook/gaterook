@@ -57,6 +57,13 @@ const gwDesktop = {
       }
       return runId === undefined ? ipcRenderer.invoke(IPC.computerUse, action) : ipcRenderer.invoke(IPC.computerUse, action, runId);
     },
+    computerApps(action: 'state' | 'allow' | 'always' | 'deny' | 'stop' | 'saved' | 'remove',
+                 runId?: string, token?: string, choice?: string): Promise<unknown> {
+      if (action !== 'state' && action !== 'saved' && !navigator.userActivation?.isActive) {
+        return Promise.reject(new Error('Change app access from the GateRook window.'));
+      }
+      return ipcRenderer.invoke(IPC.computerApps, action, runId, token, choice);
+    },
     onComputerUseAccess(cb: (runId: string) => void): Off {
       return subscribe(IPC.computerUseAccessChanged, cb);
     },

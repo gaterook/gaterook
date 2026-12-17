@@ -506,6 +506,37 @@ describe('Settings page: General', () => {
     expect(calls).not.toContain('put general');
   });
 
+  it('can remove a saved app with Computer Use and the browser off, and follows saved changes only', async () => {
+    const saved = { token: 'saved-1', name: 'TextEdit', bundleId: 'com.apple.TextEdit' };
+    const savedComputerApps = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([saved]).mockResolvedValue([]);
+    const computerAppDecision = vi.fn().mockResolvedValue(undefined);
+    let update!: (id: string) => void;
+    Object.assign(desktop, {
+      available: true, platform: 'darwin', computerUseAvailable: true, computerUse: vi.fn().mockResolvedValue('off'),
+      computerAppsAvailable: true, savedComputerApps, computerAppDecision,
+      onComputerUseAccess: (cb: (id: string) => void) => { update = cb; return () => undefined; },
+    });
+    const el = await render();
+    const section = $('gw-computer-use', el)!;
+    expect(text(section)).toContain('screenshots and button labels');
+    expect(text(section)).not.toContain('Always allowed apps');
+    update('run_1');
+    await settle();
+    expect(savedComputerApps).toHaveBeenCalledOnce();
+    update('*');
+    await settle();
+    await toggle($<HTMLInputElement>('#st-agent-browser', el)!);
+    expect(text(section)).toContain('Always allowed apps');
+    expect(text(section)).toContain('com.apple.TextEdit');
+    expect(text(section)).toContain('current and future tasks');
+    const remove = control(section, 'Remove');
+    expect(remove.getAttribute('aria-label')).toContain('Remove TextEdit');
+    await click(remove);
+    expect(computerAppDecision.mock.calls).toEqual([['remove', undefined, 'saved-1']]);
+    expect(text(section)).not.toContain('TextEdit');
+    expect(calls.filter((call) => call === 'put general')).toHaveLength(1);
+  });
+
   it('checks for revoked access on focus and keeps a paused Computer Use switch available to turn off', async () => {
     const computerUse = vi.fn().mockResolvedValueOnce('on').mockResolvedValueOnce('needs-access')
       .mockResolvedValueOnce('on').mockResolvedValueOnce('off');

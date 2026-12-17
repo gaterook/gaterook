@@ -19,6 +19,7 @@ test('full backup crosses native selection, encrypted file, validation, confirma
   const portable = Buffer.from('portable secret key').toString('base64');
   const protectedKey = Buffer.from('OS protected replacement key');
   writeFileSync(join(home, 'gateway.db'), oldDb);
+  writeFileSync(join(home, 'computer-use-apps.bin'), 'local only');
   writeFileSync(join(home, 'master.keyset'), 'original key');
   writeFileSync(join(home, 'desktop.json'), JSON.stringify({ port: 7465, publicPort: 7466, openAtLogin: true }));
   mkdirSync(join(home, 'plugin-data', 'sample'), { recursive: true });
@@ -81,6 +82,7 @@ test('full backup crosses native selection, encrypted file, validation, confirma
     const meta = unpackBackup(plain, inspected);
     plain.fill(0);
     assert.equal(meta.keyset, portable);
+    assert.equal(existsSync(join(inspected, 'computer-use-apps.bin')), false);
     assert.equal(readFileSync(join(inspected, 'plugin-data', 'sample', 'state.json'), 'utf8'), '{"enabled":false}');
     events.length = 0;
     await assert.rejects(restoreFullBackup(host, 'An incorrect recovery phrase', 'RESTORE'), /incorrect|damaged/);
@@ -90,10 +92,12 @@ test('full backup crosses native selection, encrypted file, validation, confirma
     assert.deepEqual(events, ['confirm']);
     assert.equal(readFileSync(join(home, 'master.keyset'), 'utf8'), 'original key');
     events.length = 0;
+    assert.equal(existsSync(join(home, 'computer-use-apps.bin')), true);
     confirm = true;
     assert.deepEqual(await restoreFullBackup(host, PASSWORD, 'RESTORE'), { cancelled: false });
     assert.deepEqual(events, ['confirm', 'stop', 'restored']);
     assert.equal(existsSync(join(home, '.full-restore')), false);
+    assert.equal(existsSync(join(home, 'computer-use-apps.bin')), false);
     assert.equal(JSON.parse(readFileSync(join(home, 'desktop.json'), 'utf8')).openAtLogin, false);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -250,6 +250,12 @@ async function hardening(host: SmokeHost): Promise<void> {
     catch { out.unsolicitedFilePaste = 'refused'; }
     if (window.gwDesktop.computerUse) {
       out.computerUse = await window.gwDesktop.computerUse('status');
+      const state = await window.gwDesktop.computerApps('state', 'dr_123456789abc');
+      out.noAppGrants = state.pending === null && state.active.length === 0;
+      try {
+        await window.gwDesktop.computerApps('always', 'dr_123456789abc', crypto.randomUUID(), crypto.randomUUID());
+        out.appGrant = 'allowed';
+      } catch { out.appGrant = 'refused'; }
       out.noRequest = await window.gwDesktop.computerUse('pending', 'dr_123456789abc') === null;
       try { await window.gwDesktop.computerUse('grant', 'dr_123456789abc'); out.grant = 'allowed'; }
       catch { out.grant = 'refused'; }
@@ -264,13 +270,14 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    ...(process.platform === 'darwin' ? ['computerUse', 'onComputerUseAccess'] : []),
+    ...(process.platform === 'darwin' ? ['computerApps', 'computerUse', 'onComputerUseAccess'] : []),
     'browserSignIns', 'onRunBrowserPick', 'onRunBrowserState', 'runBrowserAction', 'showRunBrowser',
     'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
     'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore'].sort()), page['keys']);
   if (process.platform === 'darwin') {
+    expect('the renderer cannot invent an app approval', page['noAppGrants'] === true && page['appGrant'] === 'refused');
     expect('Computer Use starts off and the renderer cannot request screenshots',
       page['computerUse'] === 'off' && page['capture'] === 'refused' && page['noRequest'] === true && page['grant'] === 'refused');
   }

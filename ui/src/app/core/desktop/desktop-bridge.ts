@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import type { ClipboardPng } from '../api/development.api';
 import type { NewShare, ShareAudience } from '../api/teams.api';
+import { ComputerAppDecision, ComputerAppGrant, ComputerAppState, appGrants, appState, appToken } from './computer-apps';
 import { EndpointShareExport, EndpointShareImport, EndpointShareImportOutcome, EndpointShareReview } from './endpoint-share';
 
 /**
@@ -359,8 +360,9 @@ export interface GwDesktop {
   /** The person's toolbar in a run's browser; `value` is the tab of select-tab and close-tab, the address of navigate. */
   runBrowserAction?(runId: string, action: RunBrowserAction, value?: string): Promise<RunBrowserState | null>;
   onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
-  /** Native macOS setup only. Display selection and screenshot data stay outside the renderer. */
+  /** Native macOS setup. Screenshot data stays outside the renderer. */
   computerUse?(action: ComputerUseAction | 'pending' | 'grant', runId?: string): Promise<unknown>;
+  computerApps?(...args: ['state', string] | ['saved'] | ComputerAppDecision): Promise<unknown>;
   onComputerUseAccess?(cb: (runId: string) => void): () => void;
   browserSignIns?(action: string, arg?: unknown): Promise<unknown>;
   /** An element the person picked with Select element. */
@@ -553,6 +555,7 @@ export class DesktopBridge {
   readonly runBrowserAvailable = typeof this.desktop?.showRunBrowser === 'function'
     && typeof this.desktop?.runBrowserAction === 'function';
   readonly computerUseAvailable = this.desktop?.platform === 'darwin' && typeof this.desktop.computerUse === 'function';
+  readonly computerAppsAvailable = this.desktop?.platform === 'darwin' && typeof this.desktop.computerApps === 'function';
   /** The desktop app imports sign-ins from the person's browsers. */
   readonly browserSignInsAvailable = typeof this.desktop?.browserSignIns === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
@@ -752,6 +755,23 @@ export class DesktopBridge {
 
   onComputerUseAccess(cb: (runId: string) => void): () => void {
     return this.desktop?.onComputerUseAccess?.(cb) ?? NOOP;
+  }
+
+  async computerAppState(runId: string): Promise<ComputerAppState> {
+    if (!this.computerAppsAvailable) throw new Error('Computer Use requires GateRook for macOS.');
+    return appState(await this.desktop!.computerApps!('state', runId));
+  }
+
+  async savedComputerApps(): Promise<readonly ComputerAppGrant[]> {
+    if (!this.computerAppsAvailable) throw new Error('Computer Use requires GateRook for macOS.');
+    return appGrants(await this.desktop!.computerApps!('saved'));
+  }
+
+  async computerAppDecision(...args: ComputerAppDecision): Promise<void> {
+    if (!this.computerAppsAvailable || !appToken(args[2]) || (args.length === 4 && !appToken(args[3]))) {
+      throw new Error('GateRook could not change app access.');
+    }
+    await this.desktop!.computerApps!(...args);
   }
 
   async computerUseAccess(runId: string, action: 'pending' | 'grant'): Promise<'screen' | 'control' | null> {

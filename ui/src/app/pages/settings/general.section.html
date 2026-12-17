@@ -91,7 +91,7 @@
         <input class="gw-switch__input" type="checkbox" role="switch" id="st-agent-browser" [checked]="agentBrowser()" [attr.aria-busy]="busy() === 'agentBrowser' ? 'true' : null" aria-describedby="st-agent-browser-hint" (change)="setGeneral('agentBrowser', $event, 'Browser for task agents')">
         <span class="gw-switch__control" aria-hidden="true"></span>
         <label class="gw-switch__label" for="st-agent-browser">Browser for task agents</label>
-        <p class="gw-switch__hint" id="st-agent-browser-hint">Open the task's own browser with View in browser. Agents ask before opening a new site, except in Bypass permissions. Sharing your own tab or using a macOS window always needs your approval. Turning this off closes task browsers and ends shared access.</p>
+        <p class="gw-switch__hint" id="st-agent-browser-hint">Open the task's own browser with View in browser. Agents ask before opening a new site, except in Bypass permissions. Sharing your own tab always needs your approval. Turning this off closes task browsers and ends shared access.</p>
       </div>
       @if (desktop.computerUseAvailable) {
         <gw-computer-use [browserEnabled]="agentBrowser()" />

@@ -1,13 +1,16 @@
 import { execFile } from 'node:child_process';
 import { ToolError } from './run-browser-cdp.ts';
-import { captureRunScreen } from './run-window.ts';
+import { ComputerApps, runningApps } from './computer-apps.ts';
+import type { SafeStorageLike } from './file-key.ts';
+import { captureRunScreen, manageRunWindow, windowAction } from './run-window.ts';
 
 type Status = 'on' | 'off' | 'needs-access';
 type Permission = 'screen' | 'control';
 type Panel = '--enable' | '--review' | '--task-screen' | '--task-control';
 
-/** Main owns the preference. Only the native window can grant access or choose a display. */
+/** Main owns the preference. macOS permissions and chat approval for the selected app are independent. */
 export class ComputerUse {
+  readonly apps: ComputerApps;
   private readonly helper: string;
   private readonly enabled: () => boolean | undefined;
   private readonly save: (on: boolean) => void;
@@ -18,7 +21,8 @@ export class ComputerUse {
   private active = new AbortController();
 
   constructor(helper: string, enabled: () => boolean | undefined, save: (on: boolean) => void,
-              changed: (runId: string) => void = () => {}) {
+              changed: (runId: string) => void = () => {}, storage?: { home: string; safe: SafeStorageLike }) {
+    this.apps = new ComputerApps(changed, storage);
     this.helper = helper;
     this.enabled = enabled;
     this.save = save;
@@ -26,6 +30,7 @@ export class ComputerUse {
   }
 
   cancel(): void {
+    this.apps.clear();
     this.setup?.controller.abort();
     this.active.abort();
     this.active = new AbortController();
@@ -44,11 +49,13 @@ export class ComputerUse {
   }
 
   forget(runId: string): void {
+    this.apps.release(runId);
     if (this.setup?.runId === runId) this.setup.controller.abort();
     if (this.declined.delete(runId)) this.changed(runId);
   }
 
   clear(): void {
+    this.apps.clear();
     for (const id of this.declined.keys()) this.forget(id);
   }
 
@@ -57,7 +64,7 @@ export class ComputerUse {
     if (this.setup) throw new ToolError('busy', 'Finish setting up Computer Use first.');
     const signal = AbortSignal.any([lease, this.active.signal]);
     const check = permission === 'screen' ? '--screen-access' : '--control-access';
-    if ((permission === 'control' || this.enabled()) && await this.native(check, signal)) {
+    if (this.enabled() !== false && await this.native(check, signal)) {
       this.resolved(runId, permission);
       return;
     }
@@ -83,7 +90,7 @@ export class ComputerUse {
     const panel = permission === 'screen' ? '--task-screen' : '--task-control';
     const done = await this.open(panel, signal, runId);
     if (signal.aborted) throw new ToolError('cancelled', 'The task request ended.');
-    if (done && permission === 'screen' && !this.enabled()) this.save(true);
+    if (done && !this.enabled()) this.save(true);
     return done;
   }
 
@@ -161,11 +168,31 @@ export class ComputerUse {
     signal.addEventListener('abort', cancel, { once: true });
   }
 
-  async capture(runId: string, signal: AbortSignal, taskLabel?: string, expiresAtMs = Date.now() + 115_000) {
-    if (!this.enabled()) throw new ToolError('not_granted', 'Turn on Computer Use in GateRook Settings under General.');
-    const grant = AbortSignal.any([signal, this.active.signal]);
-    const image = await captureRunScreen(this.helper, runId, grant, expiresAtMs, taskLabel);
-    if (grant.aborted || !this.enabled()) throw new ToolError('cancelled', 'Screen sharing ended.');
-    return { text: 'One screenshot shared by the person.', mime: 'image/jpeg', image };
+  /** A lease ends one operation. The independent session signal ends every app grant for this agent. */
+  async perform(runId: string, scope: string, args: Record<string, unknown>, lease: AbortSignal,
+                expiresAtMs: number, taskLabel: string, available: () => boolean) {
+    const { action, description, app, button } = windowAction(args);
+    const signal = AbortSignal.any([lease, this.apps.begin(runId, scope), this.active.signal]);
+    const check = (current: AbortSignal) => {
+      if (current.aborted || this.enabled() === false || !available() || Date.now() >= expiresAtMs) {
+        throw new ToolError('cancelled', 'The task request ended.');
+      }
+    };
+    await this.prepare(runId, action === 'screenshot' ? 'screen' : 'control', signal);
+    check(signal);
+    const [apps] = await Promise.all([runningApps(this.helper, signal), this.apps.ready]);
+    check(signal);
+    const grant = await this.apps.authorize(runId, apps, app, description, signal, this.enabled() === true);
+    check(grant.signal);
+    // If macOS already granted access, the first explicit chat decision also opts in to Computer Use.
+    if (this.enabled() === undefined) this.save(true);
+    if (action === 'screenshot') {
+      const image = await captureRunScreen(this.helper, grant.instance, runId, grant.signal, expiresAtMs, taskLabel);
+      check(grant.signal);
+      return { text: 'Screenshot of the approved application window.', mime: 'image/jpeg', image };
+    }
+    const text = await manageRunWindow(this.helper, grant.instance, runId, action, grant.signal, taskLabel, button, expiresAtMs);
+    check(grant.signal);
+    return { text };
   }
 }

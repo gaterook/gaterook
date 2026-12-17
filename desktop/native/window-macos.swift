@@ -6,30 +6,48 @@ enum Action: String {
     case focus, left, right, maximize, screenshot
     case listButtons = "list_buttons", pressButton = "press_button"
     var usesButtons: Bool { self == .listButtons || self == .pressButton }
-    var description: String {
-        switch self {
-        case .focus: return "bring the chosen window to the front"
-        case .left: return "move the chosen window to the left half of its screen"
-        case .right: return "move the chosen window to the right half of its screen"
-        case .maximize: return "expand the chosen window to its screen's available space"
-        case .screenshot: return "share a screenshot of one display"
-        case .listButtons: return "send the visible button names in the chosen window to the task agent and its model provider"
-        case .pressButton: return "press one button in the chosen window"
-        }
-    }
 }
 
 enum Failure: Int32, Error {
     case denied = 1, permission, gone, empty, unsupported, cancelled, invalid, buttonUnavailable, protected
 }
 
+struct RequestBody {
+    let instance: String
+    let button: String?
+    let deadlineMs: Double
+    let expires: TimeInterval
+
+    init(_ bytes: Data, action: Action) throws {
+        guard bytes.count <= 4096, let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(fields.keys).isSubset(of: ["instance", "taskLabel", "button", "expiresAtMs"]),
+              let instance = fields["instance"] as? String, instance.utf8.count == 64,
+              instance.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
+              let until = fields["expiresAtMs"] as? NSNumber, CFGetTypeID(until) != CFBooleanGetTypeID(),
+              until.doubleValue.isFinite else { throw Failure.invalid }
+        if let value = fields["taskLabel"] {
+            guard let label = value as? String, label.utf8.count <= 120,
+                  label.range(of: #"\A[A-Za-z0-9_./#:-]+\z"#, options: .regularExpression) != nil
+            else { throw Failure.invalid }
+        }
+        self.instance = instance
+        deadlineMs = until.doubleValue
+        let ttl = deadlineMs / 1000 - Date().timeIntervalSince1970
+        guard ttl > 0 else { throw Failure.cancelled }
+        expires = ProcessInfo.processInfo.systemUptime + min(ttl, 110)
+        button = fields["button"] as? String
+        guard action == .pressButton ? button.map(plainButtonName) == true : fields["button"] == nil else {
+            throw Failure.invalid
+        }
+    }
+}
+
 struct Request {
-    let run: String
     let action: Action
     let parent: pid_t
-    let button: String?
-    let expires: TimeInterval
-    let deadlineMs: Double
+    let body: RequestBody
+    var instance: String { body.instance }
+    var button: String? { body.button }
 
     init(_ args: [String]) throws {
         guard args.count == 4, args[1].utf8.count == 15,
@@ -41,31 +59,14 @@ struct Request {
             bytes.append(chunk)
             guard bytes.count <= 4096 else { throw Failure.invalid }
         }
-        guard let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["taskLabel", "button", "expiresAtMs"]),
-              let until = fields["expiresAtMs"] as? NSNumber, CFGetTypeID(until) != CFBooleanGetTypeID(),
-              until.doubleValue.isFinite else { throw Failure.invalid }
-        deadlineMs = until.doubleValue
-        let ttl = deadlineMs / 1000 - Date().timeIntervalSince1970
-        guard ttl > 0 else { throw Failure.cancelled }
-        expires = ProcessInfo.processInfo.systemUptime + min(ttl, 110)
-        if let key = fields["taskLabel"] as? String, key != args[1], key.utf8.count <= 120,
-           key.range(of: #"\A[A-Za-z0-9_./#:-]+\z"#, options: .regularExpression) != nil {
-            run = key + " (" + args[1] + ")"
-        } else {
-            run = args[1]
-        }
-        button = fields["button"] as? String
-        guard action == .pressButton ? button.map(plainButtonName) == true : fields["button"] == nil else {
-            throw Failure.invalid
-        }
+        body = try RequestBody(bytes, action: action)
         self.action = action
         parent = pid
     }
 
     func check() throws {
-        guard getppid() == parent, ProcessInfo.processInfo.systemUptime < expires,
-              Date().timeIntervalSince1970 * 1000 < deadlineMs else { throw Failure.cancelled }
+        guard getppid() == parent, ProcessInfo.processInfo.systemUptime < body.expires,
+              Date().timeIntervalSince1970 * 1000 < body.deadlineMs else { throw Failure.cancelled }
     }
 }
 
@@ -75,83 +76,73 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     return value
 }
 
-private func appWindows(_ app: AXUIElement) -> [AXUIElement] {
-    var result: CFArray?
-    guard AXUIElementCopyAttributeValues(app, kAXWindowsAttribute as CFString, 0, 100, &result) == .success
-    else { return [] }
-    return result as? [AXUIElement] ?? []
+// Missing optional AX attributes are normal. A timeout or malformed reply is not evidence that
+// a field is safe or that a modal has gone away.
+func checkedAttribute<T>(_ element: AXUIElement, _ key: String, as type: T.Type) throws -> T? {
+    var raw: CFTypeRef?
+    let result = AXUIElementCopyAttributeValue(element, key as CFString, &raw)
+    if result == .attributeUnsupported || result == .noValue { return nil }
+    guard result == .success, let value = raw as? T else { throw Failure.protected }
+    return value
 }
 
-private func allowedApp(_ app: NSRunningApplication, _ parent: pid_t) -> Bool {
-    guard !app.isTerminated, !app.isHidden, app.activationPolicy == .regular,
-          app.processIdentifier != parent, let id = app.bundleIdentifier else { return false }
-    return id != "ai.msrv.gaterook.desktop" && !id.hasPrefix("ai.msrv.gaterook.desktop.")
-}
-
-private func eligible(_ window: AXUIElement, pid: pid_t) -> Bool {
-    var owner: pid_t = 0
-    return AXUIElementGetPid(window, &owner) == .success && owner == pid
-        && attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole
-        && attribute(window, kAXMinimizedAttribute) as? Bool == false
-}
-
-// Only the chooser sees these strings. Keep app-controlled titles on one line in the native menu.
-private func label(_ raw: String?) -> String {
-    let clean = (raw ?? "").unicodeScalars.filter {
-        $0.properties.generalCategory != .format && !CharacterSet.controlCharacters.contains($0)
-            && !CharacterSet.newlines.contains($0)
-    }
-    return String(String(clean).prefix(100)).trimmingCharacters(in: .whitespaces)
-}
-
+// Resolve only within the approved app. A focused dialog or missing focused window must never
+// redirect an action to a document underneath it.
 struct Window {
-    let app: NSRunningApplication
+    let target: TaskApplication
     let appElement: AXUIElement
     let element: AXUIElement
-    let title: String
+    var app: NSRunningApplication { target.app }
+
+    private static func selected(_ ax: AXUIElement, pid: pid_t) throws -> AXUIElement {
+        var count = 0
+        var raw: CFArray?
+        let key = kAXWindowsAttribute as CFString
+        guard AXUIElementGetAttributeValueCount(ax, key, &count) == .success, (1...100).contains(count),
+              AXUIElementCopyAttributeValues(ax, key, 0, count, &raw) == .success,
+              let windows = raw as? [AXUIElement], windows.count == count else { throw Failure.empty }
+        var preferred: AXUIElement?
+        for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var value: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(ax, key as CFString, &value)
+            if result == .noValue || result == .attributeUnsupported { continue }
+            guard result == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID()
+            else { throw Failure.gone }
+            preferred = (value as! AXUIElement)
+            break
+        }
+        let choices = try windows.filter { candidate in
+            AXUIElementSetMessagingTimeout(candidate, 0.3)
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(candidate, &owner) == .success, owner == pid,
+                  try checkedAttribute(candidate, kAXModalAttribute, as: Bool.self) != true else { throw Failure.protected }
+            if let preferred, !CFEqual(candidate, preferred) { return false }
+            guard attribute(candidate, kAXMinimizedAttribute) as? Bool == false else { return false }
+            guard attribute(candidate, kAXRoleAttribute) as? String == kAXWindowRole,
+                  attribute(candidate, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+                  try checkedAttribute(candidate, "AXProtectedContent", as: Bool.self) != true else { throw Failure.protected }
+            return true
+        }
+        guard choices.count == 1 else { throw Failure.empty }
+        return choices[0]
+    }
+
+    init(_ target: TaskApplication, request: Request) throws {
+        try target.check(request)
+        guard AXIsProcessTrusted() else { throw Failure.permission }
+        self.target = target
+        let ax = AXUIElementCreateApplication(target.app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        appElement = ax
+        element = try Self.selected(ax, pid: target.app.processIdentifier)
+    }
 
     func check(_ request: Request) throws {
         try request.check()
         guard AXIsProcessTrusted() else { throw Failure.permission }
-        guard allowedApp(app, request.parent), eligible(element, pid: app.processIdentifier),
-              appWindows(appElement).contains(where: { CFEqual($0, element) })
-        else { throw Failure.gone }
+        guard CFEqual(try Self.selected(appElement, pid: app.processIdentifier), element) else { throw Failure.gone }
+        try target.check(request)
     }
-}
-
-private func choose(_ request: Request) throws -> (Window, AXUIElement?) {
-    var windows: [Window] = []
-    for app in NSWorkspace.shared.runningApplications where allowedApp(app, request.parent) {
-        if request.action.usesButtons && !buttonApp(app) { continue }
-        try request.check()
-        let ax = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(ax, 0.3)
-        for element in appWindows(ax) {
-            try request.check()
-            AXUIElementSetMessagingTimeout(element, 0.3)
-            guard eligible(element, pid: app.processIdentifier) else { continue }
-            let name = label(app.localizedName ?? app.bundleIdentifier)
-            let title = label(attribute(element, kAXTitleAttribute) as? String)
-            windows.append(Window(app: app, appElement: ax, element: element,
-                                  title: name + " — " + (title.isEmpty ? "Untitled window" : title)))
-        }
-    }
-    try request.check()
-    // Two documents can have the same menu label. Include position in that case, and omit any choices
-    // that the person still could not distinguish. The selection retains the original AX object.
-    let titles = Dictionary(grouping: windows, by: { $0.title })
-    let choices = windows.map { window -> (Window, String) in
-        guard titles[window.title]?.count ?? 0 > 1, let frame = bounds(window.element) else {
-            return (window, window.title)
-        }
-        return (window, window.title + " (" + String(format: "%.0f, %.0f", frame.minX, frame.minY) + ")")
-    }
-    let labels = Dictionary(grouping: choices, by: { $0.1 })
-    let distinct = choices.filter { labels[$0.1]?.count == 1 }
-    guard !distinct.isEmpty else { throw Failure.empty }
-    let picker = WindowPicker(request: request, choices: distinct)
-    return try picker.pick()
-
 }
 
 func bounds(_ element: AXUIElement) -> CGRect? {
@@ -212,32 +203,28 @@ private func perform(_ request: Request) async throws {
     NSApp.setActivationPolicy(.accessory)
     NSApp.finishLaunching()
     try request.check()
+    let target = try TaskApplication.resolve(request)
     if request.action == .screenshot {
-        func check() throws {
-            try request.check()
-            guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
-            guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
-        }
-        try check()
-        guard let display = try TaskDisplay.choose(for: request.run) else { throw Failure.denied }
-        let jpeg = try await display.screenshot(check: check)
-        try check()
+        let jpeg = try await CaptureWindow.screenshot(target, request: request)
+        try target.check(request)
+        guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
         FileHandle.standardOutput.write(jpeg)
         return
     }
-    // Setup runs before the chooser. A revoked permission never triggers another prompt mid-action.
+    // A revoked permission never triggers another prompt mid-action.
+    let window = try Window(target, request: request)
+    try apply(request, to: window)
+    try target.check(request)
     guard AXIsProcessTrusted() else { throw Failure.permission }
-    let (window, button) = try choose(request)
-    try apply(request, to: window, button: button)
 }
 
-func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) throws {
-    try window.check(request)
-    guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
+func apply(_ request: Request, to window: Window) throws {
     if request.action.usesButtons {
-        try actOnButtons(request, window, button)
+        try actOnButtons(request, window)
         return
     }
+    try inspectWindow(request, window)
+    try window.check(request)
     if request.action == .focus {
         let activated: Bool
         if #available(macOS 14.0, *) {
@@ -251,7 +238,7 @@ func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) th
         guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else {
             throw Failure.unsupported
         }
-        // Activation can finish asynchronously. Only acknowledge the exact window the person picked.
+        // Activation can finish asynchronously. Only acknowledge the exact window resolved for this request.
         for _ in 0..<10 {
             try window.check(request)
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == window.app.processIdentifier,
@@ -278,13 +265,20 @@ func apply(_ request: Request, to window: Window, button: AXUIElement? = nil) th
     }
 }
 
+#if !GATEROOK_WINDOW_TEST
 @main
 private struct WindowMain {
     @MainActor
     static func setup(_ args: [String]) throws {
-        guard ["--enable", "--review", "--permissions", "--screen-access", "--control-access", "--task-screen", "--task-control"].contains(args[1]),
+        guard ["--apps", "--enable", "--review", "--permissions", "--screen-access", "--control-access", "--task-screen", "--task-control"].contains(args[1]),
               let pid = pid_t(args[2]), pid > 1, trustedWindowCaller(pid),
               let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { throw Failure.invalid }
+        if args[1] == "--apps" {
+            let data = try JSONEncoder().encode(TaskApplication.running(parent: pid).map(\.grant))
+            guard trustedWindowCaller(pid) else { throw Failure.invalid }
+            FileHandle.standardOutput.write(data)
+            return
+        }
         if args[1] == "--permissions" {
             FileHandle.standardOutput.write(Data([MacGrants().status]))
             return
@@ -302,7 +296,7 @@ private struct WindowMain {
         NSApp.finishLaunching()
         guard PermissionPanel(bundle: bundle, grants: grants, task: task).run() else { throw Failure.denied }
         // Main verifies the requested permission in a fresh helper after Continue. An action
-        // still checks its own permission here before touching a window or sharing a display.
+        // still checks its own permission here before touching a window or sharing its image.
         guard trustedWindowCaller(pid) else { throw Failure.invalid }
     }
 
@@ -316,3 +310,4 @@ private struct WindowMain {
         catch { exit(Failure.unsupported.rawValue) }
     }
 }
+#endif

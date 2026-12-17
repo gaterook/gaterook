@@ -121,7 +121,7 @@ export function installFullRestore(home: string, staged: string, afterMove?: (na
         syncFolder(join(root, 'old'));
         syncFolder(home);
       }
-      if (existsSync(join(staged, name))) {
+      if (name !== 'computer-use-apps.bin' && existsSync(join(staged, name))) {
         renameSync(join(staged, name), join(home, name));
         syncFolder(staged);
         syncFolder(home);

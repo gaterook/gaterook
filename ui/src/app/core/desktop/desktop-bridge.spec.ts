@@ -360,6 +360,49 @@ describe('DesktopBridge: Computer Use', () => {
 
   afterEach(() => { delete host.gwDesktop; });
 
+  const token = '10853cab-a14f-4503-942f-1f20a3b7e608';
+  const id = '32327cd5-5819-4d5a-bee3-0893ead4eb2f';
+  const app = { name: 'TextEdit', bundleId: 'com.apple.TextEdit' };
+  const choice = { id, ...app, canRemember: true };
+  const pending = { token, action: 'Press “Save”', choices: [choice] };
+
+  it('sends only opaque app and request IDs back to the Mac for grants and revocations', async () => {
+    const state = { pending, active: [] };
+    const saved = [{ token, ...app }];
+    const computerApps = vi.fn().mockResolvedValueOnce(state).mockResolvedValueOnce(saved);
+    host.gwDesktop = { platform: 'darwin', computerApps };
+    const mac = TestBed.inject(DesktopBridge);
+    expect(mac.computerAppsAvailable).toBe(true);
+    expect(await mac.computerAppState('run_1')).toEqual(state);
+    expect(await mac.savedComputerApps()).toEqual(saved);
+    await mac.computerAppDecision('allow', 'run_1', token, id);
+    await mac.computerAppDecision('always', 'run_1', token, id);
+    await mac.computerAppDecision('deny', 'run_1', token);
+    await mac.computerAppDecision('stop', 'run_1', token);
+    await mac.computerAppDecision('remove', undefined, token);
+    await expect(mac.computerAppDecision('allow', 'run_1', token, app.bundleId)).rejects.toThrow();
+    await expect(mac.computerAppDecision('remove', undefined, app.name)).rejects.toThrow();
+    expect(computerApps.mock.calls).toEqual([
+      ['state', 'run_1'], ['saved'], ['allow', 'run_1', token, id], ['always', 'run_1', token, id],
+      ['deny', 'run_1', token], ['stop', 'run_1', token], ['remove', undefined, token],
+    ]);
+  });
+
+  it('rejects ambiguous, unverified or malformed app details before displaying a decision', async () => {
+    const computerApps = vi.fn();
+    host.gwDesktop = { platform: 'darwin', computerApps };
+    const mac = TestBed.inject(DesktopBridge);
+    for (const choices of [[], [choice, choice], [{ ...choice, canRemember: 'false' }],
+      [{ ...choice, id: app.name }], [{ ...choice, name: 'Edit\u202EtxeT' }]]) {
+      computerApps.mockResolvedValueOnce({ pending: { ...pending, choices }, active: [] });
+      await expect(mac.computerAppState('run_1')).rejects.toThrow();
+    }
+    computerApps.mockResolvedValueOnce([{ ...app, token: app.bundleId }]);
+    await expect(mac.savedComputerApps()).rejects.toThrow();
+    expect(bridge('linux').computerAppsAvailable).toBe(false);
+    expect(bridge('darwin').computerAppsAvailable).toBe(false);
+  });
+
   it('requires a macOS shell with Computer Use support and accepts only known permission states', async () => {
     const request = vi.fn().mockResolvedValueOnce('needs-access').mockResolvedValueOnce('on').mockResolvedValueOnce(true);
     expect(bridge('darwin').computerUseAvailable).toBe(false);

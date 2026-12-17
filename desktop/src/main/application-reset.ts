@@ -8,13 +8,13 @@ const MARKER = '.reset-pending';
 // GatewayPaths, PluginPaths, McpServers and ClientEnvironment own these paths. Keep unrelated files in a
 // development home intact; a configured GW_HOME is not permission to recursively erase an arbitrary folder.
 const OWNED_ENTRIES = new Set(['gateway.db', 'gateway.db-wal', 'gateway.db-shm', 'gateway.db-journal', 'core.lock',
-  'master.keyset', 'master.keyset.osk', 'desktop.json', 'backups', 'logs', 'tmp', 'run', 'plugins', 'plugin-data',
+  'master.keyset', 'master.keyset.osk', 'desktop.json', 'computer-use-apps.bin', 'backups', 'logs', 'tmp', 'run', 'plugins', 'plugin-data',
   'cache', 'connectors', 'clients', 'bin', 'mcp', 'connection-imports', 'demo-user-home', 'electron']);
 function ownedEntry(name: string): boolean {
   return OWNED_ENTRIES.has(name) || /^master\.keyset\.replaced-\d+$/.test(name)
     || /^master\.keyset\.osk\.unreadable-\d+$/.test(name)
     || /^\.master\.keyset\.tmp-\d+$/.test(name)
-    || /^(desktop\.json|master\.keyset\.osk|\.reset-pending)\.\d+\.[a-f0-9]{12}\.tmp$/.test(name);
+    || /^(desktop\.json|computer-use-apps\.bin|master\.keyset\.osk|\.reset-pending)\.\d+\.[a-f0-9]{12}\.tmp$/.test(name);
 }
 interface PendingReset { version: 1; corePid: number | null }
 export interface ResetPaths {

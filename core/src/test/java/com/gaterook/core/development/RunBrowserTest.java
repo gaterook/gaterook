@@ -21,6 +21,7 @@ import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.session.AgentSession.Endpoint;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
@@ -546,9 +547,9 @@ class RunBrowserTest {
   }
 
   @Test
-  void everyDesktopScreenshotNeedsItsOwnGrantEvenInBypassAndLeavesNoFile(@TempDir Path scratch) throws Exception {
+  void everyWindowScreenshotNeedsItsOwnLeaseEvenInBypassAndLeavesNoFile(@TempDir Path scratch) throws Exception {
     Run r = run(Mode.BYPASS, List.of(worktree.toRealPath()), scratch.toRealPath());
-    ObjectNode request = args("{\"action\":\"screenshot\"}");
+    ObjectNode request = args("{\"action\":\"screenshot\",\"app\":\"Preview\"}");
     assertThat(code(() -> r.access.call("desktop_window", request, "1"))).isEqualTo("unavailable");
     assertThat(commands).isEmpty();
     r.run.working(clock.instant());
@@ -563,8 +564,123 @@ class RunBrowserTest {
     answers = c -> approved.deepCopy().put("ok", false).put("code", "denied");
     assertThat(code(() -> r.access.call("desktop_window", request, "3"))).isEqualTo("denied");
     assertThat(commands.get(1).get("lease")).isNotEqualTo(commands.getFirst().get("lease"));
+    assertThat(commands.getFirst().path("windowScope").asString()).isNotBlank();
+    assertThat(commands.get(1).get("windowScope")).isEqualTo(commands.getFirst().get("windowScope"));
     assertThat(scratch).isEmptyDirectory();
     assertThat(worktree).isEmptyDirectory();
+  }
+
+  @Test
+  void aNormalTurnCancelsPendingWorkAndTabSharingButKeepsTheAppScope() throws Exception {
+    Run r = run(Mode.BYPASS);
+    r.run.working(clock.instant());
+    r.access.call("browser_user_tab", args("{\"action\":\"connect\"}"), "1");
+    ObjectNode focus = args("{\"action\":\"focus\"}");
+    r.access.call("desktop_window", focus, "2");
+    answers = c -> {
+      if ("screenshot".equals(c.at("/args/action").asString(""))) {
+        r.run.turnEnded(new SessionSink.TurnEnd("end_turn", null, null));
+        browser.completeTurn(r.run);
+        return picture();
+      }
+      return ok("Done.");
+    };
+    assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"screenshot\"}"), "3")))
+        .isEqualTo("not_granted");
+    assertThat(code(() -> r.access.call("desktop_window", focus, "4"))).isEqualTo("unavailable");
+    r.run.working(clock.instant());
+    assertThat(code(() -> r.access.call("browser_user_tab", args("{\"action\":\"links\"}"), "5")))
+        .isEqualTo("not_granted");
+    r.access.call("desktop_window", focus, "6");
+    assertThat(ops()).containsExactly("user_tab", "desktop_window", "desktop_window", "cancel-personal-control",
+        "cancel-personal-control", "desktop_window");
+    assertThat(commands.getFirst().has("windowScope")).isFalse();
+    assertThat(commands.get(3).get("lease")).isEqualTo(commands.getFirst().get("lease"));
+    assertThat(commands.get(4).get("lease")).isEqualTo(commands.get(2).get("lease"));
+    assertThat(commands.get(1).get("windowScope")).isEqualTo(commands.get(2).get("windowScope"))
+        .isEqualTo(commands.getLast().get("windowScope"));
+    assertThat(commands.getLast().get("lease")).isNotEqualTo(commands.get(2).get("lease"));
+  }
+
+  @Test
+  void aComputerUseScopeBelongsToOneProgramAndIsWithdrawnOnceOnReleaseOrRestart() throws Exception {
+    Run r = run(Mode.EDIT);
+    r.run.working(clock.instant());
+    ObjectNode focus = args("{\"action\":\"focus\",\"app\":\"com.apple.Preview\"}");
+    browser.releasePersonalControls(r.run);
+    r.access.call("desktop_window", focus, "1");
+    browser.releasePersonalControls(r.run);
+    browser.releasePersonalControls(r.run);
+    r.access.call("desktop_window", focus, "2");
+    var next = browser.endpoints(r.run, List.of()).getFirst();
+    assertThat(code(() -> r.access.call("desktop_window", focus, "3"))).isEqualTo("unavailable");
+    var restarted = browser.authenticate(next.token()).orElseThrow();
+    restarted.call("desktop_window", focus, "4");
+    assertThat(ops()).containsExactly("desktop_window", "release-computer-use", "desktop_window",
+        "release-computer-use", "desktop_window");
+    for (int i : List.of(0, 2)) {
+      ObjectNode command = commands.get(i);
+      String scope = command.path("windowScope").asString();
+      assertThat(java.util.UUID.fromString(scope).toString()).isEqualTo(scope);
+      assertThat(scope).isNotEqualTo(command.path("lease").asString());
+      assertThat(commands.get(i + 1).path("windowScope").asString()).isEqualTo(scope);
+      assertThat(commands.get(i + 1).path("runId").asString()).isEqualTo(r.run.id());
+      assertThat(commands.get(i + 2).path("windowScope").asString()).isNotEqualTo(scope);
+    }
+  }
+
+  @Test
+  void aChangedRecipientInvalidatesComputerUseEvenIfTheRowIsRestoredLater() throws Exception {
+    Run r = run(Mode.EDIT);
+    r.run.working(clock.instant());
+    ObjectNode focus = args("{\"action\":\"focus\"}");
+    r.access.call("desktop_window", focus, "1");
+    when(rows.get(r.run.id()).getAgentGeneration()).thenReturn(1L);
+    assertThat(code(() -> r.access.call("desktop_window", focus, "2"))).isEqualTo("unavailable");
+    when(rows.get(r.run.id()).getAgentGeneration()).thenReturn(0L);
+    r.access.call("desktop_window", focus, "3");
+    assertThat(ops()).containsExactly("desktop_window", "release-computer-use", "desktop_window");
+    assertThat(commands.get(1).get("windowScope")).isEqualTo(commands.getFirst().get("windowScope"));
+    assertThat(commands.getLast().get("windowScope")).isNotEqualTo(commands.getFirst().get("windowScope"));
+  }
+
+  @Test
+  void aModeChangeDuringCaptureCannotReuseTheEarlierAuthority() throws Exception {
+    Run r = run(Mode.EDIT);
+    r.run.working(clock.instant());
+    answers = c -> {
+      if ("screenshot".equals(c.at("/args/action").asString(""))) {
+        // The live broker and verified record agree with each other, but the request used the old mode.
+        r.broker.mode(Mode.ASK);
+        when(rows.get(r.run.id()).getMode()).thenReturn("ask");
+        return picture();
+      }
+      return ok("Done.");
+    };
+    assertThat(code(() -> r.access.call("desktop_window", args("{\"action\":\"screenshot\"}"), "1")))
+        .isEqualTo("unavailable");
+    r.access.call("desktop_window", args("{\"action\":\"focus\"}"), "2");
+    assertThat(ops()).containsExactly("desktop_window", "cancel-personal-control", "release-computer-use",
+        "desktop_window");
+    assertThat(commands.get(2).get("windowScope")).isEqualTo(commands.getFirst().get("windowScope"));
+    assertThat(commands.getLast().get("windowScope")).isNotEqualTo(commands.getFirst().get("windowScope"));
+  }
+
+  @Test
+  void anExpiredTokenWithdrawsItsAppScopeEvenBeforeTheProgramCloses() throws Exception {
+    Run r = run(Mode.ASK);
+    r.run.working(clock.instant());
+    String token = browser.endpoints(r.run, List.of()).getFirst().token();
+    var released = new CompletableFuture<ObjectNode>();
+    answers = c -> {
+      if ("release-computer-use".equals(c.path("op").asString())) released.complete(c);
+      return ok("Done.");
+    };
+    browser.authenticate(token).orElseThrow().call("desktop_window", args("{\"action\":\"focus\"}"), "1");
+    Instant deadline = Instant.ofEpochMilli(commands.getFirst().get("expiresAt").asLong());
+    when(clock.instant()).thenReturn(deadline);
+    assertThat(browser.authenticate(token)).isEmpty();
+    assertThat(released.get(5, TimeUnit.SECONDS).get("windowScope")).isEqualTo(commands.getFirst().get("windowScope"));
   }
 
   @Test

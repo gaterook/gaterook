@@ -226,6 +226,33 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311', waitForWork
 }
 
 describe('Task: the agent at work', () => {
+  it('shows app access and macOS permissions together in chat, with a separate Stop for each active app', async () => {
+    const apps = [
+      { token: 'app-1', name: 'Notes', bundleId: 'com.apple.Notes' },
+      { token: 'app-2', name: 'TextEdit', bundleId: 'com.apple.TextEdit' },
+    ];
+    const computerAppDecision = vi.fn().mockResolvedValue(undefined);
+    const computerAppState = vi.fn().mockResolvedValueOnce({ pending: null, active: apps })
+      .mockResolvedValue({ pending: null, active: apps.slice(0, 1) });
+    Object.assign(desktop, {
+      computerUseAvailable: true, computerAppsAvailable: true, computerAppState, computerAppDecision,
+      computerUseAccess: vi.fn().mockResolvedValue('screen'), onComputerUseAccess: () => () => undefined,
+    });
+    const { el, button, click } = await open();
+    const access = el.querySelector('#tk-chat gw-computer-use-access')!;
+    expect(button('Grant access', access)).not.toBeNull();
+    expect(access.textContent).toContain('com.apple.Notes');
+    expect(access.textContent).toContain('com.apple.TextEdit');
+    const stops = Array.from(access.querySelectorAll('button')).filter(b => b.textContent.trim() === 'Stop');
+    expect(stops).toHaveLength(2);
+    expect(stops[1].getAttribute('aria-label')).toContain('TextEdit');
+    await click(stops[1]);
+    expect(computerAppDecision.mock.calls).toEqual([['stop', 'run_1', 'app-2']]);
+    expect(access.textContent).toContain('com.apple.Notes');
+    expect(access.textContent).not.toContain('com.apple.TextEdit');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
   it('removes Grant access when the desktop closes the task during a retry', async () => {
     let update!: (id: string) => void;
     const pending = vi.fn().mockResolvedValueOnce('control').mockImplementationOnce(async () => {

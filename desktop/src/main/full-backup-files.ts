@@ -5,8 +5,9 @@ import { writeFileAtomic } from './atomic-file.ts';
 import { MAX_BACKUP_BYTES, MAX_BACKUP_PAYLOAD_BYTES } from './full-backup-archive.ts';
 
 export const BACKUP_DIRECTORIES = ['plugins', 'plugin-data', 'connectors'] as const;
+// Local Computer Use grants participate in rollback only. They are never portable backup data.
 export const RESTORE_ENTRIES = ['gateway.db', 'gateway.db-wal', 'gateway.db-shm', 'gateway.db-journal',
-  'master.keyset', 'desktop.json', ...BACKUP_DIRECTORIES] as const;
+  'master.keyset', 'desktop.json', 'computer-use-apps.bin', ...BACKUP_DIRECTORIES] as const;
 const MAX_FILES = 20_000;
 const MAX_MANIFEST = 4 * 1024 * 1024;
 interface Entry { path: string; size: number }

@@ -21,6 +21,7 @@ function fixture(): { home: string; staged: string } {
   mkdirSync(join(staged, 'plugins')); writeFileSync(join(staged, 'plugins', 'new.jar'), 'new plugin');
   writeFileSync(join(home, 'gateway.db-wal'), 'old wal');
   writeFileSync(join(home, 'master.keyset.osk'), 'local OS protection');
+  writeFileSync(join(home, 'computer-use-apps.bin'), 'local grants');
   writeFileSync(join(home, 'unrelated'), 'unrelated');
   return { home, staged };
 }
@@ -29,6 +30,9 @@ function expectVersion(home: string, version: 'old' | 'new'): void {
   assert.equal(readFileSync(join(home, 'plugins', `${version}.jar`), 'utf8'), `${version} plugin`);
   assert.equal(existsSync(join(home, 'plugins', `${version === 'old' ? 'new' : 'old'}.jar`)), false);
   assert.equal(readFileSync(join(home, 'master.keyset.osk'), 'utf8'), 'local OS protection');
+  const grants = join(home, 'computer-use-apps.bin');
+  if (version === 'old') assert.equal(readFileSync(grants, 'utf8'), 'local grants');
+  else assert.equal(existsSync(grants), false);
   assert.equal(readFileSync(join(home, 'unrelated'), 'utf8'), 'unrelated');
 }
 const moduleUrl = new URL('../src/main/full-backup-restore.ts', import.meta.url).href;

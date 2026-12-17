@@ -1,0 +1,76 @@
+@if (permission(); as access) {
+  <div class="gw-alert gw-alert--info gw-alert--compact" role="status">
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">Computer Use needs access</p>
+      <p class="gw-alert__body">
+        @if (access === 'screen') {
+          Allow Screen Recording in macOS to share screenshots of approved apps.
+        } @else {
+          Allow window control in macOS to let the agent work with approved apps.
+        }
+      </p>
+      @if (failed()) { <p class="gw-alert__body">Couldn’t open permissions. Try again.</p> }
+    </div>
+    <div class="gw-alert__actions">
+      <button type="button" class="gw-btn gw-btn--sm" [disabled]="busy()"
+        [attr.aria-busy]="busy() ? 'true' : null" (click)="request('grant')">Grant access</button>
+    </div>
+  </div>
+} @else if (granted() && !apps().pending) {
+  <p class="gw-text-small gw-fg-muted" role="status">Access granted. Ask the agent to try again.</p>
+}
+@if (apps().pending; as request) {
+  <div class="gw-alert gw-alert--info" role="group" aria-label="Computer Use request">
+    <div class="gw-alert__content">
+      <p class="gw-alert__title gw-wrap-anywhere" role="status">Computer Use · <bdi>{{ request.action }}</bdi></p>
+      @if (request.choices.length > 1) {
+        <select #picker class="gw-select gw-select--sm" aria-label="Choose an app" [disabled]="appBusy()"
+          (change)="choose(picker.value)">
+          <option value="" [selected]="!choice()">Choose an app…</option>
+          @for (app of request.choices; track app.id) {
+            <option [value]="app.id" [selected]="app.id === choice()?.id">{{ app.name }} ({{ app.bundleId }})</option>
+          }
+        </select>
+      }
+      @if (choice(); as app) {
+        <p class="gw-alert__body"><strong><bdi>{{ app.name }}</bdi></strong> · <bdi class="gw-mono">{{ app.bundleId }}</bdi></p>
+      }
+      <p class="gw-alert__body">
+        For this task, the agent can take screenshots, press buttons and arrange windows in this app without asking again.
+        GateRook shares screenshots and button labels with the agent and its model provider.
+      </p>
+      @if (choice()?.canRemember) {
+        <p class="gw-alert__body">Choose Always allow to give future tasks access until you remove the app in Settings.</p>
+      }
+      <div class="gw-alert__actions">
+        <button type="button" class="gw-btn gw-btn--sm" [disabled]="appBusy()" (click)="decide(request, 'deny')">Deny</button>
+        <button type="button" class="gw-btn gw-btn--primary gw-btn--sm" [disabled]="appBusy() || !choice()"
+          (click)="decide(request, 'allow')">Allow for task</button>
+        @if (choice()?.canRemember) {
+          <button type="button" class="gw-btn gw-btn--sm" [disabled]="appBusy()"
+            (click)="decide(request, 'always')">Always allow</button>
+        }
+      </div>
+    </div>
+  </div>
+}
+@for (app of apps().active; track app.token) {
+  <div class="gw-alert gw-alert--compact">
+    <div class="gw-alert__content" role="status">
+      <p class="gw-alert__title gw-wrap-anywhere">Computer Use · <bdi>{{ app.name }}</bdi></p>
+      <p class="gw-alert__body"><bdi class="gw-mono">{{ app.bundleId }}</bdi> · Allowed for this task</p>
+    </div>
+    <div class="gw-alert__actions">
+      <button type="button" class="gw-btn gw-btn--sm" [disabled]="appBusy()" (click)="stop(app.token)"
+        [attr.aria-label]="'Stop access to ' + app.name + ' (' + app.bundleId + ') for this task'">Stop</button>
+    </div>
+  </div>
+}
+@if (appError()) {
+  <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
+    <p class="gw-alert__body">{{ appError() }}</p>
+    <div class="gw-alert__actions">
+      <button type="button" class="gw-btn gw-btn--sm" [disabled]="appBusy()" (click)="refreshApps()">Refresh apps</button>
+    </div>
+  </div>
+}
