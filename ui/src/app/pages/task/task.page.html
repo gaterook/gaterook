@@ -171,7 +171,8 @@
 
 <!-- A narrow workspace hides the inspector. The conversation can still open the browser. -->
 @if (r && conversationRun(); as chatRun) {
-  <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" (returnToDraft)="canCompose() && askInChat()" />
+  <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)"
+    (collapsed)="store.refreshRuns()" (returnToDraft)="canCompose() && askInChat()" />
 }
 
 <ng-template #runActions>

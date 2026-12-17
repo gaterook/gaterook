@@ -226,6 +226,15 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311', waitForWork
   return { harness, el, settle, squash, text, button, click, searchFiles, kv, emit, lastToast };
 }
 
+function browserTab() {
+  const tab = { id: 't1', title: 'Sign in', url: 'http://localhost:5173/login', loading: false, crashed: false };
+  api['runBrowser'] = vi.fn().mockResolvedValue({ enabled: true, available: true, sites: [] });
+  desktop['runBrowserAvailable'] = true;
+  desktop['runBrowserPreview'] = vi.fn().mockResolvedValue('/9j/2Q==');
+  desktop['showRunBrowser'] = vi.fn().mockResolvedValue({ runId: 'run_1', tabs: [tab], current: tab.id, owner: 'agent' });
+  return tab;
+}
+
 describe('Task: the agent at work', () => {
   it('shows app access and macOS permissions together in chat, with a separate Stop for each active app', async () => {
     const apps = [
@@ -1857,6 +1866,64 @@ describe('Task: scrolling', () => {
     content.height += 100;
     resize(thread);
     expect(thread.scrollTop).toBe(1100);
+  });
+
+  it.each(['before', 'during'])('restores scrolling and the draft when a question arrives %s browser collapse', async when => {
+    const tab = browserTab();
+    const items = Array.from({ length: 30 }, (_, i) => item(i + 1, 'text', { text: 'Earlier message ' + i }));
+    items.push(item(31, 'browser', { ...tab, tabId: tab.id }));
+    let current = run({ agent: 'codex', accountId: 'ac_cx_1', seq: 31 });
+    api['runs'].mockImplementation(async () => [current]);
+    api['runItems'].mockImplementation(async (runId: string, after: number) =>
+      ({ runId, items: items.filter(i => i.seq > after), seq: current.seq, more: false }));
+    const { el, click, button, text, settle } = await open('/tasks/task?workspace=true&pane=chat&connection=tc_1&key=PAY-311');
+    const thread = el.querySelector<HTMLElement>('.work-thread')!;
+    const scroll = layout(thread, { get height() { return thread.querySelectorAll('.gw-timeline__item').length * 60; } });
+    resize(thread);
+    const draft = () => el.querySelector<HTMLTextAreaElement>('.work-composition #tk-reply-text')!;
+    draft().value = 'Keep this draft';
+    draft().dispatchEvent(new Event('input'));
+    const collapse = () => click(el.querySelector('#tk-browser [aria-label="Collapse the browser"]'));
+
+    await click(button('View in browser'));
+    // The conversation misses its event. The list can see the question before or during the refresh on collapse.
+    const takeover = { ...item(32, 'question', { text: 'Take over the browser?', state: 'waiting',
+      choices: ["I'm done", 'Decline'] }), itemId: 'question:browser-takeover-2', done: false };
+    let finishList!: () => void;
+    if (when === 'during') {
+      api['runs'].mockImplementationOnce(() => new Promise(resolve => { finishList = () => resolve([current]); }));
+      await collapse();
+    }
+    items.push(takeover);
+    current = { ...current, seq: 32, waiting: 'question' };
+    if (when === 'before') {
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      await collapse();
+    } else {
+      finishList();
+      await settle();
+    }
+    expect(draft()).not.toBeNull();
+    expect(text('#tk-waiting')).toContain('Take over the browser?');
+    expect(thread.scrollTop).toBe(thread.scrollHeight - thread.clientHeight);
+    expect(draft().value).toBe('');
+    draft().focus();
+    expect(document.activeElement).toBe(draft());
+
+    scroll(180);
+    await click(el.querySelector('.browser-preview'));
+    // This time both the question timeout and the new message arrived without a notification.
+    items.push({ ...takeover, seq: 33, done: true, payload: { ...takeover.payload, state: 'ended' } },
+      item(34, 'text', { text: 'The request expired.' }));
+    current = { ...current, seq: 34, waiting: null };
+    await collapse();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    expect(thread.scrollTop).toBe(180);
+    scroll(thread.scrollHeight);
+    expect(thread.scrollTop).toBe(thread.scrollHeight - thread.clientHeight);
+    expect(text('#tk-chat')).toContain('The request expired.');
+    expect(draft().value).toBe('Keep this draft');
+    expect(api['runItems']).toHaveBeenLastCalledWith(current.id, 32);
   });
 
   it('keeps a workspace conversation pinned when browser scroll anchoring runs before ResizeObserver', async () => {
@@ -4896,18 +4963,14 @@ describe('Task workspace', () => {
         disconnect() {}
       });
       ctx.onTestFinished(() => { vi.unstubAllGlobals(); });
-      const tab = { id: 't1', title: 'Sign in', url: 'http://localhost:5173/login', loading: false, crashed: false };
+      const tab = browserTab();
       api['runs'].mockResolvedValue([run({ state: 'idle', plan: null })]);
       api['runItems'].mockResolvedValue({ runId: 'run_1', items: [item(1, 'browser', { ...tab, tabId: tab.id })], seq: 1, more: false });
-      api['runBrowser'] = vi.fn().mockResolvedValue({ enabled: true, available: true, sites: [] });
       let pick!: (element: RunBrowserPick) => void;
       desktop['onRunBrowserPick'] = (cb: typeof pick) => {
         pick = cb;
         return () => undefined;
       };
-      desktop['runBrowserAvailable'] = true;
-      desktop['runBrowserPreview'] = vi.fn().mockResolvedValue('/9j/2Q==');
-      desktop['showRunBrowser'] = vi.fn().mockResolvedValue({ runId: 'run_1', tabs: [tab], current: tab.id, owner: 'agent' });
       const { el, click, button, harness } = await open(workspace ? page + ISSUE.key : undefined);
       const details = el.querySelector<HTMLElement>(workspace ? '.work-inspector' : '.gw-split__list')!;
       const chat = el.querySelector('.gw-split__detail');

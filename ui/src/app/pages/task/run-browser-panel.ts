@@ -153,6 +153,8 @@ export class GwRunBrowser {
   readonly agent = input.required<string>();
   /** The person picked an element of the page with Select element: it goes into their message. */
   readonly picked = output<RunBrowserPick>();
+  /** The person collapsed the drawer to return to the current conversation. */
+  readonly collapsed = output<void>();
   readonly returnToDraft = output<void>();
 
   readonly preview = viewChild<TemplateRef<unknown>>('preview');
@@ -285,7 +287,10 @@ export class GwRunBrowser {
     this.open.set(false);
     this.showingResponse.set(false);
     this.stop();
-    if (focus && this.elementPicked()) this.returnToDraft.emit();
+    if (focus) {
+      this.collapsed.emit();
+      if (this.elementPicked()) this.returnToDraft.emit();
+    }
     this.elementPicked.set(false);
     const drawer = this.drawer();
     if (!drawer) return;
