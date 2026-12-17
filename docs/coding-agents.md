@@ -578,17 +578,19 @@ To skip future preference imports for a site, open **Cookie import exclusions** 
 
 Select **Stop sharing** or close the popup to reclaim the tab. A grant covers one document for up to two minutes and expires when the turn ends. The extension talks to a loopback listener on the same computer. Pairing exchanges the one-time link for an in-memory token bound to the extension and the selected site. The run can release the tab and request a new connection.
 
-#### Working inside a macOS window
+#### Using an app on macOS
 
-Ask the task agent to do something in an application window, such as press **Save** in a document. GateRook uses the macOS Accessibility API and requires permission for the window helper.
+Ask the agent to work in a running app, for example to check a document in Preview. The agent calls `desktop_window` with the app name or bundle identifier. If the agent omits `app`, GateRook uses the last approved running app for this session or offers a choice in chat. The agent never receives the list of running apps.
 
-- To discover controls, the agent calls `desktop_window` with `list_buttons`. Choose the application window and approve sharing the labels of its visible, enabled native buttons. The agent can use these labels in the next request.
-- To press a button, the agent calls `press_button` with its exact label. Choose the window, review the target button, and approve once. GateRook checks that the same button is still present, enabled and unambiguous before pressing it.
-- The same tool can bring a window to the front, place it on the left or right half of its display, or expand it to the available display area. Choose the window and approve the requested action.
+Check the requested action, app name and bundle identifier in task chat. Access covers **both screenshots and window controls**. The agent can read visible button names, press a uniquely labelled, enabled button, bring a window forward, or resize it. Screenshots and button labels go to the task agent and its model provider. Close any sensitive documents in the app first.
 
-Window titles stay in the native chooser. Browser pages use tab sharing. Both personal controls require an active interactive task turn with **Browser for task agents** enabled. TurboCode runs cannot use them.
+- **Allow for task** lets this agent use the running app across turns without asking for each action. The grant ends when the app quits or the agent session ends.
+- **Always allow** also covers future tasks. GateRook offers it for apps with a verified distribution signature when secure storage is available. In **Settings › General › Task agents › Computer Use**, select **Remove** to end that app’s access across tasks.
+- **Deny** declines the request. **Stop** in chat withdraws access for this task, including any operation in progress. It leaves your saved choice for other tasks intact.
 
-#### Sharing a screenshot on macOS
+Computer Use requires an active interactive task with **Browser for task agents** enabled, including in Bypass permissions. TurboCode runs cannot use it. GateRook excludes protected apps such as password managers, terminals and System Settings. Use tab sharing for a browser page.
+
+#### Mac permissions and screenshots
 
 The first time a task agent needs screen access or window control, GateRook opens the Mac permissions window if access is missing. Closing it leaves a **Grant access** button in that task’s chat. Further requests in the same run wait for you to reopen setup. If you explicitly turned off **Computer Use**, GateRook offers the button without opening the window automatically. Completing setup from chat does not repeat a declined action. Ask the agent to try again when you are ready.
 
@@ -598,7 +600,7 @@ In **Settings › General › Task agents**, turn on **Browser for task agents**
 2. Drag **GateRook** from the panel into the list and turn it on. If it is already listed, just turn it on. Use the back arrow to return to the two permissions.
 3. When GateRook detects permission, the window expands and marks the row **Done**. Choose **Continue**. If macOS asks you to reopen GateRook, return to **Computer Use** after reopening it. You can always use **Review permissions…** to check access again.
 
-During an interactive task, `desktop_window` with the `screenshot` action asks you to choose a display. Check the task, hide private information on that display and select **Share once** or **Cancel**. Each approval sends one still image to the task agent and its model provider, including in Bypass permissions. GateRook captures no audio and saves no screenshot file. Turning off **Computer Use** cancels a pending screenshot and leaves your macOS permissions unchanged.
+A screenshot shows one window of the approved app, including content behind other apps. Without window control, keep just one visible window open in the app. Each request returns one still image. GateRook captures no audio and saves no screenshot file. Turning off **Computer Use** stops active requests and leaves your macOS permissions and saved app choices unchanged.
 
 #### Sign-ins from your browser
 
@@ -824,6 +826,7 @@ The renderer names a run, a sign-in or a connection by its id only; main asks it
 | `runBrowserAction` (`gw:run-browser-action`) | Takes a run's id, an action and a tab or an address: back, forward, reload, select or close a tab, take over, give back, open the current page in the person's browser after the same dialog as `openChatLink`, `navigate` to an `http` or `https` address the person entered, which gives them control, and `select-element` on or off. An address the person opens doesn't widen what the agent may read: the run's sites stay the core's to grant |
 | `onRunBrowserState` (`gw:run-browser-state-push`) | The run's tabs and their loading status, the active tab, who controls it, pending dialogs, available history actions and whether Select element is on. A main document failure carries its HTTP status or negative Chromium network error code. |
 | `onRunBrowserPick` (`gw:run-browser-pick-push`) | An element the person picked with Select element: the run, the tab, the element's reference, its line of the snapshot and the page's address. The task page puts it into the message box |
-| `computerUse` (`gw:computer-use`), `onComputerUseAccess` (`gw:computer-use-access-changed`) | On macOS the app window can check, enable, review or disable Computer Use. A run ID tells its chat to check for a pending permission. Only a click can reopen that request from chat. Only the native helper can ask for a display and return an image to an active task (section 6.8). |
+| `computerApps` (`gw:computer-apps`) | On macOS, the task chat can approve, deny or stop access to a verified running app. Settings can list and remove saved permissions. The desktop keeps native app identities private. |
+| `computerUse` (`gw:computer-use`), `onComputerUseAccess` (`gw:computer-use-access-changed`) | On macOS the app window can check, enable, review or disable Computer Use. A run ID tells its chat to check for a pending permission. Only a click can reopen that request from chat. Only the native helper can capture an approved app window (section 6.8). |
 | `browserSignIns` (`gw:browser-sign-ins`) | Sign-ins from the person's browser (section 6.8): `state` (profiles, imported sites, the domains never imported, and why import is unavailable), `sites` of a profile with counts, `import` of chosen sites of a profile, only right after a click in the window, `remove` of imported sites, and `exclude` / `include` of a domain. Main takes the profile only from its own discovery, normalizes every domain and answers sites and counts, never a cookie or a stored value |
 | `runStorageSeed` (`gw:run-storage-seed`) | Synchronous, from the preload of a page of a run's browser, never from the app window: the Local Storage imported for the page's origin (section 6.8). Main answers only for a run tab's main frame whose document runs as the origin of its address, on an imported site the run may use, once per run and origin; anything else gets nothing |

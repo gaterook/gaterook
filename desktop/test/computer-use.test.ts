@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { ComputerUse } from '../src/main/computer-use.ts';
@@ -20,6 +21,25 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
   const run = 'dr_123456789abc';
   const signal = new AbortController().signal;
   const helper = join(tmp.dir, 'helper');
+  const scope = '00000000-0000-4000-8000-000000000001';
+  const viewer = { name: 'Viewer', bundleId: 'org.test.viewer', instance: 'a'.repeat(64), identity: null };
+  const perform = (use: ComputerUse, action = 'screenshot', lease = signal) =>
+    use.perform(run, scope, { action, app: viewer.name }, lease, Date.now() + 30_000, 'GR-95', () => true);
+  async function answer(use: ComputerUse, choice: 'allow' | 'deny') {
+    for (let i = 0; i < 100 && !use.apps.state(run).pending; ++i) await delay(25);
+    const prompt = use.apps.state(run).pending!;
+    assert.ok(prompt);
+    if (choice === 'allow') await delay(720);
+    await use.apps.respond(choice, run, prompt.token, choice === 'allow' ? prompt.choices[0]!.id : undefined);
+  }
+  function actionHelper(body: string) {
+    fake(`case "$1" in
+      --screen-access|--control-access) exit 0;;
+      --apps) printf '%s' '${JSON.stringify([viewer])}'; exit 0;;
+    esac
+    grep -q '"instance":"${viewer.instance}".*GR-95' || exit 7
+    ${body}`);
+  }
   function setup(enabled = false) {
     const use = new ComputerUse(helper, () => enabled, value => { enabled = value; });
     return { use, enabled: () => enabled };
@@ -69,7 +89,8 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
   it('keeps the setup separate from the task and stores only a completed choice', async () => {
     const { use, enabled } = setup();
     assert.equal(await use.settings('status'), 'off');
-    await assert.rejects(use.capture(run, signal), { code: 'not_granted' });
+    await assert.rejects(perform(use), { code: 'not_granted' });
+    await assert.rejects(perform(use, 'focus'), { code: 'not_granted' });
     await assert.rejects(use.settings('screenshot'));
     await assert.rejects(use.settings(['enable']));
     fake('exit 1');
@@ -93,15 +114,15 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     let enabled: boolean | undefined;
     const changed: string[] = [];
     const use = new ComputerUse(helper, () => enabled, on => { enabled = on; }, id => changed.push(id));
-    fake('test "$1" = --task-screen || exit 7; exit 1');
+    fake('case "$1" in --screen-access) exit 2;; --task-screen) exit 1;; *) exit 7;; esac');
     await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted', message: /Grant access/ });
     assert.equal(use.pending(run), 'screen');
     assert.equal(enabled, undefined);
-    fake('exit 7');
+    fake('test "$1" = --screen-access || exit 7; exit 2');
     await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
     await assert.rejects(use.retry('dr_000000000000'));
     assert.deepEqual(changed, [run]);
-    fake('test "$1" = --task-screen || exit 7; exit 1');
+    fake('case "$1" in --screen-access) exit 2;; --task-screen) exit 1;; *) exit 7;; esac');
     await use.retry(run);
     assert.equal(use.pending(run), 'screen');
     fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
@@ -114,14 +135,14 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     await use.prepare(run, 'screen', signal);
   });
 
-  it('a first-use approval enables Computer Use but still requires a separate Share once decision', async () => {
+  it('requires an explicit app decision when macOS already granted access and skips the setup window', async () => {
     let enabled: boolean | undefined;
     const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
-    fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
-    await use.prepare(run, 'screen', signal);
-    assert.equal(enabled, true);
-    fake('test "$2" = screenshot || exit 7; exit 1');
-    await assert.rejects(use.capture(run, signal), { code: 'denied' });
+    actionHelper('exit 7');
+    const pending = perform(use);
+    await answer(use, 'deny');
+    await assert.rejects(pending, { code: 'denied' });
+    assert.equal(enabled, undefined);
     assert.equal(use.pending(run), null);
   });
 
@@ -132,7 +153,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     assert.equal(use.pending(run), 'screen');
     await use.settings('disable');
     assert.equal(use.pending(run), null);
-    fake('exit 7');
+    fake('test "$1" = --screen-access || exit 7; exit 2');
     await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
     assert.equal(enabled(), false);
     assert.equal(use.pending(run), 'screen');
@@ -147,7 +168,7 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     fake('case "$1" in --control-access) exit 2;; --task-control) exit 1;; *) exit 7;; esac');
     await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
     assert.equal(use.pending(run), 'control');
-    fake('exit 7');
+    fake('test "$1" = --screen-access || exit 7; exit 2');
     await assert.rejects(use.prepare(run, 'screen', signal), { code: 'not_granted' });
     assert.equal(use.pending(run), 'screen');
     fake('test "$1" = --task-screen || test "$1" = --screen-access || exit 7');
@@ -159,7 +180,8 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
   });
 
   it('handles window control separately and cancels task setup on revocation', async () => {
-    const use = new ComputerUse(helper, () => undefined, () => assert.fail('no screenshot opt-in'));
+    let enabled: boolean | undefined;
+    const use = new ComputerUse(helper, () => enabled, on => { enabled = on; });
     fake('case "$1" in --control-access) exit 2;; --task-control) exit 1;; *) exit 7;; esac');
     await assert.rejects(use.prepare(run, 'control', signal), { code: 'not_granted' });
     assert.equal(use.pending(run), 'control');
@@ -195,33 +217,41 @@ describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () =>
     assert.equal(enabled(), false);
   });
 
-  it('returns only a bounded JPEG from the signed chooser, never stderr or other contents', async () => {
+  it('uses one approval for controls and repeated app screenshots, returns only bounded JPEGs', async () => {
     const { use } = setup(true);
-    fake(`test "$2" = screenshot || exit 7
-grep -q GR-95 || exit 7
-printf '\\377\\330\\377\\340\\377\\331'`);
-    assert.deepEqual(await use.capture(run, signal, 'GR-95'), {
-      text: 'One screenshot shared by the person.', mime: 'image/jpeg', image: '/9j/4P/Z',
-    });
-    for (const script of ['echo private-path', 'head -c 1048577 /dev/zero', 'exit 0']) {
-      fake(script);
-      await assert.rejects(use.capture(run, signal), { code: 'unavailable' });
+    actionHelper('test "$2" = list_buttons || exit 7; echo \'{"buttons":["Save"]}\'');
+    const first = perform(use, 'list_buttons');
+    await answer(use, 'allow');
+    assert.deepEqual(JSON.parse((await first).text), { buttons: ['Save'] });
+    actionHelper('test "$2" = screenshot || exit 7; printf "\\377\\330\\377\\340\\377\\331"');
+    for (let i = 0; i < 2; ++i) {
+      assert.deepEqual(await perform(use), {
+        text: 'Screenshot of the approved application window.', mime: 'image/jpeg', image: '/9j/4P/Z',
+      });
+      assert.equal(use.apps.state(run).pending, null);
     }
-    fake('exit 2');
-    await assert.rejects(use.capture(run, signal), { code: 'not_granted', message: /Screen/ });
-    fake('exit 1');
-    await assert.rejects(use.capture(run, signal), { code: 'denied' });
+    for (const script of ['echo private-path', 'head -c 1048577 /dev/zero', 'exit 0']) {
+      actionHelper(script);
+      await assert.rejects(perform(use), { code: 'unavailable' });
+    }
+    actionHelper('exit 2');
+    await assert.rejects(perform(use), { code: 'not_granted', message: /Screen/ });
+    actionHelper('exit 1');
+    await assert.rejects(perform(use), { code: 'denied' });
   });
 
-  it('discards a pending screenshot when switched off, even after re-enabling', async () => {
+  it('discards an active screenshot when switched off, even after re-enabling', async () => {
     const { use } = setup(true);
-    fake('exec /bin/sleep 10');
-    const pending = use.capture(run, signal);
+    actionHelper('exec /bin/sleep 10');
+    const pending = perform(use);
     const rejected = assert.rejects(pending, { code: 'cancelled' });
+    await answer(use, 'allow');
+    await delay(100);
     assert.equal(await use.settings('disable'), 'off');
+    assert.deepEqual(use.apps.state(run), { active: [], pending: null });
     fake('exit 0');
     assert.equal(await use.settings('enable'), 'on');
     await rejected;
-    await assert.rejects(use.capture(run, AbortSignal.abort()), { code: 'cancelled' });
+    await assert.rejects(perform(use, 'screenshot', AbortSignal.abort()), { code: 'cancelled' });
   });
 });

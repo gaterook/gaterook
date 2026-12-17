@@ -9,35 +9,6 @@ func plainButtonName(_ text: String) -> Bool {
         }
 }
 
-// Launch Services also knows browsers beyond the built-in bundle-id list. This inspects local registrations.
-private let registeredBrowsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.invalid/")!)
-    .map { $0.resolvingSymlinksInPath().path })
-
-func buttonApp(_ app: NSRunningApplication) -> Bool {
-    var info = proc_bsdinfo()
-    let bytes = Int32(MemoryLayout<proc_bsdinfo>.size)
-    guard geteuid() != 0,
-          proc_pidinfo(app.processIdentifier, PROC_PIDTBSDINFO, 0, &info, bytes) == bytes,
-          info.pbi_uid == geteuid(), info.pbi_ruid == getuid(),
-          let id = app.bundleIdentifier?.lowercased(), let path = app.bundleURL?.resolvingSymlinksInPath().path,
-          !registeredBrowsers.contains(path) else { return false }
-    // Authentication, system permissions, remote control and agent consent surfaces grant authority outside
-    // this window. Browser chrome belongs to the separately paired tab flow.
-    let protected = [
-        "ai.msrv.gaterook.", "com.gaterook.", "com.openai.", "com.anthropic.", "com.todesktop.230313mzl4w4u92",
-        "com.apple.systempreferences", "com.apple.systemsettings", "com.apple.preferences.", "com.apple.security",
-        "com.apple.keychainaccess", "com.apple.passwords", "com.apple.installer", "com.apple.packagekit.",
-        "com.apple.loginwindow", "com.apple.settings.privacy", "com.apple.tcc", "com.apple.authorizationhost",
-        "com.apple.authenticationservices", "com.apple.localauthentication", "com.apple.coreauth",
-        "com.apple.softwareupdate", "com.apple.screensharing", "com.apple.remotedesktop",
-        "com.agilebits.", "com.1password.", "com.bitwarden.", "com.lastpass.", "org.keepass",
-        "com.teamviewer.", "com.anydesk.", "com.microsoft.rdc", "com.apple.safari", "com.google.chrome",
-        "com.brave.browser", "com.microsoft.edgemac", "org.mozilla.firefox", "org.mozilla.floorp",
-        "org.chromium.", "com.operasoftware.", "com.vivaldi.", "company.thebrowser.", "org.torproject."
-    ]
-    return !protected.contains(where: id.hasPrefix)
-}
-
 private func children(_ element: AXUIElement, remaining: Int) throws -> [AXUIElement] {
     var count = 0
     let key = kAXChildrenAttribute as CFString
@@ -90,43 +61,50 @@ private func buttonName(_ node: AXUIElement, _ window: Window) -> String? {
     return name
 }
 
-// Never read values. Inspect only a bounded native hierarchy; ambiguity, inaccessible branches and protected
-// content prevent an action. Embedded web pages have their own permissions and tools.
-private func buttons(_ request: Request, _ window: Window) throws -> [(String, AXUIElement)] {
+func safeElement(role: String, subrole: String?, modal: Bool, protected: Bool) -> Bool {
+    !modal && !protected && role != kAXSheetRole && subrole != kAXSecureTextFieldSubrole
+        && subrole != kAXDialogSubrole && subrole != kAXSystemDialogSubrole
+}
+
+// Never read values. Bound the native hierarchy and reject protected content, cross-process
+// elements and inaccessible branches. Embedded web pages have their own permissions and tools.
+func inspectWindow(_ request: Request, _ window: Window,
+                   visitButton: ((AXUIElement) -> Void)? = nil) throws {
     try window.check(request)
-    guard buttonApp(window.app), attribute(window.element, kAXModalAttribute) as? Bool != true else { throw Failure.protected }
-    if let focused = elementAttribute(window.appElement, kAXFocusedWindowAttribute),
-       !CFEqual(focused, window.element), attribute(focused, kAXModalAttribute) as? Bool == true {
-        throw Failure.protected
-    }
     var queue = [window.element]
     var next = 0
-    var found: [(String, AXUIElement)] = []
     while next < queue.count {
         try request.check()
         let node = queue[next]
         next += 1
         var pid: pid_t = -1
         guard AXUIElementGetPid(node, &pid) == .success, pid == window.app.processIdentifier,
-              let role = attribute(node, kAXRoleAttribute) as? String else { throw Failure.protected }
-        if role == "AXWebArea" { continue }
-        let subrole = attribute(node, kAXSubroleAttribute) as? String
-        guard role != kAXSheetRole, subrole != kAXSecureTextFieldSubrole, subrole != kAXDialogSubrole,
-              subrole != kAXSystemDialogSubrole, attribute(node, "AXProtectedContent") as? Bool != true
+              let role = attribute(node, kAXRoleAttribute) as? String,
+              try safeElement(role: role, subrole: checkedAttribute(node, kAXSubroleAttribute, as: String.self),
+                              modal: checkedAttribute(node, kAXModalAttribute, as: Bool.self) == true,
+                              protected: checkedAttribute(node, "AXProtectedContent", as: Bool.self) == true)
         else { throw Failure.protected }
-        if role == kAXButtonRole, let name = buttonName(node, window) { found.append((name, node)) }
+        if role == "AXWebArea" { continue }
+        if role == kAXButtonRole { visitButton?(node) }
         queue.append(contentsOf: try children(node, remaining: 512 - queue.count))
+    }
+}
+
+private func buttons(_ request: Request, _ window: Window) throws -> [(String, AXUIElement)] {
+    var found: [(String, AXUIElement)] = []
+    try inspectWindow(request, window) { node in
+        if let name = buttonName(node, window) { found.append((name, node)) }
     }
     return found
 }
 
-func uniqueButton(_ request: Request, _ window: Window) throws -> AXUIElement {
+private func uniqueButton(_ request: Request, _ window: Window) throws -> AXUIElement {
     let matches = try buttons(request, window).filter { $0.0 == request.button }
     guard matches.count == 1 else { throw Failure.buttonUnavailable }
     return matches[0].1
 }
 
-func actOnButtons(_ request: Request, _ window: Window, _ retained: AXUIElement?) throws {
+func actOnButtons(_ request: Request, _ window: Window) throws {
     switch request.action {
     case .listButtons:
         let found = try buttons(request, window)
@@ -134,74 +112,15 @@ func actOnButtons(_ request: Request, _ window: Window, _ retained: AXUIElement?
         let names = Array(found.compactMap { grouped[$0.0]?.count == 1 ? $0.0 : nil }.prefix(32))
         let data = try JSONSerialization.data(withJSONObject: ["buttons": names])
         try window.check(request)
-        guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
-        try request.check()
         FileHandle.standardOutput.write(data)
     case .pressButton:
-        guard let retained, CFEqual(try uniqueButton(request, window), retained) else { throw Failure.buttonUnavailable }
-        try window.check(request)
+        // Re-resolve immediately before the press. A replacement with the same label is stale.
+        let retained = try uniqueButton(request, window)
+        guard CFEqual(try uniqueButton(request, window), retained) else { throw Failure.buttonUnavailable }
         guard buttonName(retained, window) == request.button else { throw Failure.buttonUnavailable }
-        guard trustedWindowCaller(request.parent) else { throw Failure.invalid }
-        try request.check()
+        try window.check(request)
         guard AXUIElementPerformAction(retained, kAXPressAction as CFString) == .success else { throw Failure.unsupported }
     default:
         throw Failure.invalid
-    }
-}
-
-// Bind the control when the person chooses a window, before Allow once is even enabled. Changing the menu
-// discards the old control. A similarly named replacement can never inherit a press.
-final class WindowPicker: NSObject {
-    private let alert = NSAlert()
-    private let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
-    private let request: Request
-    private let choices: [(Window, String)]
-    private var selected: (Window, AXUIElement?)?
-
-    init(request: Request, choices: [(Window, String)]) {
-        self.request = request
-        self.choices = choices
-        super.init()
-    }
-
-    private var purpose: String {
-        let detail = request.button.map { "press “" + $0 + "” in the chosen window" } ?? request.action.description
-        return "GateRook task " + request.run + " wants to " + detail + "."
-    }
-
-    @objc private func changed() {
-        selected = nil
-        alert.buttons[1].isEnabled = false
-        guard let tag = menu.selectedItem?.tag, tag > 0, tag <= choices.count else { return }
-        let (window, title) = choices[tag - 1]
-        do {
-            try window.check(request)
-            let button = request.action == .pressButton ? try uniqueButton(request, window) : nil
-            selected = (window, button)
-            alert.informativeText = purpose + "\n\nWindow: " + title
-            alert.buttons[1].isEnabled = true
-        } catch {
-            alert.informativeText = purpose + "\n\nThis window has no eligible match. Choose another window or cancel."
-        }
-    }
-
-    func pick() throws -> (Window, AXUIElement?) {
-        alert.messageText = request.action == .listButtons ? "Share button names with this task?" : "Allow one window action?"
-        alert.informativeText = purpose
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Allow once").isEnabled = false
-        menu.addItem(withTitle: "Choose a window…")
-        for (index, choice) in choices.enumerated() {
-            let item = NSMenuItem(title: choice.1, action: nil, keyEquivalent: "")
-            item.tag = index + 1
-            menu.menu?.addItem(item)
-        }
-        menu.setAccessibilityLabel("Window to control")
-        menu.target = self
-        menu.action = #selector(changed)
-        alert.accessoryView = menu
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn, let selected else { throw Failure.denied }
-        return selected
     }
 }

@@ -4453,9 +4453,11 @@ public class RunService {
 
       @Override
       public void turnEnded(ActiveRun run, String stopReason) {
-        if (browser != null) browser.releasePersonalControls(run);
-        if (!"end_turn".equals(stopReason)) {
+        if ("end_turn".equals(stopReason)) {
+          if (browser != null) browser.completeTurn(run);
+        } else {
           synchronized (run) {
+            if (browser != null) browser.releasePersonalControls(run);
             run.revokeWorkerGrants();
             turbo.cancel(run);
             turboReturns.remove(run);

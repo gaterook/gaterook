@@ -300,6 +300,7 @@ export const IPC = {
   runBrowserPreview: 'gw:run-browser-preview',
   runBrowserAction: 'gw:run-browser-action',
   computerUse: 'gw:computer-use',
+  computerApps: 'gw:computer-apps',
   computerUseAccessChanged: 'gw:computer-use-access-changed',
   browserSignIns: 'gw:browser-sign-ins',
   /** Synchronous, from the preload of a run browser's page only: the Local Storage imported for its origin. */

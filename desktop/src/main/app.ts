@@ -413,7 +413,7 @@ export class Desktop {
           if (!computerUse) this.config = next;
           writeDesktopConfig(this.layout.home, next);
           this.config = next;
-        }, id => this.send(IPC.computerUseAccessChanged, id));
+        }, id => this.send(IPC.computerUseAccessChanged, id), { home: this.layout.home, safe: safeStorage });
     }
     this.signIns = new BrowserSignIns({ dir: app.getPath('userData'), safe: safeStorage, log: this.log,
       // Launch Services attributes file access to the signed development bundle too.
@@ -1015,6 +1015,28 @@ export class Desktop {
         });
       }
       return null; // the run's browser didn't change
+    });
+    handle(IPC.computerApps, async (...args) => {
+      const core = this.supervisor.endpoint();
+      const [action, id, token, choice] = args;
+      const read = action === 'state' || action === 'saved';
+      const grant = action === 'allow' || action === 'always';
+      const apps = this.computerUse?.apps;
+      if (!apps || args.length !== 4 || !core || core.locked || this.readyDeliveredFor !== core.instanceNonce
+          || !this.window || (!read && (!this.window.win.isFocused() || this.window.decisionScreen()
+            || powerMonitor.getSystemIdleState(1) === 'locked')) || (grant && !this.window.gate.ready())) {
+        throw new Error('Change app access from the unlocked GateRook window.');
+      }
+      if (action === 'saved') {
+        await apps.ready;
+        return apps.saved();
+      }
+      if (action === 'state') {
+        const runId = developmentRunId(id);
+        if (!runId) throw new Error('Choose a task.');
+        return apps.state(runId);
+      }
+      return apps.respond(action, id, token, choice);
     });
     handle(IPC.computerUse, async (...args) => {
       const core = this.supervisor.endpoint();

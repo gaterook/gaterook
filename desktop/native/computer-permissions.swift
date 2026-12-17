@@ -130,8 +130,8 @@ private struct PermissionRow: View {
                 .frame(width: 38).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(permission.name).font(.system(size: 15, weight: .semibold))
-                Text(permission == .screen ? "Share one screenshot when you approve it."
-                    : "Arrange windows and press buttons you choose.")
+                Text(permission == .screen ? "Share screenshots of approved app windows."
+                    : "Arrange windows and press buttons in approved apps.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
@@ -215,10 +215,8 @@ struct PermissionContent: View {
                 HStack {
                     if failed {
                         Text("Open Privacy & Security in System Settings and try again.").foregroundStyle(.red)
-                    } else if task == .control {
-                        Text("You approve each window action separately.").foregroundStyle(.secondary)
-                    } else if task == .screen {
-                        Text("Continue enables Computer Use. You approve each screenshot.").foregroundStyle(.secondary)
+                    } else if task != nil {
+                        Text("Continue turns on Computer Use with your saved app permissions.").foregroundStyle(.secondary)
                     } else if !grants.screen {
                         Text("Screen Recording is required for screenshots.").foregroundStyle(.secondary)
                     } else if !grants.control {

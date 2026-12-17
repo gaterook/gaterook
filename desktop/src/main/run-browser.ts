@@ -27,7 +27,6 @@ import { request as httpRequest, type ClientRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { copyTabPreferences, UserTabShare, type Preferences } from './run-user-tab.ts';
-import { manageRunWindow, validateWindowAction } from './run-window.ts';
 import type { ComputerUse } from './computer-use.ts';
 import { signRequest } from '@gaterook/broker';
 import { IPC, type PaneRect, type RunBrowserPick, type RunBrowserState } from '../shared/contract.ts';
@@ -276,7 +275,8 @@ export class RunBrowserHost {
     const end = (why: string): void => {
       if (ended || generation !== this.generation) return;
       ended = true;
-      // A retry ends every task's requests, but the person can finish their own setup in Settings.
+      // The missed stream may contain a revocation. Keep only the person's setup in Settings.
+      this.options.computerUse?.apps.clear();
       this.cancelTaskRequests();
       if (this.failures === 0) this.options.log(`run browser: ${why}`);
       this.request?.destroy();
@@ -335,7 +335,14 @@ export class RunBrowserHost {
     const runId = developmentRunId(c['runId']);
     const op = c['op'];
     if (op === 'close-all') this.stopPersonalControl();
-    if (runId && (op === 'close' || op === 'policy')) this.cancelPersonalControl(runId);
+    if (runId && (op === 'close' || op === 'policy')) {
+      this.cancelPersonalControl(runId);
+      this.options.computerUse?.apps.release(runId);
+    }
+    if (op === 'release-computer-use') {
+      if (runId && typeof c['windowScope'] === 'string') this.options.computerUse?.apps.release(runId, c['windowScope']);
+      return;
+    }
     if (op === 'cancel-personal-control') {
       if (runId && typeof c['lease'] === 'string') this.cancelPersonalControl(runId, c['lease']);
       return;
@@ -356,7 +363,7 @@ export class RunBrowserHost {
           .catch((e: Error) => this.options.log(`run browser: an answer didn't reach the core: ${e.message}`));
       }
     };
-    // A grant or chooser starts on receipt so that a later cancellation can always reach it.
+    // A personal control request starts on receipt so that a later cancellation can always reach it.
     if (op === 'user_tab' || op === 'desktop_window') {
       void work();
       return;
@@ -466,6 +473,7 @@ export class RunBrowserHost {
 
   private async personalControl(runId: string, op: string, command: Record<string, unknown>, args: Record<string, unknown>): Promise<Answer> {
     const lease = command['lease'];
+    const scope = command['windowScope'];
     if (typeof lease !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(lease)) {
       throw new ToolError('not_granted', 'A current task grant is required.');
     }
@@ -477,6 +485,7 @@ export class RunBrowserHost {
     }
     if (!this.options.window() || this.options.decisionScreen() || powerMonitor.getSystemIdleState(1) === 'locked') {
       this.cancelPersonalControl(runId);
+      this.options.computerUse?.apps.release(runId);
       throw new ToolError('unavailable', 'Return to the task in the unlocked GateRook window and try again.');
     }
     const expiresAt = command['expiresAt'];
@@ -489,31 +498,22 @@ export class RunBrowserHost {
     const rawLabel = command['taskLabel'];
     const label = typeof rawLabel === 'string' ? rawLabel.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 100) : '';
     if (op === 'desktop_window') {
+      if (typeof scope !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(scope)) {
+        throw new ToolError('not_granted', 'A current Computer Use session is required.');
+      }
       if (this.windowRequests.has(runId)) throw new ToolError('busy', 'Finish the previous window request first.');
       const abort = new AbortController();
       this.windowRequests.set(runId, { lease, abort });
-      const base = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist');
       const remaining = Math.max(1, Math.min(115_000, expiresAt - Date.now()));
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]);
       try {
         const use = this.options.computerUse;
         if (!use) throw new ToolError('unavailable', 'Computer Use requires macOS.');
-        if (action !== 'screenshot') validateWindowAction(action, args['button']);
-        if (Object.keys(args).length !== (action === 'press_button' ? 2 : 1)) {
-          throw new ToolError('invalid_request', 'Only the person can select a display or window.');
-        }
-        await use.prepare(runId, action === 'screenshot' ? 'screen' : 'control', signal);
-        if (signal.aborted || !this.options.window() || this.options.decisionScreen()
-            || powerMonitor.getSystemIdleState(1) === 'locked') throw new ToolError('cancelled', 'The task request ended.');
-        if (action === 'screenshot') {
-          const shot = await use.capture(runId, signal, label, expiresAt);
-          if (signal.aborted || !this.options.window() || this.options.decisionScreen()
-              || powerMonitor.getSystemIdleState(1) === 'locked') throw new ToolError('cancelled', 'Screen sharing ended.');
-          return shot;
-        }
-        return { text: await manageRunWindow(join(base, 'native', 'gaterook-window'), runId, action, signal, label, args['button'], expiresAt) };
+        return await use.perform(runId, scope, args, signal, expiresAt, label, () =>
+          !!this.options.window() && !this.options.decisionScreen() && powerMonitor.getSystemIdleState(1) !== 'locked');
+      } finally {
+        if (this.windowRequests.get(runId)?.lease === lease) this.windowRequests.delete(runId);
       }
-      finally { if (this.windowRequests.get(runId)?.lease === lease) this.windowRequests.delete(runId); }
     }
     if (action === 'connect') {
       if (!policy.any && !policy.sites.some(s => s.startsWith('https://'))) {

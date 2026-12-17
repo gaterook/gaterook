@@ -51,15 +51,86 @@ struct PermissionChecks {
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
         precondition(files?.map(\.path) == [app.path])
 
-        // Each activation starts a new wait, even if a previous activation was long enough ago.
-        var approval = ShareDelay()
-        precondition(!approval.ready(at: 10))
-        approval.focused(at: 10)
-        precondition(!approval.ready(at: 10.69) && approval.ready(at: 10.71))
-        approval.focused(at: 20)
-        precondition(!approval.ready(at: 20.1))
-        approval.blur()
-        precondition(!approval.ready(at: 99))
+        // Use synthetic process records. No running apps, real windows or permission prompts.
+        func grant(_ id: String = "org.example.Editor", start: UInt64 = 123,
+                   signer: String? = nil, name: String = " E\n\u{202e}ditor ") -> ApplicationGrant? {
+            ApplicationGrant(name: name, bundleId: id, pid: 42, started: start,
+                             executable: "/Applications/Editor.app/Contents/MacOS/Editor", verifiedSigner: signer)
+        }
+        let task = grant()!
+        // The actual test binary carries this identifier in an ad-hoc signature.
+        precondition(verifiedSigner(pid: getpid(), bundleId: task.bundleId) == nil)
+        precondition(task.name == "Editor" && task.identity == nil)
+        precondition(task.instance.count == 64 && task.instance == grant()!.instance)
+        precondition(task.instance != grant(start: 124)!.instance)
+        precondition(grant(name: String(repeating: "🏔", count: 80))!.name.utf16.count <= 100)
+        precondition(grant(name: "\u{202e}\n") == nil)
+        for id in ["org.example.Bad\n", "bad\" and anchor apple", "com.apple.Terminal", "com.googlecode.iterm2",
+                   "com.apple.systempreferences", "org.mozilla.firefox", "com.openai.codex", "com.1password.app",
+                   "com.apple.SecurityAgent", "ai.msrv.gaterook.desktop.dev", "com.apple.Passwords"] {
+            precondition(grant(id) == nil)
+        }
+        let signed = grant(signer: "verified A")!
+        let relaunched = grant(start: 124, signer: "verified A")!
+        precondition(signed.identity?.count == 64 && signed.identity == relaunched.identity)
+        precondition(signed.instance != relaunched.instance && signed.instance != task.instance)
+        precondition(signed.identity != grant(signer: "verified B")!.identity)
+        precondition(signed.identity != grant("org.example.Other", signer: "verified A")!.identity)
+        precondition(uniqueBundleIds(["org.example.A", "org.example.a", "org.example.B"]) == ["org.example.b"])
+        let json = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
+        precondition(Set(json.keys) == ["name", "bundleId", "identity", "instance"] && json["identity"] is NSNull)
+
+        func body(_ fields: [String: Any], _ action: Action = .screenshot) -> RequestBody? {
+            try? RequestBody(JSONSerialization.data(withJSONObject: fields), action: action)
+        }
+        let expiry = Date().timeIntervalSince1970 * 1000 + 30000
+        let valid: [String: Any] = ["instance": task.instance, "expiresAtMs": expiry]
+        precondition(body(valid)?.instance == task.instance)
+        for forged in ["", "42", task.instance.uppercased(), task.instance + "\n", String(repeating: "z", count: 64)] {
+            precondition(body(["instance": forged, "expiresAtMs": expiry]) == nil)
+        }
+        precondition(body(["expiresAtMs": expiry]) == nil)
+        precondition(body(["instance": task.instance, "expiresAtMs": 1]) == nil)
+        precondition(body(["instance": task.instance, "expiresAtMs": true]) == nil)
+        precondition(body(["instance": task.instance, "expiresAtMs": expiry, "taskLabel": ["pid": 42]]) == nil)
+        for key in ["pid", "windowID", "title", "display", "bundleId", "identity", "button"] {
+            precondition(body(valid.merging([key: "Save"]) { _, new in new }) == nil)
+        }
+        precondition(body(valid, .pressButton) == nil)
+        precondition(body(valid.merging(["button": "Save"]) { _, new in new }, .pressButton)?.button == "Save")
+
+        let first = CaptureWindow(id: 1, owner: 42, frame: settings)
+        let second = CaptureWindow(id: 2, owner: 42, frame: small)
+        let samePosition = CaptureWindow(id: 3, owner: 42, frame: settings)
+        let unrelated = CaptureWindow(id: 4, owner: 43, frame: settings)
+        func choose(_ windows: [CaptureWindow], _ focused: CGRect? = nil) -> CaptureWindow? {
+            CaptureWindow.select(windows, owner: 42, focused: focused)
+        }
+        precondition(choose([unrelated]) == nil && choose([first, unrelated]) == first)
+        precondition(choose([first, second]) == nil && choose([first, second], small) == second)
+        precondition(choose([first, samePosition], settings) == nil && choose([second], settings) == nil)
+        let info: [String: Any] = [
+            kCGWindowOwnerPID as String: NSNumber(value: 42), kCGWindowNumber as String: NSNumber(value: 1),
+            kCGWindowLayer as String: NSNumber(value: 0), kCGWindowSharingState as String: NSNumber(value: 1),
+            kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0,
+            kCGWindowBounds as String: settings.dictionaryRepresentation
+        ]
+        let metadata = try? CaptureWindow.resolve([info], owner: 42, focused: nil)
+        precondition(metadata == first)
+        for (key, value) in [(kCGWindowSharingState, 0), (kCGWindowLayer, 1), (kCGWindowOwnerPID, 43),
+                              (kCGWindowIsOnscreen, 0), (kCGWindowAlpha, 0), (kCGWindowNumber, 0)] {
+            let unsafe = info.merging([key as String: NSNumber(value: value)]) { _, new in new }
+            let selected = try? CaptureWindow.resolve([unsafe], owner: 42, focused: nil)
+            precondition(selected == nil)
+        }
+        let panel = info.merging([kCGWindowLayer as String: NSWindow.Level.modalPanel.rawValue]) { _, new in new }
+        let blocked = try? CaptureWindow.resolve([info, panel], owner: 42, focused: nil)
+        precondition(blocked == nil)
+        precondition(!safeElement(role: kAXSheetRole, subrole: nil, modal: false, protected: false))
+        precondition(!safeElement(role: kAXTextFieldRole, subrole: kAXSecureTextFieldSubrole, modal: false, protected: false))
+        precondition(!safeElement(role: kAXWindowRole, subrole: kAXDialogSubrole, modal: false, protected: false))
+        precondition(!safeElement(role: kAXWindowRole, subrole: nil, modal: true, protected: false))
+        precondition(!safeElement(role: kAXWindowRole, subrole: nil, modal: false, protected: true))
 
         // Exercise the real encoder without reading the person's screen.
         for (width, height, expected) in [(3840, 2160, 1280), (720, 1280, 720), (640, 480, 640)] {

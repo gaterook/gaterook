@@ -251,6 +251,12 @@ async function hardening(host: SmokeHost): Promise<void> {
     catch { out.unsolicitedFilePaste = 'refused'; }
     if (window.gwDesktop.computerUse) {
       out.computerUse = await window.gwDesktop.computerUse('status');
+      const state = await window.gwDesktop.computerApps('state', 'dr_123456789abc');
+      out.noAppGrants = state.pending === null && state.active.length === 0;
+      try {
+        await window.gwDesktop.computerApps('always', 'dr_123456789abc', crypto.randomUUID(), crypto.randomUUID());
+        out.appGrant = 'allowed';
+      } catch { out.appGrant = 'refused'; }
       out.noRequest = await window.gwDesktop.computerUse('pending', 'dr_123456789abc') === null;
       try { await window.gwDesktop.computerUse('grant', 'dr_123456789abc'); out.grant = 'allowed'; }
       catch { out.grant = 'refused'; }
@@ -266,13 +272,14 @@ async function hardening(host: SmokeHost): Promise<void> {
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
     'allowIncomingConnections', 'applyGeneral', 'browserSignIns', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile',
-    ...(process.platform === 'darwin' ? ['computerUse'] : []), 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    ...(process.platform === 'darwin' ? ['computerApps', 'computerUse'] : []), 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
     'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations',
     ...(process.platform === 'darwin' ? ['onComputerUseAccess'] : []), 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onRunBrowserPick', 'onRunBrowserState', 'onUpdateState', 'openAiPrompt', 'openChatLink', 'openClientConfig', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
     'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'runBrowserAction', 'runBrowserPreview', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'showRunBrowser', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a missing run has no browser preview', page['missingPreview'] === true);
   if (process.platform === 'darwin') {
+    expect('the renderer cannot invent an app approval', page['noAppGrants'] === true && page['appGrant'] === 'refused');
     expect('Computer Use starts off and the renderer cannot request screenshots',
       page['computerUse'] === 'off' && page['capture'] === 'refused' && page['noRequest'] === true && page['grant'] === 'refused');
   }

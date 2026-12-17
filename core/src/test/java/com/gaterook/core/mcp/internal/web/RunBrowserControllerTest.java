@@ -71,7 +71,7 @@ class RunBrowserControllerTest {
   }
 
   @Test
-  void personalControlsAcceptOnlySelectedActionsAndNeverAcceptModelSuppliedTargets() throws Exception {
+  void personalControlsAcceptOnlySelectedActionsAndNeverAcceptWindowHandlesOrTabTargets() throws Exception {
     String tab = "browser_user_tab";
     for (String invalid : List.of("{\"action\":\"open_link\"}", "{\"action\":\"open_link\",\"ref\":\"l0\"}",
         "{\"action\":\"connect\",\"origin\":\"https://example.com\"}", "{\"action\":\"scroll_up\",\"ref\":\"l1\"}",
@@ -98,8 +98,30 @@ class RunBrowserControllerTest {
   }
 
   @Test
-  void aScreenshotTakesNoTargetOrPathAndReturnsAnInlineImage() throws Exception {
-    for (String extra : List.of("\"displayId\":123", "\"filename\":\"shot.jpg\"", "\"button\":\"Allow\"")) {
+  void computerUseAcceptsOnlyAnOptionalAppNameOrBundleIdentifierForEachWindowAction() throws Exception {
+    for (String app : List.of("", "  ", " Preview", "Preview ", "Preview\u00a0", "Preview\n", "Foo\tBar",
+        "A\u202eB", "Test\u2029Title", "123", ".", "..", "/Applications/Preview.app", "a\\b", "x".repeat(101),
+        "🚀".repeat(51))) {
+      String invalid = json.writeValueAsString(json.createObjectNode().put("action", "focus").put("app", app));
+      assertThat(post(call("desktop_window", invalid)).at("/error/code").asInt()).as(invalid)
+          .isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    verify(access, never()).call(anyString(), any(), anyString());
+    when(access.call(eq("desktop_window"), any(), anyString())).thenReturn(new RunBrowser.Result("Done.", null, null));
+    for (String action : List.of("focus", "left", "right", "maximize", "list_buttons", "press_button", "screenshot")) {
+      String app = action.equals("screenshot") ? "com.apple.Preview" : "Adobe Photoshop 2025";
+      ObjectNode args = json.createObjectNode().put("action", action).put("app", app);
+      if (action.equals("press_button")) args.put("button", "Save");
+      assertThat(post(call("desktop_window", json.writeValueAsString(args))).at("/result/content/0/text").asString())
+          .as(action).isEqualTo("Done.");
+      verify(access).call("desktop_window", args, "1");
+    }
+  }
+
+  @Test
+  void aScreenshotTakesNoDisplayWindowHandleOrPathAndReturnsAnInlineImage() throws Exception {
+    for (String extra : List.of("\"displayId\":123", "\"filename\":\"shot.jpg\"", "\"button\":\"Allow\"",
+        "\"pid\":42", "\"title\":\"Document\"", "\"windowScope\":\"forged\"", "\"app\":42", "\"app\":null")) {
       assertThat(post(call("desktop_window", "{\"action\":\"screenshot\"," + extra + "}"))
           .at("/error/code").asInt()).as(extra).isEqualTo(JsonRpc.INVALID_PARAMS);
     }

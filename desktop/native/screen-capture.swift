@@ -6,7 +6,7 @@ private func pictureSize(_ width: Int, _ height: Int) -> (Int, Int) {
     return (max(1, Int((Double(width) * fit).rounded())), max(1, Int((Double(height) * fit).rounded())))
 }
 
-// Redraw into a fresh, bounded bitmap. No display metadata or files leave the chooser.
+// Redraw into a fresh, bounded bitmap. Only JPEG pixels leave this process.
 func screenshotJPEG(_ image: CGImage) throws -> Data {
     let (width, height) = pictureSize(image.width, image.height)
     guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -23,128 +23,82 @@ func screenshotJPEG(_ image: CGImage) throws -> Data {
     throw CocoaError(.coderInvalidValue)
 }
 
-// Match the app's activation guard. A click that brings the alert forward cannot authorize a picture.
-struct ShareDelay {
-    private var start: TimeInterval?
-    mutating func focused(at now: TimeInterval) { start = now }
-    mutating func blur() { start = nil }
-    func ready(at now: TimeInterval) -> Bool { start.map { now - $0 >= 0.7 } ?? false }
-}
+struct CaptureWindow: Equatable {
+    let id: CGWindowID
+    let owner: pid_t
+    let frame: CGRect
 
-@MainActor
-private final class ShareButton: NSObject {
-    private let button: NSButton
-    private let menu: NSPopUpButton
-    private var delay = ShareDelay()
-    private var timer: Timer?
-
-    init(alert: NSAlert, menu: NSPopUpButton) {
-        self.menu = menu
-        button = alert.addButton(withTitle: "Share once")
-        button.isEnabled = false
-        super.init()
-        menu.target = self
-        menu.action = #selector(enable)
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(arm), name: NSWindow.didBecomeKeyNotification, object: alert.window)
-        center.addObserver(self, selector: #selector(clear), name: NSWindow.didResignKeyNotification, object: alert.window)
+    // AX and the window server both use top-left screen coordinates. Geometry disambiguates a
+    // window ID within one PID, never a rectangle to copy from the display.
+    static func select(_ windows: [CaptureWindow], owner: pid_t, focused: CGRect?) -> CaptureWindow? {
+        let matches = windows.filter { $0.owner == owner && (focused == nil || $0.frame == focused) }
+        return matches.count == 1 ? matches[0] : nil
     }
 
-    @objc func clear() {
-        timer?.invalidate()
-        timer = nil
-        delay.blur()
-        button.isEnabled = false
-    }
-
-    @objc private func arm() {
-        clear()
-        delay.focused(at: ProcessInfo.processInfo.systemUptime)
-        let timer = Timer(timeInterval: 0.71, target: self, selector: #selector(enable), userInfo: nil, repeats: false)
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .modalPanel)
-    }
-
-    @objc private func enable() {
-        button.isEnabled = delay.ready(at: ProcessInfo.processInfo.systemUptime) && button.window?.isKeyWindow == true
-            && menu.selectedTag() > 0
-    }
-}
-
-@MainActor
-struct TaskDisplay {
-    private let id: CGDirectDisplayID
-    private let bounds: CGRect
-    private let name: String
-
-    private init?(_ screen: NSScreen) {
-        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-            return nil
+    static func resolve(_ list: [[String: Any]], owner: pid_t, focused: CGRect?) throws -> CaptureWindow {
+        let choices = try list.compactMap { info -> CaptureWindow? in
+            guard info[kCGWindowOwnerPID as String] as? pid_t == owner else { return nil }
+            guard let layer = info[kCGWindowLayer as String] as? Int,
+                  layer != NSWindow.Level.modalPanel.rawValue else { throw Failure.protected }
+            guard layer == NSWindow.Level.normal.rawValue else { return nil }
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID,
+                  let sharing = info[kCGWindowSharingState as String] as? UInt32,
+                  sharing != CGWindowSharingType.none.rawValue,
+                  info[kCGWindowIsOnscreen as String] as? Bool == true,
+                  let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty, !frame.isInfinite
+            else { throw Failure.protected }
+            return CaptureWindow(id: id, owner: owner, frame: frame)
         }
-        id = number.uint32Value
-        bounds = CGDisplayBounds(id)
-        guard CGDisplayIsActive(id) != 0, !bounds.isEmpty else { return nil }
-        name = screen.localizedName
+        guard let selected = select(choices, owner: owner, focused: focused) else { throw Failure.empty }
+        return selected
     }
 
-    private var current: Bool {
-        NSScreen.screens.compactMap(TaskDisplay.init).contains { $0.id == id && $0.bounds == bounds && $0.name == name }
-    }
-
-    // The agent cannot choose a display. The menu and names stay in this process.
-    static func choose(for task: String) throws -> TaskDisplay? {
-        let displays = NSScreen.screens.compactMap(TaskDisplay.init)
-        guard !displays.isEmpty else { throw CocoaError(.featureUnsupported) }
-        let alert = NSAlert()
-        alert.messageText = "Share one screenshot?"
-        alert.informativeText = "GateRook will send everything visible on the selected display to the agent for task "
-            + task + " and its model provider. Hide any private information first."
-        alert.addButton(withTitle: "Cancel")
-        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 28))
-        menu.setAccessibilityLabel("Display to share")
-        if displays.count > 1 { menu.addItem(withTitle: "Choose a display…") }
-        for (index, display) in displays.enumerated() {
-            let rect = display.bounds
-            let place: String
-            if display.id == CGMainDisplayID() { place = "Main" }
-            else if rect.maxX <= 0 { place = "Left" }
-            else if rect.minX >= CGDisplayBounds(CGMainDisplayID()).width { place = "Right" }
-            else { place = rect.maxY <= 0 ? "Above" : "Below" }
-            let title = "\(index + 1). \(display.name) — \(place) (\(Int(rect.width)) × \(Int(rect.height)))"
-            menu.addItem(withTitle: title)
-            menu.lastItem?.tag = index + 1
+    @MainActor
+    static func screenshot(_ target: TaskApplication, request: Request) async throws -> Data {
+        guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+        // Accessibility is optional. Without it, only a single visible, shareable window qualifies.
+        let window = try AXIsProcessTrusted() ? Window(target, request: request) : nil
+        func current() throws -> CaptureWindow {
+            try target.check(request)
+            guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+            var focused: CGRect?
+            if let window {
+                try inspectWindow(request, window)
+                try window.check(request)
+                guard let frame = bounds(window.element) else { throw Failure.gone }
+                focused = frame
+            }
+            guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                         kCGNullWindowID) as? [[String: Any]] else { throw Failure.gone }
+            return try resolve(list, owner: target.app.processIdentifier, focused: focused)
         }
-        alert.accessoryView = menu
-        let confirm = ShareButton(alert: alert, menu: menu)
-        defer { confirm.clear() }
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn, displays.indices.contains(menu.selectedTag() - 1)
-        else { return nil }
-        alert.window.orderOut(nil)
-        return displays[menu.selectedTag() - 1]
-    }
-
-    func screenshot(check: () throws -> Void) async throws -> Data {
-        try check()
-        guard current else { throw CocoaError(.featureUnsupported) }
+        let selected = try current()
         let image: CGImage
         if #available(macOS 14, *) {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == id }), current
-            else { throw CocoaError(.featureUnsupported) }
-            let own = content.windows.filter { $0.owningApplication?.processID == getpid() }
-            let filter = SCContentFilter(display: display, excludingWindows: own)
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let source = content.windows.first(where: { $0.windowID == selected.id }),
+                  source.owningApplication?.processID == selected.owner,
+                  source.owningApplication?.bundleIdentifier == target.grant.bundleId,
+                  source.isOnScreen, source.windowLayer == 0, source.frame == selected.frame,
+                  try current() == selected else { throw Failure.gone }
+            let filter = SCContentFilter(desktopIndependentWindow: source)
             let config = SCStreamConfiguration()
-            (config.width, config.height) = pictureSize(display.width, display.height)
+            (config.width, config.height) = pictureSize(Int(source.frame.width), Int(source.frame.height))
+            config.ignoreShadowsSingleWindow = true
             config.capturesAudio = false
-            try check()
+            config.showsCursor = false
+            if #available(macOS 14.2, *) { config.includeChildWindows = false }
             image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         } else {
-            // The single-image ScreenCaptureKit API arrived in macOS 14.
-            guard let frame = CGDisplayCreateImage(id) else { throw CocoaError(.featureUnsupported) }
+            // Older systems support a single-window image tied to this exact WindowServer ID.
+            guard let frame = CGWindowListCreateImage(.null, .optionIncludingWindow, selected.id, [.boundsIgnoreFraming])
+            else { throw Failure.unsupported }
             image = frame
         }
-        guard current else { throw CocoaError(.featureUnsupported) }
-        return try screenshotJPEG(image)
+        let data = try screenshotJPEG(image)
+        guard try current() == selected else { throw Failure.gone }
+        return data
     }
 }
