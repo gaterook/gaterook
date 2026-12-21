@@ -530,13 +530,7 @@
                         @let pending = appActions.get(a.id);
                         @let action = pending?.action === 'connect' ? 'cancel' : primaryAction(a);
                         <li class="studio-app-row" [attr.data-ai-app]="a.id">
-                          <span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
-                            ><img
-                              alt=""
-                              [src]="
-                                'assets/integrations/' + (a.id === 'copilot' ? 'github-copilot.svg' : a.id + '.png')
-                              "
-                          /></span>
+                          <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: a.id }"></ng-container>
                           <div class="gw-card__heading"
                             ><h3 class="gw-text-h3">{{ a.name }}</h3>
                             @if (!a.installed) {
@@ -1503,6 +1497,11 @@
     }
   </div>
 </ng-template>
+<ng-template #agentMark let-id>
+  <span aria-hidden="true" class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm">
+    <img alt="" [src]="'assets/integrations/' + (id === 'copilot' ? 'github-copilot.svg' : id + '.png')" />
+  </span>
+</ng-template>
 <ng-template #composer>
   @if (run; as conversation) {
     @for (item of conversation.queued; track item.id) {
@@ -1525,7 +1524,22 @@
   }
   <div class="gw-composer" id="composer"
     ><div class="gw-card gw-composer__box">
-      @if (!app) {
+      @if (!run && pickerNotice; as pendingApp) {
+        @let pending = appActions.get(pendingApp.id);
+        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
+          <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: pendingApp.id }"></ng-container>
+          <span>{{ pendingApp.name }} · {{ appErrors.get(pendingApp.id) ||
+            (pending?.action === 'connect' && pendingApp.canSignIn ? 'Complete sign-in in your browser.' : 'Connecting…') }}</span>
+          @if (pending?.action === 'connect') {
+            <button type="button" class="gw-btn gw-btn--sm" data-agent-action="cancel"
+              [attr.data-agent-id]="pendingApp.id" [disabled]="pending?.cancelling"
+              (click)="manageApp(pendingApp, 'cancel')">Cancel</button>
+          } @else if (!pending) {
+            <button type="button" class="gw-btn gw-btn--sm" data-agent-action="connect"
+              [attr.data-agent-id]="pendingApp.id" (click)="connectFromPicker(pendingApp)">Try again</button>
+          }
+        </div>
+      } @else if (!app) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
           ><span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
             ><img src="assets/integrations/claude-desktop.png" alt="" /></span
@@ -1588,50 +1602,80 @@
           @if (run; as r) {
             <span class="gw-text-small">{{ appLabel(r.agent) }} · {{ r.model || 'Default model' }}</span>
           } @else {
-            @if (!available.length) {
-              <div class="gw-menu-host"
-                ><button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('settings/apps')"
-                  ><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
-                  <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg></button
-              ></div>
-            } @else {
+            @let connected = available;
+            @let unlinked = detected;
+            <div class="gw-menu-host">
+              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
+                [gwMenuTrigger]="agentMenu"
+                [disabled]="scanning && !apps.length"
+                [attr.aria-label]="'Agent and account: ' + (app ? accountLabel(app) : 'Choose an app')"
+                [title]="app ? accountLabel(app) : 'Choose app'">
+                @if (app; as selectedApp) {
+                  <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: selectedApp.id }"></ng-container>
+                  {{ selectedApp.name }}
+                } @else {
+                  <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
+                }
+                <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              </button>
+              <div id="studio-agent" class="gw-menu gw-menu--wide" role="menu"
+                aria-label="Agent and account" gwMenu #agentMenu="gwMenu" hidden>
+                @for (a of connected; track a.id) {
+                  <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1"
+                    [attr.aria-checked]="app?.id === a.id" (click)="chooseApp(a.id)">
+                    <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg>
+                    <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: a.id }"></ng-container>
+                    <span class="gw-menu__label">{{ accountLabel(a) }}</span>
+                  </button>
+                }
+                @if (connected.length && unlinked.length) {
+                  <div class="gw-menu__divider" role="separator"></div>
+                }
+                @for (a of unlinked; track a.id) {
+                  @let pending = appActions.get(a.id);
+                  @let cancel = pending?.action === 'connect';
+                  @let connect = canConnect(a);
+                  <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1"
+                    [disabled]="!!pending && (!cancel || pending.cancelling)"
+                    [attr.data-agent-id]="a.id"
+                    [attr.data-agent-action]="cancel ? 'cancel' : connect ? 'connect' : null"
+                    (click)="cancel ? manageApp(a, 'cancel') : connect ? connectFromPicker(a) : go('settings/apps')">
+                    <svg [lucideIcon]="cancel ? 'x' : 'plus'" class="gw-icon gw-icon--sm"></svg>
+                    <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: a.id }"></ng-container>
+                    <span class="gw-menu__label">{{ a.name }}</span>
+                    <span class="gw-menu__hint">{{ cancel ? 'Cancel' : connect ? 'Connect' : 'Set up' }}</span>
+                  </button>
+                }
+                @if (found) {
+                  <div class="gw-menu__divider" role="separator"></div>
+                }
+                <a class="gw-menu__item" role="menuitem" tabindex="-1" href="#settings/apps">
+                  <svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg> Manage AI apps
+                </a>
+              </div>
+            </div>
+            @if (app) {
               <select
                 class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
-                aria-label="AI app"
-                [title]="app ? appLabel(app.id) + (app.account ? ' · ' + app.account : '') : 'Choose app'"
-                [ngModel]="app?.id || ''"
-                (ngModelChange)="chooseApp($event)"
-              >
-                @if (!app) {
-                  <option value="" disabled>Choose app</option>
-                }
-                @for (a of available; track a.id) {
-                  <option [value]="a.id">{{ appLabel(a.id) }}{{ a.account ? ' · ' + a.account : '' }}</option>
+                aria-label="Model"
+                [(ngModel)]="draft.model"
+                (ngModelChange)="draft.effort = ''; edited()"
+                ><option value="">Default model</option>
+                @for (m of app.models; track m) {
+                  <option>{{ m }}</option>
                 }
               </select>
-              @if (app) {
+              @if (efforts.length || draft.effort) {
                 <select
                   class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
-                  aria-label="Model"
-                  [(ngModel)]="draft.model"
-                  (ngModelChange)="draft.effort = ''; edited()"
-                  ><option value="">Default model</option>
-                  @for (m of app.models; track m) {
-                    <option>{{ m }}</option>
+                  aria-label="Effort"
+                  [(ngModel)]="draft.effort"
+                  (ngModelChange)="edited()"
+                  ><option value="">Effort</option>
+                  @for (v of efforts; track v) {
+                    <option>{{ v }}</option>
                   }
                 </select>
-                @if (efforts.length || draft.effort) {
-                  <select
-                    class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
-                    aria-label="Effort"
-                    [(ngModel)]="draft.effort"
-                    (ngModelChange)="edited()"
-                    ><option value="">Effort</option>
-                    @for (v of efforts; track v) {
-                      <option>{{ v }}</option>
-                    }
-                  </select>
-                }
               }
             }
           }

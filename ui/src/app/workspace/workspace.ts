@@ -32,6 +32,11 @@ import {
   type Thread,
 } from './model';
 
+interface AppOperation {
+  action: 'connect' | 'disconnect' | 'install' | 'locate' | 'refresh';
+  cancelling: boolean;
+}
+
 interface Pull {
   scope: string;
   account: string;
@@ -179,24 +184,28 @@ export class Workspace {
     this.change.markForCheck();
   }
   private scanAgain = false;
-  async scan() {
-    if (this.scanning) {
+  private discovery?: Promise<void>;
+  scan() {
+    if (this.discovery) {
       this.scanAgain = true;
-      return;
+      return this.discovery;
     }
+    return (this.discovery = this.scanApps());
+  }
+  private async scanApps() {
     this.scanning = true;
-    await this.attempt(async () => {
-      const catalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
-      this.apps = (await request<Agent[]>('agent.list')).sort(
-        (a, b) => catalog.indexOf(a.id) - catalog.indexOf(b.id),
-      );
-    });
+    const catalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
+    do {
+      this.scanAgain = false;
+      await this.attempt(async () => {
+        this.apps = (await request<Agent[]>('agent.list')).sort(
+          (a, b) => catalog.indexOf(a.id) - catalog.indexOf(b.id),
+        );
+      });
+    } while (this.scanAgain);
+    this.discovery = undefined;
     this.scanning = false;
     this.change.markForCheck();
-    if (this.scanAgain) {
-      this.scanAgain = false;
-      await this.scan();
-    }
   }
   resumeDiscovery() {
     if (this.state && !document.hidden) void this.probe('resume');
@@ -267,8 +276,30 @@ export class Workspace {
     this.resumeDiscovery();
     void this.attempt(() => this.reload());
   }
-  readonly appActions = new Map<string, { action: string; cancelling: boolean }>();
+  readonly appActions = new Map<string, AppOperation>();
   readonly appErrors = new Map<string, string>();
+  private selection = 0;
+  private pickerTarget = '';
+  get pickerNotice() {
+    const target = this.pickerTarget;
+    if (!this.appActions.has(target) && !this.appErrors.has(target)) return;
+    return this.apps.find((a) => a.id === target && a.installed && !this.linked(a));
+  }
+  get detected() {
+    return this.apps.filter((a) => a.installed && !this.linked(a));
+  }
+  canConnect(a: Agent) {
+    return a.installed && !a.runnerIssue && (a.id === 'codex' || (a.desktop && a.runner)) &&
+      (a.canSignIn || (a.ready && (a.id === 'codex' || !!a.account)));
+  }
+  accountLabel(a: Agent) {
+    return a.account ? a.name + ' · ' + a.account : a.name;
+  }
+  connectFromPicker(a: Agent) {
+    if (this.run || !this.canConnect(a) || this.linked(a) || this.appActions.has(a.id)) return;
+    this.pickerTarget = a.id;
+    return this.manageApp(a, 'connect');
+  }
   async manageApp(
     app: Agent,
     action: 'connect' | 'disconnect' | 'install' | 'locate' | 'cancel',
@@ -299,21 +330,25 @@ export class Workspace {
       return;
     }
     if (pending) return;
-    const operation = { action, cancelling: false };
+    // A late browser callback must not replace a newer choice or a different draft.
+    const choice = action === 'connect' ? ++this.selection : this.selection;
+    const draft = this.draft;
+    const previousApp = this.app?.id;
+    const operation: AppOperation = { action, cancelling: false };
     this.appActions.set(id, operation);
     this.appErrors.delete(id);
     this.change.markForCheck();
     try {
       await request('agent.' + action, { id });
       if (this.appActions.get(id) !== operation) return;
-      this.appActions.delete(id);
+      operation.action = 'refresh';
       await this.reload();
       await this.scan();
-      if (action === 'connect' && !operation.cancelling && !this.run && this.available.some((a) => a.id === id)) {
-        this.chooseApp(id);
+      if (action === 'connect' && choice === this.selection && this.draft === draft && !operation.cancelling) {
+        this.chooseApp(id, previousApp);
       }
     } catch (error) {
-      if (!operation.cancelling && (!this.appActions.has(id) || this.appActions.get(id) === operation)) {
+      if (!operation.cancelling && this.appActions.get(id) === operation) {
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
         let message = error instanceof Error ? error.message : 'Try again.';
         if (action === 'connect' && app.canSignIn) {
@@ -358,11 +393,16 @@ export class Workspace {
     const a = this.apps.find((app) => app.id === id);
     return a?.runner && a.id !== 'codex' ? a.name + ' · ' + a.runner : a?.name || id;
   }
-  chooseApp(id: string) {
+  chooseApp(id: string, previousApp = this.app?.id) {
     if (this.run || !this.available.some((a) => a.id === id)) return;
+    this.selection++;
+    this.pickerTarget = '';
+    if (this.draft.agent === id) return;
     this.draft.agent = id;
-    this.draft.model = '';
-    this.draft.effort = '';
+    if (previousApp !== id) {
+      this.draft.model = '';
+      this.draft.effort = '';
+    }
     this.edited();
   }
   get efforts() {
@@ -969,10 +1009,7 @@ export class Workspace {
     const d = this.draft;
     const id = this.draftID;
     const r = this.run;
-    if (!this.app) {
-      this.go('settings/apps');
-      return;
-    }
+    if (!this.app) return;
     if (d.project === '?') {
       document.querySelector<HTMLElement>('#project')?.focus();
       return;

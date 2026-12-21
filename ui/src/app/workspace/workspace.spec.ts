@@ -196,6 +196,117 @@ describe('Workspace', () => {
     expect(root.appStatus(copilot)).toBe('CLI not found');
     expect(root.appStatus({ ...ready, reconnect: true })).toBe('Check account');
   });
+  const signedOut = { ...claude, account: '', ready: false, canSignIn: true };
+  async function composerWith(apps: Agent[]) {
+    window.workspace!['agent.list'] = async () => ({ value: apps.slice() });
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(root.apps).toHaveLength(apps.length));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-controls="studio-agent"]')!;
+    const menu = host.querySelector<HTMLElement>('#studio-agent')!;
+    return { fixture, root, host, trigger, menu };
+  }
+  it('connects a detected app from the menu, selects its verified account and keeps the unsent draft', async () => {
+    snapshot.connected = {};
+    const apps: Agent[] = [signedOut, { ...signedOut, id: 'cursor', name: 'Cursor', installed: false }];
+    const login = vi.fn(async (_input: object) => {
+      snapshot.connected[claude.id] = true;
+      apps[0] = claude;
+      return { value: true };
+    });
+    const save = vi.fn(async (_input: object) => ({ value: 1 }));
+    window.workspace!['agent.connect'] = login;
+    window.workspace!['draft.save'] = save;
+    const { fixture, root, trigger, menu } = await composerWith(apps);
+    root.append('Unsaved prompt');
+    expect(trigger.textContent).toContain('Choose app');
+    trigger.click();
+    expect(menu.hidden).toBe(false);
+    expect(menu.querySelectorAll('button')).toHaveLength(1);
+    expect(menu.querySelector('a')?.getAttribute('href')).toBe('#settings/apps');
+    expect(login).not.toHaveBeenCalled();
+    menu.querySelector<HTMLButtonElement>('[data-agent-action="connect"]')!.click();
+    expect(login).toHaveBeenCalledExactlyOnceWith({ id: claude.id });
+    expect(menu.hidden).toBe(true);
+    await vi.waitFor(() => expect(root.draft.agent).toBe(claude.id));
+    fixture.detectChanges();
+    expect(trigger.title).toBe('Claude Desktop · developer@example.org');
+    expect(menu.querySelector('[aria-checked="true"]')?.textContent).toContain(trigger.title);
+    expect(save).toHaveBeenLastCalledWith({
+      id: 'launch', draft: expect.objectContaining({ text: 'Unsaved prompt', agent: claude.id }),
+    });
+    expect(root.page).toBe('home');
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('cancels browser sign-in inline and retries without leaving the composer', async () => {
+    snapshot.connected = {};
+    const login = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ error: 'EXPIRED' });
+    const cancel = vi.fn(async (_input: object) => ({ value: true }));
+    window.workspace!['agent.connect'] = login;
+    window.workspace!['agent.cancel'] = cancel;
+    const { fixture, root, host, trigger, menu } = await composerWith([signedOut]);
+    root.append('Keep this draft');
+    const connect = () => {
+      trigger.click();
+      menu.querySelector<HTMLButtonElement>('[data-agent-action="connect"]')!.click();
+      fixture.detectChanges();
+    };
+    connect();
+    expect(menu.textContent).toContain('Cancel');
+    await root.send();
+    expect(location.hash).toBe('#home');
+    host.querySelector<HTMLButtonElement>('#app-needed [data-agent-action="cancel"]')!.click();
+    await vi.waitFor(() => expect(root.pickerNotice).toBeUndefined());
+    expect(cancel).toHaveBeenCalledWith({ id: claude.id });
+    fixture.detectChanges();
+    connect();
+    await vi.waitFor(() => expect(root.appErrors.get(claude.id)).toContain('timed out'));
+    fixture.detectChanges();
+    host.querySelector<HTMLButtonElement>('#app-needed [data-agent-action="connect"]')!.click();
+    expect(login).toHaveBeenCalledTimes(3);
+    expect(root.draft.text).toBe('Keep this draft');
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('keeps an explicit choice and its model when an earlier login finishes during discovery', async () => {
+    const codex = { ...claude, id: 'codex', name: 'Codex', desktop: false };
+    const apps: Agent[] = [signedOut, codex];
+    const { fixture, root, trigger, menu } = await composerWith(apps);
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => { finish = resolve; });
+    window.workspace!['agent.connect'] = async () => {
+      await waiting;
+      snapshot.connected[claude.id] = true;
+      apps[0] = claude;
+      return { value: true };
+    };
+    root.draft.model = 'model-one';
+    root.draft.effort = 'high';
+    const pending = root.connectFromPicker(signedOut);
+    fixture.detectChanges();
+    trigger.click();
+    menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click();
+    const scan = root.scan();
+    finish();
+    await Promise.all([pending, scan]);
+    expect(root.available).toHaveLength(2);
+    expect(root.draft).toMatchObject({ agent: 'codex', model: 'model-one', effort: 'high' });
+    expect(root.pickerNotice).toBeUndefined();
+  });
+  it('offers setup for a missing CLI and only management if no apps were detected', async () => {
+    const copilot: Agent = {
+      ...signedOut, id: 'copilot', name: 'GitHub Copilot', canSignIn: false, runnerIssue: 'missing',
+    };
+    const { fixture, root, menu } = await composerWith([copilot]);
+    expect(menu.querySelector('button')?.textContent).toContain('Set up');
+    expect(menu.querySelector('[data-agent-action="connect"]')).toBeNull();
+    window.workspace!['agent.list'] = async () => ({ value: [{ ...copilot, installed: false }] });
+    await root.scan();
+    fixture.detectChanges();
+    expect(menu.querySelector('button, [role="separator"]')).toBeNull();
+    expect(menu.querySelector('a')?.textContent).toContain('Manage AI apps');
+  });
   it('keeps other app controls and scanning available while browser login is pending', async () => {
     history.replaceState(null, '', '#settings/apps');
     const signingIn = { ...claude, ready: false, canSignIn: true };
