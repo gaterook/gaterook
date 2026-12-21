@@ -122,6 +122,9 @@ async function launch() {
   } finally {
     storage.fill(0);
   }
+  // Only the unlocked desktop starts local discovery. Hub availability
+  // must not delay the workspace or any tracker and coding app workflows.
+  void core.call('private.services.start', {}).catch(() => {});
   protocol.handle('app', (req) => serveUi(join(__dirname, 'ui'), routeAppUrl(new URL(req.url))));
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
@@ -206,7 +209,6 @@ async function launch() {
             'migration.verify',
             'integration.begin',
             'integration.disconnect',
-            'services.connect',
           ].includes(method)
         )
           await controls.revoke();
@@ -371,17 +373,10 @@ async function launch() {
           });
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
-        if (method === 'services.connect' || method === 'review.execute') {
-          const message =
-            method === 'services.connect'
-              ? 'Authorize GateRook as a GRAI client on default?'
-              : 'Fast-forward the original checkout to the reviewed commit?';
+        if (method === 'review.execute') {
           const answer = await dialog.showMessageBox(win, {
-            message,
-            detail:
-              method === 'services.connect'
-                ? 'All managed agents can discover enabled services under your GRAI policies.'
-                : String(input['id'] ?? '').slice(0, 80),
+            message: 'Fast-forward the original checkout to the reviewed commit?',
+            detail: String(input['id'] ?? '').slice(0, 80),
             buttons: ['Cancel', 'Continue'],
             defaultId: 0,
             cancelId: 0,

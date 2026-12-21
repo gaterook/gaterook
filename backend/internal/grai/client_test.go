@@ -11,16 +11,16 @@ import (
 )
 
 func TestExistingGrants(t *testing.T) {
-	if authorized(nil, false) || !authorized(nil, true) {
+	if authorized(nil) {
 		t.Fatal("implicit grant change")
 	}
 	a := grant{Name: "GateRook", Endpoint: "default", EndpointID: "ep_default", Status: "active"}
-	if !authorized([]grant{a}, false) {
+	if !authorized([]grant{a}) {
 		t.Fatal("existing account")
 	}
 	b := a
 	b.RevokedAt = "now"
-	if authorized([]grant{a, b}, true) {
+	if authorized([]grant{a, b}) {
 		t.Fatal("regranted a revoked client")
 	}
 }
@@ -154,11 +154,40 @@ func TestSignedHubLifecycle(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	var grants []grant
+	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || grants == nil || len(grants) != 0 {
+		t.Fatal("expected an explicit empty array before registration")
+	}
 	if s := Probe(ctx); s.State != "authorization" {
 		t.Fatal(s)
 	}
-	if s := Connect(ctx); s.State != "ready" || s.Count != 0 {
+	if s := Probe(ctx, home); s.State != "ready" || s.Count != 0 {
 		t.Fatal(s)
+	}
+	grants = nil
+	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || !authorized(grants) {
+		t.Fatal("expected one authorized grant")
+	}
+	id := grants[0].ID
+	if err := run("stop"); err != nil {
+		t.Fatal(err)
+	}
+	restarted := false
+	_, _, state := running(home, home, true, func(s *localStatus) bool {
+		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
+	}, func() bool {
+		restarted = true
+		return verified(ctx, exe) && run("daemon") == nil
+	})
+	if state.State != "" || !restarted {
+		t.Fatal("restart failed", state)
+	}
+	if s := Probe(ctx, home); s.State != "ready" {
+		t.Fatal(s)
+	}
+	grants = nil
+	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || grants[0].ID != id {
+		t.Fatal("restart replaced the grant")
 	}
 	if s := Probe(ctx); s.State != "ready" {
 		t.Fatal(s)
@@ -170,8 +199,12 @@ func TestSignedHubLifecycle(t *testing.T) {
 	if err := run("clients", "revoke", "gaterook"); err != nil {
 		t.Fatal(err)
 	}
-	if s := Connect(ctx); s.State != "authorization" {
+	if s := Probe(ctx, home); s.State != "authorization" {
 		t.Fatal(s)
+	}
+	grants = nil
+	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || grants[0].ID != id || grants[0].Status != "revoked" {
+		t.Fatal("revocation was not retained")
 	}
 	if data, err := client.Call(ctx, "list_connections", json.RawMessage("{}")); err == nil || data != "" {
 		t.Fatal("revocation bypassed")
