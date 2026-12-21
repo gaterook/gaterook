@@ -17,24 +17,29 @@ import (
 	"unicode/utf8"
 )
 
-type App struct {
-	RunnerIssue  string              `json:"runnerIssue,omitempty"`
+type modelCatalog struct {
+	ModelLabels  map[string]string   `json:"modelLabels,omitempty"`
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
-	CanInstall   bool                `json:"canInstall,omitempty"`
-	Reconnect    bool                `json:"reconnect,omitempty"`
-	Binding      string              `json:"-"`
-	Account      string              `json:"account,omitempty"`
-	Desktop      bool                `json:"desktop,omitempty"`
-	Runner       string              `json:"runner,omitempty"`
 	Efforts      []string            `json:"efforts,omitempty"`
-	ID           string              `json:"id"`
-	Name         string              `json:"name"`
-	Installed    bool                `json:"installed"`
-	Ready        bool                `json:"ready"`
-	Version      string              `json:"version,omitempty"`
-	Reason       string              `json:"reason,omitempty"`
-	CanSignIn    bool                `json:"canSignIn"`
 	Models       []string            `json:"models,omitempty"`
+}
+
+type App struct {
+	modelCatalog
+	RunnerIssue string `json:"runnerIssue,omitempty"`
+	CanInstall  bool   `json:"canInstall,omitempty"`
+	Reconnect   bool   `json:"reconnect,omitempty"`
+	Binding     string `json:"-"`
+	Account     string `json:"account,omitempty"`
+	Desktop     bool   `json:"desktop,omitempty"`
+	Runner      string `json:"runner,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Installed   bool   `json:"installed"`
+	Ready       bool   `json:"ready"`
+	Version     string `json:"version,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	CanSignIn   bool   `json:"canSignIn"`
 }
 
 type Question struct {
@@ -77,7 +82,6 @@ var (
 	accountChanged = errors.New("The original AI account is required to resume this conversation.")
 	invalid        = errors.New("Check the prompt, AI settings and selected project.")
 	signInRequired = errors.New("Connect a signed-in Codex profile in AI apps.")
-	modelID        = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,160}$`)
 	uuid           = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 )
 
@@ -168,12 +172,22 @@ func privateProfile(id string, selected ...string) string {
 	return filepath.Join(path, id)
 }
 
-func Discover(ctx context.Context, selected ...string) []App {
+func Discover(ctx context.Context, bindings map[string]string, selected ...string) []App {
 	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
 	apps := make([]App, len(ids))
 	var work sync.WaitGroup
 	for i, id := range ids {
-		work.Go(func() { apps[i] = InspectApp(ctx, id, selected...) })
+		work.Go(func() {
+			if p, ok := providers[id]; ok && bindings[id] != "" {
+				// Only connected profiles need a catalog probe. Keep the scan
+				// inside the desktop request deadline, including account checks.
+				ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+				defer cancel()
+				apps[i] = p.discover(ctx, privateProfile(id, selected...), bindings[id])
+				return
+			}
+			apps[i] = InspectApp(ctx, id, selected...)
+		})
 	}
 	work.Wait()
 	return apps
@@ -183,7 +197,7 @@ func InspectApp(ctx context.Context, id string, selected ...string) App {
 	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
 	if p, ok := providers[id]; ok {
-		return p.discover(ctx, privateProfile(id, selected...))
+		return p.discover(ctx, privateProfile(id, selected...), "")
 	}
 	if id == "claude-desktop" {
 		return claudeDiscover(ctx, privateProfile(id, selected...))
@@ -236,7 +250,7 @@ func inspectCodexSession(app App, profile string, p *session) App {
 		app.Reason = err.Error()
 		return app
 	}
-	app.Models, err = p.models()
+	err = p.models(&app)
 	if err != nil {
 		app.Reason = "The model list could not be refreshed. Check the connection and try again."
 		return app
@@ -322,7 +336,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if len(req.Prompt) > 1<<20 || !utf8.ValidString(req.Prompt) || strings.TrimSpace(req.Prompt) == "" || emit == nil {
 		return invalid
 	}
-	if req.Model != "" && !modelID.MatchString(req.Model) {
+	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
 	switch strings.ToLower(req.Mode) {
@@ -333,9 +347,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	default:
 		return invalid
 	}
-	switch req.Effort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-	default:
+	if req.Effort != "" && !validEffort(req.Effort) {
 		return invalid
 	}
 	if len(req.Directories) == 0 && req.Directory != "" {

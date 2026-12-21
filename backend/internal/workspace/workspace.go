@@ -344,7 +344,11 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
 		case "agent.list":
-			apps := agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex"))
+			before, _, err := s.read()
+			if err != nil {
+				return nil, err
+			}
+			apps := agents.Discover(ctx, before.Bindings, filepath.Join(s.Root, "profiles", "codex"))
 			st, _, err := s.read()
 			if err != nil {
 				return nil, err

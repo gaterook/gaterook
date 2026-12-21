@@ -111,13 +111,18 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 }
 
 func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return p.probe(ctx, exe, dir, nil)
+}
+
+// Reuse the verified handshake when discovering a connected account's models.
+func (p providerSpec) probe(ctx context.Context, exe, dir string, inspect func(*acpSession, string)) error {
 	scratch, err := p.scratch(dir)
 	if err != nil {
 		return unavailable
 	}
 	defer os.RemoveAll(scratch)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	version := []string{"--version"}
 	if p.id == "cursor" {
 		version = []string{"--disable-auto-update", "--version"}
@@ -135,6 +140,9 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 		return err
 	}
 	defer agent.close()
+	if inspect != nil {
+		inspect(agent, scratch)
+	}
 	return nil
 }
 
@@ -146,7 +154,7 @@ func (p providerSpec) versionOK(out string) bool {
 	return line == p.version
 }
 
-func (p providerSpec) discover(ctx context.Context, dir string) App {
+func (p providerSpec) discover(ctx context.Context, dir, binding string) App {
 	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
 	for _, candidate := range p.apps {
 		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
@@ -165,28 +173,35 @@ func (p providerSpec) discover(ctx context.Context, dir string) App {
 		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
 		return app
 	}
-	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
+	inspect := func(agent *acpSession, scratch string) {
+		app.Version = p.version
+		account, err := p.account(ctx, exe, dir)
+		if err != nil {
+			app.CanSignIn = errors.Is(err, acpLogin)
+			app.Reason = identityUnavailable.Error()
+			if app.CanSignIn {
+				app.Reason = acpLogin.Error()
+			}
+			return
+		}
+		app.Account, _, _ = strings.Cut(account, "\x00")
+		app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
+		app.Reason = ""
+		app.Ready = true
+		if settings, ok := acpOptions.Load(app.Binding); ok {
+			app.modelCatalog = settings.(modelCatalog)
+		}
+		if binding == app.Binding {
+			agent.req.current = func() bool {
+				now, err := p.account(ctx, exe, dir)
+				return err == nil && now == account
+			}
+			agent.refreshModels(ctx, scratch, &app)
+		}
+	}
+	if safeACPProfile(dir) != nil || p.probe(ctx, exe, dir, inspect) != nil {
 		app.RunnerIssue = "protocol"
 		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
-		return app
-	}
-	app.Version = p.version
-	account, err := p.account(ctx, exe, dir)
-	if err != nil {
-		app.CanSignIn = errors.Is(err, acpLogin)
-		app.Reason = identityUnavailable.Error()
-		if app.CanSignIn {
-			app.Reason = acpLogin.Error()
-		}
-		return app
-	}
-	app.Account, _, _ = strings.Cut(account, "\x00")
-	app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
-	app.Reason = ""
-	app.Ready = true
-	if settings, ok := acpOptions.Load(app.Binding); ok {
-		app.Models = settings.(acpSettings).models()
-		app.Efforts = settings.(acpSettings).efforts()
 	}
 	return app
 }

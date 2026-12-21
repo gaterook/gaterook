@@ -1,10 +1,13 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectorRef, Component, DestroyRef, ElementRef, inject, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type { AgentModelOption } from '../core/api/development.api';
 import { GwSidebarToggle } from '../kit/sidebar';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
+import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
+import { GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
@@ -32,6 +35,9 @@ import {
   type Thread,
 } from './model';
 
+const NO_EFFORTS: readonly string[] = [];
+const MODEL_REFRESH_INTERVAL_MS = 60_000;
+
 interface AppOperation {
   action: 'connect' | 'disconnect' | 'install' | 'locate' | 'refresh';
   cancelling: boolean;
@@ -56,6 +62,7 @@ interface Pull {
     AccessBanner,
     GwMenu,
     GwMenuTrigger,
+    GwModelPicker,
     GraiConsole,
     WorkspaceBrowser,
     WorkspaceUpgrade,
@@ -104,6 +111,7 @@ export class Workspace {
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
   apps: Agent[] = [];
+  private readonly catalogs = new WeakMap<Agent, AgentModelOption[]>();
   draft = blank();
   draftID = 'launch';
   files: Attachment[] = [];
@@ -187,12 +195,17 @@ export class Workspace {
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
+  private lastScan = 0;
   scan() {
     if (this.discovery) {
       this.scanAgain = true;
       return this.discovery;
     }
     return (this.discovery = this.scanApps());
+  }
+  refreshModels() {
+    if (this.scanning || (this.app?.models?.length && Date.now() - this.lastScan < MODEL_REFRESH_INTERVAL_MS)) return;
+    void this.scan();
   }
   private async scanApps() {
     this.scanning = true;
@@ -205,6 +218,7 @@ export class Workspace {
         );
       });
     } while (this.scanAgain);
+    this.lastScan = Date.now();
     this.discovery = undefined;
     this.scanning = false;
     this.change.markForCheck();
@@ -407,12 +421,47 @@ export class Workspace {
     }
     this.edited();
   }
+  modelOptions(app: Agent) {
+    let options = this.catalogs.get(app);
+    if (!options) {
+      const labels = app.modelLabels;
+      options = [...new Set(app.models)].map(id => ({
+        id, label: labels && Object.hasOwn(labels, id) ? labels[id] : id,
+      }));
+      this.catalogs.set(app, options);
+    }
+    return options;
+  }
+  private offeredModel(app: Agent, model: string) {
+    // A saved Cursor variant can reappear with its parameters in a different order.
+    if (app.id !== 'cursor' || !model || app.models?.includes(model)) return model;
+    return cursorModelOption(model, this.modelOptions(app))?.id ?? model;
+  }
+  runModelLabel(run: Run) {
+    if (!run.model) return 'Default model';
+    const app = this.apps.find(a => a.id === run.agent);
+    const id = app ? this.offeredModel(app, run.model) : run.model;
+    const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
+    return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
+  }
+  chooseModel(app: Agent, model: string, effort: string) {
+    if (this.run || app !== this.app || this.busy) return;
+    const id = this.offeredModel(app, model);
+    if (id && !app.models?.includes(id)) return;
+    // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
+    this.chooseApp(app.id);
+    this.draft.model = id;
+    this.draft.effort = this.efforts.includes(effort) ? effort : '';
+    this.edited();
+  }
   get efforts() {
     const a = this.app;
-    if (a?.modelEfforts && Object.hasOwn(a.modelEfforts, this.draft.model)) {
-      return a.modelEfforts[this.draft.model] ?? [];
+    if (!a) return NO_EFFORTS;
+    const id = this.offeredModel(a, this.draft.model);
+    if (a.modelEfforts && Object.hasOwn(a.modelEfforts, id)) {
+      return a.modelEfforts[id] ?? NO_EFFORTS;
     }
-    return a?.efforts ?? [];
+    return a.efforts ?? NO_EFFORTS;
   }
   total(agent: string) {
     return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
@@ -1043,7 +1092,8 @@ export class Workspace {
       this.error = 'Check the repository and selected branch.';
       return;
     }
-    if (!r && ((d.model && !this.app.models?.includes(d.model)) || (d.effort && !this.efforts.includes(d.effort)))) {
+    const model = r ? r.model : this.offeredModel(this.app, d.model);
+    if (!r && ((model && !this.app.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
       this.error = 'This app no longer offers the selected model or effort. Review your selection.';
       return;
     }
@@ -1055,7 +1105,7 @@ export class Workspace {
       draftID: id,
       agent: app,
       mode: d.mode,
-      model: d.model,
+      model,
       effort: d.effort,
       project: d.project,
       projectRevision: this.selected?.revision ?? 0,
@@ -1090,7 +1140,7 @@ export class Workspace {
             project: d.project,
             agent: app,
             mode: d.mode,
-            model: d.model,
+            model,
             effort: d.effort,
           });
           this.go('chat/' + run.id);

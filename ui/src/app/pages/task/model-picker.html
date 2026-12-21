@@ -1,6 +1,6 @@
 <div class="gw-menu-host">
   <button #trigger type="button" [id]="controlId()" [class]="compact() ? 'gw-btn gw-btn--secondary gw-btn--sm' : 'gw-select'"
-    [disabled]="disabled()" aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel() + ', Effort: ' + effortText()"
+    [disabled]="disabled()" aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel() + (effortText() ? ', Effort: ' + effortText() : '')"
     [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="buttonLoading() || null"
     (keydown.arrowdown)="$event.preventDefault(); !menu.open && trigger.click()"
     (keydown.arrowup)="$event.preventDefault(); !menu.open && trigger.click()">
@@ -10,7 +10,7 @@
       <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>
     }
     <span class="gw-truncate">{{ selectedLabel() }}</span>
-    <span class="effort-value">{{ effortText() }}</span>
+    @if (effortText()) {<span class="effort-value">{{ effortText() }}</span>}
     @if (compact()) {<svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>}
   </button>
   <div class="gw-menu gw-menu--wide picker" [class.with-effort]="effortOpen()" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'"
@@ -42,7 +42,9 @@
       @if (!visible().length && !loading()) {
         <p class="gw-menu__note" role="status">No matching models.</p>
       }
-      <div class="gw-menu__divider" role="separator"></div>
+      @if (fastVariant() || fastMode() !== null || canChooseEffort() || (!query().trim() && groups().others.length)) {
+        <div class="gw-menu__divider" role="separator"></div>
+      }
       @if (fastVariant() || fastMode() !== null) {
         <label class="gw-switch">
           <input #speed type="checkbox" role="switch" class="gw-switch__input" [checked]="fastVariant()?.enabled ?? fastMode()"
@@ -51,12 +53,14 @@
           <span class="gw-switch__label">Fast mode</span>
         </label>
       }
-      <button #effortButton class="gw-menu__item effort-entry" type="button" aria-haspopup="dialog"
-        [attr.aria-expanded]="effortOpen()" [attr.aria-controls]="controlId() + '-effort'"
-        (click)="showEffort(!effortOpen())" (keydown.arrowright)="$event.preventDefault(); showEffort(true)">
-        <span class="gw-menu__label">Effort</span><span class="gw-menu__hint">{{ effortText() }}</span>
-        <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
-      </button>
+      @if (canChooseEffort()) {
+        <button #effortButton class="gw-menu__item effort-entry" type="button" aria-haspopup="dialog"
+          [attr.aria-expanded]="effortOpen()" [attr.aria-controls]="controlId() + '-effort'"
+          (click)="showEffort(!effortOpen())" (keydown.arrowright)="$event.preventDefault(); showEffort(true)">
+          <span class="gw-menu__label">Effort</span><span class="gw-menu__hint">{{ effortText() }}</span>
+          <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
+        </button>
+      }
       @if (!query().trim() && groups().others.length) {
         <button type="button" class="gw-menu__item other-models" [attr.aria-expanded]="expanded()"
           [attr.aria-controls]="controlId() + '-options'" (click)="toggleOthers()">

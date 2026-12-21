@@ -92,6 +92,7 @@ export interface Agent {
   id: string;
   name: string;
   models?: string[];
+  modelLabels?: Record<string, string>;
   efforts?: string[];
   modelEfforts?: Record<string, string[]>;
   runner?: string;

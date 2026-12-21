@@ -24,7 +24,8 @@ const UNRANKED_PREVIEW_SIZE = 3;
     .gw-menu-host { width: 100%; anchor-scope: --model-control; }
     .gw-btn { min-width: 0; max-width: 100%; }
     .gw-select { anchor-name: --model-control; width: 100%; display: flex; gap: var(--gw-space-2); align-items: center; }
-    .picker, .picker-main, .effort-panel { gap: var(--gw-space-1); }
+    /* Menu placement needs the final panel dimensions even with reduced motion. */
+    .picker, .picker-main, .effort-panel { gap: var(--gw-space-1); transition-property: none; }
     .picker { padding: 0; overflow: visible; border: 0; background: transparent; box-shadow: none; pointer-events: none; }
     .picker-main, .effort-panel {
       position: static; min-width: 0; max-height: inherit; pointer-events: auto; animation: none;
@@ -74,6 +75,8 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   readonly opened = output<void>();
   readonly picked = output<string>();
   readonly effort = input('');
+  /** Omit for the standard task levels. An empty list means the runner has no effort control. */
+  readonly effortLevels = input<readonly string[]>();
   readonly ultraMode = input<boolean | null>(null);
   readonly fastMode = input<boolean | null>(null);
   readonly effortPicked = output<string>();
@@ -81,12 +84,15 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   readonly fastPicked = output<boolean>();
   private readonly effectiveModel = computed(() => this.value() || this.defaultModel());
   private readonly defaultEffort = computed(() => this.agent() === 'cursor' ? cursorModelEffort(this.effectiveModel()) : null);
+  protected readonly canChooseEffort = computed(() =>
+    this.effortLevels() === undefined || !!this.effortLevels()?.length || !!this.effort());
   protected readonly efforts = computed(() => [
-    { id: '', label: this.defaultEffort() ? `Default (${effortLabel(this.defaultEffort())})` : 'Default' }, ...EFFORTS,
+    { id: '', label: this.defaultEffort() ? `Default (${effortLabel(this.defaultEffort())})` : 'Default' },
+    ...(this.effortLevels()?.map(id => ({ id, label: effortLabel(id) })) ?? EFFORTS),
   ]);
   protected readonly effortText = computed(() => {
     const effort = this.effort() || this.defaultEffort();
-    return effort ? effortLabel(effort) : 'Default effort';
+    return effort ? effortLabel(effort) : this.canChooseEffort() ? 'Default effort' : '';
   });
 
   private readonly cdr = inject(ChangeDetectorRef);
@@ -186,6 +192,7 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (!this.canChooseEffort()) this.effortOpen.set(false);
     if (this.disabled() || ['contextId', 'accountId'].some(key => changes[key] && !changes[key].firstChange)) {
       this.effortOpen.set(false);
       this.popup()?.close(false);

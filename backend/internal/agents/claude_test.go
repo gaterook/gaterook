@@ -161,3 +161,37 @@ func TestClaudeRunnerIdentity(t *testing.T) {
 		t.Fatal("default effort mismatch")
 	}
 }
+
+func TestClaudeModelCatalog(t *testing.T) {
+	var info claudeInfo
+	if err := json.Unmarshal([]byte(`{"models":[
+		{"value":"default","supportedEffortLevels":["low"]},
+		{"value":"opus[1m]","displayName":"Opus (1M context)","resolvedModel":"claude-opus-5[1m]","supportedEffortLevels":["high","high","max"]},
+		{"value":"opus[1m]","displayName":"Duplicate","supportedEffortLevels":["medium"]},
+		{"value":"sonnet","displayName":"Sonnet","description":"Sonnet 4.6 for long sessions, private detail"},
+		{"value":"claude-haiku-4-5-20251001","displayName":"Haiku"},
+		{"value":"fable","displayName":"Fable","resolvedModel":"claude-opus-5","description":"Fable 4.6 private detail"},
+		{"value":"other","hidden":true,"supportedEffortLevels":["max"]},
+		{"value":"--flag"},{"value":"opus[2m]"},{"value":"opus[1m][1m]"}
+	]}`), &info); err != nil {
+		t.Fatal(err)
+	}
+	app := App{ID: claudeID}
+	info.populateModels(&app)
+	if strings.Join(app.Models, ",") != "opus[1m],sonnet,claude-haiku-4-5-20251001,fable" ||
+		app.ModelLabels["opus[1m]"] != "Opus 5 (1M context)" || app.ModelLabels["sonnet"] != "Sonnet 4.6" ||
+		app.ModelLabels["claude-haiku-4-5-20251001"] != "Haiku 4.5" || app.ModelLabels["fable"] != "Fable" {
+		t.Fatal("unexpected model labels", app)
+	}
+	if strings.Join(app.Efforts, ",") != "low" || strings.Join(app.ModelEfforts["opus[1m]"], ",") != "high,max" {
+		t.Fatal("incorrect default or model efforts", app)
+	}
+	_, levels := info.options("opus[1m]")
+	if strings.Join(levels, ",") != "high,max" {
+		t.Fatal("runner and discovery disagree")
+	}
+	wire, err := json.Marshal(app)
+	if err != nil || strings.Contains(string(wire), "private detail") || strings.Contains(string(wire), "claude-opus-5") {
+		t.Fatal("additional provider data exported")
+	}
+}
