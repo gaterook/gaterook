@@ -205,7 +205,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if !st.Connected[p.Agent] || binding == "" {
 		return nil, denied
 	}
-	app := agents.InspectApp(ctx, p.Agent, filepath.Join(s.Root, "profiles", "codex"))
+	app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding))
 	efforts := app.Efforts
 	if perModel, ok := app.ModelEfforts[p.Model]; ok {
 		efforts = perModel
@@ -320,7 +320,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		}
 		return true
 	}
-	req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: filepath.Join(s.Root, "profiles", "codex"), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Mode: r.Mode, Prompt: prompt, Services: &grai.Client{Profile: s.Root}}
+	req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Mode: r.Mode, Prompt: prompt, Services: &grai.Client{Profile: s.Root}}
 	if r.Agent == "codex" {
 		req.Browser = s.browser(ctx, r.ID, t)
 	}

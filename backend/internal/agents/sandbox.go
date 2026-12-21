@@ -14,8 +14,8 @@ import (
 )
 
 // An isolated provider sees its own profile and a clean scratch directory.
-// Only the Go file tools can touch a selected checkout. No project configuration
-// or user's shell, home, agent socket, helper or MCP config is inherited.
+// A CLI account grants separate access to its credential. No project
+// configuration, user shell, agent socket, helper or MCP config is inherited.
 const profile = `(version 1)
 (deny default)
 (import "system.sb")
@@ -81,6 +81,9 @@ func permittedHost(h string) bool {
 }
 
 func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
+	if usesCLIAccount(dir) && filepath.Base(dir) != "codex" {
+		return nil, unavailable
+	}
 	if err := checkProfile(dir); err != nil {
 		return nil, err
 	}
@@ -97,7 +100,17 @@ func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-D", "BINARY=" + exe, "-D", "WORK=" + scratch, "-D", "PROFILE=" + dir, "-p", fmt.Sprintf(profile, port), exe, "app-server", "--stdio", "-c", `cli_auth_credentials_store="file"`, "-c", "project_root_markers=[]", "-c", `web_search="disabled"`}
+	args := []string{"-D", "BINARY=" + exe, "-D", "WORK=" + scratch, "-D", "PROFILE=" + dir}
+	policy := fmt.Sprintf(profile, port)
+	if usesCLIAccount(dir) {
+		params, rule, err := localAuthPolicy(dir, "codex")
+		if err != nil {
+			return nil, unavailable
+		}
+		args = append(args, params...)
+		policy += rule
+	}
+	args = append(args, "-p", policy, exe, "app-server", "--stdio", "-c", `cli_auth_credentials_store="file"`, "-c", "project_root_markers=[]", "-c", `web_search="disabled"`)
 	for _, name := range []string{"apps", "plugins", "shell_tool", "shell_snapshot", "unified_exec", "in_app_browser", "in_app_local_automation"} {
 		args = append(args, "--disable", name)
 	}

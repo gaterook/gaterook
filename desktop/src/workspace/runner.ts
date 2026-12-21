@@ -23,8 +23,11 @@ export function selectedApp(input: Record<string, unknown>) {
 }
 
 type CoreClient = Pick<Core, 'call'>;
-type Operation = 'agent.connect' | 'agent.open' | 'agent.install' | 'agent.cancel' | 'agent.disconnect';
+type Operation =
+  'agent.connect' | 'agent.switch' | 'agent.open' | 'agent.install' | 'agent.cancel' | 'agent.disconnect';
 type Login = { controller: AbortController; result: Promise<unknown> };
+type Profile = { row: Record<string, unknown>; kind: 'local' | 'managed' | 'extra'; account: string };
+type Choices = { primary: Profile; alternate?: Profile };
 
 function identity(value: unknown, id: string) {
   const { name, runner } = selectedApp({ id });
@@ -41,34 +44,79 @@ function identity(value: unknown, id: string) {
   return app;
 }
 
-function account(app: Record<string, unknown>) {
-  if (app.ready !== true && app.canSignIn === true) return '';
-  const value = app.account;
+function profile(row: Record<string, unknown>): Profile {
   if (
-    app.ready !== true ||
+    row.alternate !== undefined ||
+    row.runnerIssue ||
+    (row.local !== undefined && typeof row.local !== 'boolean') ||
+    (row.extra !== undefined && typeof row.extra !== 'boolean') ||
+    (row.local && row.extra)
+  )
+    throw new Error('DENIED');
+  const kind = row.local ? 'local' : row.extra ? 'extra' : 'managed';
+  const value = row.account;
+  if (
+    kind !== 'local' &&
+    row.ready === false &&
+    row.canSignIn === true &&
+    (value === undefined || value === '')
+  )
+    return { row, kind, account: '' };
+  if (
+    row.ready !== true ||
+    row.canSignIn ||
     typeof value !== 'string' ||
     !value ||
     value.length > 320 ||
     /[\p{C}\s]/u.test(value)
   )
     throw new Error('DENIED');
-  return value;
+  return { row, kind, account: value };
 }
 
 // Each window has its own native discovery results and independent sign-ins.
 // The renderer supplies only a provider ID, never a path, URL or account.
 export class RunnerActions {
-  private readonly displayed = new Map<string, string>();
+  private readonly displayed = new Map<string, Choices>();
   private readonly active = new Map<string, Login>();
+  private readonly scans = new Map<string, symbol>();
+  private readonly started = new Set<string>();
+  private generation = 0;
 
-  presented(list: unknown) {
-    this.displayed.clear();
-    if (!Array.isArray(list)) return;
-    for (const id of Object.keys(apps)) {
+  async list(input: Record<string, unknown>, core: CoreClient, valid: () => boolean) {
+    if (!valid()) throw new Error('DENIED');
+    const id = Object.keys(input).length ? selectedApp(input).id : undefined;
+    const ids = id ? [id] : Object.keys(apps);
+    const scan = Symbol();
+    for (const key of ids) this.scans.set(key, scan);
+    // Only the first individual lookup can request startup binding. A rescan
+    // or reload of this window must not undo an explicit disconnect.
+    const startup = id !== undefined && !this.started.has(id);
+    if (startup) this.started.add(id);
+    const rows = await core.call(startup ? 'private.agent.startup' : 'agent.list', id ? { id } : {});
+    if (!valid()) throw new Error('DENIED');
+    // A connection or newer scan may have replaced this account while the CLI was starting.
+    if (ids.some((key) => this.scans.get(key) !== scan)) throw new Error('STALE');
+    if (!Array.isArray(rows) || (id && (rows.length !== 1 || rows[0]?.id !== id))) {
+      this.presented([], id);
+      throw new Error('DENIED');
+    }
+    this.presented(rows, id);
+    return rows;
+  }
+
+  presented(list: unknown, selected?: string) {
+    for (const id of selected ? [selected] : Object.keys(apps)) {
+      this.displayed.delete(id);
+      if (!Array.isArray(list)) continue;
       const matches = list.filter((app) => app?.id === id);
       if (matches.length !== 1) continue;
       try {
-        this.displayed.set(id, account(identity(matches[0], id)));
+        const { alternate, ...row } = identity(matches[0], id);
+        const primary = profile(row);
+        const other = alternate === undefined ? undefined : profile(identity(alternate, id));
+        if (primary.kind === other?.kind) continue;
+        this.displayed.set(id, { primary, alternate: other });
       } catch {
         // Missing and unverified apps have no connectable account.
       }
@@ -76,7 +124,9 @@ export class RunnerActions {
   }
 
   cancelAll() {
+    this.generation++;
     for (const login of this.active.values()) login.controller.abort();
+    this.scans.clear();
     this.displayed.clear();
   }
 
@@ -97,9 +147,9 @@ export class RunnerActions {
     }
     if (pending) throw new Error('BUSY');
     if (action === 'agent.disconnect') return core.call(action, { id });
-    if (action === 'agent.connect') {
+    if (action === 'agent.connect' || action === 'agent.switch') {
       const controller = new AbortController();
-      const result = this.connect(id, core, valid, controller.signal);
+      const result = this.connect(id, action === 'agent.switch', core, valid, controller.signal);
       this.active.set(id, { controller, result });
       try {
         return await result;
@@ -116,19 +166,45 @@ export class RunnerActions {
     return core.call('private.agent.install', { id });
   }
 
-  private async connect(id: string, core: CoreClient, valid: () => boolean, signal: AbortSignal) {
-    const expected = this.displayed.get(id);
-    if (expected === undefined) throw new Error('STALE');
+  private async connect(
+    id: string,
+    switching: boolean,
+    core: CoreClient,
+    valid: () => boolean,
+    signal: AbortSignal,
+  ) {
+    const generation = this.generation;
+    const shown = this.displayed.get(id);
+    const expected = switching ? shown?.alternate : shown?.primary;
+    if (!expected) throw new Error('STALE');
+    let result: unknown;
     try {
-      const app = identity(await core.call('private.agent.inspect', { id }, signal), id);
-      if (signal.aborted) throw new Error('CANCELLED');
-      if (!valid()) throw new Error('DENIED');
-      if (account(app) !== expected || this.displayed.get(id) !== expected) throw new Error('STALE');
-      return await core.call('agent.connect', { id, account: expected }, signal);
+      // The core rechecks the selected profile before binding it. Only managed
+      // profiles may start a browser sign-in with an empty account.
+      const flags = expected.kind === 'managed' ? {} : { [expected.kind]: true };
+      const input = { id, account: expected.account, ...flags };
+      result = await core.call('agent.connect', input, signal);
     } catch (e) {
       if (signal.aborted && !(e instanceof Error && e.message === 'OUTCOME_UNKNOWN'))
         throw new Error('CANCELLED');
       throw e;
     }
+    // A late cancel can race a committed binding. Honor the verified result in the originating window.
+    if (!valid() || generation !== this.generation) throw new Error('DENIED');
+    const primary = profile(identity(result, id));
+    if (!primary.account || primary.row.reconnect) throw new Error('DENIED');
+    if (primary.kind !== expected.kind || (expected.account && primary.account !== expected.account))
+      throw new Error('STALE');
+    const latest = this.displayed.get(id);
+    const other = latest?.primary.kind === primary.kind ? latest.alternate : latest?.primary;
+    let alternate: Profile | undefined;
+    if (other && other.account !== primary.account) {
+      const { reconnect, connected, ...row } = other.row;
+      if (reconnect) delete row.reason;
+      alternate = { ...other, row };
+    }
+    this.scans.delete(id);
+    this.displayed.set(id, { primary, alternate });
+    return alternate ? { ...primary.row, alternate: alternate.row } : primary.row;
   }
 }

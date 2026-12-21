@@ -5,10 +5,12 @@ package agents
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,10 @@ func loginTestCmd(t *testing.T, ctx context.Context, dir, mode string) *exec.Cmd
 
 func TestLoginHelper(t *testing.T) {
 	mode := os.Getenv("GATEROOK_LOGIN_HELPER")
+	if scenario, ok := strings.CutPrefix(mode, "antigravity-"); ok {
+		antigravityLoginHelper(t, scenario)
+		return
+	}
 	switch mode {
 	case "browser", "failure":
 		if os.Getenv("BROWSER") != "/usr/bin/open" || os.Getenv("GATEROOK_PARENT_VALUE") != "" {
@@ -48,13 +54,7 @@ func TestLoginHelper(t *testing.T) {
 	case "limit":
 		os.Stdout.Write(bytes.Repeat([]byte("x"), 4096))
 	case "blocking":
-		// The helper retains its parent's descriptors and represents a provider
-		// callback listener which must not remain alive when the user retries.
-		child := loginTestCmd(t, t.Context(), os.Getenv("HOME"), "worker")
-		child.Stdout, child.Stderr = os.Stdout, os.Stderr
-		if err := child.Run(); err != nil {
-			t.Fatal(err)
-		}
+		blockLogin(t)
 	case "worker":
 		f, err := os.OpenFile("listener", os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
@@ -71,21 +71,228 @@ func TestLoginHelper(t *testing.T) {
 	}
 }
 
+// The helper retains its parent's descriptors and represents a provider
+// callback listener which must not remain alive when the user retries.
+func blockLogin(t *testing.T) {
+	child := loginTestCmd(t, t.Context(), os.Getenv("HOME"), "worker")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func antigravityLoginHelper(t *testing.T, scenario string) {
+	if os.Getenv("BROWSER") != "/usr/bin/open" || os.Getenv("GATEROOK_PARENT_VALUE") != "" {
+		t.Fatal("unexpected sign-in environment")
+	}
+	os.Stderr.WriteString("private-marker")
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	var initialize struct {
+		ID     int
+		Method string
+		Params struct{ ProtocolVersion int }
+	}
+	if in.Decode(&initialize) != nil || initialize.ID != 1 || initialize.Method != "initialize" || initialize.Params.ProtocolVersion != 1 {
+		t.Fatal("expected ACP v1 initialization")
+	}
+	method, version := "oauth-personal", providers["antigravity"].version
+	switch scenario {
+	case "wrong-method":
+		method = "oauth-business"
+	case "wrong-version":
+		version = "0.0.0"
+	}
+	out.Encode(fields{"jsonrpc": "2.0", "id": 1, "result": fields{
+		"protocolVersion":   1,
+		"agentInfo":         fields{"name": "Antigravity ACP Server", "version": version},
+		"authMethods":       []fields{{"id": method}},
+		"agentCapabilities": fields{"mcpCapabilities": fields{"http": true}},
+	}})
+	var auth struct {
+		ID     int
+		Method string
+		Params fields
+	}
+	if in.Decode(&auth) != nil || auth.Method != "authenticate" || auth.ID != 2 || len(auth.Params) != 1 || auth.Params["methodId"] != "oauth-personal" {
+		t.Fatal("expected provider-owned Google sign-in")
+	}
+	if err := os.WriteFile("authenticate", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	switch scenario {
+	case "blocking":
+		blockLogin(t)
+	case "error":
+		out.Encode(fields{"jsonrpc": "2.0", "id": 2, "error": fields{"code": -32603, "message": "private-marker"}})
+	case "wrong-id":
+		out.Encode(fields{"jsonrpc": "2.0", "id": 1, "result": fields{}})
+	case "logout":
+		out.Encode(fields{"jsonrpc": "2.0", "method": "auth/logout"})
+		out.Encode(fields{"jsonrpc": "2.0", "id": 2, "result": fields{}})
+	default:
+		out.Encode(fields{"jsonrpc": "2.0", "method": "account/updated", "params": fields{"name": "private-marker"}})
+		if scenario != "no-reply" {
+			out.Encode(fields{"jsonrpc": "2.0", "id": 2, "result": fields{}})
+		}
+	}
+}
+
+func TestAntigravityLogin(t *testing.T) {
+	p := providers["antigravity"]
+	if !slices.Equal(p.login, []string{"acp", "--process-per-session", "--disable-telemetry", "--include-default-customizations=false"}) {
+		t.Fatal("expected ACP browser flow without terminal login")
+	}
+	t.Setenv("GATEROOK_PARENT_VALUE", "private-marker")
+	for _, scenario := range []string{"success", "wrong-method", "wrong-version", "error", "wrong-id", "logout", "no-reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := temp(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := loginTestCmd(t, ctx, dir, "antigravity-"+scenario)
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			err := runAntigravityLogin(ctx, cmd)
+			if out.Len() != 0 || err != nil && strings.Contains(err.Error(), "private-marker") {
+				t.Fatal("login details escaped")
+			}
+			if (err == nil) != (scenario == "success") || ctx.Err() != nil || cmd.ProcessState == nil {
+				t.Fatal("unexpected login result", err)
+			}
+			_, e := os.Stat(filepath.Join(dir, "authenticate"))
+			if (e == nil) != (scenario != "wrong-method" && scenario != "wrong-version") {
+				t.Fatal("authentication must follow a verified handshake")
+			}
+		})
+	}
+}
+
+func TestCursorLoginWaitsForFreshAccount(t *testing.T) {
+	dir := temp(t)
+	config := filepath.Join(dir, ".cursor")
+	if err := os.Mkdir(config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(config, "auth.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("existing")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := loginTestCmd(t, ctx, dir, "blocking")
+	probed, done := make(chan int, 3), make(chan error, 1)
+	go func() {
+		calls := 0
+		done <- runCursorLogin(ctx, cmd, func(context.Context) bool {
+			calls++
+			probed <- calls
+			return calls == 2
+		})
+	}()
+	wait := func(d time.Duration, want int) {
+		t.Helper()
+		select {
+		case n := <-probed:
+			if n != want {
+				t.Fatalf("unexpected status check %d", n)
+			}
+		case err := <-done:
+			t.Fatal("finished without a verified account", err)
+		case <-time.After(d):
+			if want != 0 {
+				t.Fatal("no status check for changed credentials")
+			}
+		}
+	}
+	wait(1200*time.Millisecond, 0)
+	write("incomplete")
+	wait(2500*time.Millisecond, 1)
+	wait(1200*time.Millisecond, 0)
+	write("confirmed")
+	if err := <-done; err != nil || cmd.ProcessState == nil {
+		t.Fatal("verified login did not reap the runner", err)
+	}
+	if len(probed) != 1 || <-probed != 2 {
+		t.Fatal("missing verification")
+	}
+	listener, err := os.Open(filepath.Join(dir, "listener"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	deadline := time.Now().Add(time.Second)
+	for unix.Flock(int(listener.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("verified sign-in left a callback worker running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestCursorLoginRejectsUnsafeHints(t *testing.T) {
+	dir := temp(t)
+	folder := filepath.Join(dir, ".cursor")
+	file := filepath.Join(folder, "auth.json")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func() {
+		t.Helper()
+		if cursorLoginHint(dir) != nil {
+			t.Fatal("accepted unsafe login hint")
+		}
+	}
+	must(os.Mkdir(folder, 0700))
+	must(os.WriteFile(file, nil, 0600))
+	reject()
+	must(os.WriteFile(file, []byte("synthetic"), 0600))
+	must(os.Chmod(file, 0644))
+	reject()
+	must(os.Chmod(file, 0600))
+	must(os.Chmod(folder, 0755))
+	reject()
+	must(os.Chmod(folder, 0700))
+	must(os.Link(file, file+".other"))
+	reject()
+	must(os.Remove(file))
+	must(os.Symlink(file+".other", file))
+	reject()
+	must(os.Remove(file))
+	must(os.Rename(file+".other", file))
+	must(os.Rename(folder, folder+".other"))
+	must(os.Symlink(folder+".other", folder))
+	reject()
+}
+
 func TestBrowserLoginCancelReapsWorker(t *testing.T) {
-	for _, mode := range []string{"login", "account-probe"} {
+	for _, mode := range []string{"login", "cursor", "antigravity", "account-probe"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := temp(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			cmd := loginTestCmd(t, ctx, dir, "blocking")
+			helper := "blocking"
+			if mode == "antigravity" {
+				helper = "antigravity-blocking"
+			}
+			cmd := loginTestCmd(t, ctx, dir, helper)
 			done := make(chan error, 1)
 			go func() {
-				if mode == "login" {
+				switch mode {
+				case "login":
 					done <- runBrowserLogin(ctx, cmd)
-					return
+				case "cursor":
+					done <- runCursorLogin(ctx, cmd, func(context.Context) bool { return true })
+				case "antigravity":
+					done <- runAntigravityLogin(ctx, cmd)
+				default:
+					_, err := boundedOutput(cmd, 65536)
+					done <- err
 				}
-				_, err := boundedOutput(cmd, 65536)
-				done <- err
 			}()
 			for {
 				if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
@@ -111,7 +318,7 @@ func TestBrowserLoginCancelReapsWorker(t *testing.T) {
 			cancel()
 			select {
 			case err := <-done:
-				if err == nil || mode == "login" && !errors.Is(err, context.Canceled) || cmd.ProcessState == nil {
+				if err == nil || mode != "account-probe" && !errors.Is(err, context.Canceled) || cmd.ProcessState == nil {
 					t.Fatal("cancelled login did not wait", err)
 				}
 			case <-time.After(1500 * time.Millisecond):

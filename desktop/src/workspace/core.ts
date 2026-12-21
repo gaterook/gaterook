@@ -134,11 +134,13 @@ export class Core {
         ? 235000
         : method === 'private.services.console'
           ? 90000
-          : method === 'agent.connect' || method === 'private.integration.signin'
-            ? 200000
-            : method === 'private.agent.install'
-              ? 120000
-              : 45000;
+          : method === 'agent.connect'
+            ? 215000 // Three minutes for sign-in and a fresh account check under load.
+            : method === 'private.integration.signin'
+              ? 200000
+              : method === 'private.agent.install'
+                ? 120000
+                : 45000;
     this.write({
       id,
       method,

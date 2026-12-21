@@ -35,7 +35,13 @@ func (p providerSpec) prepare(exe, dir string, args []string) ([]string, []strin
 	switch p.id {
 	case "cursor":
 		args = append([]string{"--disable-sigusr1", filepath.Join(filepath.Dir(exe), "index.js")}, args...)
-		return args, []string{"CURSOR_INVOKED_AS=cursor-agent", "CURSOR_CONFIG_DIR=" + dir + "/.cursor", "AGENT_CLI_CREDENTIAL_STORE=file", "NODE_USE_ENV_PROXY=1"}
+		env := []string{"CURSOR_INVOKED_AS=cursor-agent", "CURSOR_CONFIG_DIR=" + dir + "/.cursor",
+			"CURSOR_DATA_DIR=" + dir + "/.cursor", "CURSOR_PROJECT_DIR=" + dir + "/.cursor/projects",
+			"CURSOR_AGENT_DISABLE_DEBUG_LOG=1", "NODE_USE_ENV_PROXY=1"}
+		if !usesCLIAccount(dir) {
+			env = append(env, "AGENT_CLI_CREDENTIAL_STORE=file")
+		}
+		return args, env
 	case "copilot":
 		return args, []string{"COPILOT_HOME=" + dir + "/.copilot", "COPILOT_AUTO_UPDATE=false"}
 	default:
@@ -47,13 +53,21 @@ func safeACPProfile(dir string) error {
 	if checkProfile(dir) != nil {
 		return unavailable
 	}
-	for _, name := range []string{".cursor", ".copilot", ".gemini", ".gemini/config"} {
+	for _, name := range []string{".cursor", ".copilot", ".gemini", ".gemini/config", ".gemini/antigravity-cli"} {
 		if st, e := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(e) && (e != nil || !st.IsDir()) {
 			return unavailable
 		}
 	}
 	for _, name := range []string{".cursor/mcp.json", ".cursor/hooks.json", ".cursor/rules", ".copilot/mcp-config.json", ".copilot/hooks", ".copilot/plugins", ".gemini/GEMINI.md", ".gemini/extensions"} {
 		if _, e := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(e) {
+			return unavailable
+		}
+	}
+	for _, credential := range []string{".cursor/auth.json", antigravityAuth} {
+		if usesCLIAccount(dir) && filepath.Base(dir) == "antigravity" && credential == antigravityAuth {
+			continue // checkProfile already verified the exact mapped credential.
+		}
+		if st, e := os.Lstat(filepath.Join(dir, credential)); !os.IsNotExist(e) && (e != nil || !st.Mode().IsRegular() || !singleLink(st) || st.Mode().Perm()&0077 != 0) {
 			return unavailable
 		}
 	}
@@ -78,19 +92,21 @@ func safeACPProfile(dir string) error {
 
 func (p providerSpec) command(ctx context.Context, exe, dir, scratch string, args []string, port int) (*exec.Cmd, error) {
 	args, env := p.prepare(exe, dir, args)
-	return managedCmd(ctx, exe, dir, scratch, p.hosts, args, env, port)
+	if p.id == "cursor" {
+		env = append(env, "AGENT_CLI_LOG_PATH="+filepath.Join(scratch, "cli.log"))
+	}
+	return managedCmd(ctx, exe, dir, scratch, p.hosts, args, env, port, p.id)
 }
 
 func (p providerSpec) signIn(ctx context.Context, dir string) error {
-	if _, _, ok := p.desktop(ctx); !ok || safeACPProfile(dir) != nil {
+	// Discover once for this click. Keep the verified path local to this
+	// request and recheck the executable immediately before launching it.
+	target, exe := p.discover(ctx, dir)
+	if target.Ready {
+		return ErrSignInStale
+	}
+	if !target.CanSignIn || exe == "" {
 		return unavailable
-	}
-	exe, err := p.resolve(ctx, dir)
-	if err != nil {
-		return err
-	}
-	if err := p.validate(ctx, exe, dir); err != nil {
-		return err
 	}
 	// Only this explicit, native-confirmed operation can invoke a browser.
 	// Provider-owned sign-in never inherits the developer's shell or tokens.
@@ -101,13 +117,16 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_CONFIG_HOME=" + dir + "/config", "XDG_CACHE_HOME=" + dir + "/cache", "XDG_DATA_HOME=" + dir + "/data"}, env...)
-	if err := runBrowserLogin(ctx, cmd); err != nil {
-		return err
+	if p.id == "antigravity" {
+		return runAntigravityLogin(ctx, cmd)
 	}
-	if _, err := p.account(ctx, exe, dir); err != nil {
-		return err
+	if p.id == "cursor" {
+		return runCursorLogin(ctx, cmd, func(check context.Context) bool {
+			account, err := p.account(check, exe, dir)
+			return err == nil && account != ""
+		})
 	}
-	return nil
+	return runBrowserLogin(ctx, cmd)
 }
 
 func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
@@ -116,7 +135,7 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 		return unavailable
 	}
 	defer os.RemoveAll(scratch)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	version := []string{"--version"}
 	if p.id == "cursor" {
@@ -146,16 +165,29 @@ func (p providerSpec) versionOK(out string) bool {
 	return line == p.version
 }
 
-func (p providerSpec) discover(ctx context.Context, dir string) App {
+func (p providerSpec) discover(ctx context.Context, dir string) (App, string) {
+	return p.scan(ctx, dir, nil)
+}
+
+func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (App, string) {
+	ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
+	defer cancel()
 	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
 	for _, candidate := range p.apps {
 		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
 	}
-	if _, _, ok := p.desktop(ctx); !ok {
-		return app
+	// The desktop signature and the CLI package are independent. Do both
+	// checks before running any command, even when only one account is needed.
+	desktop := make(chan bool, 1)
+	go func() {
+		_, _, ok := p.desktop(ctx)
+		desktop <- ok
+	}()
+	exe, issue := p.findRunner(ctx, dir)
+	if !<-desktop {
+		return app, ""
 	}
 	app.Desktop, app.Installed = true, true
-	exe, issue := p.findRunner(ctx, dir)
 	if issue != "" {
 		app.RunnerIssue = issue
 		app.Reason = "The desktop app is installed. Locate " + p.runner + " " + p.version + " to run tasks."
@@ -163,15 +195,39 @@ func (p providerSpec) discover(ctx context.Context, dir string) App {
 			app.Reason = "GateRook could not verify the CLI. Locate a signed copy of " + p.runner + " " + p.version + "."
 		}
 		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
-		return app
+		return app, ""
 	}
 	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
 		app.RunnerIssue = "protocol"
 		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
-		return app
+		return app, ""
 	}
 	app.Version = p.version
-	account, err := p.account(ctx, exe, dir)
+	// Recheck the exact package after the handshake, immediately before account access.
+	if !p.currentExecutable(ctx, exe) {
+		app.RunnerIssue = "unverified"
+		app.Reason = "The CLI changed during discovery. Scan again."
+		return app, ""
+	}
+	if binding != nil {
+		return discoverProfiles(p.id, dir, *binding, func(path string) App {
+			row := p.inspectAccount(ctx, exe, path, app)
+			row.Local, row.Extra = usesCLIAccount(path), usesExtraProfile(path)
+			if row.Local {
+				row.CanSignIn = false
+			}
+			return row
+		}), ""
+	}
+	app = p.inspectAccount(ctx, exe, dir, app)
+	if app.CanSignIn {
+		return app, exe
+	}
+	return app, ""
+}
+
+func (p providerSpec) inspectAccount(ctx context.Context, exe, dir string, app App) App {
+	account, err := p.profileStatus(ctx, exe, dir)
 	if err != nil {
 		app.CanSignIn = errors.Is(err, acpLogin)
 		app.Reason = identityUnavailable.Error()
@@ -194,7 +250,14 @@ func (p providerSpec) discover(ctx context.Context, dir string) App {
 // The runner authenticates the account. A file's presence, a GUI title and
 // a successful ACP handshake cannot establish the recipient of a message.
 func (p providerSpec) account(ctx context.Context, exe, dir string) (string, error) {
-	if safeACPProfile(dir) != nil || !p.currentExecutable(ctx, exe) {
+	if !p.currentExecutable(ctx, exe) {
+		return "", identityUnavailable
+	}
+	return p.profileStatus(ctx, exe, dir)
+}
+
+func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (string, error) {
+	if safeACPProfile(dir) != nil {
 		return "", identityUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -222,13 +285,21 @@ func (p providerSpec) account(ctx context.Context, exe, dir string) (string, err
 	if p.id == "copilot" {
 		return copilotStatus(cmd)
 	}
+	var generation string
+	if p.id == "antigravity" {
+		generation, _ = agyGeneration(dir)
+	}
 	b, err := boundedOutput(cmd, 256<<10)
+	defer clear(b)
 	text := terminalStyle.ReplaceAllString(string(b)+"\n"+stderr.String(), "")
 	if strings.Contains(strings.ToLower(text), "not logged in") || strings.Contains(text, "Please sign in to view account usage") {
 		return "", acpLogin
 	}
 	if err != nil {
 		return "", identityUnavailable
+	}
+	if p.id == "antigravity" {
+		return agyIdentity(dir, generation, b)
 	}
 	return parseAccount(p.id, b)
 }
@@ -289,32 +360,7 @@ func parseAccount(id string, raw []byte) (string, error) {
 			return "", identityUnavailable
 		}
 		return v.UserInfo.Email + "\x00" + user + "\x00" + team, nil
-	case "antigravity":
-		var v struct {
-			Email   string
-			Account json.RawMessage
-			User    struct{ Email string }
-		}
-		if json.Unmarshal(raw, &v) != nil {
-			return "", identityUnavailable
-		}
-		var nested struct{ Email string }
-		var named string
-		json.Unmarshal(v.Account, &nested)
-		json.Unmarshal(v.Account, &named)
-		email := ""
-		for _, value := range []string{v.Email, nested.Email, v.User.Email, named} {
-			if value == "" {
-				continue
-			}
-			if !providerAddress.MatchString(value) || email != "" && value != email {
-				return "", identityUnavailable
-			}
-			email = value
-		}
-		if email != "" {
-			return email, nil
-		}
+
 	}
 	return "", identityUnavailable
 }

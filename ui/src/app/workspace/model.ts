@@ -35,6 +35,7 @@ export interface Selection {
 }
 export interface Run {
   appAccessRequested?: boolean;
+  accountMismatch?: boolean;
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
   id: string;
@@ -97,6 +98,10 @@ export interface Agent {
   runner?: string;
   runnerIssue?: 'missing' | 'unverified' | 'protocol';
   account?: string;
+  local?: boolean;
+  extra?: boolean;
+  connected?: boolean;
+  alternate?: Agent;
   desktop?: boolean;
   reconnect?: boolean;
   canInstall?: boolean;
