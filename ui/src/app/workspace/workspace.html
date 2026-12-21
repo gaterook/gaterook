@@ -502,7 +502,7 @@
                         }}</p></div
                       >
                       <div class="gw-toolbar__end"
-                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning"
+                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning || busy"
                           ><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg
                           >{{ scanning ? 'Scanning…' : 'Scan again' }}</button
                         ></div
@@ -510,12 +510,13 @@
                     >
                     <p class="gw-text-small gw-fg-secondary">{{
                       found
-                        ? 'Connect an app to use its signed-in accounts in chats and tasks. GRAI gives it access to the tools you enable.'
+                        ? 'Connect a managed runner for chats and tasks. Its account can differ from the desktop app. GRAI controls access to services.'
                         : 'No AI apps found. Scan again after installing an app, or locate it on this computer.'
                     }}</p>
                     <ul class="gw-card studio-apps" role="list" aria-label="AI apps">
                       @for (a of apps; track a.id) {
-                        @let linked = s.connected[a.id] && a.ready;
+                        @let linked = this.linked(a);
+                        @let action = primaryAction(a);
                         <li class="studio-app-row" [attr.data-ai-app]="a.id">
                           <span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
                             ><img
@@ -526,38 +527,54 @@
                           /></span>
                           <div class="gw-card__heading"
                             ><h3 class="gw-text-h3">{{ a.name }}</h3>
-                            <p class="gw-card__description">{{
-                              !a.installed ? 'Select a local installation' : a.reason || a.version || 'Local account'
-                            }}</p></div
-                          >
+                            @if (!a.installed) {
+                              <p class="gw-card__description">Select a local installation</p>
+                            } @else {
+                              @if (a.runner) {
+                                <p class="gw-card__description gw-wrap-anywhere">{{ a.runner }}{{ a.version ? ' ' + a.version : '' }}{{ a.ready && a.account ? ' · ' + a.account : '' }}</p>
+                              }
+                              @if (a.reason) {
+                                <p class="gw-card__description">{{ a.reason }}</p>
+                              }
+                              @if (a.desktop || a.reconnect) {
+                                <div class="gw-toolbar">
+                                  @if (a.desktop) {
+                                    <button class="gw-btn gw-btn--sm" [disabled]="busy || scanning"
+                                      [attr.aria-label]="'Open ' + a.name" (click)="manageApp(a, 'open')">Open application</button>
+                                  }
+                                  @if (a.id === 'copilot' && a.desktop && a.canInstall && !a.version) {
+                                    <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="busy || scanning"
+                                      title="Install Copilot CLI 1.0.129" aria-label="Install Copilot CLI 1.0.129"
+                                      (click)="manageApp(a, 'install')">{{ appAction === 'install/copilot' ? 'Installing…' : 'Install CLI 1.0.129' }}</button>
+                                  }
+                                  @if (a.reconnect && s.connected[a.id]) {
+                                    <button class="gw-btn gw-btn--sm" [disabled]="busy || scanning"
+                                      (click)="manageApp(a, 'disconnect')">Disconnect</button>
+                                  }
+                                </div>
+                              }
+                            }
+                          </div>
                           <span
                             class="gw-status"
                             [class.gw-status--success]="linked"
                             [class.gw-status--neutral]="!linked"
                             ><span class="gw-status__dot"></span
                             ><span class="gw-status__label">{{
-                              linked ? 'Connected' : a.installed ? 'Detected' : 'Not found'
+                              linked ? 'Connected' : s.connected[a.id] ? 'Check account' : a.installed ? 'Detected' : 'Not found'
                             }}</span></span
                           >
                           <button
                             class="gw-btn gw-btn--sm"
-                            [class.gw-btn--primary]="a.installed && !linked"
-                            [class.gw-btn--ghost]="linked"
-                            [disabled]="busy || (a.installed && !a.ready && !a.canSignIn && !s.connected[a.id])"
-                            (click)="a.installed ? connect(a) : locate(a)"
+                            [class.gw-btn--primary]="action === 'connect'"
+                            [class.gw-btn--ghost]="action === 'disconnect'"
+                            [disabled]="busy || scanning"
+                            (click)="manageApp(a, action)"
                             ><svg
-                              [lucideIcon]="linked ? 'unplug' : a.installed ? 'plug' : 'folder-open'"
+                              [lucideIcon]="action === 'disconnect' ? 'unplug' : action === 'connect' ? 'plug' : 'folder-open'"
                               class="gw-icon gw-icon--sm"
                             ></svg
-                            >{{
-                              s.connected[a.id]
-                                ? 'Disconnect'
-                                : !a.installed
-                                  ? 'Locate…'
-                                  : a.canSignIn
-                                    ? 'Sign in'
-                                    : 'Connect'
-                            }}</button
+                            >{{ appAction === action + '/' + a.id ? 'Working…' : actionLabel(a) }}</button
                           >
                         </li>
                       }
@@ -677,24 +694,12 @@
                       <p class="gw-text-small gw-fg-muted">Add a project to choose which repositories to index.</p>
                     }
                   </section>
-                  @if (s.migration.present) {
-                    <section class="gw-card"
-                      ><div class="gw-card__body gw-stack"
-                        ><h2 class="gw-text-h2">Upgrade from GateRook 2</h2
-                        ><button class="gw-btn" (click)="inspect()">Inspect current database</button>
-                        @if (migration; as m) {
-                          @if (m.code === 'EXPORTER_REQUIRED') {
-                            <p>GRAI · {{ m.services }} services, including {{ m.disabled }} disabled</p
-                            ><p
-                              >Workspace · {{ m.trackers }} ticket systems, {{ m.accounts }} profiles,
-                              {{ m.runs }} runs</p
-                            ><p>Transfer pending. A trusted transition reader is required.</p>
-                          } @else {
-                            <p>{{ m.code }} · Close GateRook 2 and verify the source before retrying.</p>
-                          }
-                        }
-                      </div></section
-                    >
+                  @if (s.migration.present || s.migration.imported) {
+                    <gw-upgrade
+                      [source]="s.migration"
+                      (transferred)="afterTransfer()"
+                      (trackerLinked)="tickets.changed()"
+                    />
                   }
                 }
                 @case ('browser') {
@@ -786,7 +791,7 @@
                       [attr.aria-selected]="other.id === r.id"
                       [attr.tabindex]="other.id === r.id ? 0 : -1"
                       [href]="'#chat/' + other.id"
-                      >{{ other.agent }} · Run {{ $index + 1 }}</a
+                      >{{ appLabel(other.agent) }} · Run {{ $index + 1 }}</a
                     >
                   }
                   <button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="ticket(r.ticket)">New run</button></div
@@ -896,7 +901,7 @@
               <aside class="studio-details"
                 ><section class="gw-stack"
                   ><h2 class="gw-text-h2">Details</h2
-                  ><p>{{ r.agent }} · {{ r.model || 'Default model' }} · {{ r.mode }}</p
+                  ><p>{{ appLabel(r.agent) }} · {{ r.model || 'Default model' }} · {{ r.mode }}</p
                   ><p>{{ r.tokens || '—' }} tokens</p></section
                 >
                 <section class="gw-stack"
@@ -1480,7 +1485,7 @@
           ><span class="gw-truncate">{{ r.title }}</span
           ><span class="gw-text-caption gw-fg-muted">{{ r.repository || 'No project' }}</span></span
         >
-        <span class="studio-meta">{{ r.agent }} · {{ r.status }}</span
+        <span class="studio-meta">{{ appLabel(r.agent) }} · {{ r.status }}</span
         ><span class="studio-time gw-text-caption">{{ r.updated | date: 'shortDate' }}</span>
         <svg lucideIcon="arrow-right" class="gw-icon"></svg
       ></a>
@@ -1563,7 +1568,7 @@
           draft.ticket
             ? 'Add instructions (optional)…'
             : run
-              ? 'Message ' + run.agent + '…'
+              ? 'Message ' + appLabel(run.agent) + '…'
               : tickets.bindings().length
                 ? 'Ask a question, describe a task, or paste an issue link…'
                 : 'Ask a question or describe a task…'
@@ -1581,9 +1586,9 @@
           ></button>
           <span class="gw-divider gw-divider--vertical"></span>
           @if (run; as r) {
-            <span class="gw-text-small">{{ r.agent }} · {{ r.model || 'Default model' }}</span>
+            <span class="gw-text-small">{{ appLabel(r.agent) }} · {{ r.model || 'Default model' }}</span>
           } @else {
-            @if (!app) {
+            @if (!available.length) {
               <div class="gw-menu-host"
                 ><button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('settings/apps')"
                   ><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
@@ -1591,37 +1596,43 @@
               ></div>
             } @else {
               <select
-                class="gw-btn gw-btn--ghost gw-btn--sm"
+                class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
                 aria-label="AI app"
-                [ngModel]="app.id"
-                (ngModelChange)="draft.agent = $event; draft.model = ''; edited()"
+                [title]="app ? appLabel(app.id) + (app.account ? ' · ' + app.account : '') : 'Choose app'"
+                [ngModel]="app?.id || ''"
+                (ngModelChange)="chooseApp($event)"
               >
+                @if (!app) {
+                  <option value="" disabled>Choose app</option>
+                }
                 @for (a of available; track a.id) {
-                  <option [value]="a.id">{{ a.name }}</option>
-                } @empty {
-                  <option value="">AI app</option>
+                  <option [value]="a.id">{{ appLabel(a.id) }}{{ a.account ? ' · ' + a.account : '' }}</option>
                 }
               </select>
-              <select
-                class="gw-btn gw-btn--ghost gw-btn--sm"
-                aria-label="Model"
-                [(ngModel)]="draft.model"
-                (ngModelChange)="edited()"
-                ><option value="">Default model</option>
-                @for (m of app.models; track m) {
-                  <option>{{ m }}</option>
+              @if (app) {
+                <select
+                  class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
+                  aria-label="Model"
+                  [(ngModel)]="draft.model"
+                  (ngModelChange)="draft.effort = ''; edited()"
+                  ><option value="">Default model</option>
+                  @for (m of app.models; track m) {
+                    <option>{{ m }}</option>
+                  }
+                </select>
+                @if (efforts.length || draft.effort) {
+                  <select
+                    class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
+                    aria-label="Effort"
+                    [(ngModel)]="draft.effort"
+                    (ngModelChange)="edited()"
+                    ><option value="">Effort</option>
+                    @for (v of efforts; track v) {
+                      <option>{{ v }}</option>
+                    }
+                  </select>
                 }
-              </select>
-              <select
-                class="gw-btn gw-btn--ghost gw-btn--sm"
-                aria-label="Effort"
-                [(ngModel)]="draft.effort"
-                (ngModelChange)="edited()"
-                ><option value="">Effort</option>
-                @for (v of ['low', 'medium', 'high', 'xhigh']; track v) {
-                  <option>{{ v }}</option>
-                }
-              </select>
+              }
             }
           }
         </div>

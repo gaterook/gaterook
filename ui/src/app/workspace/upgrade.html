@@ -1,0 +1,316 @@
+<section class="gw-card" aria-labelledby="upgrade-title" [attr.aria-busy]="!!pending()">
+  <div class="gw-card__body gw-stack">
+    <div class="gw-toolbar">
+      <h2 class="gw-text-h2" id="upgrade-title">Upgrade from GateRook 2</h2>
+      @if (source().present) {
+        <div class="gw-toolbar__end">
+          <button class="gw-btn gw-btn--sm" [disabled]="!!pending()" (click)="inspect()">
+            {{ pending() === 'inspect' ? 'Inspecting…' : 'Inspect current database' }}
+          </button>
+        </div>
+      }
+    </div>
+    @if (source().present) {
+      <p class="gw-text-small gw-fg-secondary">
+        Close GateRook 2 before inspecting its database. Inspection reads the inventory without
+        moving data.
+      </p>
+      @if (preview(); as m) {
+        @if (m.code === 'EXPORTER_REQUIRED') {
+          <dl class="gw-kv">
+            <div class="gw-kv__row">
+              <dt class="gw-kv__key">GRAI</dt>
+              <dd class="gw-kv__value">
+                {{ m.services }} services, including {{ m.disabled }} disabled
+              </dd>
+            </div>
+            <div class="gw-kv__row">
+              <dt class="gw-kv__key">GateRook</dt>
+              <dd class="gw-kv__value">
+                {{ m.trackers }} ticket systems, {{ m.accounts }} profiles, {{ m.runs }} runs
+              </dd>
+            </div>
+          </dl>
+          <p class="gw-text-small gw-fg-secondary">
+            Review the selected data and destinations in the system dialog. Check service
+            permissions in GRAI and reconnect accounts separately. History includes profile
+            preferences, project settings and workflows. Archived runs are read only.
+          </p>
+          <div class="gw-toolbar">
+            <label class="gw-text-small" for="transfer-scope">Transfer</label>
+            <select
+              class="gw-select gw-select--sm"
+              id="transfer-scope"
+              [disabled]="!!pending()"
+              [(ngModel)]="scope"
+            >
+              <option value="" disabled>Choose data</option>
+              @for (section of sections; track section.id) {
+                <option [value]="section.id">{{ section.name }}</option>
+              }
+              <option value="all">All sections</option>
+            </select>
+            <button
+              class="gw-btn gw-btn--sm gw-btn--primary"
+              [disabled]="!scope() || !!pending()"
+              (click)="transfer()"
+            >
+              Review transfer…
+            </button>
+          </div>
+        } @else {
+          <p class="gw-text-small" role="status">{{ sourceMessage() }}</p>
+        }
+      }
+    }
+    @if (pending() === 'transfer') {
+      <p class="gw-text-small" role="status">Waiting for the transfer report…</p>
+    }
+    @if (error()) {
+      <p class="gw-text-small gw-fg-danger" role="alert">{{ error() }}</p>
+    }
+    @if (report(); as receipts) {
+      <section class="gw-stack" aria-labelledby="transfer-report">
+        <h3 class="gw-text-h3" id="transfer-report">Transfer report</h3>
+        @for (section of sections; track section.id) {
+          @if (receipts[section.id]; as counts) {
+            <div class="gw-card__heading">
+              <h4 class="gw-text-ui">{{ section.name }} · {{ counts.inventory }} records</h4>
+              <p class="gw-card__description">
+                {{ counts.disabled }} {{ section.id === 'history' ? 'archived' : 'disabled' }} ·
+                {{ counts.alreadyMapped }} already mapped · {{ counts.credentials }} credential
+                fields
+              </p>
+              <p class="gw-text-small">
+                {{ counts.needsAction }} need review · {{ counts.blocked }} blocked
+              </p>
+            </div>
+          }
+        }
+      </section>
+      @if (receipts.trackers?.inventory) {
+        <section class="gw-stack" aria-labelledby="imported-trackers">
+          <div class="gw-toolbar">
+            <h3 class="gw-text-h3" id="imported-trackers">Imported ticket systems</h3>
+            <div class="gw-toolbar__end">
+              <button class="gw-btn gw-btn--sm" [disabled]="!!pending()" (click)="loadTrackers()">
+                Refresh
+              </button>
+            </div>
+          </div>
+          @for (item of trackers(); track item.id) {
+            @let system = provider(item);
+            <section class="gw-card" [attr.aria-label]="system?.label || 'Ticket system'">
+              <header class="gw-card__header">
+                <div class="studio-account">
+                  @if (system) {
+                    <span
+                      class="gw-icon-tile"
+                      [class.gw-icon-tile--neutral]="item.provider === 'github'"
+                      [class.gw-icon-tile--info]="item.provider === 'jira'"
+                    >
+                      <svg [lucideIcon]="system.icon" class="gw-icon"></svg>
+                    </span>
+                  }
+                  <div class="gw-card__heading">
+                    <div class="gw-toolbar">
+                      <h4 class="gw-card__title">{{ system?.label || 'Ticket system' }}</h4>
+                      <span
+                        class="gw-status"
+                        [class.gw-status--success]="item.reason === 'linked'"
+                        [class.gw-status--neutral]="item.reason !== 'linked'"
+                      >
+                        <span class="gw-status__dot"></span
+                        ><span class="gw-status__label">{{ trackerLabel(item) }}</span>
+                      </span>
+                    </div>
+                    <p class="gw-card__description gw-wrap-anywhere">
+                      {{ item.host || 'Check the original address'
+                      }}{{ item.account ? ' · ' + item.account : '' }}
+                    </p>
+                  </div>
+                </div>
+                @if (verifiable(item)) {
+                  <div class="gw-card__actions">
+                    <button
+                      class="gw-btn gw-btn--sm"
+                      [disabled]="!!pending()"
+                      [attr.aria-expanded]="tracker() === item"
+                      (click)="chooseTracker(tracker() === item ? undefined : item)"
+                    >
+                      {{ tracker() === item ? 'Cancel' : 'Choose ' + system?.noun }}
+                    </button>
+                  </div>
+                }
+              </header>
+              @if (tracker() === item) {
+                <div class="gw-card__body gw-stack">
+                  <label class="gw-field"
+                    >{{ item.provider === 'jira' ? 'Project keys' : 'Repositories' }}
+                    <input
+                      class="gw-input"
+                      [(ngModel)]="scopes"
+                      [disabled]="!!pending()"
+                      maxlength="512"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      [placeholder]="item.provider === 'jira' ? 'APP, OPS' : 'owner/api, owner/web'"
+                    />
+                  </label>
+                  <p class="gw-text-small gw-fg-secondary">
+                    Separate up to 20 {{ system?.noun }} with commas. Review the account and
+                    selected {{ system?.noun }} in the system dialog before GateRook uses the stored
+                    token.
+                  </p>
+                  <div class="gw-toolbar">
+                    <button
+                      class="gw-btn gw-btn--sm gw-btn--primary"
+                      [disabled]="!!pending() || !scopes().trim()"
+                      (click)="verifyTracker()"
+                    >
+                      {{ pending() === 'verify' ? 'Verifying…' : 'Review and verify…' }}
+                    </button>
+                  </div>
+                </div>
+              } @else if (!verifiable(item)) {
+                <footer class="gw-card__footer">
+                  <a class="gw-link" href="#settings">{{
+                    item.reason === 'linked'
+                      ? 'Manage ticket systems'
+                      : item.reason === 'sign_in'
+                        ? 'Sign in through Ticket systems'
+                        : 'Review ticket systems'
+                  }}</a>
+                </footer>
+              }
+            </section>
+          } @empty {
+            @if (!pending() && !error()) {
+              <p class="gw-text-small">
+                No imported ticket systems are available for verification.
+              </p>
+            }
+          }
+        </section>
+      }
+      @if (receipts.history?.inventory) {
+        <section class="gw-stack" aria-labelledby="archive-title">
+          <div class="gw-toolbar">
+            <h3 class="gw-text-h3" id="archive-title">Run archive · Read only</h3>
+            <div class="gw-toolbar__end">
+              @if (archive()) {
+                <button class="gw-btn gw-btn--sm" [disabled]="!!pending()" (click)="closeArchive()">
+                  Close archive
+                </button>
+              } @else {
+                <button class="gw-btn gw-btn--sm" [disabled]="!!pending()" (click)="openArchive()">
+                  Browse history
+                </button>
+              }
+            </div>
+          </div>
+          @if (selected(); as row) {
+            <div class="gw-toolbar">
+              <button class="gw-btn gw-btn--sm" [disabled]="!!pending()" (click)="closeRun()">
+                Back to archive
+              </button>
+              <span class="gw-text-small gw-wrap-anywhere"
+                >{{ row.agent }} · {{ row.state }} · {{ row.createdAt | date: 'medium' }}</span
+              >
+            </div>
+            @if (row.transcriptIssue) {
+              <h4 class="gw-text-h3">Read-only run details</h4>
+              <p class="gw-text-small" role="status">
+                Messages withheld because GateRook could not verify the
+                {{
+                  row.transcriptIssue === 'HISTORY_SEQUENCE'
+                    ? 'order of the archived events'
+                    : 'integrity of the archived transcript'
+                }}.
+              </p>
+            } @else if (items(); as page) {
+              <ol class="studio-messages" aria-label="Archived events" [attr.start]="offset() + 1">
+                @for (entry of page.rows; track $index) {
+                  <li class="studio-answer">
+                    <b class="gw-text-caption gw-wrap-anywhere">{{ entry.kind }}</b>
+                    <p class="studio-copy gw-wrap-anywhere">{{ entry.text }}</p>
+                  </li>
+                } @empty {
+                  <li class="gw-text-small">This run has no archived events.</li>
+                }
+              </ol>
+              <div class="gw-toolbar">
+                @if (offset()) {
+                  <button
+                    class="gw-btn gw-btn--sm"
+                    [disabled]="!!pending()"
+                    (click)="openRun(row, previousOffset())"
+                  >
+                    Previous events
+                  </button>
+                }
+                @if (page.more && page.rows.length) {
+                  <button
+                    class="gw-btn gw-btn--sm"
+                    [disabled]="!!pending()"
+                    (click)="openRun(row, offset() + page.rows.length)"
+                  >
+                    Next events
+                  </button>
+                }
+              </div>
+            }
+          } @else if (archive(); as page) {
+            @for (row of page.rows; track row.id) {
+              <div class="gw-toolbar">
+                <div class="gw-card__heading">
+                  <h4 class="gw-text-ui gw-wrap-anywhere">{{ row.agent }} · {{ row.state }}</h4>
+                  <p class="gw-card__description">
+                    {{ row.createdAt | date: 'medium' }} ·
+                    {{ row.transcriptIssue ? 'Messages withheld' : row.events + ' events' }}
+                  </p>
+                </div>
+                <div class="gw-toolbar__end">
+                  <button
+                    class="gw-btn gw-btn--sm"
+                    [disabled]="!!pending()"
+                    (click)="openRun(row)"
+                    [attr.aria-label]="
+                      (row.transcriptIssue ? 'View details for run ' : 'Read archived run ') +
+                      (cursor() + $index + 1)
+                    "
+                  >
+                    {{ row.transcriptIssue ? 'View details' : 'Read run' }}
+                  </button>
+                </div>
+              </div>
+            } @empty {
+              <p class="gw-text-small">No archived runs were found.</p>
+            }
+            <div class="gw-toolbar">
+              @if (cursor()) {
+                <button
+                  class="gw-btn gw-btn--sm"
+                  [disabled]="!!pending()"
+                  (click)="openArchive(previousCursor())"
+                >
+                  Previous runs
+                </button>
+              }
+              @if (page.more && page.rows.length) {
+                <button
+                  class="gw-btn gw-btn--sm"
+                  [disabled]="!!pending()"
+                  (click)="openArchive(cursor() + page.rows.length)"
+                >
+                  Next runs
+                </button>
+              }
+            </div>
+          }
+        </section>
+      }
+    }
+  </div>
+</section>

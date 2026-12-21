@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import methods from '../../../backend/contracts/desktop/v1/methods.json' with { type: 'json' };
+import { rendererMethods } from './renderer-methods.ts';
 
 contextBridge.exposeInMainWorld(
   'workspace',
@@ -8,9 +8,10 @@ contextBridge.exposeInMainWorld(
       'repository.drop',
       ({ file }: { file: File }) => ipcRenderer.invoke('workspace:drop', webUtils.getPathForFile(file)),
     ],
-    ...Object.keys(methods)
-      .filter((method) => !method.startsWith('private.'))
-      .map((method) => [method, (input: object) => ipcRenderer.invoke('workspace:' + method, input)]),
+    ...rendererMethods.map((method) => [
+      method,
+      (input: object) => ipcRenderer.invoke('workspace:' + method, input),
+    ]),
   ]),
 );
 const browserActions = new Set([

@@ -1,0 +1,366 @@
+package agents
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	acpLogin            = errors.New("Sign in to the verified runner in a separate workspace profile.")
+	identityUnavailable = errors.New("The runner did not confirm the current account. Check its sign-in and scan again.")
+
+	terminalStyle   = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
+	providerAddress = regexp.MustCompile(`^[a-zA-Z0-9._%+~-]{1,128}@[a-zA-Z0-9.-]{1,128}$`)
+	cursorUserID    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:|-]{0,255}$`)
+	githubLogin     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
+	acpOptions      sync.Map
+)
+
+func (p providerSpec) prepare(exe, dir string, args []string) ([]string, []string) {
+	switch p.id {
+	case "cursor":
+		args = append([]string{"--disable-sigusr1", filepath.Join(filepath.Dir(exe), "index.js")}, args...)
+		return args, []string{"CURSOR_INVOKED_AS=cursor-agent", "CURSOR_CONFIG_DIR=" + dir + "/.cursor", "AGENT_CLI_CREDENTIAL_STORE=file", "NODE_USE_ENV_PROXY=1"}
+	case "copilot":
+		return args, []string{"COPILOT_HOME=" + dir + "/.copilot", "COPILOT_AUTO_UPDATE=false"}
+	default:
+		return args, []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}
+	}
+}
+
+func safeACPProfile(dir string) error {
+	if checkProfile(dir) != nil {
+		return unavailable
+	}
+	for _, name := range []string{".cursor", ".copilot", ".gemini", ".gemini/config"} {
+		if st, e := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(e) && (e != nil || !st.IsDir()) {
+			return unavailable
+		}
+	}
+	for _, name := range []string{".cursor/mcp.json", ".cursor/hooks.json", ".cursor/rules", ".copilot/mcp-config.json", ".copilot/hooks", ".copilot/plugins", ".gemini/GEMINI.md", ".gemini/extensions"} {
+		if _, e := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(e) {
+			return unavailable
+		}
+	}
+	// Antigravity creates an empty MCP config in a clean profile.
+	path := filepath.Join(dir, ".gemini/config/mcp_config.json")
+	if st, e := os.Lstat(path); !os.IsNotExist(e) {
+		if e != nil || !st.Mode().IsRegular() || st.Size() > 256 || !singleLink(st) {
+			return unavailable
+		}
+		b, e := os.ReadFile(path)
+		if e != nil {
+			return unavailable
+		}
+		switch strings.Join(strings.Fields(string(b)), "") {
+		case "", "{}", `{"mcpServers":{}}`:
+		default:
+			return unavailable
+		}
+	}
+	return nil
+}
+
+func (p providerSpec) command(ctx context.Context, exe, dir, scratch string, args []string, port int) (*exec.Cmd, error) {
+	args, env := p.prepare(exe, dir, args)
+	return managedCmd(ctx, exe, dir, scratch, p.hosts, args, env, port)
+}
+
+func boundedOutput(cmd *exec.Cmd) ([]byte, error) {
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil, unavailable
+	}
+	data, err := io.ReadAll(io.LimitReader(out, 256<<10))
+	out.Close()
+	exit := cmd.Wait()
+	if err != nil || len(data) >= 256<<10 {
+		return nil, unavailable
+	}
+	return data, exit
+}
+
+func (p providerSpec) signIn(ctx context.Context, dir string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	if _, _, ok := p.desktop(ctx); !ok || safeACPProfile(dir) != nil {
+		return unavailable
+	}
+	exe, err := p.resolve(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if err := p.validate(ctx, exe, dir); err != nil {
+		return err
+	}
+	// Only this explicit, native-confirmed operation can invoke a browser.
+	// Provider-owned sign-in never inherits the developer's shell or tokens.
+	if !p.currentExecutable(ctx, exe) || safeACPProfile(dir) != nil {
+		return unavailable
+	}
+	args, env := p.prepare(exe, dir, p.login)
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_CONFIG_HOME=" + dir + "/config", "XDG_CACHE_HOME=" + dir + "/cache", "XDG_DATA_HOME=" + dir + "/data"}, env...)
+	cmd.WaitDelay = time.Second
+	if cmd.Run() != nil {
+		return acpLogin
+	}
+	if _, err := p.account(ctx, exe, dir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
+	scratch, err := p.scratch(dir)
+	if err != nil {
+		return unavailable
+	}
+	defer os.RemoveAll(scratch)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	version := []string{"--version"}
+	if p.id == "cursor" {
+		version = []string{"--disable-auto-update", "--version"}
+	}
+	cmd, err := p.command(ctx, exe, dir, scratch, version, 0)
+	if err != nil {
+		return err
+	}
+	b, err := boundedOutput(cmd)
+	if err != nil || !p.versionOK(string(b)) {
+		return unavailable
+	}
+	agent, err := p.start(ctx, exe, dir, scratch, 0)
+	if err != nil {
+		return err
+	}
+	defer agent.close()
+	return nil
+}
+
+func (p providerSpec) versionOK(out string) bool {
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if p.id == "copilot" {
+		return line == "GitHub Copilot CLI "+p.version+"."
+	}
+	return line == p.version
+}
+
+func (p providerSpec) discover(ctx context.Context, dir string) App {
+	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
+	for _, candidate := range p.apps {
+		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
+	}
+	if _, _, ok := p.desktop(ctx); !ok {
+		return app
+	}
+	app.Desktop, app.Installed = true, true
+	app.Reason = "Locate a verified " + p.runner + " " + p.version + " installation."
+	exe, err := p.resolve(ctx, dir)
+	if err != nil {
+		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
+		return app
+	}
+	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
+		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
+		return app
+	}
+	app.Version = p.version
+	account, err := p.account(ctx, exe, dir)
+	if err != nil {
+		app.CanSignIn = errors.Is(err, acpLogin)
+		app.Reason = identityUnavailable.Error()
+		if app.CanSignIn {
+			app.Reason = acpLogin.Error()
+		}
+		return app
+	}
+	app.Account, _, _ = strings.Cut(account, "\x00")
+	app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
+	app.Reason = ""
+	app.Ready = true
+	if settings, ok := acpOptions.Load(app.Binding); ok {
+		app.Models = settings.(acpSettings).models()
+		app.Efforts = settings.(acpSettings).efforts()
+	}
+	return app
+}
+
+// The runner authenticates the account. A file's presence, a GUI title and
+// a successful ACP handshake cannot establish the recipient of a message.
+func (p providerSpec) account(ctx context.Context, exe, dir string) (string, error) {
+	if safeACPProfile(dir) != nil || !p.currentExecutable(ctx, exe) {
+		return "", identityUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	scratch, err := p.scratch(dir)
+	if err != nil {
+		return "", unavailable
+	}
+	defer os.RemoveAll(scratch)
+	var args []string
+	switch p.id {
+	case "cursor":
+		args = []string{"--disable-auto-update", "status", "--format", "json"}
+	case "copilot":
+		args = []string{"--headless", "--stdio", "--no-auto-update", "--disable-client-telemetry", "--disable-builtin-mcps"}
+	case "antigravity":
+		args = []string{"usage", "--json"}
+	}
+	cmd, err := p.command(ctx, exe, dir, scratch, args, 0)
+	if err != nil {
+		return "", err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &boundedDiagnostic{out: &stderr}
+	if p.id == "copilot" {
+		return copilotStatus(cmd)
+	}
+	b, err := boundedOutput(cmd)
+	text := terminalStyle.ReplaceAllString(string(b)+"\n"+stderr.String(), "")
+	if strings.Contains(strings.ToLower(text), "not logged in") || strings.Contains(text, "Please sign in to view account usage") {
+		return "", acpLogin
+	}
+	if err != nil {
+		return "", identityUnavailable
+	}
+	return parseAccount(p.id, b)
+}
+
+type boundedDiagnostic struct{ out *bytes.Buffer }
+
+func (b *boundedDiagnostic) Write(p []byte) (int, error) {
+	if b.out.Len() < 8192 {
+		b.out.Write(p[:min(len(p), 8192-b.out.Len())])
+	}
+	return len(p), nil
+}
+
+func parseAccount(id string, raw []byte) (string, error) {
+	switch id {
+	case "cursor":
+		var v struct {
+			Status                                           string
+			IsAuthenticated, HasAccessToken, HasRefreshToken bool
+			UserInfo                                         struct {
+				Email, UserID string
+				TeamID        json.RawMessage
+			}
+		}
+		if json.Unmarshal(raw, &v) != nil {
+			return "", identityUnavailable
+		}
+		if v.Status == "unauthenticated" && !v.IsAuthenticated {
+			return "", acpLogin
+		}
+		if v.Status != "authenticated" || !v.IsAuthenticated || !v.HasAccessToken || !v.HasRefreshToken || !providerAddress.MatchString(v.UserInfo.Email) || !cursorUserID.MatchString(v.UserInfo.UserID) {
+			return "", identityUnavailable
+		}
+		team := string(v.UserInfo.TeamID)
+		if len(team) > 128 {
+			return "", identityUnavailable
+		}
+		return v.UserInfo.Email + "\x00" + v.UserInfo.UserID + "\x00" + team, nil
+	case "antigravity":
+		var v struct {
+			Email   string
+			Account json.RawMessage
+			User    struct{ Email string }
+		}
+		if json.Unmarshal(raw, &v) != nil {
+			return "", identityUnavailable
+		}
+		var nested struct{ Email string }
+		var named string
+		json.Unmarshal(v.Account, &nested)
+		json.Unmarshal(v.Account, &named)
+		email := ""
+		for _, value := range []string{v.Email, nested.Email, v.User.Email, named} {
+			if value == "" {
+				continue
+			}
+			if !providerAddress.MatchString(value) || email != "" && value != email {
+				return "", identityUnavailable
+			}
+			email = value
+		}
+		if email != "" {
+			return email, nil
+		}
+	}
+	return "", identityUnavailable
+}
+
+// The signed Copilot CLI's SDK speaks Content-Length framed JSON-RPC over
+// stdin/stdout. Ask only for its public sign-in status, never token contents.
+func copilotStatus(cmd *exec.Cmd) (string, error) {
+	const query = `{"jsonrpc":"2.0","id":1,"method":"auth.getStatus","params":{}}`
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(query), query))
+	data, err := boundedOutput(cmd)
+	if err != nil {
+		return "", identityUnavailable
+	}
+	return parseCopilotStatus(data)
+}
+func parseCopilotStatus(data []byte) (string, error) {
+	reader := bufio.NewReader(bytes.NewReader(data))
+	line, err := reader.ReadString('\n')
+	var size int
+	if err != nil {
+		return "", identityUnavailable
+	}
+	if _, err := fmt.Sscanf(line, "Content-Length: %d", &size); err != nil || size <= 0 || size > 65536 {
+		return "", identityUnavailable
+	}
+	if sep, _ := reader.ReadString('\n'); sep != "\r\n" {
+		return "", identityUnavailable
+	}
+	b := make([]byte, size)
+	if _, err := io.ReadFull(reader, b); err != nil {
+		return "", identityUnavailable
+	}
+	var reply struct {
+		JSONRPC string
+		ID      int
+		Error   json.RawMessage
+		Result  struct {
+			IsAuthenticated       *bool
+			AuthType, Host, Login string
+		}
+	}
+	if json.Unmarshal(b, &reply) != nil || reply.JSONRPC != "2.0" || reply.ID != 1 || reply.Error != nil || reply.Result.IsAuthenticated == nil {
+		return "", identityUnavailable
+	}
+	v := reply.Result
+	if !*v.IsAuthenticated {
+		return "", acpLogin
+	}
+	if v.AuthType != "user" && v.AuthType != "account" || v.Host != "https://github.com" && v.Host != "github.com" || !githubLogin.MatchString(v.Login) {
+		return "", identityUnavailable
+	}
+	return v.Login, nil
+}
+
+// Long temporary paths make Cursor fall back to a shared /tmp/.cursor
+// socket. A private short path keeps its socket inside the sandbox.
+func (p providerSpec) scratch(dir string) (string, error) {
+	if p.id == "cursor" {
+		return os.MkdirTemp("/private/tmp", "gr-acp-")
+	}
+	return os.MkdirTemp(dir, "session-")
+}

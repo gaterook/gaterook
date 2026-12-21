@@ -33,10 +33,12 @@ Under **Run → Edit Configurations**, create these **npm** configurations. For 
 | Name | Command | Script | Arguments | Before launch |
 | --- | --- | --- | --- | --- |
 | `GateRook: Build` | `run` | `build` | Empty | None |
-| `GateRook: Run` | `run` | `start` | Empty | Run `GateRook: Build` |
+| `GateRook: Run` | `run` | `run:v3` | Empty | None |
 | `GateRook: Demo` | `run` | `start` | `-- --demo --home ./desktop/.dev/idea-demo` | Run `GateRook: Build` |
 
-For the two launch configurations, add **Run Another Configuration → GateRook: Build** to **Before launch**. The full npm build produces the Java core, UI, and Electron bundle before starting the application. IDEA's Java **Build Project** action does not run this complete build.
+The v3 Run configuration builds the Go core, workspace UI and Electron bundle on every launch. Include Node and Go on the configuration PATH. It uses a separate `desktop/.dev/workspace-v3` profile. Keep legacy home arguments and the legacy before-launch task off this configuration.
+
+For Demo, add **Run Another Configuration → GateRook: Build** to **Before launch**. The full npm build produces the Java core, UI, and Electron bundle before starting the application. IDEA's Java **Build Project** action does not run this complete build.
 
 In each configuration's environment variables, set `JAVA_HOME` to the local JDK 25 installation and ensure `PATH` starts with the selected Node, Maven, and JDK `bin` directories while retaining the system paths. Choose paths for your machine; keep these IDE settings local. The npm build invokes `mvn` through `PATH`, so changing IDEA's Maven home alone does not select the Maven used by this build. This also prevents a desktop-launched IDE from using an older system Node or Java installation.
 

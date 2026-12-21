@@ -2,13 +2,15 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, session } f
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
-import methods from '../../../backend/contracts/desktop/v1/methods.json' with { type: 'json' };
+import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { Core } from './core.ts';
+import { runnerAction, selectedApp } from './runner.ts';
+import { requestTransfer, verifyImportedTracker } from './transfer.ts';
 
 import {
   findDangerousEnv,
@@ -46,17 +48,22 @@ if (
     if (chunk.toString() === 'quit\n') app.quit();
   });
 }
-const home = resolve(__dirname, '../../.dev/workspace-v3');
+const home = app.isPackaged ? join(homedir(), '.gaterook') : resolve(__dirname, '../../.dev/workspace-v3');
 mkdirSync(home, { recursive: true, mode: 0o700 });
 if (realpathSync(home) !== home) throw new Error('Invalid workspace location');
-app.setPath('userData', join(home, 'electron'));
+if (app.isPackaged) {
+  const storageRoot = join(home, 'workspace');
+  mkdirSync(storageRoot, { recursive: true, mode: 0o700 });
+  if (realpathSync(storageRoot) !== storageRoot) throw new Error('Invalid workspace location');
+}
+app.setPath('userData', join(home, app.isPackaged ? 'workspace/electron-v3' : 'electron'));
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 const core = new Core();
 async function key() {
-  const path = join(home, 'profile.key');
+  const path = join(home, app.isPackaged ? 'workspace/profile.key' : 'profile.key');
   if (
     !(await safeStorage.isAsyncEncryptionAvailable()) ||
     (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
@@ -175,8 +182,7 @@ async function launch() {
       return { error: 'DENIED' };
     }
   });
-  for (const method of Object.keys(methods) as (keyof typeof methods)[]) {
-    if (method.startsWith('private.')) continue;
+  for (const method of rendererMethods) {
     ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
       const valid = () =>
         !win.isDestroyed() &&
@@ -192,19 +198,51 @@ async function launch() {
             'run.stop',
             'agent.disconnect',
             'agent.connect',
+            'agent.install',
+            'agent.open',
+            'agent.locate',
+            'migration.transfer',
+            'migration.verify',
             'integration.begin',
             'integration.disconnect',
             'services.connect',
           ].includes(method)
         )
           await controls.revoke();
+        if (method === 'migration.verify') {
+          const value = await verifyImportedTracker(
+            (options) => dialog.showMessageBox(win, options),
+            input,
+            valid,
+            core,
+          );
+          return { value };
+        }
+        if (method === 'migration.transfer') {
+          if (!valid()) throw new Error('DENIED');
+          const value = await requestTransfer(
+            (options) => dialog.showMessageBox(win, options),
+            input,
+            valid,
+            core,
+          );
+          return { value };
+        }
+        if (method === 'agent.connect' || method === 'agent.open' || method === 'agent.install') {
+          const value = await runnerAction(method, input, core, valid, (options) =>
+            dialog.showMessageBox(win, options),
+          );
+          return { value };
+        }
         if (method === 'agent.locate') {
+          const { id, name, runner } = selectedApp(input);
+          if (!valid()) throw new Error('DENIED');
           const choice = await dialog.showOpenDialog(win, {
             properties: ['openFile'],
-            title: 'Select the installed coding app',
+            title: 'Select the signed ' + name + ' application or ' + runner,
           });
           if (choice.canceled || !choice.filePaths[0]) throw new Error('CANCELLED');
-          data = { id: input['id'], path: choice.filePaths[0] };
+          data = { id, path: choice.filePaths[0] };
         }
         if (method === 'repository.pick' || method === 'context.pick') {
           const selection = await dialog.showOpenDialog(win, {
@@ -332,13 +370,11 @@ async function launch() {
           });
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
-        if (method === 'services.connect' || method === 'agent.connect' || method === 'review.execute') {
+        if (method === 'services.connect' || method === 'review.execute') {
           const message =
             method === 'services.connect'
               ? 'Authorize GateRook as a GRAI client on default?'
-              : method === 'agent.connect'
-                ? 'Connect this coding app to GateRook?'
-                : 'Fast-forward the original checkout to the reviewed commit?';
+              : 'Fast-forward the original checkout to the reviewed commit?';
           const answer = await dialog.showMessageBox(win, {
             message,
             detail:

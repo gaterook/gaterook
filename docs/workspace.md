@@ -8,13 +8,12 @@ Use the Node and npm versions in [package.json](../package.json) and the Go tool
 
 ```sh
 npm ci
-npm run build:v3
-npm run start:v3
+npm run run:v3
 ```
 
 This development build stores its profile in `desktop/.dev/workspace-v3`. The operating system protects the storage key. If the profile cannot be unlocked, check key storage and whether another instance is open. Keep the key file and encrypted database together. Deleting the key prevents recovery. The Java build, default launcher, installed application and their data remain separate.
 
-1. Open **Settings → AI apps**. On macOS the managed execution adapter uses the signed Codex CLI and an isolated profile. Sign in there even if Codex is already connected elsewhere. Other listed apps support discovery only.
+1. Open **Settings → AI apps**. Choose the signed app and verify the account and execution channel. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. Check **Settings → GRAI**. GateRook can install the pinned, signed macOS CLI into a private directory. Confirm the initial client grant when prompted. Restore revoked permissions in GRAI. An existing installation needs a compatible running daemon.
 3. Open **Settings → Ticket systems** to authorize a GitHub or Jira Cloud account through native token entry on macOS. Review the account and selected scopes. Browser sign-in for trackers is unavailable. Jira descriptions use plain text.
 4. Add a project with one or more Git repositories. The first folder is primary. Each selected repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.
@@ -29,7 +28,31 @@ Close the source application before copying a profile. Keep the original and the
 npm run inspect:v3 -- "/absolute/path/to/profile-copy"
 ```
 
-The inspector checks the legacy database and returns counts and a status code. `EXPORTER_REQUIRED` means the inventory was read and the transfer is pending. No credential, tracker, account or history record is imported. A busy or unsupported source must be resolved before retrying. The [migration contract](../backend/contracts/migration/connection-receipt-v1.schema.json) requires a trusted exporter, a matching GRAI importer and authenticated receipts. The default launcher stays on the previous version until transfer, recovery and platform qualification succeed.
+The inspector reads the current database without opening credentials. `EXPORTER_REQUIRED` means that the installation is eligible for review. A busy or unsupported source must be resolved before retrying.
+
+### Authorized transfer
+
+The signed transition supports a quiescent schema 132 installation with a native macOS key reference. Inspect the source in Settings and select the destination sections. A native confirmation identifies the count and scope. macOS authorizes the reader on each transfer attempt. Ordinary startup does not run this reader. A new installation has no previous vault to unlock. Access to the new workspace's OS-backed key is separate.
+
+* GRAI must have its offline writer available. The dedicated importer keeps verified services in private, inactive storage with no tool grants. The Connections page shows outstanding review. Client-bound OAuth accounts require a new sign-in. Driver conversion, safe policy equivalence and live promotion remain separate qualification work.
+* GateRook receives tracker credentials separately. Select the imported account and projects or repositories. The native confirmation names the destination. GateRook checks the original principal and every selected scope before activation. Disconnect removes the active token. Source copies cannot silently reactivate it.
+* History includes verified account preferences, project selections and a read-only run archive. A failed transcript check withholds the dialogue even when the signed header can be retained. The archive hides ticket text without live authority. Files, IDE profiles, account sessions and executable controls do not become grants.
+
+Each receiver authenticates the full ordered batch, reads back encrypted data and publishes in its own writer transaction. Retrying an unchanged row reuses its mapping. A different version requires review. No prior backup format is an import source. The old installation stays in place.
+
+A release must independently provision the SHA-256 pins `ExporterDigest` and `ImporterDigest` and an expiry `RetirementUnix` in the migration package. The controller checks the signed binaries in its fixed transition directory and revalidates them before authorizing publication. A local development build with no pins cannot run the live operation. The [receipt contract](../backend/contracts/migration/connection-receipt-v1.schema.json) describes the richer per-row reconciliation needed before cutover. The current channel reports authenticated section totals. The legacy launcher stays available during qualification.
+
+### Isolated developer rehearsal
+
+The optional cross-application test builds the receiver from a trusted GRAI checkout. Normal builds and tests require no second repository. Use a new owner-only copy under the ignored repository-root `ai/` directory. Keep the immutable original outside the checkout. The rehearsal requires no service sign-in. It creates a fresh temporary workspace and GRAI vault, discards their keys and removes its own staging on exit. For a generated fixture, use the directory printed by the first command.
+
+```sh
+cd backend
+GATEROOK_GENERATE_FIXTURE=1 go test ./internal/migration -run '^TestGenerateFixture$' -count=1 -v
+go run ./cmd/gaterook-rehearse /absolute/path/to/grai ../ai/synthetic-transfer-123456
+```
+
+A real private copy on macOS requires system confirmation. No secret or profile path belongs in a shared log. This harness uses a fresh in-memory authority for isolated processes. It cannot publish to a live home.
 
 ## Verify
 

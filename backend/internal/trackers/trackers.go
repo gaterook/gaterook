@@ -43,6 +43,7 @@ type Account struct {
 
 // Binding is private to the encrypted profile. Only Account can cross the UI boundary.
 type Binding struct {
+	Imported bool
 	Account
 	Principal, Email, Token string
 	Containers              map[string]string
@@ -248,7 +249,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			return Result{}, err
 		}
 		for _, old := range bindings {
-			if old.Provider == c.Provider && !old.Pending && (old.Principal != c.Principal || old.Host != c.Host) {
+			if old.Provider == c.Provider && !old.Imported && !old.Pending && (old.Principal != c.Principal || old.Host != c.Host) {
 				return Result{}, denied
 			}
 		}
@@ -276,8 +277,13 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		c.Binding = bindings[idx]
 		bindings = slices.Clone(bindings)
 		if method == "integration.disconnect" {
-			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.ID == action.ID || (!c.Pending && b.Provider == c.Provider) })
+			bindings = slices.DeleteFunc(bindings, func(b Binding) bool {
+				return b.ID == action.ID || (!c.Pending && !c.Imported && !b.Imported && b.Provider == c.Provider)
+			})
 		} else {
+			if c.Imported {
+				return Result{}, denied
+			}
 			if c.Pending && (time.Since(c.Checked) > 5*time.Minute || time.Since(c.Checked) < 0) {
 				return Result{}, errors.New("EXPIRED")
 			}
@@ -299,7 +305,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 				}
 			}
 			for _, b := range bindings {
-				if b.Provider == c.Provider && !b.Pending {
+				if b.Provider == c.Provider && !b.Pending && !b.Imported {
 					if b.Principal != c.Principal || b.Host != c.Host {
 						return Result{}, denied
 					}
@@ -308,7 +314,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			}
 			c.Scopes = action.Scopes
 			c.Pending = false
-			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider })
+			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider && !b.Imported })
 			bindings = append(bindings, c.Binding)
 		}
 	case "issue.list":

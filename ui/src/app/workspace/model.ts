@@ -53,7 +53,17 @@ export interface Run {
   tokens: number;
   updated: string;
 }
+export type TransferSection = 'services' | 'trackers' | 'history';
+export interface TransferCounts {
+  inventory: number;
+  disabled: number;
+  needsAction: number;
+  blocked: number;
+  credentials: number;
+  alreadyMapped: number;
+}
 export interface Migration {
+  imported?: Partial<Record<TransferSection, TransferCounts>>;
   present: boolean;
   code: string;
   schema: number;
@@ -80,6 +90,13 @@ export interface Agent {
   id: string;
   name: string;
   models?: string[];
+  efforts?: string[];
+  modelEfforts?: Record<string, string[]>;
+  runner?: string;
+  account?: string;
+  desktop?: boolean;
+  reconnect?: boolean;
+  canInstall?: boolean;
   installed: boolean;
   ready: boolean;
   canSignIn: boolean;

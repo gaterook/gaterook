@@ -70,14 +70,20 @@ type state struct {
 	Projects    []Project
 	Roots       map[string]folder
 	Connected   map[string]bool
+	Bindings    map[string]string
 	Drafts      map[string]draft
 	Assignments map[string]string
 	Runs        []run
 }
 
 func (s *Service) read() (*state, int64, error) {
-	st := &state{Projects: []Project{}, Roots: map[string]folder{}, Connected: map[string]bool{}, Drafts: map[string]draft{}, Assignments: map[string]string{}, Runs: []run{}}
+	st := &state{Projects: []Project{}, Roots: map[string]folder{}, Connected: map[string]bool{}, Bindings: map[string]string{}, Drafts: map[string]draft{}, Assignments: map[string]string{}, Runs: []run{}}
 	n, e := s.DB.Get("state", st)
+	for id := range st.Connected {
+		if st.Bindings[id] == "" {
+			st.Connected[id] = false
+		}
+	}
 	return st, n, e
 }
 func (s *Service) Recover() error {
@@ -171,6 +177,66 @@ func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) 
 
 func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any, error) {
 	switch m {
+	case "migration.verify":
+		return nil, denied
+	case "migration.trackers":
+		if ipc.Decode(b, &struct{}{}) != nil {
+			return nil, invalid
+		}
+		return migration.ListTrackers(s.DB)
+	case "private.migration.verify":
+		var req struct{ ID, Scope string }
+		if ipc.Decode(b, &req) != nil || req.ID == "" || req.Scope == "" {
+			return nil, invalid
+		}
+		s.trackersMu.Lock()
+		defer s.trackersMu.Unlock()
+		if err := migration.ActivateTracker(ctx, s.DB, req.ID, req.Scope); err != nil {
+			return nil, err
+		}
+		return true, nil
+	case "private.migration.transfer":
+		var req migration.Request
+		if ipc.Decode(b, &req) != nil {
+			return nil, invalid
+		}
+		if !s.trackersMu.TryLock() {
+			return nil, busy
+		}
+		defer s.trackersMu.Unlock()
+		if err := migration.Launch(ctx, s.DB, s.Legacy, s.Root, req); err != nil {
+			return nil, err
+		}
+		return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
+	case "migration.items", "migration.archive":
+		var input struct {
+			ID     string
+			Cursor int
+		}
+		if ipc.Decode(b, &input) != nil || (m == "migration.items") != (input.ID != "") {
+			return nil, invalid
+		}
+		return migration.Archive(s.DB, input.ID, input.Cursor)
+	case "migration.transfer", "agent.install", "agent.open":
+		return nil, denied
+	case "private.agent.install":
+		var req struct{ ID string }
+		if ipc.Decode(b, &req) != nil || req.ID != "copilot" {
+			return nil, invalid
+		}
+		if agents.Install(ctx, req.ID, filepath.Join(s.Root, "profiles", "codex")) != nil {
+			return nil, denied
+		}
+		return true, nil
+	case "private.agent.launch":
+		var req struct{ ID string }
+		if ipc.Decode(b, &req) != nil || !slices.Contains([]string{"claude-desktop", "cursor", "antigravity", "copilot"}, req.ID) {
+			return nil, invalid
+		}
+		if agents.LaunchDesktop(ctx, req.ID) != nil {
+			return nil, denied
+		}
+		return true, nil
 	case "private.repository.path":
 		var input struct{ ID string }
 		if ipc.Decode(b, &input) != nil {
@@ -230,9 +296,20 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		case "services.connect":
 			return grai.Connect(ctx, s.Root), nil
 		case "migration.inspect":
-			return migration.Inspect(ctx, s.Legacy), nil
+			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
 		case "agent.list":
-			return agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex")), nil
+			apps := agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex"))
+			st, _, err := s.read()
+			if err != nil {
+				return nil, err
+			}
+			for i, app := range apps {
+				if st.Connected[app.ID] && app.Ready && st.Bindings[app.ID] != app.Binding {
+					apps[i].Reconnect = true
+					apps[i].Reason = "Account changed. Reconnect to confirm this account."
+				}
+			}
+			return apps, nil
 		default:
 			return grai.Probe(ctx, s.Root), nil
 		}
@@ -320,24 +397,29 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		st.Roots[id] = folder{Path: repo.Root, Name: name, Identity: repo.Identity()}
 		return map[string]string{"id": id, "name": name}, s.DB.Put("state", n, st)
 	}
-	var app string
+	var app, binding string
 	if m == "agent.connect" || m == "agent.disconnect" {
-		var p struct{ ID string }
+		var p struct{ ID, Account string }
 		if ipc.Decode(b, &p) != nil || p.ID == "" {
 			return nil, invalid
 		}
 		app = p.ID
 		if m == "agent.connect" {
-			apps := agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex"))
-			if slices.ContainsFunc(apps, func(a agents.App) bool { return a.ID == app && !a.Ready && a.CanSignIn }) {
-				if agents.SignIn(ctx, app, filepath.Join(s.Root, "profiles", "codex")) != nil {
+			profile := filepath.Join(s.Root, "profiles", "codex")
+			target := agents.InspectApp(ctx, app, profile)
+			if target.Ready && (p.Account == "" || target.Account != p.Account) || !target.Ready && p.Account != "" {
+				return nil, stale
+			}
+			if target.ID == app && !target.Ready && target.CanSignIn {
+				if agents.SignIn(ctx, app, profile) != nil {
 					return nil, denied
 				}
-				apps = agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex"))
+				target = agents.InspectApp(ctx, app, profile)
 			}
-			if !slices.ContainsFunc(apps, func(a agents.App) bool { return a.ID == app && a.Ready }) {
+			if target.ID != app || !target.Ready || target.Binding == "" {
 				return nil, denied
 			}
+			binding = target.Binding
 		}
 	}
 	s.mu.Lock()
@@ -354,13 +436,24 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if m == "workspace.snapshot" {
 			snap := st.snapshot(s.Legacy)
+			result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
+			if err != nil {
+				return nil, err
+			}
+			snap["migration"] = result
 			snap["indexed"] = s.indexStatus(st)
 			return snap, nil
 		}
 		st.Started = true
 	case "agent.connect", "agent.disconnect":
 		st.Connected[app] = m == "agent.connect"
-		if !st.Connected[app] {
+		old := st.Bindings[app]
+		if binding == "" {
+			delete(st.Bindings, app)
+		} else {
+			st.Bindings[app] = binding
+		}
+		if !st.Connected[app] || old != binding {
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()

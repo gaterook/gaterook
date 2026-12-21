@@ -32,6 +32,9 @@ const profile = `(version 1)
 // Provide only TLS tunnels to the selected provider. The operating system
 // prevents the managed process from connecting directly to arbitrary hosts.
 func proxy(ctx context.Context) (string, int, error) {
+	return providerProxy(ctx, permittedHost)
+}
+func providerProxy(ctx context.Context, permit func(string) bool) (string, int, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", 0, unavailable
@@ -39,7 +42,7 @@ func proxy(ctx context.Context) (string, int, error) {
 	srv := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 8192,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodConnect || !permittedHost(r.Host) || r.RequestURI != r.Host {
+			if r.Method != http.MethodConnect || !permit(r.Host) || r.RequestURI != r.Host {
 				http.Error(w, "Denied", 403)
 				return
 			}

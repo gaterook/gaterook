@@ -75,6 +75,17 @@ func Detect(home string) Preview {
 // Inspect only counts records. The original row MACs, secret ownership and
 // consent must be established separately by a trusted transition reader.
 func Inspect(ctx context.Context, home string) Preview {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return withSource(ctx, home, nil)
+}
+
+// The same read transaction and the same Java-compatible lock cover eligibility,
+// source authentication, transfer and acknowledgement. Only a count preview
+// may finish without authenticating the master and original rows.
+type sourceVisit func(*sql.Tx, Preview, func() error)
+
+func withSource(ctx context.Context, home string, visit sourceVisit) Preview {
 	if p := Detect(home); p.Code != "PENDING" {
 		return p
 	}
@@ -84,9 +95,11 @@ func Inspect(ctx context.Context, home string) Preview {
 		return pending("SOURCE_BUSY")
 	}
 	defer inspection.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	denied := pending("TRUST_FAILED")
+	homeInfo, err := os.Lstat(home)
+	if err != nil || !homeInfo.IsDir() || !private(home, homeInfo) {
+		return denied
+	}
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return denied
@@ -175,17 +188,43 @@ func Inspect(ctx context.Context, home string) Preview {
 	if !inventory(ctx, tx, &p) {
 		return denied
 	}
-	for name, original := range files {
-		f, err := os.Lstat(filepath.Join(home, name))
-		if err != nil || !os.SameFile(original, f) || !private(filepath.Join(home, name), f) || f.Size() != original.Size() || (name != "gateway.db-shm" && !original.ModTime().Equal(f.ModTime())) {
-			return denied
+	check := func() error {
+		if ctx.Err() != nil {
+			return errors.New("SOURCE_BUSY")
 		}
+		if f, e := os.Lstat(home); e != nil || !os.SameFile(homeInfo, f) || !private(home, f) {
+			return errors.New("TRUST_FAILED")
+		}
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			name := "gateway.db" + suffix
+			original := files[name]
+			if original == nil {
+				if _, e := root.Lstat(name); !errors.Is(e, os.ErrNotExist) {
+					return errors.New("SOURCE_BUSY")
+				}
+				continue
+			}
+			f, err := os.Lstat(filepath.Join(home, name))
+			if err != nil || !os.SameFile(original, f) || !private(filepath.Join(home, name), f) || f.Size() != original.Size() || (name != "gateway.db-shm" && !original.ModTime().Equal(f.ModTime())) {
+				return errors.New("TRUST_FAILED")
+			}
+		}
+		if f, err := os.Lstat(filepath.Join(home, "core.lock")); err != nil || !os.SameFile(opened, f) || !private(filepath.Join(home, "core.lock"), f) {
+			return errors.New("TRUST_FAILED")
+		}
+		if _, err := root.Lstat(".reset-pending"); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("SOURCE_BUSY")
+		}
+		return nil
 	}
-	if f, err := os.Lstat(filepath.Join(home, "core.lock")); err != nil || !os.SameFile(opened, f) {
-		return denied
+	if err := check(); err != nil {
+		return pending(err.Error())
 	}
-	if _, err := root.Lstat(".reset-pending"); !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
-		return pending("SOURCE_BUSY")
+	if visit != nil {
+		visit(tx, p, check)
+		if err := check(); err != nil {
+			return pending(err.Error())
+		}
 	}
 	return p
 }
