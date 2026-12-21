@@ -30,15 +30,15 @@
     }
   },
   "current": {
-    "revision": "be1e3879f43ff6c0256d6892159cee036ce8555b",
-    "tree": "5b2729e697bf84a3694b538da12d34542583661b",
+    "revision": "22008cdfdfa35f48266e5215b246f6986c21c250",
+    "tree": "183f957a21344c36ecaf6107140d506e2caa9dfc",
     "sha256": {
       "WORKSPACE.md": "1687b25a0a821d63363c38010a448f8165022af33739a1a44ba78c2dab794669",
       "scripts/studio-editor.test.mjs": "f6641a4dfcebd8627bf91f047b4b06b52066beaa5ae865d159bc87f699919add",
       "scripts/studio.test.mjs": "932680ae68dcfe4595c37a99dfbc90c6a1171c5ac2d840209e5b94a66f27bde8",
       "scripts/export-app-assets.mjs": "01dd88e06adb3d52b3899de337e1e0196a5cdf88e5fdebc60fc71a04d2b6d0bc",
       "pages/workspace.html": "8ff118ebb1e60e89209f5b279f713ce7bf64b2f06f744fe45450625bc81c1213",
-      "elements/_studio.scss": "9c431623b06de7cf470fc2d8b482cb936ba1772538e633e58138977f8fdfe39a",
+      "elements/_studio.scss": "0837e90b1e65a0c38a8446f44614757155954aec55b4daaa9580c38aeb7761e8",
       "scripts/studio-browser-access.test.mjs": "8799e1f8ec7256c2d9b9ac35bc3370aaa4d92db0cba2e487b85b4595360dbec1",
       "elements/_studio-browser.scss": "7bfe10b796ada328e4426a2f26b601bc5eeb44acb32bdd27f9ca71b9cf80bdf9",
       "assets/studio-board.js": "65711b2adb4eefe0489ef387cc245d431817d08369ffadb51c774005b6688336",
@@ -91,7 +91,7 @@
     "assets/gaterook/gaterook-icon-macos.png": "c9bc31661362327440ece98966e7739eafe4076c4e9a6220b65c3d7971a15c87",
     "assets/gaterook/gaterook-icon.png": "40e89703257152fa850cfbb67cb6df8d82963979fab5658647b4e0ff316eabb8",
     "assets/gaterook/gaterook-mark-mono.png": "4b7d63b18c60d1586347f0d291ed45f10c4267be6876f76bec9260b24ec29a0f",
-    "assets/gw-kit.css": "a50609baaf1a00d4bb95674f50c8eff671a1d8b071d54c94f65651177f8bb7d3",
+    "assets/gw-kit.css": "27465499e59a5f096b972e8d7179d3b0bb71bd5089fca6dae0de0d4d1dd00410",
     "assets/integrations/LICENSE-Octicons.md": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
     "assets/integrations/SOURCES.md": "7f5089584da8dd2b2954c8cb2dc40ce163bae62e4a6ae257c485d03cee915333",
     "assets/integrations/algolia.svg": "92490f716cf1752c0a909cd90412551f4537fbab2f2883be76a22d1a8ec49866",
