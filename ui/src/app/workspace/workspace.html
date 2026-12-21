@@ -1,27 +1,9 @@
 <a class="gw-skip-link" href="#main" (click)="$event.preventDefault(); main.focus()">Skip to content</a>
 @let welcome = page === 'welcome' || !state;
-<ng-template #sidebarControls>
-  <a class="gw-logo" href="#home" aria-label="GateRook home"
-    ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name">GateRook</span></a
-  >
-  <button
-    class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
-    gwSidebarToggle
-    aria-label="Collapse sidebar"
-    aria-expanded="true"
-    aria-controls="gw-sidebar"
-    ><svg lucideIcon="panel-left" class="gw-icon"></svg
-  ></button>
-</ng-template>
 <div class="gw-shell gw-studio" [attr.data-welcome]="welcome ? '' : null">
   <header class="gw-titlebar">
+    @let pageTitle = page === 'settings' ? 'Settings' : run ? run.repository || 'Quick chat' : title();
     <div class="gw-titlebar__drag">
-      @if (desktopTitlebar) {
-        <div class="gw-toolbar" [hidden]="welcome">
-          <ng-container *ngTemplateOutlet="sidebarControls"></ng-container>
-          <span class="gw-divider gw-divider--vertical"></span>
-        </div>
-      }
       @if (welcome) {
         <span class="gw-logo"
           ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name"
@@ -37,11 +19,13 @@
             [attr.aria-label]="'Back to ' + parent"
             ><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>{{ parent }}</a
           >
-          <svg lucideIcon="chevron-right" class="gw-icon studio-path gw-icon--sm"></svg>
+          @if (!desktopTitlebar) {
+            <svg lucideIcon="chevron-right" class="gw-icon studio-path gw-icon--sm"></svg>
+          }
         }
-        <span class="gw-text-h3 gw-truncate">{{
-          page === 'settings' ? 'Settings' : run ? run.repository || 'Quick chat' : title()
-        }}</span>
+        @if (!desktopTitlebar) {
+          <span class="gw-text-h3 gw-truncate">{{ pageTitle }}</span>
+        }
       }
     </div>
     <div class="gw-titlebar__actions">
@@ -72,10 +56,11 @@
       ></button>
       @if (run) {
         <button
-          class="gw-btn gw-btn--ghost gw-btn--sm"
+          class="gw-btn gw-btn--ghost gw-btn--sm workspace-browser-toggle"
+          aria-label="Browser"
           (click)="browser = !browser; panel = false"
           [attr.aria-expanded]="browser"
-          ><svg lucideIcon="globe" class="gw-icon"></svg> Browser</button
+          ><svg lucideIcon="globe" class="gw-icon"></svg><span>Browser</span></button
         >
         <button
           class="gw-btn gw-btn--ghost gw-btn--icon"
@@ -86,13 +71,24 @@
         ></button>
       }
     </div>
+    @if (desktopTitlebar && !welcome) {
+      <span class="gw-titlebar__title">{{ pageTitle }}</span>
+    }
   </header>
   <div class="gw-sidebar" id="gw-sidebar">
-    @if (!desktopTitlebar) {
-      <div class="gw-sidebar__header">
-        <ng-container *ngTemplateOutlet="sidebarControls"></ng-container>
-      </div>
-    }
+    <div class="gw-sidebar__header">
+      <a class="gw-logo" href="#home" aria-label="GateRook home"
+        ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name">GateRook</span></a
+      >
+      <button
+        class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
+        gwSidebarToggle
+        aria-label="Collapse sidebar"
+        aria-expanded="true"
+        aria-controls="gw-sidebar"
+        ><svg lucideIcon="panel-left" class="gw-icon"></svg
+      ></button>
+    </div>
     <nav class="gw-sidebar__body gw-nav" aria-label="Workspace">
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">

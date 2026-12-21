@@ -53,7 +53,7 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
-  it('shares one desktop titlebar between navigation and workspace actions', async () => {
+  it('keeps the logo and toggle in the sidebar and the desktop title separate from both action groups', async () => {
     vi.stubGlobal('workspaceTitlebar', true);
     const fixture = TestBed.createComponent(Workspace);
     const root = fixture.componentInstance;
@@ -62,27 +62,38 @@ describe('Workspace', () => {
     const host = fixture.nativeElement as HTMLElement;
     const bar = host.querySelector('.gw-titlebar')!;
     expect(host.classList.contains('workspace-desktop')).toBe(true);
-    expect(host.querySelector('.gw-sidebar__header')).toBeNull();
-    expect(bar.querySelector('a[aria-label="GateRook home"]')?.getAttribute('href')).toBe('#home');
-    expect(bar.querySelector('.gw-truncate')?.textContent).toBe('Home');
-    const toggle = bar.querySelector<HTMLButtonElement>('[aria-controls="gw-sidebar"]')!;
+    const sidebar = host.querySelector('#gw-sidebar .gw-sidebar__header')!;
+    expect(sidebar.querySelector('a[aria-label="GateRook home"]')?.getAttribute('href')).toBe('#home');
+    expect(bar.querySelector('.gw-logo, .gw-sidebar__toggle')).toBeNull();
+    expect(bar.querySelector(':scope > .gw-titlebar__title')?.textContent).toBe('Home');
+    const toggle = sidebar.querySelector<HTMLButtonElement>('[aria-controls="gw-sidebar"]')!;
     toggle.click();
     expect(host.querySelector('.gw-shell')?.hasAttribute('data-collapsed')).toBe(true);
     expect(toggle.getAttribute('aria-label')).toBe('Expand sidebar');
     bar.querySelector<HTMLButtonElement>('#workspace-search')!.click();
     expect(root.dialog).toBe('Search workspace');
+    root.go('chats');
+    await vi.waitFor(() => expect(root.page).toBe('chats'));
+    fixture.detectChanges();
+    expect(bar.querySelector('.gw-titlebar__drag a')?.getAttribute('href')).toBe('#home');
+    expect(bar.querySelector('.studio-path')).toBeNull();
+    expect(bar.querySelector(':scope > .gw-titlebar__title')?.textContent).toBe('Chats');
     root.go('welcome');
     await vi.waitFor(() => expect(root.page).toBe('welcome'));
     fixture.detectChanges();
-    expect(toggle.closest('[hidden]')).not.toBeNull();
+    expect(bar.querySelector('.gw-titlebar__title')).toBeNull();
+    expect(bar.querySelector('.gw-logo')).not.toBeNull();
     expect(bar.querySelector('[aria-label="Appearance"]')).not.toBeNull();
   });
-  it('keeps navigation in the sidebar outside the desktop window', async () => {
+  it('keeps the inline breadcrumb outside the desktop window', async () => {
+    history.replaceState(null, '', '#chats');
     const fixture = TestBed.createComponent(Workspace);
-    await vi.waitFor(() => expect(fixture.componentInstance.page).toBe('home'));
+    await vi.waitFor(() => expect(fixture.componentInstance.page).toBe('chats'));
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
     expect(host.classList.contains('workspace-desktop')).toBe(false);
+    expect(host.querySelector('.gw-titlebar__title')).toBeNull();
+    expect(host.querySelector('.gw-titlebar__drag .studio-path + .gw-truncate')?.textContent).toBe('Chats');
     expect(host.querySelectorAll('[aria-controls="gw-sidebar"]')).toHaveLength(1);
     expect(host.querySelector('.gw-sidebar__header .gw-sidebar__toggle')).not.toBeNull();
   });
