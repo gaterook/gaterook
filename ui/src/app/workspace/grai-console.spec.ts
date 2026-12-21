@@ -1,10 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraiConsole } from './grai-console';
-import { workspaceIcons } from './icons';
 
 describe('GRAI console', () => {
-  const bounds = { x: 220, y: 90, width: 700, height: 550 };
+  const bounds = { x: 220, y: 56, width: 700, height: 584 };
   const call = vi.fn<NonNullable<Window['workspaceGrai']>>();
   let resize: () => void;
   let fail: (code: string) => void;
@@ -13,7 +12,7 @@ describe('GRAI console', () => {
   const unsubscribe = vi.fn();
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [GraiConsole], providers: [workspaceIcons()] });
+    TestBed.configureTestingModule({ imports: [GraiConsole] });
     vi.stubGlobal('workspaceGrai', call.mockResolvedValue({ value: true }));
     vi.stubGlobal('onGraiFailure', (listener: typeof fail) => {
       fail = listener;
@@ -65,13 +64,21 @@ describe('GRAI console', () => {
     f.detectChanges();
     resize();
     expect(call).toHaveBeenCalledTimes(1);
-    const focus = f.nativeElement.querySelector('[aria-label^="Focus GRAI"]');
-    focus.click();
-    expect(call).toHaveBeenLastCalledWith('focus');
-    blur();
-    expect(document.activeElement).toBe(focus);
-    f.nativeElement.querySelector('[aria-label="Reload GRAI console"]').click();
-    expect(call).toHaveBeenLastCalledWith('reload', bounds);
+    const sidebarLink = document.createElement('a');
+    sidebarLink.id = 'grai';
+    sidebarLink.href = '#grai';
+    document.body.append(sidebarLink);
+    try {
+      const viewport = f.nativeElement.querySelector('#web-page');
+      expect(f.nativeElement.querySelector('header, button, a')).toBeNull();
+      expect(viewport.tabIndex).toBe(0);
+      viewport.focus();
+      expect(call).toHaveBeenLastCalledWith('focus');
+      blur();
+      expect(document.activeElement).toBe(sidebarLink);
+    } finally {
+      sidebarLink.remove();
+    }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('close');
     expect(unsubscribe).toHaveBeenCalledTimes(3);
@@ -98,7 +105,7 @@ describe('GRAI console', () => {
       vi.spyOn(
         f.componentInstance.viewport().nativeElement,
         'getBoundingClientRect',
-      ).mockReturnValue(new DOMRect(220, 90, 618.5, 500.3));
+      ).mockReturnValue(new DOMRect(bounds.x, bounds.y, 618.5, 500.3));
       resize();
       expect(call).toHaveBeenLastCalledWith('show', { ...bounds, width: 618, height: 500 });
     } finally {

@@ -42,7 +42,7 @@ export function graiRequest(
   );
 }
 
-// Reserve space for both GateRook navigation and the console toolbar, including when zoomed.
+// Keep the workspace sidebar and title bar outside the native view at every zoom level.
 export function graiBounds(
   value: unknown,
   width: number,
@@ -60,7 +60,7 @@ export function graiBounds(
   }
   if (
     r.x < 48 * zoom ||
-    r.y < 80 * zoom ||
+    r.y < Math.round(56 * zoom) ||
     r.width < 20 ||
     r.height < 20 ||
     r.x + r.width > width + 1 ||

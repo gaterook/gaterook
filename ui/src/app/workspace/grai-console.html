@@ -1,33 +1,13 @@
-<header class="studio-web-nav gw-toolbar">
-  <h1 class="gw-text-h3">GRAI console</h1>
-  <div class="gw-toolbar__end">
-    <a class="gw-btn gw-btn--sm gw-btn--ghost" href="#settings/grai">
-      <svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Status &amp; indexing
-    </a>
-    <button
-      type="button"
-      class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
-      [disabled]="!available() || loading() || !!error()"
-      aria-label="Reload GRAI console"
-      title="Reload GRAI console"
-      (click)="reload()"
-    >
-      <svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm"></svg>
-    </button>
-    <button
-      #focusButton
-      type="button"
-      class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
-      [disabled]="!available() || loading() || !!error()"
-      aria-label="Focus GRAI console. Press Shift+Escape to return to GateRook."
-      title="Focus GRAI console · Shift+Esc to return"
-      (click)="focus()"
-    >
-      <svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>
-    </button>
-  </div>
-</header>
-<div #viewport id="web-page">
+<h1 id="grai-heading" class="gw-sr-only">GRAI console</h1>
+<div
+  #viewport
+  id="web-page"
+  role="region"
+  aria-labelledby="grai-heading"
+  aria-description="Press Shift+Escape to return to the GateRook sidebar."
+  [attr.tabindex]="available() && !loading() && !error() ? 0 : null"
+  (focus)="focus()"
+>
   @if (!available() && (checking() || status().state === 'checking')) {
     <div class="studio-web-start" role="status"><span class="gw-spinner"></span>Checking GRAI…</div>
   } @else if (!available() || error()) {

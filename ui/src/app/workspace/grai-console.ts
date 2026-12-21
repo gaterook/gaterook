@@ -10,7 +10,6 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { GwIcon } from '../kit/icons';
 import { type Status } from './model';
 
 interface Bounds {
@@ -47,7 +46,6 @@ function failureMessage(code?: string) {
 
 @Component({
   selector: 'gw-grai-console',
-  imports: [GwIcon],
   host: { class: 'studio-web-content', '[style.height.%]': '100' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './grai-console.html',
@@ -61,7 +59,6 @@ export class GraiConsole {
   readonly error = signal('');
   readonly pairing = signal('');
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
-  readonly focusButton = viewChild.required<ElementRef<HTMLButtonElement>>('focusButton');
   private generation = 0;
   private visible?: Bounds;
 
@@ -83,7 +80,7 @@ export class GraiConsole {
     const stopPairing = window.onGraiPairing?.((code) => {
       if (this.loading()) this.pairing.set(/^\d{6}$/.test(code) ? code : '');
     });
-    const stopBlur = window.onGraiBlur?.(() => this.focusButton().nativeElement.focus());
+    const stopBlur = window.onGraiBlur?.(() => document.getElementById('grai')?.focus());
 
     // Native views sit above HTML. Never let the console cover a workspace dialog
     // or the expanded sidebar, even if it is still signing in.
@@ -139,7 +136,7 @@ export class GraiConsole {
     // A compact sidebar expands on hover without moving the workspace content.
     // Keep its controls clickable while the console opens beside it.
     const x = Math.ceil(Math.max(56, area.left, sidebar?.right ?? 0));
-    const y = Math.ceil(Math.max(80, area.top));
+    const y = Math.ceil(Math.max(56, area.top));
     const width = Math.floor(Math.min(area.right, window.innerWidth)) - x;
     const height = Math.floor(Math.min(area.bottom, window.innerHeight)) - y;
     if (
