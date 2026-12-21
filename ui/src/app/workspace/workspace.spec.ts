@@ -363,12 +363,14 @@ describe('Workspace', () => {
     });
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: fast, effort: 'high' });
   });
-  it('refreshes an empty model list once while open and keeps the unsent choice across a catalog refresh', async () => {
+  it('loads a missing catalog once without scanning the other apps', async () => {
     snapshot.connected = { cursor: true };
     const { root, host, fixture } = await composerWith([cursor]);
-    let finish!: (result: { value: Agent[] }) => void;
-    const pending = new Promise<{ value: Agent[] }>(resolve => { finish = resolve; });
-    const scan = vi.fn(() => pending);
+    let finish!: (result: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn(() => pending);
+    window.workspace!['agent.models'] = refresh;
+    const scan = vi.fn();
     window.workspace!['agent.list'] = scan;
     const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
     const toggle = () => { trigger.click(); fixture.detectChanges(); };
@@ -379,26 +381,100 @@ describe('Workspace', () => {
     });
     toggle();
     toggle();
-    finish({ value: [{ ...cursor, models: ['composer-3[]'] }] });
+    finish({ value: { ...cursor, models: ['composer-3[]'] } });
     await vi.waitFor(() => {
       fixture.detectChanges();
-      expect(root.scanning).toBe(false);
+      expect(root.app?.models).toEqual(['composer-3[]']);
     });
     host.querySelector<HTMLButtonElement>('[data-value="composer-3[]"]')!.click();
     fixture.detectChanges();
     expect(trigger.textContent).toContain('Composer 3');
     expect(host.querySelector('.effort-entry')).toBeNull();
-    expect(scan).toHaveBeenCalledTimes(1);
-    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    expect(scan).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+  });
+  it('serves models instantly for 55 minutes and swaps labels and settings together in the background', async () => {
+    snapshot.connected = { cursor: true };
+    const model = 'composer-3[]';
+    const now = Date.now();
+    const { root, host, fixture } = await composerWith([{
+      ...cursor, models: [model], modelsCheckedAt: now, modelEfforts: { [model]: ['low'] },
+    }]);
+    root.chooseModel(root.app!, model, 'low');
+    let finish!: (result: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn(() => pending);
+    window.workspace!['agent.models'] = refresh;
+    const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
+    const toggle = () => { trigger.click(); fixture.detectChanges(); };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 55 * 60_000 - 1);
     try {
       toggle();
-      expect(scan).toHaveBeenCalledTimes(2);
+      expect(refresh).not.toHaveBeenCalled();
+      toggle();
+      clock.mockReturnValue(now + 55 * 60_000);
+      toggle();
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+      expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
       expect(trigger.textContent).toContain('Composer 3');
+      expect(root.efforts).toEqual(['low']);
+      finish({ value: {
+        ...cursor, models: [model, 'grok-4.7[]'], modelLabels: { [model]: 'New Composer' },
+        modelEfforts: { [model]: ['low', 'high'] },
+      } });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(trigger.textContent).toContain('New Composer');
+      });
+      expect(root.efforts).toEqual(['low', 'high']);
+      expect(root.draft).toMatchObject({ model, effort: 'low' });
+      expect(host.querySelector('[data-value="grok-4.7[]"]')).not.toBeNull();
     } finally {
-      later.mockRestore();
+      clock.mockRestore();
     }
-    await vi.waitFor(() => expect(root.scanning).toBe(false));
-    expect(root.draft.model).toBe('composer-3[]');
+  });
+  it('keeps choices on transient failure until one hour, then blocks expired choices without losing the draft', async () => {
+    snapshot.connected = { cursor: true };
+    const model = 'composer-3[]';
+    const now = Date.now();
+    snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model, text: 'Review this' };
+    const { root, host, fixture } = await composerWith([{ ...cursor, models: [model], modelsCheckedAt: now }]);
+    window.workspace!['agent.models'] = async () => ({ error: 'BUSY' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000 - 1);
+    try {
+      await root.refreshModels();
+      expect(root.modelOptions(root.app!)).toHaveLength(1);
+      clock.mockReturnValue(now + 60 * 60_000);
+      await root.refreshModels();
+      fixture.detectChanges();
+      expect(host.querySelector('[data-value="composer-3[]"]')).toBeNull();
+      expect(host.querySelector('.picker-main [role="status"]')?.textContent).toContain('Models unavailable');
+      await root.send();
+      expect(send).not.toHaveBeenCalled();
+      expect(root.error).toContain('expired');
+      expect(root.draft).toMatchObject({ model, text: 'Review this' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('discards late model responses after account discovery and rejects a mismatched account', async () => {
+    snapshot.connected = { cursor: true };
+    const { root } = await composerWith([cursor]);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    window.workspace!['agent.models'] = async () => {
+      await pending;
+      return { value: { ...cursor, models: ['old-1[]'] } };
+    };
+    const refresh = root.refreshModels();
+    window.workspace!['agent.list'] = async () => ({ value: [{ ...cursor, account: 'new@example.org' }] });
+    await root.scan();
+    finish();
+    await refresh;
+    expect(root.app).toMatchObject({ account: 'new@example.org', models: [] });
+    await root.refreshModels();
+    expect(root.app).toBeUndefined();
+    expect(root.error).toContain('reconnect');
   });
   it('blocks stale launch variants but recognizes equivalent Cursor parameters in the current catalog', async () => {
     snapshot.connected = { cursor: true };

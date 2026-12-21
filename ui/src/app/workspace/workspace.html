@@ -1665,6 +1665,7 @@
               </div>
             </div>
             @if (app; as selectedApp) {
+              @let models = modelOptions(selectedApp);
               <gw-model-picker
                 controlId="studio-model-picker"
                 [compact]="true"
@@ -1672,13 +1673,14 @@
                 [agent]="selectedApp.id === 'claude-desktop' ? 'claude-code' : selectedApp.id"
                 [accountId]="selectedApp.id + '/' + (selectedApp.account || '')"
                 [contextId]="draftID"
-                [options]="modelOptions(selectedApp)"
+                [options]="models"
+                [strictCatalog]="true"
                 [value]="draft.model"
                 [effort]="draft.effort"
                 [effortLevels]="efforts"
                 [disabled]="busy"
-                [loading]="scanning"
-                [note]="selectedApp.models?.length ? null : 'No models reported. Reopen the picker to refresh.'"
+                [loading]="!models.length && (scanning || refreshingModels.has(selectedApp))"
+                [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
                 (opened)="refreshModels()"
                 (picked)="chooseModel(selectedApp, $event, draft.effort)"
                 (effortPicked)="chooseModel(selectedApp, draft.model, $event)"

@@ -6,6 +6,10 @@ Prioritize security in every feature, fix, migration and operational change. Ide
 
 For credential transfers, authenticate both devices, verify the original issuer's signature over the exact contents, and check the current recipient, scope, version, expiry and revocation before releasing or using a package. Keep secrets out of logs, notifications, the renderer and coordination services. When authority or freshness cannot be verified, stop the sensitive operation and report an actionable error. Include tests for unauthorized access, tampering, stale data and revocation when changing those boundaries.
 
+## Performance and responsiveness
+
+Keep GateRook fast and responsive. Minimize startup time and the delay between a user action and visible feedback. Keep slow work off the UI thread, reuse valid results, coalesce duplicate requests and refresh data in the background when possible. Preserve account isolation and recheck authority before sensitive actions. Verify latency-sensitive changes with realistic data and slow or unavailable dependencies.
+
 ## Language
 
 All documentation and AI-authored repository content must be English only, including comments, docstrings, configuration explanations, commit messages, and pull request text. Translate imported prose without changing identifiers, technical meaning, or behavior. Preserve intentional Unicode test data. Do not edit existing Flyway migrations solely to translate comments: their exact bytes are part of the schema-history checksum contract. Chat replies may follow the user's language.

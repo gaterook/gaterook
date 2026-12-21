@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 type acpValue struct{ Value, Name string }
@@ -171,6 +172,17 @@ func (s *acpSession) catalog(ctx context.Context, scratch string) (modelCatalog,
 	return state.catalog(s.spec.id), nil
 }
 
+func cachedModels(binding string, now time.Time) modelCatalog {
+	if settings, ok := acpOptions.Load(binding); ok {
+		catalog := settings.(modelCatalog)
+		age := now.Sub(time.UnixMilli(catalog.ModelsCheckedAt))
+		if age >= 0 && age < time.Hour {
+			return catalog
+		}
+	}
+	return modelCatalog{}
+}
+
 // Discovery has neither a project nor a service channel. Cache only the
 // displayable choices for this verified profile, never session IDs or frames.
 func (s *acpSession) refreshModels(ctx context.Context, scratch string, app *App) {
@@ -183,6 +195,9 @@ func (s *acpSession) refreshModels(ctx context.Context, scratch string, app *App
 		return
 	}
 	if err == nil {
+		if len(catalog.Models) != 0 {
+			catalog.ModelsCheckedAt = time.Now().UnixMilli()
+		}
 		app.modelCatalog = catalog
 		acpOptions.Store(app.Binding, catalog)
 	}

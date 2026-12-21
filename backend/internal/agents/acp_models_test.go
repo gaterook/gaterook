@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const cursorOptions = `[
@@ -155,5 +156,24 @@ func TestCursorRollsBackRejectedVariant(t *testing.T) {
 	}
 	if err := s.configure(t.Context(), state); !errors.Is(err, protocolError) || !strings.Contains(sent.String(), `"value":"default"`) {
 		t.Fatal(err, sent.String())
+	}
+}
+
+func TestModelCacheExpiresWithItsSettingsAndNeverCrossesAccounts(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	account := t.Name()
+	defer acpOptions.Delete(account)
+	catalog := modelCatalog{ModelsCheckedAt: now.UnixMilli(), Models: []string{fast}, ModelLabels: map[string]string{fast: "Grok"}, ModelEfforts: map[string][]string{fast: {"high"}}}
+	acpOptions.Store(account, catalog)
+	app := App{ID: "cursor", Binding: account, Ready: true, modelCatalog: cachedModels(account, now.Add(55*time.Minute))}
+	s, _ := acpTranscript("cursor", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}`)
+	s.refreshModels(t.Context(), "/isolated", &app)
+	if app.ModelsCheckedAt != now.UnixMilli() || app.ModelLabels[fast] != "Grok" || !slices.Equal(app.ModelEfforts[fast], []string{"high"}) {
+		t.Fatal("transient failure lost or extended existing options")
+	}
+	for _, got := range []modelCatalog{cachedModels(account, now.Add(time.Hour)), cachedModels(account, now.Add(-time.Second)), cachedModels(account+"-other", now)} {
+		if len(got.Models)+len(got.ModelLabels)+len(got.ModelEfforts) != 0 {
+			t.Fatal("expired or foreign model options")
+		}
 	}
 }

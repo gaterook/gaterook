@@ -188,9 +188,7 @@ func (p providerSpec) discover(ctx context.Context, dir, binding string) App {
 		app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
 		app.Reason = ""
 		app.Ready = true
-		if settings, ok := acpOptions.Load(app.Binding); ok {
-			app.modelCatalog = settings.(modelCatalog)
-		}
+		app.modelCatalog = cachedModels(app.Binding, time.Now())
 		if binding == app.Binding {
 			agent.req.current = func() bool {
 				now, err := p.account(ctx, exe, dir)

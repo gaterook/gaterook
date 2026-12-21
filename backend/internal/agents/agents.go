@@ -18,10 +18,11 @@ import (
 )
 
 type modelCatalog struct {
-	ModelLabels  map[string]string   `json:"modelLabels,omitempty"`
-	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
-	Efforts      []string            `json:"efforts,omitempty"`
-	Models       []string            `json:"models,omitempty"`
+	ModelsCheckedAt int64               `json:"modelsCheckedAt,omitempty"`
+	ModelLabels     map[string]string   `json:"modelLabels,omitempty"`
+	ModelEfforts    map[string][]string `json:"modelEfforts,omitempty"`
+	Efforts         []string            `json:"efforts,omitempty"`
+	Models          []string            `json:"models,omitempty"`
 }
 
 type App struct {
@@ -178,19 +179,26 @@ func Discover(ctx context.Context, bindings map[string]string, selected ...strin
 	var work sync.WaitGroup
 	for i, id := range ids {
 		work.Go(func() {
-			if p, ok := providers[id]; ok && bindings[id] != "" {
-				// Only connected profiles need a catalog probe. Keep the scan
-				// inside the desktop request deadline, including account checks.
-				ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
-				defer cancel()
-				apps[i] = p.discover(ctx, privateProfile(id, selected...), bindings[id])
-				return
-			}
-			apps[i] = InspectApp(ctx, id, selected...)
+			apps[i] = DiscoverApp(ctx, id, bindings[id], selected...)
 		})
 	}
 	work.Wait()
 	return apps
+}
+
+// DiscoverApp refreshes one provider without making a model menu wait on
+// unrelated apps. Only a verified, connected ACP account gets a catalog probe.
+func DiscoverApp(ctx context.Context, id, binding string, selected ...string) App {
+	if p, ok := providers[id]; ok && binding != "" {
+		ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		return p.discover(ctx, privateProfile(id, selected...), binding)
+	}
+	app := InspectApp(ctx, id, selected...)
+	if app.Ready && len(app.Models) > 0 {
+		app.ModelsCheckedAt = time.Now().UnixMilli()
+	}
+	return app
 }
 
 func InspectApp(ctx context.Context, id string, selected ...string) App {

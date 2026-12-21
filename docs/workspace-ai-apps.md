@@ -28,6 +28,8 @@ Cursor shows the newest available version of each model family first. The list i
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
+GateRook keeps the available models and their settings in memory for up to one hour per account. Opening the list in the last five minutes displays the cached choices immediately and starts a background refresh. If the catalog expires before a refresh succeeds, reopen the picker to retry. The runner checks the selection again before starting a conversation.
+
 ## Access and recovery
 
 - A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.

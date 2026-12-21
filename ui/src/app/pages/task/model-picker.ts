@@ -60,6 +60,7 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   readonly agent = input.required<string>();
   readonly accountId = input.required<string>();
   readonly options = input.required<readonly AgentModelOption[]>();
+  readonly strictCatalog = input(false);
   readonly value = input.required<string>();
   readonly defaultModel = input('');
   readonly contextId = input('');
@@ -116,7 +117,7 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     if (!id) return DEFAULT_MODEL;
     if (this.agent() === 'cursor') {
       // A running conversation keeps its selected model when the account starts offering different variants.
-      return cursorModelOption(id, this.options()) ?? { id, label: id };
+      return cursorModelOption(id, this.options()) ?? (this.strictCatalog() ? undefined : { id, label: id });
     }
     return this.options().find(option => option.id === id);
   });

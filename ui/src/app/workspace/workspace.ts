@@ -36,7 +36,19 @@ import {
 } from './model';
 
 const NO_EFFORTS: readonly string[] = [];
-const MODEL_REFRESH_INTERVAL_MS = 60_000;
+const NO_MODELS: readonly AgentModelOption[] = [];
+const MODEL_TTL_MS = 60 * 60_000;
+const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
+
+function modelAge(app: Agent) {
+  const now = Date.now();
+  const age = now - (app.modelsCheckedAt ?? now);
+  return age >= 0 ? age : Infinity;
+}
+
+function withCatalogTime(app: Agent) {
+  return { ...app, modelsCheckedAt: app.modelsCheckedAt ?? Date.now() };
+}
 
 interface AppOperation {
   action: 'connect' | 'disconnect' | 'install' | 'locate' | 'refresh';
@@ -112,6 +124,7 @@ export class Workspace {
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
   apps: Agent[] = [];
   private readonly catalogs = new WeakMap<Agent, AgentModelOption[]>();
+  readonly refreshingModels = new WeakSet<Agent>();
   draft = blank();
   draftID = 'launch';
   files: Attachment[] = [];
@@ -195,7 +208,6 @@ export class Workspace {
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
-  private lastScan = 0;
   scan() {
     if (this.discovery) {
       this.scanAgain = true;
@@ -203,9 +215,36 @@ export class Workspace {
     }
     return (this.discovery = this.scanApps());
   }
-  refreshModels() {
-    if (this.scanning || (this.app?.models?.length && Date.now() - this.lastScan < MODEL_REFRESH_INTERVAL_MS)) return;
-    void this.scan();
+  async refreshModels() {
+    const app = this.app;
+    if (!app || this.scanning || this.refreshingModels.has(app)) return;
+    if (app.models?.length && modelAge(app) < MODEL_REFRESH_AFTER_MS) return;
+    this.refreshingModels.add(app);
+    this.change.markForCheck();
+    try {
+      const next = withCatalogTime(await request<Agent>('agent.models', { id: app.id }));
+      // A full scan replaces the app objects, even if a new account uses the same runner.
+      if (this.scanning || !this.apps.includes(app) || !this.linked(app)) return;
+      if (next.id !== app.id || next.account !== app.account || !this.linked(next)) {
+        this.invalidateModels(app);
+      } else if (modelAge(next) < MODEL_TTL_MS && modelAge(next) <= modelAge(app)) {
+        this.apps = this.apps.map(a => a === app ? next : a);
+      }
+    } catch (error) {
+      // A temporary failure leaves the old catalog usable only until its original expiry.
+      if (error instanceof Error && 'code' in error && ['DENIED', 'AUTH_REQUIRED', 'STALE'].includes(String(error.code))) {
+        this.invalidateModels(app);
+      }
+    } finally {
+      this.refreshingModels.delete(app);
+      this.change.markForCheck();
+    }
+  }
+  private invalidateModels(app: Agent) {
+    if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
+    this.apps = this.apps.map(a => a === app
+      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      : a);
   }
   private async scanApps() {
     this.scanning = true;
@@ -213,12 +252,11 @@ export class Workspace {
     do {
       this.scanAgain = false;
       await this.attempt(async () => {
-        this.apps = (await request<Agent[]>('agent.list')).sort(
+        this.apps = (await request<Agent[]>('agent.list')).map(withCatalogTime).sort(
           (a, b) => catalog.indexOf(a.id) - catalog.indexOf(b.id),
         );
       });
     } while (this.scanAgain);
-    this.lastScan = Date.now();
     this.discovery = undefined;
     this.scanning = false;
     this.change.markForCheck();
@@ -422,6 +460,7 @@ export class Workspace {
     this.edited();
   }
   modelOptions(app: Agent) {
+    if (modelAge(app) >= MODEL_TTL_MS) return NO_MODELS;
     let options = this.catalogs.get(app);
     if (!options) {
       const labels = app.modelLabels;
@@ -446,6 +485,7 @@ export class Workspace {
   }
   chooseModel(app: Agent, model: string, effort: string) {
     if (this.run || app !== this.app || this.busy) return;
+    if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
     // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
@@ -456,7 +496,7 @@ export class Workspace {
   }
   get efforts() {
     const a = this.app;
-    if (!a) return NO_EFFORTS;
+    if (!a || modelAge(a) >= MODEL_TTL_MS) return NO_EFFORTS;
     const id = this.offeredModel(a, this.draft.model);
     if (a.modelEfforts && Object.hasOwn(a.modelEfforts, id)) {
       return a.modelEfforts[id] ?? NO_EFFORTS;
@@ -1090,6 +1130,10 @@ export class Workspace {
     }
     if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
       this.error = 'Check the repository and selected branch.';
+      return;
+    }
+    if (!r && (d.model || d.effort) && modelAge(this.app) >= MODEL_TTL_MS) {
+      this.error = 'The model list expired. Open the model picker to refresh your selection.';
       return;
     }
     const model = r ? r.model : this.offeredModel(this.app, d.model);

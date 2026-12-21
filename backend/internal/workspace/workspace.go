@@ -204,6 +204,31 @@ func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) 
 	return issue, nil
 }
 
+// Model discovery runs outside the workspace lock. Recheck the binding
+// before returning a slow result so a disconnect cannot restore old choices.
+func (s *Service) agentModels(ctx context.Context, id string, discover func(context.Context, string, string, ...string) agents.App) (agents.App, error) {
+	st, _, err := s.read()
+	if err != nil {
+		return agents.App{}, err
+	}
+	binding := st.Bindings[id]
+	if !st.Connected[id] || binding == "" {
+		return agents.App{}, denied
+	}
+	app := discover(ctx, id, binding, filepath.Join(s.Root, "profiles", "codex"))
+	st, _, err = s.read()
+	if err != nil {
+		return agents.App{}, err
+	}
+	if !st.Connected[id] || st.Bindings[id] != binding || app.ID != id || app.CanSignIn || app.Binding != "" && app.Binding != binding {
+		return agents.App{}, stale
+	}
+	if !app.Ready || app.Binding == "" || len(app.Models) == 0 {
+		return agents.App{}, errors.New("UNAVAILABLE")
+	}
+	return app, nil
+}
+
 func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any, error) {
 	switch m {
 	case "private.integration.signin":
@@ -250,6 +275,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return migration.Archive(s.DB, input.ID, input.Cursor)
+	case "agent.models":
+		var req struct{ ID string }
+		if ipc.Decode(b, &req) != nil || req.ID == "" {
+			return nil, invalid
+		}
+		return s.agentModels(ctx, req.ID, agents.DiscoverApp)
 	case "private.agent.inspect":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || !slices.Contains([]string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}, req.ID) {
