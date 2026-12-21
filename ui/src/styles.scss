@@ -19,34 +19,50 @@ gw-root.workspace-desktop {
 
   .gw-shell.gw-studio .gw-titlebar {
     height: var(--workspace-titlebar-height);
-    padding-inline: 0 var(--gw-space-2);
+    padding-inline: 0;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
 
-    .gw-toolbar {
-      flex: none;
-      flex-wrap: nowrap;
+    .gw-titlebar__drag {
+      anchor-name: --workspace-back;
     }
 
-    // Collapsing the sidebar must not move its toggle or resize the window logo.
-    .gw-sidebar__toggle {
-      margin-inline-start: 0;
+    .gw-titlebar__actions {
+      anchor-name: --workspace-actions;
     }
 
-    .gw-logo__name {
-      font-size: var(--gw-type-h2-size);
-      line-height: var(--gw-type-h2-line);
-      letter-spacing: var(--gw-type-h2-tracking);
+    // Center across the window. At extreme zoom keep space for text beside the window buttons.
+    .gw-titlebar__title {
+      --side: max(anchor-size(--workspace-back width), anchor-size(--workspace-actions width));
+      position: absolute;
+      grid-column: 1 / -1;
+      inset-inline: min(var(--side), 100% - var(--side) - var(--gw-space-16)) var(--side);
     }
 
-    @media (width < 960px) {
-      .gw-toolbar .gw-logo__name {
-        display: none;
+    @media (width < 1120px) {
+      .gw-titlebar__actions {
+        gap: var(--gw-space-1);
+      }
+
+      .workspace-browser-toggle {
+        width: var(--gw-size-control-sm);
+        padding-inline: 0;
+
+        span {
+          display: none;
+        }
       }
     }
 
     // The compact kit layout clears the insets on both inner groups.
     @media (width < 640px) {
-      padding-left: calc(var(--gw-space-1) + env(titlebar-area-x, 0px));
-      padding-right: calc(var(--gw-space-1) + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+      .gw-titlebar__drag {
+        padding-left: calc(var(--gw-space-1) + env(titlebar-area-x, 0px));
+      }
+
+      .gw-titlebar__actions {
+        gap: 0;
+        padding-right: calc(var(--gw-space-1) + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+      }
     }
   }
 }
