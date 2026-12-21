@@ -132,11 +132,13 @@ export class Core {
     const ms =
       method === 'private.migration.transfer'
         ? 235000
-        : method === 'agent.connect' || method === 'private.integration.signin'
-          ? 200000
-          : method === 'private.agent.install'
-            ? 120000
-            : 45000;
+        : method === 'private.services.console'
+          ? 90000
+          : method === 'agent.connect' || method === 'private.integration.signin'
+            ? 200000
+            : method === 'private.agent.install'
+              ? 120000
+              : 45000;
     this.write({
       id,
       method,

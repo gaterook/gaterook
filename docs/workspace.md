@@ -24,6 +24,12 @@ The first window opens maximized within the available work area. This developmen
 5. Start a chat or launch work from a ticket. A request for direct access or automatic edits opens a system confirmation. The managed file tools support text. The embedded browser is available in the conversation. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
 6. Inspect the changes for each repository. A local merge requires the reviewed commit and a clean, unchanged target that can fast-forward. A GitHub pull request requires an already published branch. Review the exact head, base, title and body before confirming. The Dev and Production checklists record human observations. They run no deployments.
 
+## Manage GRAI
+
+Choose **GRAI** in the left sidebar to manage connections, AI app access and approvals inside GateRook. **Status & indexing** opens **Settings → GRAI**. Use **Focus GRAI console** to move the keyboard into the console and **Shift+Escape** to return. Leaving the page, locking the screen or suspending the computer closes the isolated session.
+
+Embedded sign-in requires macOS and a signed GRAI CLI and daemon that both support the desktop console. The original 0.7.1 release lacks this capability. When launched with `npm run run:v3`, GateRook displays six digits when opening a session. Only enter them in the GRAI dialog if you just opened the console and recognize the displayed core path. GateRook sends the single-use sign-in ticket directly to the local daemon. The workspace page never receives it.
+
 ## Check a migration copy
 
 Close the source application before copying a profile. Keep the original and the backup offline and private. A profile can include credential material, local sessions, logs and repository paths. Do not put it in Git. Use a disposable, owner-only copy for each test. The inspector expects an absolute path.

@@ -61,6 +61,42 @@ describe('Workspace', () => {
       expect(fixture.nativeElement.querySelector('#workspace-version')?.textContent).toBe('GateRook 3.0.0');
     });
   });
+  it('opens GRAI from the sidebar even in a project and keeps indexing in Settings', async () => {
+    snapshot.folders = { src: 'Sample repository' };
+    snapshot.projects = [
+      { id: 'project', name: 'Sample', folders: ['src'], sources: [], keyword: '', memory: '', revision: 1 },
+    ];
+    const external = vi.fn();
+    window.workspace!['services.open'] = external;
+    history.replaceState(null, '', '#project/project');
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(root.project?.name).toBe('Sample'));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('.gw-titlebar #grai')).toBeNull();
+    const link = host.querySelector<HTMLAnchorElement>('#gw-sidebar a#grai')!;
+    expect(link.getAttribute('aria-label')).toBe('GRAI offline');
+    link.click();
+    await vi.waitFor(() => expect(root.page).toBe('grai'));
+    fixture.detectChanges();
+    expect(link.getAttribute('aria-current')).toBe('page');
+    expect(host.querySelector('main h1')?.textContent).toBe('GRAI console');
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(root.results.find((row) => row[1] === 'GRAI')?.[0]).toBe('grai');
+    host.querySelector<HTMLAnchorElement>('main a[href="#settings/grai"]')!.click();
+    await vi.waitFor(() => expect(root.path).toBe('settings/grai'));
+    fixture.detectChanges();
+    expect(host.querySelector('gw-grai-console')).toBeNull();
+    const manage = Array.from(host.querySelectorAll<HTMLButtonElement>('main button')).find(
+      (button) => button.textContent?.trim() === 'Manage',
+    );
+    manage!.click();
+    expect(root.dialog).toBe('Repository indexing');
+    expect(root.indexFolder).toBe('src');
+    expect(external).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
   it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {
     const status = vi.fn(async () => ({
       value: { state: 'authorization', version: '0.7.1', count: 0, message: 'Restore access in GRAI.' },

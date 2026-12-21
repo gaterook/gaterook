@@ -10,6 +10,8 @@ test('renderer can inspect GRAI but cannot enroll a workspace client', () => {
   assert(methods.has('services.refresh'));
   assert(!methods.has('services.connect'));
   assert(!methods.has('private.services.start'));
+  assert(!methods.has('private.services.console'));
+  assert(!methods.has('services.open'));
 });
 
 test('workspace uses a stable development Keychain identity and a separate profile across launches', () => {

@@ -63,3 +63,19 @@ contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: un
     ? ipcRenderer.invoke('workspace:browser', action, payload)
     : Promise.resolve({ error: 'DENIED' }),
 );
+
+contextBridge.exposeInMainWorld('workspaceGrai', (action: string, bounds?: unknown) =>
+  ['show', 'reload', 'focus', 'hide', 'close'].includes(action)
+    ? ipcRenderer.invoke('workspace:grai', action, bounds)
+    : Promise.resolve({ error: 'DENIED' }),
+);
+for (const event of ['Pairing', 'Failure', 'Blur']) {
+  contextBridge.exposeInMainWorld('onGrai' + event, (listener: (value: string) => void) => {
+    const channel = 'workspace:grai:' + event;
+    const receive = (_: Electron.IpcRendererEvent, value: string) => listener(value);
+    ipcRenderer.on(channel, receive);
+    return () => {
+      ipcRenderer.off(channel, receive);
+    };
+  });
+}

@@ -165,7 +165,7 @@ func TestFreshAutomaticInstallation(t *testing.T) {
 			}
 		}
 	}()
-	_, _, state := running(home, profile, true, func(s *localStatus) bool {
+	_, _, state := running(home, profile, version, true, func(s *localStatus) bool {
 		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
 	}, func() bool {
 		if run("daemon") != nil {
@@ -198,6 +198,12 @@ func TestTransitionCLIAndOwnerTransfer(t *testing.T) {
 		if bad.supportsImport() {
 			t.Fatal("accepted incompatible CLI")
 		}
+	}
+	local := v
+	local.Version += "+12.g1234abc"
+	local.GateRookConsole = 1
+	if !supportedBuild(local.Version, local.GateRookConsole) || local.supportsImport() {
+		t.Fatal("embedded sign-in must not authorize a service transfer")
 	}
 	release, ok := PauseStartup(t.Context())
 	if !ok {
