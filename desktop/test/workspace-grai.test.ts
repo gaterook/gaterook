@@ -56,14 +56,22 @@ test('console is confined to the same daemon and the sign-in header is only for 
 });
 
 test('view bounds preserve the workspace chrome and scale with zoom', () => {
-  const bounds = { x: 56, y: 104, width: 724, height: 456 };
+  const bounds = { x: 56, y: 40, width: 724, height: 520 };
   assert.deepEqual(graiBounds(bounds, 780, 560, 1), bounds);
-  assert.deepEqual(graiBounds(bounds, 975, 700, 1.25), { x: 70, y: 130, width: 905, height: 570 });
+  assert.deepEqual(graiBounds(bounds, 975, 700, 1.25), { x: 70, y: 50, width: 905, height: 650 });
+  assert.deepEqual(graiBounds(bounds, 936, 672, 1.2), { x: 67, y: 48, width: 869, height: 624 });
+  assert.equal(graiBounds(bounds, 624, 448, 0.8), undefined);
+  assert.deepEqual(graiBounds({ ...bounds, y: 50, height: 510 }, 624, 448, 0.8), {
+    x: 45,
+    y: 40,
+    width: 579,
+    height: 408,
+  });
   for (const patch of [
     { x: 0 },
-    { y: 12 },
+    { y: 39 },
     { x: -1 },
-    { height: 500 },
+    { height: 522 },
     { width: 800 },
     { width: null },
     { y: 1.2 },

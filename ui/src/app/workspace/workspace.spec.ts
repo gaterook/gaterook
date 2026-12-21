@@ -115,9 +115,13 @@ describe('Workspace', () => {
     await vi.waitFor(() => expect(root.page).toBe('grai'));
     fixture.detectChanges();
     expect(link.getAttribute('aria-current')).toBe('page');
-    expect(host.querySelector('main h1')?.textContent).toBe('GRAI console');
+    expect(host.querySelector('main h1.gw-sr-only')?.textContent).toBe('GRAI console');
+    expect(host.querySelector('gw-grai-console header')).toBeNull();
     expect(host.querySelector('dialog[open]')).toBeNull();
     expect(root.results.find((row) => row[1] === 'GRAI')?.[0]).toBe('grai');
+    host.querySelector<HTMLAnchorElement>('#gw-sidebar a[href="#settings"]')!.click();
+    await vi.waitFor(() => expect(root.path).toBe('settings'));
+    fixture.detectChanges();
     host.querySelector<HTMLAnchorElement>('main a[href="#settings/grai"]')!.click();
     await vi.waitFor(() => expect(root.path).toBe('settings/grai'));
     fixture.detectChanges();
