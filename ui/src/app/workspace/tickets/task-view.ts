@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, linkedSignal, signal } from '@angular/core';
 import { Issue, Provider, Sprint, failure } from './tickets-store';
 import { request } from '../client';
 
@@ -120,7 +120,16 @@ function validSaved(item: Saved): boolean {
 
 @Injectable({ providedIn: 'root' })
 export class TaskView {
-  readonly current = signal(empty());
+  readonly current = signal<Filter>({ ...empty(), choices: { assignees: ['You'] } });
+  readonly pageSize = signal(50);
+  readonly page = linkedSignal({
+    source: () => [this.current(), this.pageSize()],
+    computation: () => 1,
+  });
+  readonly mineByDefault = signal(true);
+  readonly defaultError = signal('');
+  readonly savingDefault = signal(false);
+  private defaultLoaded = false;
   readonly saved = signal<Saved[]>([]);
   readonly loading = signal(false);
   readonly writing = signal(false);
@@ -132,7 +141,11 @@ export class TaskView {
     this.loading.set(true);
     this.error.set('');
     try {
-      const value = (await request<unknown>('preferences.get', { id: 'filters' })) ?? [];
+      const [saved] = await Promise.all([
+        request<unknown>('preferences.get', { id: 'filters' }),
+        this.loadDefault(),
+      ]);
+      const value = saved ?? [];
       if (!Array.isArray(value) || !value.every(validSaved))
         throw new Error('Saved filters could not be verified.');
       this.saved.set(value);
@@ -141,6 +154,38 @@ export class TaskView {
       this.error.set(failure(e));
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private async loadDefault() {
+    if (this.defaultLoaded) return;
+    const initial = this.current();
+    try {
+      const mine = (await request<unknown>('preferences.get', { id: 'tasksMine' })) ?? true;
+      if (typeof mine !== 'boolean')
+        throw new Error('Could not verify the default assignee filter.');
+      this.mineByDefault.set(mine);
+      this.defaultLoaded = true;
+      if (!mine && this.current() === initial) this.update({ choices: {} });
+    } catch (e) {
+      this.defaultError.set(failure(e));
+    }
+  }
+
+  async saveDefault(mine: boolean) {
+    if (this.savingDefault()) return false;
+    this.savingDefault.set(true);
+    this.defaultError.set('');
+    try {
+      await request('preferences.save', { id: 'tasksMine', value: mine });
+      this.mineByDefault.set(mine);
+      this.defaultLoaded = true;
+      return true;
+    } catch (e) {
+      this.defaultError.set(failure(e));
+      return false;
+    } finally {
+      this.savingDefault.set(false);
     }
   }
 
@@ -200,6 +245,34 @@ interface Group {
   rows: Row[];
   active: number;
   done: number;
+}
+
+/** Slice in display order, retaining the full filtered sprint totals for its header. */
+export function taskPage(result: ReturnType<typeof groupTasks>, requested: number, size: number) {
+  const pages = Math.max(1, Math.ceil(result.total / size));
+  const page = Math.min(pages, Math.max(1, requested));
+  const start = (page - 1) * size;
+  const end = Math.min(start + size, result.total);
+  let offset = 0;
+  const groups = [];
+  for (const group of result.groups) {
+    const total = group.rows.length;
+    if (offset + total > start) {
+      const rows = group.rows.slice(Math.max(0, start - offset), end - offset);
+      groups.push({ ...group, total, rows });
+    }
+    offset += total;
+    if (offset >= end) break;
+  }
+  const numbers: (number | null)[] = [];
+  const first = Math.max(2, Math.min(page - 1, pages - 3));
+  const last = Math.min(pages - 1, first + 2);
+  numbers.push(1);
+  if (first > 2) numbers.push(first === 3 ? 2 : null);
+  for (let n = first; n <= last; n++) numbers.push(n);
+  if (last < pages - 1) numbers.push(last === pages - 2 ? pages - 1 : null);
+  if (pages > 1) numbers.push(pages);
+  return { groups, page, pages, numbers, from: result.total ? start + 1 : 0, to: end };
 }
 
 function sprintOrder(a: Sprint, b: Sprint) {

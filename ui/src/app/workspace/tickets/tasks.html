@@ -56,6 +56,38 @@
                 <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
               ><kbd class="gw-search__kbd">/</kbd>
             </div>
+            <div class="task-assignees" role="group" aria-label="Filter by assignee">
+              @for (person of quick().names; track person) {
+                @let label = person === 'You' ? 'Assigned to me' : person;
+                <button
+                  type="button"
+                  class="gw-avatar"
+                  [class]="person === 'Unassigned' ? '' : personTone(person)"
+                  [attr.aria-pressed]="filter().choices.assignees?.includes(person) || false"
+                  [attr.aria-label]="label"
+                  [title]="label"
+                  (click)="toggleChoice('assignees', person)"
+                >
+                  @if (person === 'Unassigned') {
+                    <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
+                  } @else {
+                    {{ initials(person === 'You' ? quick().account : person) }}
+                  }
+                </button>
+              }
+              @if (quick().extra) {
+                <button
+                  type="button"
+                  class="gw-avatar"
+                  aria-label="More assignees"
+                  title="More assignees"
+                  aria-haspopup="dialog"
+                  (click)="stage()"
+                >
+                  +{{ quick().extra }}
+                </button>
+              }
+            </div>
             @if (allGroups().length > 1 || filter().sprint) {
               <select
                 class="gw-select"
@@ -114,16 +146,16 @@
               </button>
             }
           </div>
-          @if (chips().length) {
+          @if (visibleChips().length) {
             <div class="gw-tag-list" role="group" aria-label="Applied filters">
-              @for (c of chips(); track c.key + c.value) {
+              @for (c of visibleChips(); track c.key + c.value) {
                 <span class="gw-tag gw-tag--brand"
                   ><span class="gw-tag__label">{{ c.name }} · {{ c.value }}</span>
                   <button
                     type="button"
                     class="gw-tag__remove"
                     [attr.aria-label]="'Remove ' + c.name + ' ' + c.value"
-                    (click)="remove(c.key, c.value)"
+                    (click)="toggleChoice(c.key, c.value)"
                   >
                     <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
                   </button>
@@ -170,7 +202,7 @@
         </button>
       </div>
     }
-    <section aria-label="Work">
+    <section #work aria-label="Work" tabindex="-1">
       <div class="studio-filters studio-task-status">
         <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
           @for (tab of tabs; track tab; let i = $index) {
@@ -208,6 +240,7 @@
           </button>
         }
       </div>
+      <ng-container *ngTemplateOutlet="pager; context: { $implicit: false }" />
       <div id="work-list" role="tabpanel" aria-label="Work items" [attr.aria-busy]="store.busy()">
         @for (g of groups(); track g.id; let n = $index) {
           <section class="studio-sprint">
@@ -221,7 +254,7 @@
               >
                 <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
                 <span class="gw-text-h3">{{ g.title }}</span
-                ><span class="gw-counter">{{ g.rows.length }}</span>
+                ><span class="gw-counter">{{ g.total }}</span>
                 @if (g.sprint; as sprint) {
                   <span
                     class="gw-badge gw-badge--sm"
@@ -235,12 +268,12 @@
                   >
                 }
                 <span class="studio-sprint-summary gw-text-caption gw-tabular gw-fg-muted">
-                  {{ summary(g.active, g.done, g.rows.length) }}
+                  {{ summary(g.active, g.done, g.total) }}
                   <span
                     class="gw-progress gw-progress--sm"
-                    [class.gw-progress--success]="g.done === g.rows.length"
+                    [class.gw-progress--success]="g.done === g.total"
                     aria-hidden="true"
-                    [style.--gw-progress]="(g.active + g.done) / g.rows.length"
+                    [style.--gw-progress]="(g.active + g.done) / g.total"
                     ><span class="gw-progress__bar"></span
                   ></span>
                 </span>
@@ -384,57 +417,203 @@
               {{
                 store.busy()
                   ? 'Loading tasks…'
-                  : filtered()
-                    ? 'No matching work'
-                    : store.warnings().length
-                      ? 'Tasks unavailable'
-                      : 'No tickets yet'
+                  : store.warnings().length && !store.issues().length
+                    ? 'Tasks unavailable'
+                    : onlyMine()
+                      ? more().length
+                        ? 'No tasks assigned to you in the loaded results'
+                        : 'No tasks assigned to you'
+                      : filtered()
+                        ? 'No matching work'
+                        : 'No tickets yet'
               }}
             </p>
             @if (filtered()) {
               <button type="button" class="gw-btn gw-btn--sm" (click)="clear()">
-                Clear filters
+                {{ onlyMine() ? 'Show all tasks' : 'Clear filters' }}
               </button>
             }
           </div>
         }
       </div>
+      @if (groups().length) {
+        <ng-container *ngTemplateOutlet="pager; context: { $implicit: true }" />
+      }
     </section>
   }
 </div>
-<dialog gwDialog #filters="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="filter-title">
+<ng-template #pager let-bottom>
+  @let p = page();
+  @if (p.pages > 1 || more().length || (!bottom && results().total > 25)) {
+    <nav class="gw-paginator" [attr.aria-label]="bottom ? 'Task pages below list' : 'Task pages'">
+      <div class="gw-toolbar">
+        <p class="gw-paginator__info" [attr.role]="bottom ? null : 'status'">
+          {{ p.from }}–{{ p.to }} of {{ results().total }}{{ more().length ? ' loaded' : '' }}
+        </p>
+        @if (!bottom && results().total > 25) {
+          <select
+            class="gw-select gw-select--sm"
+            aria-label="Tasks per page"
+            [ngModel]="view.pageSize()"
+            (ngModelChange)="view.pageSize.set($event)"
+          >
+            @for (size of [25, 50, 100]; track size) {
+              <option [ngValue]="size">{{ size }} per page</option>
+            }
+          </select>
+        }
+        @for (binding of more(); track binding.id) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            [disabled]="store.busy()"
+            [title]="binding.host"
+            (click)="loadMore(binding.id)"
+          >
+            @if (loadingMore() === binding.id) {
+              Loading…
+            } @else {
+              Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
+            }
+          </button>
+        }
+      </div>
+      @if (p.pages > 1) {
+        <div class="gw-paginator__controls">
+          <button
+            type="button"
+            class="gw-paginator__page"
+            aria-label="Previous page"
+            [disabled]="p.page === 1"
+            (click)="goTo(p.page - 1, bottom)"
+          >
+            <svg lucideIcon="chevron-left" class="gw-icon gw-icon--sm"></svg>
+          </button>
+          @for (n of p.numbers; track n ?? 'gap-' + $index) {
+            @if (n === null) {
+              <span class="gw-paginator__page" aria-hidden="true">…</span>
+            } @else {
+              <button
+                type="button"
+                class="gw-paginator__page"
+                [attr.aria-label]="'Page ' + n"
+                [attr.aria-current]="n === p.page ? 'page' : null"
+                (click)="goTo(n, bottom)"
+              >
+                {{ n }}
+              </button>
+            }
+          }
+          <button
+            type="button"
+            class="gw-paginator__page"
+            aria-label="Next page"
+            [disabled]="p.page === p.pages"
+            (click)="goTo(p.page + 1, bottom)"
+          >
+            <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
+          </button>
+        </div>
+      }
+    </nav>
+  }
+</ng-template>
+<dialog
+  gwDialog
+  #filters="gwDialog"
+  [gwDialogStatic]="view.savingDefault()"
+  class="gw-dialog gw-dialog--md"
+  aria-labelledby="filter-title"
+>
   <header class="gw-dialog__header">
     <h2 class="gw-dialog__title" id="filter-title">Filter tasks</h2>
   </header>
   <div class="gw-dialog__body">
-    <div class="studio-form">
-      @for (f of allChoices(); track f.key) {
-        @if (f.options.length) {
-          <section class="studio-task-options">
-            <h3 class="gw-text-h3">{{ f.name }}</h3>
-            <div class="gw-toolbar">
-              @for (option of f.options; track option) {
-                <button
-                  type="button"
-                  class="gw-btn gw-btn--sm"
-                  [attr.aria-pressed]="selected()[f.key]?.includes(option) || false"
-                  (click)="choose(f.key, option)"
-                >
-                  {{ option }}
-                </button>
-              }
-            </div>
-          </section>
+    @if (filters.isOpen()) {
+      <div class="studio-form">
+        <section class="studio-task-options">
+          <h3 class="gw-text-h3">Assignee</h3>
+          <label class="gw-checkbox">
+            <input
+              type="checkbox"
+              class="gw-checkbox__input"
+              [disabled]="view.loading() || view.savingDefault()"
+              [ngModel]="defaultMine()"
+              (ngModelChange)="changeDefault($event)"
+            />
+            <span class="gw-checkbox__control"></span>
+            <span class="gw-checkbox__label">Show only my tasks by default</span>
+          </label>
+          @if (view.defaultError()) {
+            <p role="alert" class="gw-field__error">{{ view.defaultError() }}</p>
+          }
+          @if (people().length > 6) {
+            <input
+              type="search"
+              class="gw-input"
+              placeholder="Find an assignee…"
+              aria-label="Find an assignee"
+              [ngModel]="findPerson()"
+              (ngModelChange)="findPerson.set($event)"
+            />
+          }
+          <div class="gw-toolbar">
+            @for (person of matchingPeople(); track person) {
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm"
+                [attr.aria-pressed]="selected().assignees?.includes(person) || false"
+                (click)="choose('assignees', person)"
+              >
+                {{ person }}
+              </button>
+            } @empty {
+              <span class="gw-fg-muted">No matching assignees</span>
+            }
+          </div>
+        </section>
+        @for (f of allChoices(); track f.key) {
+          @if (f.options.length) {
+            <section class="studio-task-options">
+              <h3 class="gw-text-h3">{{ f.name }}</h3>
+              <div class="gw-toolbar">
+                @for (option of f.options; track option) {
+                  <button
+                    type="button"
+                    class="gw-btn gw-btn--sm"
+                    [attr.aria-pressed]="selected()[f.key]?.includes(option) || false"
+                    (click)="choose(f.key, option)"
+                  >
+                    {{ option }}
+                  </button>
+                }
+              </div>
+            </section>
+          }
         }
-      }
-    </div>
+      </div>
+    }
   </div>
   <footer class="gw-dialog__footer">
     <button class="gw-btn gw-btn--ghost" type="button" (click)="selected.set({})">
       Clear selection
     </button>
-    <button class="gw-btn" type="button" (click)="filters.close()">Cancel</button>
-    <button class="gw-btn gw-btn--primary" type="button" (click)="apply()">Apply filters</button>
+    <button
+      class="gw-btn"
+      type="button"
+      [disabled]="view.savingDefault()"
+      (click)="filters.close()"
+    >
+      Cancel
+    </button>
+    <button
+      class="gw-btn gw-btn--primary"
+      type="button"
+      [disabled]="view.savingDefault()"
+      (click)="apply()"
+    >
+      Apply filters
+    </button>
   </footer>
 </dialog>
 <dialog gwDialog #saved="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="saved-title">

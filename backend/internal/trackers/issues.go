@@ -24,10 +24,15 @@ func (p person) name(self string) string {
 	if self != "" && self == p.identity() {
 		return "You"
 	}
-	if p.DisplayName != "" {
-		return p.DisplayName
+	name := p.DisplayName
+	if name == "" {
+		name = strings.TrimPrefix(p.Login, "@")
 	}
-	return strings.TrimPrefix(p.Login, "@")
+	// These labels have special meaning in the task assignee filter.
+	if self != "" && (name == "You" || name == "Unassigned") {
+		return name + " (user)"
+	}
+	return name
 }
 
 type githubIssue struct {
@@ -172,7 +177,15 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	return i, nil
 }
 
-func (c *client) list() (Page, error) {
+func (c *client) list(cursor string) (Page, error) {
+	grant, err := c.issueGrant()
+	if err != nil {
+		return Page{}, err
+	}
+	at, err := resumeIssues(cursor, grant)
+	if err != nil {
+		return Page{}, err
+	}
 	p := Page{Issues: []Issue{}}
 	sprint := ""
 	if c.Provider == "jira" {
@@ -191,83 +204,112 @@ func (c *client) list() (Page, error) {
 			p.Partial = true
 		}
 	}
+	// Bound network work and leave room for the IPC envelope. A position
+	// always points to the first result that the renderer has not received.
+	const budget = 720 << 10
 	seen := map[string]bool{}
 	size := 0
-	for _, scope := range c.Scopes {
-		if err := c.selectScope(scope, false); err != nil {
+pages:
+	for n := 0; n < 12 && at.scope < len(c.Scopes) && len(p.Issues) < 1000; n++ {
+		if scope := c.Scopes[at.scope]; n == 0 || scope != c.scope {
+			if err := c.selectScope(scope, false); err != nil {
+				return Page{}, err
+			}
+		}
+		rows, next, err := c.issueRows(at, sprint)
+		if err != nil {
 			return Page{}, err
 		}
-		token := ""
-		for page := 1; page <= 12; page++ {
-			var rows []Issue
-			more := false
-			if c.Provider == "github" {
-				var data []githubIssue
-				if err := c.call("GET", "/repos/"+scope+"/issues?sort=updated&state=all&per_page=100&page="+strconv.Itoa(page), nil, &data); err != nil {
-					return Page{}, err
-				}
-				for _, g := range data {
-					if g.PullRequest != nil {
-						continue
-					}
-					i, e := c.github(g, true)
-					if e != nil {
-						return Page{}, e
-					}
-					rows = append(rows, i)
-				}
-				more = len(data) == 100
-			} else {
-				params := url.Values{"jql": {"project = " + c.container + " ORDER BY updated DESC"}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels"}}
-				if sprint != "" {
-					params.Set("fields", params.Get("fields")+","+sprint)
-				}
-				if token != "" {
-					params.Set("nextPageToken", token)
-				}
-				var data struct {
-					Issues        []jiraIssue
-					NextPageToken string
-				}
-				if err := c.call("GET", "/rest/api/3/search/jql?"+params.Encode(), nil, &data); err != nil {
-					return Page{}, err
-				}
-				for _, j := range data.Issues {
-					i, e := c.jira(j, true, sprint)
-					if e != nil {
-						return Page{}, e
-					}
-					rows = append(rows, i)
-				}
-				if data.NextPageToken != "" && data.NextPageToken == token {
-					return Page{}, stale
-				}
-				token = data.NextPageToken
-				more = token != ""
+		if at.first != "" {
+			start := slices.IndexFunc(rows, func(row Issue) bool { return row.ID == at.first })
+			if start < 0 {
+				return Page{}, stale
 			}
-			for _, row := range rows {
-				if seen[row.ID] {
-					continue
-				}
-				seen[row.ID] = true
-				data, _ := json.Marshal(row)
-				size += len(data)
-				if len(p.Issues) >= 1000 || size > 720<<10 {
-					p.Partial = true
-					return p, nil
-				}
-				p.Issues = append(p.Issues, row)
-			}
-			if !more {
-				break
-			}
-			if page == 12 {
-				p.Partial = true
-			}
+			rows = rows[start:]
 		}
+		for _, row := range rows {
+			if seen[row.ID] {
+				continue
+			}
+			seen[row.ID] = true
+			data, err := json.Marshal(row)
+			if err != nil || len(data) > budget {
+				// A single oversized summary cannot fit even on an empty page.
+				p.Partial = true
+				continue
+			}
+			if len(p.Issues) >= 1000 || size+len(data) > budget {
+				at.first = row.ID
+				break pages
+			}
+			size += len(data)
+			p.Issues = append(p.Issues, row)
+		}
+		at = next
+	}
+	if at.scope < len(c.Scopes) {
+		p.Next = at.save(grant)
 	}
 	slices.SortStableFunc(p.Issues, func(a, b Issue) int { return strings.Compare(b.Revision, a.Revision) })
 	return p, nil
+}
+
+func (c *client) issueRows(at issuePosition, sprint string) ([]Issue, issuePosition, error) {
+	var rows []Issue
+	next := issuePosition{scope: at.scope + 1, page: 1}
+	if c.Provider == "github" {
+		var data []githubIssue
+		if err := c.call("GET", "/repos/"+c.scope+"/issues?sort=updated&state=all&per_page=100&page="+strconv.Itoa(at.page), nil, &data); err != nil {
+			return nil, next, err
+		}
+		for _, g := range data {
+			if g.PullRequest != nil {
+				continue
+			}
+			i, err := c.github(g, true)
+			if err != nil {
+				return nil, next, err
+			}
+			rows = append(rows, i)
+		}
+		if len(data) == 100 {
+			next = issuePosition{scope: at.scope, page: at.page + 1}
+		}
+		return rows, next, nil
+	}
+
+	params := url.Values{"jql": {"project = " + c.container + " ORDER BY updated DESC"}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels"}}
+	if sprint != "" {
+		params.Set("fields", params.Get("fields")+","+sprint)
+	}
+	if at.token != "" {
+		params.Set("nextPageToken", at.token)
+	}
+	var data struct {
+		Issues        []jiraIssue
+		NextPageToken string
+	}
+	if err := c.call("GET", "/rest/api/3/search/jql?"+params.Encode(), nil, &data); err != nil {
+		if at.token != "" && err == invalid {
+			// Jira may invalidate a previously accepted continuation.
+			return nil, next, stale
+		}
+		return nil, next, err
+	}
+	for _, j := range data.Issues {
+		i, err := c.jira(j, true, sprint)
+		if err != nil {
+			return nil, next, err
+		}
+		rows = append(rows, i)
+	}
+	if token := data.NextPageToken; token != "" {
+		if token == at.token || !visible(token, 8192) {
+			return nil, next, stale
+		}
+		next = issuePosition{scope: at.scope, token: token}
+	}
+	return rows, next, nil
 }
 
 func (c *client) path() string {

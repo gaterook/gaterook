@@ -1,5 +1,5 @@
 import { ticketIcons, initials, personTone } from './ticket-icons';
-import { DatePipe } from '@angular/common';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -24,6 +24,7 @@ import {
   empty,
   facets,
   groupTasks,
+  taskPage,
   signature,
   tabs,
   toggle,
@@ -34,7 +35,7 @@ import {
   selector: 'gw-tasks',
   providers: [ticketIcons],
   templateUrl: './tasks.html',
-  imports: [DatePipe, FormsModule, GwIcon, GwDialog],
+  imports: [DatePipe, FormsModule, GwIcon, GwDialog, NgTemplateOutlet],
   host: { '(window:keydown)': 'shortcut($event)' },
 })
 export class Tasks {
@@ -79,15 +80,17 @@ export class Tasks {
       assignments = this.assignments();
     const byId = new Map(projects.map((p) => [p.id, p]));
     return new Map(
-      this.store.issues().map((issue) => {
-        const assigned = byId.get(assignments[issue.id]);
-        const names = (assigned ? [assigned] : projects.filter((p) => relevant(issue, p))).map(
-          (p) => p.name,
-        );
-        const text =
-          names.length > 1 ? names.length + ' matching projects' : names[0] || 'No project';
-        return [issue.id, { text, title: names.join(', ') || text }];
-      }),
+      this.groups()
+        .flatMap((group) => group.rows)
+        .map(({ issue }) => {
+          const assigned = byId.get(assignments[issue.id]);
+          const names = (assigned ? [assigned] : projects.filter((p) => relevant(issue, p))).map(
+            (p) => p.name,
+          );
+          const text =
+            names.length > 1 ? names.length + ' matching projects' : names[0] || 'No project';
+          return [issue.id, { text, title: names.join(', ') || text }];
+        }),
     );
   });
   readonly settings = output<void>();
@@ -95,14 +98,40 @@ export class Tasks {
   readonly openTicket = output<string>();
   readonly openRun = output<string>();
   readonly search = viewChild<ElementRef<HTMLInputElement>>('query');
+  readonly work = viewChild<ElementRef<HTMLElement>>('work');
   readonly filters = viewChild.required<GwDialog>('filters');
   readonly saved = viewChild.required<GwDialog>('saved');
   readonly providers = providers;
   readonly tabs = tabs;
-  readonly facets = facets;
   readonly filter = this.view.current;
   readonly results = computed(() => groupTasks(this.store.issues(), this.runs(), this.filter()));
-  readonly groups = computed(() => this.results().groups);
+  readonly page = computed(() => taskPage(this.results(), this.view.page(), this.view.pageSize()));
+  readonly groups = computed(() => this.page().groups);
+  readonly more = computed(() =>
+    this.store.more().filter((b) => !this.filter().source || this.filter().source === b.provider),
+  );
+  readonly loadingMore = signal('');
+  readonly activeSource = computed(() => this.filter().source);
+  readonly quick = computed(() => {
+    const counts = new Map<string, number>();
+    const source = this.activeSource();
+    for (const issue of this.store.issues()) {
+      if (source && issue.source !== source) continue;
+      for (const name of issue.assignees ?? []) {
+        if (name && name !== 'You') counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    const people = [...counts.keys()].sort(
+      (a, b) => counts.get(b)! - counts.get(a)! || a.localeCompare(b),
+    );
+    const account = this.store.bindings().find((b) => !source || b.provider === source)?.account;
+    const names = ['You', ...people.slice(0, 4), 'Unassigned'];
+    return {
+      names,
+      account: account || 'Me',
+      extra: Math.max(0, people.length - 4),
+    };
+  });
   readonly allGroups = computed(() => groupTasks(this.store.issues(), [], empty()).groups);
   readonly sprintOptions = computed(() => {
     const groups = this.allGroups();
@@ -120,23 +149,42 @@ export class Tasks {
   });
   readonly hiddenTooltip = signal('');
   readonly selected = signal<Choices>({});
+  readonly defaultMine = linkedSignal(this.view.mineByDefault);
+  readonly findPerson = signal('');
   readonly name = signal('');
 
   readonly matching = computed(
     () => this.view.saved().find((s) => signature(s.view) === signature(this.filter()))?.name,
   );
   readonly filtered = computed(() => signature(this.filter()) !== signature(empty()));
-  readonly allChoices = computed(() =>
-    facets.map(([key, name]) => ({
-      key,
-      name,
-      options: [...new Set(this.store.issues().flatMap((i) => values(i, key)))].sort(),
-    })),
+  readonly onlyMine = computed(
+    () => signature(this.filter()) === signature({ ...empty(), choices: { assignees: ['You'] } }),
   );
+  readonly allChoices = computed(() =>
+    facets
+      .filter(([key]) => key !== 'assignees')
+      .map(([key, name]) => ({
+        key,
+        name,
+        options: [...new Set(this.store.issues().flatMap((i) => values(i, key)))].sort(),
+      })),
+  );
+  readonly people = computed(() => {
+    const names = new Set(this.store.issues().flatMap((issue) => issue.assignees ?? []));
+    names.delete('You');
+    return ['You', 'Unassigned', ...[...names].sort()];
+  });
+  readonly matchingPeople = computed(() => {
+    const query = this.findPerson().trim().toLowerCase();
+    return this.people().filter((name) => name.toLowerCase().includes(query));
+  });
   readonly chips = computed(() =>
     facets.flatMap(
       ([key, name]) => this.filter().choices[key]?.map((value) => ({ key, name, value })) ?? [],
     ),
+  );
+  readonly visibleChips = computed(() =>
+    this.chips().filter((c) => c.key !== 'assignees' || !this.quick().names.includes(c.value)),
   );
 
   ngOnInit() {
@@ -149,6 +197,23 @@ export class Tasks {
   clear() {
     this.view.current.set(empty());
   }
+  async loadMore(id: string) {
+    if (this.store.busy()) return;
+    this.loadingMore.set(id);
+    try {
+      await this.store.loadMore(id);
+    } finally {
+      this.loadingMore.set('');
+    }
+  }
+  goTo(page: number, bottom: boolean) {
+    this.view.page.set(page);
+    if (bottom) {
+      const work = this.work()?.nativeElement;
+      work?.focus({ preventScroll: true });
+      work?.scrollIntoView?.({ block: 'start' });
+    }
+  }
   selectSource(select: HTMLSelectElement) {
     if (select.value === 'settings') {
       select.value = this.filter().source;
@@ -160,16 +225,29 @@ export class Tasks {
   }
   stage() {
     this.selected.set(this.filter().choices);
+    this.defaultMine.set(this.view.mineByDefault());
+    this.findPerson.set('');
     this.filters().open();
+  }
+  changeDefault(mine: boolean) {
+    this.defaultMine.set(mine);
+    const choices = { ...this.selected() };
+    if (mine) choices.assignees = ['You'];
+    else if (choices.assignees?.length === 1 && choices.assignees[0] === 'You')
+      delete choices.assignees;
+    this.selected.set(choices);
   }
   choose(field: Field, value: string) {
     this.selected.update((s) => toggle(s, field, value));
   }
-  remove(field: Field, value: string) {
+  toggleChoice(field: Field, value: string) {
     this.view.update({ choices: toggle(this.filter().choices, field, value) });
   }
-  apply() {
-    this.view.update({ choices: this.selected() });
+  async apply() {
+    const mine = this.defaultMine();
+    const choices = this.selected();
+    if (mine !== this.view.mineByDefault() && !(await this.view.saveDefault(mine))) return;
+    this.view.update({ choices });
     this.filters().close();
   }
   async save() {

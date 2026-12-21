@@ -17,6 +17,35 @@ func TestSnapshotApplicationVersion(t *testing.T) {
 	}
 }
 
+func TestTaskDefaultIsSeparateFromSavedFilters(t *testing.T) {
+	s := runWorkspace(t)
+	for _, body := range []string{
+		`{"id":"tasksMine","value":"false"}`, `{"id":"tasksMine","value":null}`,
+		`{"id":"tasksMine","value":[]}`, `{"id":"filters","value":true}`,
+		`{"id":"bindings","value":[]}`,
+	} {
+		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err == nil {
+			t.Fatalf("accepted invalid preference %s", body)
+		}
+	}
+	if _, err := s.Handle(t.Context(), "preferences.get", []byte(`{"id":"bindings"}`)); err == nil {
+		t.Fatal("preferences exposed a private record")
+	}
+	for _, body := range []string{
+		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
+	} {
+		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"tasksMine": "false", "filters": `[{"name":"Team"}]`} {
+		got, err := s.Handle(t.Context(), "preferences.get", encodeRun(t, map[string]string{"id": id}))
+		if err != nil || string(encodeRun(t, got)) != want {
+			t.Fatalf("%s returned %s, %v", id, encodeRun(t, got), err)
+		}
+	}
+}
+
 func TestProjectGrantsAndRevisions(t *testing.T) {
 	s := runWorkspace(t)
 	ctx := t.Context()

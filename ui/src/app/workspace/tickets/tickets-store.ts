@@ -80,10 +80,12 @@ export interface Issue {
 interface Page {
   issues: Issue[];
   partial: boolean;
+  next?: string;
 }
 interface SourceState {
   binding: Binding;
   page?: Page;
+  batches?: number;
   checked?: Date;
   error?: string;
   denied?: boolean;
@@ -109,6 +111,11 @@ export class TicketsStore {
   readonly preferred = signal<Provider>('jira');
   readonly pending = signal<Binding[]>([]);
   readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []));
+  readonly more = computed(() =>
+    this.sources()
+      .filter((s) => s.page?.next)
+      .map((s) => s.binding),
+  );
   readonly warnings = computed(() => this.sources().filter((s) => s.error || s.page?.partial));
   readonly denied = computed(
     () =>
@@ -145,16 +152,16 @@ export class TicketsStore {
 
   private accept(bindings: Binding[]) {
     const active = bindings.filter((b) => !b.pending);
-    if (JSON.stringify(this.bindings()) !== JSON.stringify(active)) this.bindings.set(active);
+    if (JSON.stringify(this.bindings()) !== JSON.stringify(active)) {
+      this.bindings.set(active);
+      this.sources.update((rows) =>
+        active.map((binding) => {
+          const old = rows.find((s) => s.binding.id === binding.id);
+          return old && JSON.stringify(old.binding) === JSON.stringify(binding) ? old : { binding };
+        }),
+      );
+    }
     this.pending.set(bindings.filter((b) => b.pending));
-    this.sources.update((rows) =>
-      active.map(
-        (binding) =>
-          rows.find(
-            (s) => s.binding.id === binding.id && s.binding.checked === binding.checked,
-          ) ?? { binding },
-      ),
-    );
     for (const id of this.drafts.keys()) {
       if (!active.some((b) => id.startsWith(b.id + '.'))) this.drafts.delete(id);
     }
@@ -171,7 +178,50 @@ export class TicketsStore {
     if (method !== 'integration.begin') void this.refresh();
   }
 
-  async refresh(only?: string) {
+  refresh(only?: string) {
+    return this.sync(only, false);
+  }
+
+  async loadMore(id: string) {
+    if (this.more().some((b) => b.id === id)) await this.sync(id, true);
+  }
+
+  /** Refresh only the batches already requested. Publish them together with their new cursor. */
+  private async read(source: SourceState, append: boolean, epoch: number) {
+    const { binding } = source;
+    const previous = append ? source.page : undefined;
+    const issues = new Map(previous?.issues.map((i) => [i.id, i]));
+    let partial = previous?.partial ?? false;
+    let next = previous?.next;
+    let batches = previous ? (source.batches ?? 1) : 0;
+    const limit = previous ? batches + 1 : (source.batches ?? 1);
+    do {
+      const page = await request<Page>('issue.list', {
+        id: binding.id,
+        ...(next ? { cursor: next } : {}),
+      });
+      if (epoch !== this.epoch) return;
+      for (const issue of page.issues) {
+        if (!issues.has(issue.id)) issues.set(issue.id, issue);
+      }
+      batches++;
+      partial ||= page.partial;
+      if (next && next === page.next) {
+        partial = true;
+        next = undefined;
+        break;
+      }
+      next = page.next;
+    } while (next && batches < limit);
+    return {
+      binding,
+      page: { issues: [...issues.values()], partial, next },
+      batches,
+      checked: previous ? source.checked : new Date(),
+    };
+  }
+
+  private async sync(only: string | undefined, append: boolean) {
     if (this.busy()) return;
     const epoch = ++this.epoch;
     this.busy.set(true);
@@ -180,19 +230,20 @@ export class TicketsStore {
       const current = await request<Binding[]>('integration.status');
       if (epoch !== this.epoch) return;
       this.accept(current);
-      for (const { binding } of this.sources()) {
+      for (const old of this.sources()) {
+        const { binding } = old;
         if (only && only !== binding.id) continue;
         let result: SourceState;
         try {
-          const page = await request<Page>('issue.list', { id: binding.id });
-          result = { binding, page, checked: new Date() };
+          const snapshot = await this.read(old, append, epoch);
+          if (!snapshot) return;
+          result = snapshot;
         } catch (e) {
           if (epoch !== this.epoch) return;
           // Keep summaries only for a transient failure while the profile remains unlocked.
-          const old = this.sources().find((s) => s.binding.id === binding.id);
           const retryable =
             hasError(e, 'UNAVAILABLE', 'RATE_LIMITED') &&
-            !!old?.checked &&
+            !!old.checked &&
             Date.now() - old.checked.getTime() < 120_000;
           const denied = hasError(e, 'DENIED', 'AUTH_REQUIRED', 'INTEGRITY');
           if (denied) {
@@ -201,6 +252,7 @@ export class TicketsStore {
             }
           }
           result = { ...(retryable ? old : {}), binding, error: failure(e), denied };
+          if (hasError(e, 'STALE')) result.batches = old.batches;
         }
         if (epoch !== this.epoch) return;
         this.sources.update((rows) => rows.map((s) => (s.binding.id === binding.id ? result : s)));

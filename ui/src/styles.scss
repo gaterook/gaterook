@@ -5,6 +5,89 @@ gw-root {
   display: contents; // raw: structural, no token for a layout-transparent host
 }
 
+// Keep the kit's avatar tones and selection ring visible where the buttons overlap.
+gw-tasks {
+  .studio-task-query .gw-select {
+    field-sizing: content;
+    max-width: min(100%, calc(3 * var(--gw-space-12)));
+  }
+
+  @container studio (width < 58rem) {
+    .studio-catalog .studio-task-controls .studio-task-query {
+      .gw-search {
+        flex-basis: 100%;
+      }
+
+      .gw-select {
+        flex: 1 1 calc(2 * var(--gw-space-12));
+        max-width: 100%;
+      }
+    }
+  }
+
+  .task-assignees {
+    display: flex;
+    align-items: center;
+    padding-inline: var(--gw-space-1);
+
+    .gw-avatar {
+      --gw-avatar-size: var(--gw-size-control-md);
+      background: var(--gw-tone-solid);
+      color: var(--gw-tone-on-solid);
+      border: var(--gw-focus-width) solid var(--gw-color-bg-surface);
+      padding: 0;
+      cursor: pointer;
+
+      + .gw-avatar {
+        margin-inline-start: calc(-1 * var(--gw-space-1));
+      }
+
+      &:has(svg),
+      &[aria-haspopup] {
+        background: var(--gw-color-bg-active);
+        color: var(--gw-color-text-secondary);
+      }
+
+      &[aria-haspopup] {
+        width: auto;
+        min-width: var(--gw-avatar-size);
+        padding-inline: var(--gw-space-1);
+      }
+
+      &:hover {
+        z-index: 1;
+        outline: var(--gw-border-width-default) solid var(--gw-color-text-secondary);
+      }
+
+      &[aria-pressed='true'],
+      &:focus-visible {
+        z-index: 1;
+        outline: var(--gw-focus-width) solid var(--gw-color-brand-solid);
+      }
+
+      &:focus-visible {
+        z-index: 2;
+        outline-offset: var(--gw-focus-offset);
+        outline-color: var(--gw-color-border-focus);
+      }
+    }
+  }
+
+  @container studio (width < 25rem) {
+    .gw-paginator__controls {
+      gap: 0;
+      .gw-paginator__page {
+        min-width: var(--gw-size-icon-xl);
+        padding-inline: var(--gw-space-0-5);
+      }
+    }
+  }
+
+  .gw-paginator {
+    margin-block-start: var(--gw-space-3);
+  }
+}
+
 // The desktop workspace shares the top row with the native window controls.
 gw-root.workspace-desktop {
   --workspace-titlebar-height: max(var(--gw-layout-titlebar-height), env(titlebar-area-height, 0px));

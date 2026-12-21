@@ -90,6 +90,7 @@ type Issue struct {
 type Page struct {
 	Issues  []Issue `json:"issues"`
 	Partial bool    `json:"partial"`
+	Next    string  `json:"next,omitempty"`
 }
 
 type Sprint struct {
@@ -335,13 +336,14 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			bindings = append(bindings, c.Binding)
 		}
 	case "issue.list":
-		if decode(raw, &key) != nil {
+		var list struct{ ID, Cursor string }
+		if decode(raw, &list) != nil || len(list.Cursor) > 64 {
 			return Result{}, invalid
 		}
-		if err = c.bind(key.ID, bindings); err != nil {
+		if err = c.bind(list.ID, bindings); err != nil {
 			return Result{}, err
 		}
-		view, e := c.list()
+		view, e := c.list(list.Cursor)
 		return Result{bindings, view}, e
 	case "issue.create", "issue.fields":
 		if method == "issue.fields" {
@@ -426,7 +428,12 @@ func (c *client) bind(id string, bindings []Binding) error {
 	for _, b := range bindings {
 		if b.ID == id && !b.Pending && b.Principal != "" {
 			c.Binding = b
-			return c.verify()
+			if err := c.verify(); err != nil {
+				return err
+			}
+			// A read rechecks identity but does not replace the stored grant.
+			c.Checked = b.Checked
+			return nil
 		}
 	}
 	return denied
