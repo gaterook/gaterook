@@ -516,9 +516,13 @@
                     <div class="gw-toolbar"
                       ><div class="gw-card__heading"
                         ><h2 id="apps-title" class="gw-section__title">On this computer</h2>
-                        <p class="gw-card__description" role="status">{{
-                          scanning ? 'Looking for apps…' : found + ' found · ' + available.length + ' connected'
-                        }}</p></div
+                        <p class="gw-card__description" role="status">
+                          @if (scanning) {
+                            <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Looking for apps…
+                          } @else {
+                            {{ found }} found · {{ available.length }} connected
+                          }
+                        </p></div
                       >
                       <div class="gw-toolbar__end"
                         ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning"
@@ -527,16 +531,20 @@
                         ></div
                       ></div
                     >
+                    @if (scanFailed) {
+                      <p class="gw-text-small" role="alert">Some apps could not be checked. Choose Scan again to retry.</p>
+                    }
                     <p class="gw-text-small gw-fg-secondary">{{
-                      found
-                        ? 'Connect a managed runner for chats and tasks. Its account can differ from the desktop app. GRAI controls access to services.'
+                      found || scanning || scanFailed
+                        ? 'Use an existing CLI account for chats and tasks, or sign in separately where available. GRAI controls access to services.'
                         : 'No AI apps found. Scan again after installing an app, or locate it on this computer.'
                     }}</p>
                     <ul class="gw-card studio-apps" role="list" aria-label="AI apps">
                       @for (a of apps; track a.id) {
                         @let linked = this.linked(a);
                         @let pending = appActions.get(a.id);
-                        @let action = pending?.action === 'connect' ? 'cancel' : primaryAction(a);
+                        @let working = connectingApp(a.id);
+                        @let action = pending?.action === 'connect' || pending?.action === 'switch' ? 'cancel' : primaryAction(a);
                         <li class="studio-app-row" [attr.data-ai-app]="a.id">
                           <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: a.id }"></ng-container>
                           <div class="gw-card__heading"
@@ -545,10 +553,10 @@
                               <p class="gw-card__description">Select a local installation</p>
                             } @else {
                               @if (a.runner) {
-                                <p class="gw-card__description gw-wrap-anywhere">{{ a.runner }}{{ a.version ? ' ' + a.version : '' }}{{ a.ready && a.account ? ' · ' + a.account : '' }}</p>
+                                <p class="gw-card__description gw-wrap-anywhere">{{ a.runner }}{{ a.version ? ' ' + a.version : '' }}{{ a.ready && a.account ? (a.local ? ' · Signed in locally as ' : ' · ') + a.account : '' }}</p>
                               }
-                              @if (pending?.action === 'connect' && a.canSignIn) {
-                                <p class="gw-card__description" role="status">Complete sign-in in your browser. If you closed the tab, cancel and sign in again.</p>
+                              @if (working && pending?.signIn) {
+                                <p class="gw-card__description" role="status">Follow the steps in your browser. If you closed the tab, cancel and sign in again.</p>
                               } @else if (a.reason) {
                                 <p class="gw-card__description">{{ a.reason }}</p>
                               }
@@ -557,8 +565,14 @@
                               }
                               @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
                               @let disconnect = a.reconnect && s.connected[a.id];
-                              @if (install || disconnect) {
+                              @let other = alternate(a);
+                              @if (install || disconnect || other) {
                                 <div class="gw-toolbar">
+                                  @if (other) {
+                                    <button type="button" class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
+                                      [attr.data-agent-id]="a.id" data-agent-action="switch"
+                                      [title]="switchLabel(other)" (click)="manageApp(a, 'switch')"><span class="gw-truncate">{{ switchLabel(other) }}</span></button>
+                                  }
                                   @if (install) {
                                     <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
                                       [attr.data-agent-id]="a.id" data-agent-action="install"
@@ -576,13 +590,16 @@
                           </div>
                           <span
                             class="gw-status"
-                            [class.gw-status--success]="linked"
-                            [class.gw-status--neutral]="!linked"
-                            ><span class="gw-status__dot"></span
-                            ><span class="gw-status__label">{{
-                              appStatus(a)
-                            }}</span></span
-                          >
+                            [class.gw-status--checking]="working"
+                            [class.gw-status--success]="!working && linked"
+                            [class.gw-status--neutral]="!working && !linked">
+                            @if (working) {
+                              <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+                            } @else {
+                              <span class="gw-status__dot"></span>
+                            }
+                            <span class="gw-status__label">{{ appStatus(a) }}</span>
+                          </span>
                           <button
                             class="gw-btn gw-btn--sm"
                             [class.gw-btn--primary]="action === 'connect'"
@@ -604,7 +621,7 @@
                       >{{
                         s.capabilities?.simulated
                           ? 'Local preview. Scans and connections use sample apps and reset on reload.'
-                          : 'Scanning does not connect an account or authorize a service.'
+                          : 'Verified defaults connect on first launch. Disconnect keeps the app signed in and prevents automatic reconnection.'
                       }}</p
                     >
                   </section>
@@ -1534,24 +1551,35 @@
     ><div class="gw-card gw-composer__box">
       @if (!run && pickerNotice; as pendingApp) {
         @let pending = appActions.get(pendingApp.id);
+        @let working = connectingApp(pendingApp.id);
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
           <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: pendingApp.id }"></ng-container>
-          <span>{{ pendingApp.name }} · {{ appErrors.get(pendingApp.id) ||
-            (pending?.action === 'connect' && pendingApp.canSignIn ? 'Complete sign-in in your browser.' : 'Connecting…') }}</span>
+          @if (working) {
+            <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+          }
+          <span>{{ accountLabel(pendingApp) }} · {{ appErrors.get(pendingApp.id) || appStatus(pendingApp) }}{{ working && pending?.signIn ? ' Follow the steps in your browser.' : '' }}</span>
           @if (pending?.action === 'connect') {
             <button type="button" class="gw-btn gw-btn--sm" data-agent-action="cancel"
               [attr.data-agent-id]="pendingApp.id" [disabled]="pending?.cancelling"
               (click)="manageApp(pendingApp, 'cancel')">Cancel</button>
-          } @else if (!pending) {
+          } @else if (!pending && canConnect(pendingApp)) {
             <button type="button" class="gw-btn gw-btn--sm" data-agent-action="connect"
-              [attr.data-agent-id]="pendingApp.id" (click)="connectFromPicker(pendingApp)">Try again</button>
+              [attr.data-agent-id]="pendingApp.id" (click)="connectFromPicker(pendingApp)">{{ pendingApp.ready ? actionLabel(pendingApp) : 'Try again' }}</button>
+          } @else if (!pending) {
+            <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
           }
+        </div>
+      } @else if (run?.accountMismatch) {
+        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
+          <span>Switch back to the original account to continue this conversation.</span>
+          <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
         </div>
       } @else if (!app) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
           ><span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
             ><img src="assets/integrations/claude-desktop.png" alt="" /></span
-          ><span>{{ found ? 'Connect a coding app to send your draft.' : 'No AI apps found' }}</span
+          ><span>{{ scanning ? 'Looking for apps…' : scanFailed ? 'Some apps could not be checked.' :
+            found ? 'Connect a coding app to send your draft.' : 'No AI apps found' }}</span
           ><a href="#settings/apps" class="gw-btn gw-btn--sm">Find AI apps</a></div
         >
       }
@@ -1615,12 +1643,13 @@
             <div class="gw-menu-host">
               <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
                 [gwMenuTrigger]="agentMenu"
-                [disabled]="scanning && !apps.length"
                 [attr.aria-label]="'Agent and account: ' + (app ? accountLabel(app) : 'Choose an app')"
                 [title]="app ? accountLabel(app) : 'Choose app'">
                 @if (app; as selectedApp) {
                   <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: selectedApp.id }"></ng-container>
                   {{ selectedApp.name }}
+                } @else if (scanning) {
+                  <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Choose app
                 } @else {
                   <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
                 }
@@ -1628,6 +1657,11 @@
               </button>
               <div id="studio-agent" class="gw-menu gw-menu--wide" role="menu"
                 aria-label="Agent and account" gwMenu #agentMenu="gwMenu" hidden>
+                @if (scanning) {
+                  <p class="gw-menu__note" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Looking for apps…</p>
+                } @else if (scanFailed) {
+                  <p class="gw-menu__note" role="status">Some apps could not be checked. Retry in AI apps.</p>
+                }
                 @for (a of connected; track a.id) {
                   <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1"
                     [attr.aria-checked]="app?.id === a.id" (click)="chooseApp(a.id)">
@@ -1650,8 +1684,8 @@
                     (click)="cancel ? manageApp(a, 'cancel') : connect ? connectFromPicker(a) : go('settings/apps')">
                     <svg [lucideIcon]="cancel ? 'x' : 'plus'" class="gw-icon gw-icon--sm"></svg>
                     <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: a.id }"></ng-container>
-                    <span class="gw-menu__label">{{ a.name }}</span>
-                    <span class="gw-menu__hint">{{ cancel ? 'Cancel' : connect ? 'Connect' : 'Set up' }}</span>
+                    <span class="gw-menu__label">{{ accountLabel(a) }}</span>
+                    <span class="gw-menu__hint">{{ cancel ? 'Cancel' : connect ? connectLabel(a) : 'Set up' }}</span>
                   </button>
                 }
                 @if (found) {

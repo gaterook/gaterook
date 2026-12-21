@@ -29,7 +29,11 @@ func copilotTarget(dir string) string {
 	if !filepath.IsAbs(dir) || filepath.Base(dir) != "copilot" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(dir), "tools", "copilot-"+providers["copilot"].version, "copilot")
+	parent := filepath.Dir(dir)
+	if usesExtraProfile(dir) {
+		parent = filepath.Dir(parent)
+	}
+	return filepath.Join(parent, "tools", "copilot-"+providers["copilot"].version, "copilot")
 }
 func canInstallCopilot(dir string) bool {
 	path := copilotTarget(dir)

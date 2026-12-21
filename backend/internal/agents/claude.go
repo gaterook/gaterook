@@ -154,7 +154,7 @@ func claudeStatus(ctx context.Context, exe, dir string) (claudeIdentity, error) 
 		return account, unavailable
 	}
 	defer os.RemoveAll(scratch)
-	cmd, e := managedCmd(ctx, exe, dir, scratch, nil, []string{"--setting-sources", "", "--strict-mcp-config", "auth", "status", "--json"}, claudeEnv(dir, scratch), 0)
+	cmd, e := managedCmd(ctx, exe, dir, scratch, nil, []string{"--setting-sources", "", "--strict-mcp-config", "auth", "status", "--json"}, claudeEnv(dir, scratch), 0, claudeID)
 	if e != nil {
 		return account, e
 	}

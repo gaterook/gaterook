@@ -1,0 +1,123 @@
+package agents
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+)
+
+// The signed CLI can confirm authenticated usage without naming the user.
+// Bind that case to one exact credential generation. Never read the token.
+func agyGeneration(dir string) (string, error) {
+	path := filepath.Join(dir, antigravityAuth)
+	if usesCLIAccount(dir) {
+		var err error
+		path, err = localAuth(dir, "antigravity")
+		if err != nil {
+			return "", identityUnavailable
+		}
+	} else {
+		base, err := os.Lstat(dir)
+		if err != nil || !base.IsDir() || !authOwner(base) || base.Mode().Perm()&0077 != 0 || authDirectory(filepath.Dir(path), "") != nil {
+			return "", identityUnavailable
+		}
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || !authOwner(st) || !singleLink(st) ||
+		st.Mode().Perm()&0077 != 0 || st.Mode().Perm()&0400 == 0 || st.Size() <= 0 {
+		return "", identityUnavailable
+	}
+	meta := st.Sys().(*syscall.Stat_t)
+	fingerprint := fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d", meta.Dev, meta.Ino, meta.Ctimespec.Sec,
+		meta.Ctimespec.Nsec, meta.Birthtimespec.Sec, meta.Birthtimespec.Nsec, meta.Mode, meta.Size)
+	key := sessionKey(Request{Agent: "antigravity", Profile: dir}, fingerprint)
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(key, localBinding), extraBinding), ":"), nil
+}
+
+// Accept only a complete successful usage report from the verified runner.
+// A partial identity or a conflicting value cannot fall back to a profile.
+func agyIdentity(dir, generation string, raw []byte) (string, error) {
+	var report struct {
+		Email, Account, User json.RawMessage
+		Status               string
+		Response             *string
+		Conversation         *string  `json:"conversation_id"`
+		Duration             *float64 `json:"duration_seconds"`
+		Turns                *int     `json:"num_turns"`
+		Usage                struct {
+			Input    *int64 `json:"input_tokens"`
+			Output   *int64 `json:"output_tokens"`
+			Thinking *int64 `json:"thinking_tokens"`
+			Cache    *int64 `json:"cache_read_tokens"`
+			Total    *int64 `json:"total_tokens"`
+		}
+		Command struct {
+			Name string
+			Data struct {
+				Groups []struct {
+					Name, Description string
+					Buckets           []map[string]json.RawMessage
+				}
+			}
+		}
+	}
+	if generation == "" || ipc.Decode(raw, &report) != nil || report.Status != "SUCCESS" ||
+		report.Command.Name != "usage" || len(report.Command.Data.Groups) == 0 ||
+		report.Conversation == nil || *report.Conversation != "" || report.Response == nil || *report.Response != "" ||
+		report.Duration == nil || *report.Duration < 0 || report.Turns == nil || *report.Turns < 0 {
+		return "", identityUnavailable
+	}
+	u := report.Usage
+	for _, n := range []*int64{u.Input, u.Output, u.Thinking, u.Cache, u.Total} {
+		if n == nil || *n < 0 {
+			return "", identityUnavailable
+		}
+	}
+	for _, group := range report.Command.Data.Groups {
+		if strings.TrimSpace(group.Name) == "" || strings.TrimSpace(group.Description) == "" || group.Buckets == nil {
+			return "", identityUnavailable
+		}
+		for _, bucket := range group.Buckets {
+			if len(bucket) == 0 {
+				return "", identityUnavailable
+			}
+		}
+	}
+	email := ""
+	for field, value := range map[string]json.RawMessage{"email": report.Email, "account": report.Account, "user": report.User} {
+		if value == nil {
+			continue
+		}
+		var address string
+		if field != "email" && value[0] == '{' {
+			var nested struct{ Email string }
+			if ipc.Decode(value, &nested) != nil {
+				return "", identityUnavailable
+			}
+			address = nested.Email
+		} else if field == "user" || json.Unmarshal(value, &address) != nil {
+			return "", identityUnavailable
+		}
+		if !providerAddress.MatchString(address) || email != "" && address != email {
+			return "", identityUnavailable
+		}
+		email = address
+	}
+	after, err := agyGeneration(dir)
+	if err != nil || after != generation {
+		return "", identityUnavailable
+	}
+	if email != "" {
+		return email, nil
+	}
+	label := "Profile-"
+	if usesCLIAccount(dir) {
+		label = "CLI-"
+	}
+	return label + generation[:12] + "\x00" + generation, nil
+}

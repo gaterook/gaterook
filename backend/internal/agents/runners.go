@@ -22,6 +22,8 @@ type providerSpec struct {
 	hosts, args, login                []string
 }
 
+var antigravityACP = []string{"acp", "--process-per-session", "--disable-telemetry", "--include-default-customizations=false"}
+
 var providers = map[string]providerSpec{
 	"cursor": {
 		id: "cursor", name: "Cursor", runner: "Cursor Agent CLI", version: "2026.12.15-99da7c2", binary: "cursor-agent",
@@ -33,8 +35,7 @@ var providers = map[string]providerSpec{
 		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", binary: "agy",
 		apps:  []desktopSpec{{"Antigravity.app", "com.google.antigravity", "EQHXZ8M8AV"}, {"Antigravity IDE.app", "com.google.antigravity-ide", "EQHXZ8M8AV"}},
 		hosts: []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com", "www.googleapis.com", "antigravity-pa.googleapis.com"},
-		args:  []string{"acp", "--process-per-session", "--disable-telemetry", "--include-default-customizations=false"},
-		login: []string{"acp", "--login", "--disable-telemetry"},
+		args:  antigravityACP, login: antigravityACP,
 	},
 	"copilot": {
 		id: "copilot", name: "GitHub Copilot", runner: "GitHub Copilot CLI", version: "1.0.129", binary: "copilot",

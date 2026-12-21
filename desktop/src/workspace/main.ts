@@ -236,6 +236,7 @@ async function launch() {
       try {
         if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))
           throw new Error('DENIED');
+        if (method === 'agent.list') return { value: await runners.list(input, core, valid) };
         if (isRunnerButton(method)) {
           if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
           selectedApp(input);
@@ -254,6 +255,7 @@ async function launch() {
             'run.stop',
             'agent.disconnect',
             'agent.connect',
+            'agent.switch',
             'agent.install',
             'agent.open',
             'agent.locate',
@@ -285,6 +287,7 @@ async function launch() {
         }
         if (
           method === 'agent.connect' ||
+          method === 'agent.switch' ||
           method === 'agent.cancel' ||
           method === 'agent.open' ||
           method === 'agent.install' ||
@@ -440,7 +443,6 @@ async function launch() {
         }
         if (!valid()) throw new Error('DENIED');
         const value = await core.call(method, data);
-        if (method === 'agent.list' && valid()) runners.presented(value);
         if (method === 'pull.preview') publication = value as typeof publication;
         if (method === 'workspace.snapshot')
           ids = new Set((value as { runs: { id: string }[] }).runs.map((r) => r.id));

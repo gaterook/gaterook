@@ -1,6 +1,10 @@
 # Managed AI apps
 
-In the [v3 workspace](workspace.md), open **Settings → AI apps**. Review the runner and account shown in the row. Choose **Connect** to bind that account, or **Sign in** to have the verified runner start browser authorization. GateRook uses the selected button as confirmation. If you close the browser tab before finishing, choose **Cancel** on that row and then **Sign in** to start again. Other rows and **Scan again** remain available. An abandoned sign-in times out automatically. A desktop app and its runner can be signed into different accounts.
+When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** preserves the runner's login and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
+
+In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. Return to the original account to continue an existing conversation. Cancelling sign-in keeps the current account.
+
+If a runner needs a browser login, **Sign in** starts it explicitly. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
 
 GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
 
@@ -20,11 +24,17 @@ Use **Locate** to select an installed application or compatible runner. A matchi
 
 If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
+## Local accounts on macOS
+
+- GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.
+- Codex and Antigravity can use their standard, owner-only CLI credential files through read-only links. The original CLI owns credential refresh. Cursor uses its default login Keychain through the system security helper, with workspace-specific configuration and project data. Claude Code and Copilot use verified workspace profiles.
+- When Antigravity omits an email address, GateRook shows a short profile label. The signed CLI must return a successful authenticated usage report with a stable credential file generation. Replacing or updating that credential invalidates the binding and may require reconnecting and starting a new chat.
+
 ## Access and recovery
 
 - A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
 - Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and enumerate the private tool channel before a prompt is sent. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
-- The first ACP conversation can use the runner's default model. Later model and effort options come from the runner's session capabilities for that account. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
+- The first ACP conversation can use the runner's default model. Later model and effort options come from the runner's session capabilities for that account. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account.
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 

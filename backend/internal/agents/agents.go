@@ -18,6 +18,10 @@ import (
 )
 
 type App struct {
+	Connected    bool                `json:"connected,omitempty"`
+	Local        bool                `json:"local,omitempty"`
+	Extra        bool                `json:"extra,omitempty"`
+	Alternate    *App                `json:"alternate,omitempty"`
 	RunnerIssue  string              `json:"runnerIssue,omitempty"`
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
 	CanInstall   bool                `json:"canInstall,omitempty"`
@@ -159,23 +163,40 @@ func privateProfile(id string, selected ...string) string {
 	return filepath.Join(path, id)
 }
 
-func Discover(ctx context.Context, selected ...string) []App {
+func Supported(id string) bool {
+	_, acp := providers[id]
+	return acp || id == "codex" || id == claudeID
+}
+
+func Discover(ctx context.Context, bindings map[string]string, selected ...string) []App {
 	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
 	apps := make([]App, len(ids))
 	var work sync.WaitGroup
 	for i, id := range ids {
-		work.Go(func() { apps[i] = InspectApp(ctx, id, selected...) })
+		work.Go(func() { apps[i] = DiscoverApp(ctx, id, bindings[id], selected...) })
 	}
 	work.Wait()
 	return apps
 }
 
 func InspectApp(ctx context.Context, id string, selected ...string) App {
+	app := inspectApp(ctx, id, selected...)
+	dir := privateProfile(id, selected...)
+	app.Local = usesCLIAccount(dir)
+	app.Extra = usesExtraProfile(dir)
+	if app.Local {
+		app.CanSignIn = false
+	}
+	return app
+}
+
+func inspectApp(ctx context.Context, id string, selected ...string) App {
+	if p, ok := providers[id]; ok {
+		app, _ := p.discover(ctx, privateProfile(id, selected...))
+		return app
+	}
 	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
-	if p, ok := providers[id]; ok {
-		return p.discover(ctx, privateProfile(id, selected...))
-	}
 	if id == "claude-desktop" {
 		return claudeDiscover(ctx, privateProfile(id, selected...))
 	}
@@ -201,13 +222,13 @@ func inspectCodexProfile(ctx context.Context, app App, exe, profile string) App 
 	if !filepath.IsAbs(profile) || ctx.Err() != nil {
 		return app
 	}
-	auth, err := os.Lstat(filepath.Join(profile, "auth.json"))
+	_, _, err := codexCredential(profile)
 	if os.IsNotExist(err) {
-		app.CanSignIn = true
+		app.CanSignIn = !usesCLIAccount(profile)
 		app.Reason = signInRequired.Error()
 		return app
 	}
-	if err != nil || !auth.Mode().IsRegular() || !singleLink(auth) || auth.Mode().Perm()&0077 != 0 {
+	if err != nil {
 		return app
 	}
 	p, err := start(ctx, exe, profile)
@@ -223,7 +244,7 @@ func inspectCodexSession(app App, profile string, p *session) App {
 	app.Version = p.version
 	account, err := p.account()
 	if err != nil {
-		app.CanSignIn = errors.Is(err, signInRequired)
+		app.CanSignIn = !usesCLIAccount(profile) && errors.Is(err, signInRequired)
 		app.Reason = err.Error()
 		return app
 	}
@@ -235,7 +256,8 @@ func inspectCodexSession(app App, profile string, p *session) App {
 	app.Binding = sessionKey(Request{Agent: "codex", Profile: profile}, account)
 	app.Account = strings.Split(account, "\x00")[1]
 	if !providerAddress.MatchString(app.Account) {
-		app.Account = "member-" + app.Binding[:12]
+		digest := strings.TrimPrefix(strings.TrimPrefix(app.Binding, localBinding), extraBinding)
+		app.Account = "member-" + digest[:12]
 	}
 	app.Efforts = []string{"low", "medium", "high", "xhigh"}
 	app.Ready = true
@@ -244,11 +266,58 @@ func inspectCodexSession(app App, profile string, p *session) App {
 	return app
 }
 
+const antigravityAuth = ".gemini/antigravity-cli/antigravity-oauth-token"
+
+func codexCredential(dir string) (string, os.FileInfo, error) {
+	path := filepath.Join(dir, "auth.json")
+	if usesCLIAccount(dir) {
+		if filepath.Base(dir) != "codex" {
+			return "", nil, unavailable
+		}
+		var err error
+		path, err = localAuth(dir, "codex")
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	st, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", nil, os.ErrNotExist
+	}
+	if err != nil || !st.Mode().IsRegular() || !singleLink(st) || st.Mode().Perm()&0077 != 0 {
+		return "", nil, unavailable
+	}
+	return path, st, nil
+}
+
+func watchCodexCredential(dir string) (func() bool, error) {
+	auth, before, err := codexCredential(dir)
+	if err != nil {
+		return nil, signInRequired
+	}
+	return func() bool {
+		// Check the provider-owned file itself, including after a CLI
+		// sign-out or atomic credential rotation behind the same link.
+		if usesCLIAccount(dir) {
+			if target, err := os.Readlink(filepath.Join(dir, "auth.json")); err != nil || target != auth {
+				return false
+			}
+		}
+		current, now, err := codexCredential(dir)
+		return err == nil && current == auth && os.SameFile(now, before) && now.ModTime() == before.ModTime() && now.Size() == before.Size() && now.Mode() == before.Mode()
+	}, nil
+}
+
 func checkProfile(dir string) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 		return unavailable
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	id := filepath.Base(dir)
+	if usesCLIAccount(dir) && (id == "codex" || id == "antigravity") {
+		if _, err := localAuth(dir, id); err != nil {
+			return unavailable
+		}
+	} else if err := os.MkdirAll(dir, 0700); err != nil {
 		return unavailable
 	}
 	canonical, e := filepath.EvalSymlinks(dir)
@@ -261,11 +330,17 @@ func checkProfile(dir string) error {
 			return errors.New("The managed profile has custom configuration. Select a clean profile.")
 		}
 	}
-	if a, err := os.Lstat(filepath.Join(dir, "auth.json")); err == nil && (!a.Mode().IsRegular() || a.Mode().Perm()&0077 != 0) {
+	if usesCLIAccount(dir) && id == "codex" {
+		return nil // The exact external credential and the link were verified above.
+	}
+	if a, err := os.Lstat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) && (err != nil || !a.Mode().IsRegular() || !singleLink(a) || a.Mode().Perm()&0077 != 0) {
 		return unavailable
 	}
 	return nil
 }
+
+// ErrSignInStale requires reviewing an account that became available after discovery.
+var ErrSignInStale = errors.New("Review the current account before connecting.")
 
 // SignIn is an explicit native action. The signed CLI owns the browser flow
 // and credential file. Neither stdout nor login tokens reach the renderer.
@@ -283,8 +358,18 @@ func SignIn(ctx context.Context, id string, selected ...string) error {
 }
 
 func signIn(ctx context.Context, id string, selected ...string) error {
+	if usesCLIAccount(privateProfile(id, selected...)) {
+		return unavailable
+	}
 	if p, ok := providers[id]; ok {
 		return p.signIn(ctx, privateProfile(id, selected...))
+	}
+	target := InspectApp(ctx, id, selected...)
+	if target.Ready {
+		return ErrSignInStale
+	}
+	if target.ID != id || !target.CanSignIn {
+		return unavailable
 	}
 	if id == "claude-desktop" {
 		return claudeSignIn(ctx, privateProfile(id, selected...))
@@ -353,14 +438,9 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if err != nil {
 		return err
 	}
-	auth := filepath.Join(req.Profile, "auth.json")
-	before, err := os.Lstat(auth)
-	if err != nil || !before.Mode().IsRegular() || !singleLink(before) {
-		return signInRequired
-	}
-	req.current = func() bool {
-		now, e := os.Lstat(auth)
-		return e == nil && os.SameFile(now, before) && now.ModTime() == before.ModTime() && now.Size() == before.Size() && now.Mode() == before.Mode()
+	req.current, err = watchCodexCredential(req.Profile)
+	if err != nil {
+		return err
 	}
 	p, err := start(ctx, exe, req.Profile)
 	if err != nil {
@@ -373,7 +453,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	}
 	// Resume handles are internal to the encrypted store. Bind them to the
 	// provider's actual user identifier, profile and ordered filesystem grants.
-	if req.Binding == "" || req.Binding != sessionKey(Request{Agent: req.Agent, Profile: req.Profile}, account) {
+	if !req.current() || req.Binding == "" || req.Binding != sessionKey(Request{Agent: req.Agent, Profile: req.Profile}, account) {
 		return accountChanged
 	}
 	key := sessionKey(req, account)
