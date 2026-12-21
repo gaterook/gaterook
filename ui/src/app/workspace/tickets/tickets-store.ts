@@ -30,6 +30,7 @@ export interface Binding {
   pending: boolean;
   method?: 'signin' | 'token';
   scopeNames?: Record<string, string>;
+  truncated?: boolean;
 }
 export interface Option {
   id: string;
@@ -160,8 +161,9 @@ export class TicketsStore {
     this.ready.set(true);
   }
 
-  async configure(method: string, input: object) {
+  async configure(method: string, input: object, current = () => true) {
     const bindings = await request<Binding[]>(method, input);
+    if (!current()) return;
     this.epoch++;
     this.busy.set(false);
     this.error.set('');

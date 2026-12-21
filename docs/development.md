@@ -64,11 +64,12 @@ The root [`pom.xml`](../pom.xml) defines the application version once, in `<prop
 Change that value for the next release, then run `npm run build`. Maven modules inherit `${revision}`;
 the independently versioned connector API retains its own version.
 
-The build synchronizes the root, UI, desktop, and bridge npm manifests and the workspace lockfile from
-that revision. These npm version fields are derived mirrors; do not bump them individually. Run
+The build synchronizes the root, UI, desktop, and bridge npm manifests, the workspace lockfile and the
+[Go application version](../backend/internal/appversion/version.go) from that revision. These files mirror the POM. Run
 `npm run version:sync` to refresh them without building, or `node scripts/sync-version.mjs --check`
 to check for stale mirrors. Include any updated manifests and lockfile in the version-change commit.
-Desktop builds also synchronize versions when invoked directly or by `npm start`.
+Desktop builds also synchronize versions when invoked directly or by `npm start`. The `npm run build:v3`
+command refreshes the same metadata for the Go workspace. See **Settings → General** for its version.
 
 Use the root POM for version changes rather than overriding Maven's revision on the command line:
 the Node build reads the POM. Rebuild both Java and desktop outputs after a change. The filtered Java

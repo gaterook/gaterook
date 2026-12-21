@@ -6,7 +6,16 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 )
+
+func TestSnapshotApplicationVersion(t *testing.T) {
+	s := runWorkspace(t)
+	snapshot, err := s.Handle(t.Context(), "workspace.snapshot", []byte("{}"))
+	if err != nil || snapshot.(map[string]any)["appVersion"] != appversion.Version {
+		t.Fatal("workspace version missing or inconsistent", err)
+	}
+}
 
 func TestProjectGrantsAndRevisions(t *testing.T) {
 	s := runWorkspace(t)

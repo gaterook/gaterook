@@ -25,12 +25,13 @@ import { load } from 'js-yaml';
 import { REFUSED_EXIT_CODE } from '../src/main/switches.ts';
 import { Core } from '../src/workspace/core.ts';
 import afterPack from './after-pack.mjs';
+import { readApplicationVersion, syncVersions } from '../../scripts/sync-version.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 const desktop = join(root, 'desktop');
 const built = join(desktop, 'dist/workspace');
 const id = 'ai.msrv.gaterook.desktop.dev.workspace';
-const version = '3.0.0-local.1';
+const version = readApplicationVersion(root);
 const entries = ['preload.cjs', 'run-storage-preload.cjs', 'ui'];
 const binaries = ['gaterook-core', 'core.sha256'];
 const helpers = ['transition/gaterook-export', 'transition/grai-import', 'transition/grai'];
@@ -181,12 +182,12 @@ async function verifyApp(app, input, transition) {
   const resources = join(app, 'Contents/Resources');
   run(process.execPath, [join(desktop, 'scripts/verify-mac-update-permissions.mjs'), app]);
   run('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
-  const bundleId = execFileSync(
-    '/usr/bin/plutil',
-    ['-extract', 'CFBundleIdentifier', 'raw', join(app, 'Contents/Info.plist')],
-    { encoding: 'utf8' },
-  ).trim();
-  assert.equal(bundleId, id);
+  const metadata = (key) =>
+    execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', join(app, 'Contents/Info.plist')], {
+      encoding: 'utf8',
+    }).trim();
+  assert.equal(metadata('CFBundleIdentifier'), id);
+  assert.equal(metadata('CFBundleShortVersionString'), version);
   const wire = await getCurrentFuseWire(app);
   assert.equal(wire.version, '1');
   for (const [name, enabled] of Object.entries(
@@ -283,6 +284,7 @@ async function smokeWindow(work, installed) {
 }
 
 async function buildLocal(transition, smoke) {
+  syncVersions(root, { check: true });
   if (process.platform !== 'darwin' || process.arch !== 'arm64')
     throw new Error('Requires an Apple Silicon Mac.');
   const ai = join(root, 'ai');

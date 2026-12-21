@@ -15,7 +15,11 @@ contextBridge.exposeInMainWorld(
     ...rendererMethods.map((method) => [
       method,
       (input: object) => {
-        if (isRunnerButton(method) && !clicks.take(method, input))
+        const browserLogin = method === 'integration.begin' && input && Object.hasOwn(input, 'method');
+        if (
+          (isRunnerButton(method) || browserLogin || method === 'integration.result') &&
+          !clicks.take(method, input)
+        )
           return Promise.resolve({ error: 'DENIED' });
         return ipcRenderer.invoke('workspace:' + method, input);
       },

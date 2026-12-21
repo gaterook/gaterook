@@ -28,13 +28,18 @@ function fixture(t, version = '2.7.3-rc.1') {
 
 const json = (root, file) => JSON.parse(readFileSync(join(root, file), 'utf8'));
 
-test('a single POM change updates all npm application mirrors without changing dependencies', (t) => {
+test('a single POM change updates all Go and npm application mirrors without changing dependencies', (t) => {
   const root = fixture(t);
   const before = json(root, 'package-lock.json');
   assert.equal(readApplicationVersion(root), '2.7.3-rc.1');
   assert.throws(() => syncVersions(root, { check: true }), /mirrors are stale/);
   assert.deepEqual(json(root, 'package-lock.json'), before);
-  assert.equal(syncVersions(root).changed.length, 5);
+  assert.equal(syncVersions(root).changed.length, 6);
+  const go = join(root, 'backend', 'internal', 'appversion', 'version.go');
+  assert.match(readFileSync(go, 'utf8'), /^const Version = "2\.7\.3-rc\.1"$/m);
+  writeFileSync(go, 'package appversion\nconst Version = "1.2.0"\n');
+  assert.throws(() => syncVersions(root, { check: true }), /version.go/);
+  assert.deepEqual(syncVersions(root).changed, [join('backend', 'internal', 'appversion', 'version.go')]);
   const lock = json(root, 'package-lock.json');
   assert.equal(lock.version, '2.7.3-rc.1');
   for (const directory of ['', 'ui', 'desktop', 'bridge']) {

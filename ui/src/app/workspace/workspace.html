@@ -658,6 +658,9 @@
                       }
                     </dl></section
                   >
+                  @if (s.appVersion) {
+                    <p class="gw-text-small gw-fg-muted" id="workspace-version">GateRook {{ s.appVersion }}</p>
+                  }
                 }
                 @case ('grai') {
                   <section class="gw-section"

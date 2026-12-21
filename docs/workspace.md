@@ -4,6 +4,8 @@ GateRook connects a coding app to private chats, Jira and GitHub tasks, Git chec
 
 ## Run locally
 
+**Settings → General** shows the application version. GateRook 3.0.0 and the GRAI command line tool have independent versions.
+
 Use the Node and npm versions in [package.json](../package.json) and the Go toolchain in [go.mod](../backend/go.mod). On macOS, install Xcode Command Line Tools for the native helpers. The workspace build uses Go, Angular and Electron.
 
 ```sh
@@ -15,7 +17,9 @@ The first window opens maximized within the available work area. This developmen
 
 1. Open **Settings → AI apps**. Choose the signed app and verify the account and execution channel. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. GateRook connects to GRAI automatically after unlocking the workspace. On macOS, if the user CLI is missing, a transition build installs its pinned GRAI CLI under the private workspace directory. A standard build downloads the pinned release and verifies the archive. Both paths require the executable digest, signature and notarization. It starts the compatible daemon and registers one client on the default endpoint. It leaves an existing installation and other IDE configurations intact. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
-3. Open **Settings → Ticket systems** to authorize a GitHub or Jira Cloud account through native token entry on macOS. Review the account and selected scopes. Browser sign-in for trackers is unavailable. Jira descriptions use plain text.
+3. Open **Settings → Ticket systems** on macOS. Choose **Sign in with Atlassian** or **Sign in with GitHub** and authorize GateRook in your system browser. Return to GateRook, review the account and Jira site if applicable, then choose up to 20 projects or repositories. The selection limits what GateRook uses. It does not narrow the permissions granted at the provider. For narrower access, choose **Use token** and enter a scoped token in the native prompt. Jira descriptions use plain text.
+
+   If you close the browser tab, choose **Cancel sign-in** and start again. Browser sign-in times out after three minutes. An existing connection stays active until you confirm its replacement. The core validates the callback and exchanges the authorization code. The workspace UI receives account and project information without access or refresh tokens.
 4. Add a project with one or more Git repositories. The first folder is primary. Each selected repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.
 5. Start a chat or launch work from a ticket. A request for direct access or automatic edits opens a system confirmation. The managed file tools support text. The embedded browser is available in the conversation. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
 6. Inspect the changes for each repository. A local merge requires the reviewed commit and a clean, unchanged target that can fast-forward. A GitHub pull request requires an already published branch. Review the exact head, base, title and body before confirming. The Dev and Production checklists record human observations. They run no deployments.
@@ -65,7 +69,7 @@ node scripts/workspace-transition.mjs --grai-checkout "/absolute/path/to/grai" \
 node desktop/scripts/workspace-mac.mjs --with-transition --smoke
 ```
 
-For a workspace-only package, omit the transition step and the `--with-transition` option. The local builder uses ad hoc signatures. It verifies executable pins, first start, profile continuity, update checksums and owner-write permissions in the app, mounted image copy and freshly extracted ZIP. This does not authorize a live vault transfer or qualify an update through Squirrel.
+For version 3.0.0 the local builder produces `GateRook-3.0.0-mac-arm64.dmg` and `GateRook-3.0.0-mac-arm64.zip` in its own output directory. For a workspace-only package, omit the transition step and the `--with-transition` option. The local builder uses ad hoc signatures. It verifies executable pins, first start, profile continuity, update checksums and owner-write permissions in the app, mounted image copy and freshly extracted ZIP. This does not authorize a live vault transfer or qualify an update through Squirrel.
 
 ## Verify
 
@@ -90,4 +94,4 @@ node scripts/compare-workspace.mjs "/absolute/path/to/design" --matrix
 node scripts/compare-workspace.mjs "/absolute/path/to/design" --matrix --populated
 ```
 
-Open `ai/comparison/index.html` and `ai/comparison-populated/index.html`. Each report includes the design screenshot, the compiled Angular view, a split view and a pixel difference image. The test uses matching synthetic data on separate local origins. It compares the visible viewport at scale one, rejects all changed pixels and reports browser errors. Real accounts, external actions, offscreen content and operating system dialogs require separate verification.
+Open `ai/comparison/index.html` and `ai/comparison-populated/index.html`. Each report includes the design screenshot, the compiled Angular view, a split view and a pixel difference image. The test uses matching synthetic data on separate local origins and serves the Angular view with the desktop content security policy. It compares the visible viewport at scale one, rejects all changed pixels and reports browser errors. Real accounts, external actions, offscreen content and operating system dialogs require separate verification.

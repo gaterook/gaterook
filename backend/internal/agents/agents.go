@@ -184,18 +184,30 @@ func InspectApp(ctx context.Context, id string, selected ...string) App {
 	}
 	profile := profilePath(selected...)
 	app := App{ID: "codex", Name: "Codex", Runner: "Codex app-server", Reason: "Install a signed Codex CLI or application and search again."}
-	ctx, cancel = context.WithTimeout(ctx, 6*time.Second)
+	// Two discovery passes and a three-minute login share the 200s connect deadline.
+	ctx, cancel = context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
 	exe, err := verifiedCodex(ctx)
 	if err != nil {
 		return app
 	}
-
 	app.Installed = true
+	return inspectCodexProfile(ctx, app, exe, profile)
+}
 
-	app.Reason = signInRequired.Error()
-	app.CanSignIn = true
-	if profile == "" || !existing(filepath.Join(profile, "auth.json")) {
+func inspectCodexProfile(ctx context.Context, app App, exe, profile string) App {
+	// CanSignIn authorizes a browser login, so a failed probe must not set it.
+	app.Reason = unavailable.Error()
+	if !filepath.IsAbs(profile) || ctx.Err() != nil {
+		return app
+	}
+	auth, err := os.Lstat(filepath.Join(profile, "auth.json"))
+	if os.IsNotExist(err) {
+		app.CanSignIn = true
+		app.Reason = signInRequired.Error()
+		return app
+	}
+	if err != nil || !auth.Mode().IsRegular() || !singleLink(auth) || auth.Mode().Perm()&0077 != 0 {
 		return app
 	}
 	p, err := start(ctx, exe, profile)
@@ -204,9 +216,14 @@ func InspectApp(ctx context.Context, id string, selected ...string) App {
 		return app
 	}
 	defer p.close()
+	return inspectCodexSession(app, profile, p)
+}
+
+func inspectCodexSession(app App, profile string, p *session) App {
 	app.Version = p.version
 	account, err := p.account()
 	if err != nil {
+		app.CanSignIn = errors.Is(err, signInRequired)
 		app.Reason = err.Error()
 		return app
 	}

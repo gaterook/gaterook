@@ -11,6 +11,7 @@ import { installBrowser } from './browser.ts';
 import { Core } from './core.ts';
 import { selectProfile } from './profile.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
+import { TrackerLogins } from './tracker-login.ts';
 import { isRunnerButton } from './runner-click.ts';
 import { requestTransfer, verifyImportedTracker } from './transfer.ts';
 
@@ -155,11 +156,16 @@ async function launch() {
   });
   const wc = win.webContents;
   const runners = new RunnerActions();
+  const trackerLogins = new TrackerLogins();
+  const cancelLogins = () => {
+    runners.cancelAll();
+    trackerLogins.cancelAll();
+  };
   wc.on('did-start-navigation', (event) => {
-    if (event.isMainFrame && !event.isSameDocument) runners.cancelAll();
+    if (event.isMainFrame && !event.isSameDocument) cancelLogins();
   });
-  wc.on('render-process-gone', () => runners.cancelAll());
-  wc.once('destroyed', () => runners.cancelAll());
+  wc.on('render-process-gone', cancelLogins);
+  wc.once('destroyed', cancelLogins);
   let ids = new Set<string>();
   let publication:
     | {
@@ -217,6 +223,14 @@ async function launch() {
           if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
           selectedApp(input);
         }
+        const browserLogin = method === 'integration.begin' && Object.hasOwn(input, 'method');
+        if (browserLogin || method === 'integration.result') {
+          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          if (browserLogin)
+            return { value: await trackerLogins.begin(input, core, valid, () => controls.revoke()) };
+        }
+        if (method === 'integration.cancel')
+          return { value: await trackerLogins.cancel(input, core) };
         let data: object = input;
         if (
           [

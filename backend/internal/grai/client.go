@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/upgrade"
 )
@@ -238,7 +239,7 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 		ProtocolVersion string
 		ServerInfo      struct{ Name, Version string }
 	}
-	if err := p.rpc("initialize", dict{"protocolVersion": protocol, "clientInfo": dict{"name": "gaterook", "version": "3"}, "capabilities": dict{}}, &result); err != nil || result.ProtocolVersion != protocol || result.ServerInfo.Name != "grai" || result.ServerInfo.Version != version || p.rpc("notifications/initialized", dict{}, nil) != nil {
+	if err := p.rpc("initialize", dict{"protocolVersion": protocol, "clientInfo": dict{"name": "gaterook", "version": appversion.Version}, "capabilities": dict{}}, &result); err != nil || result.ProtocolVersion != protocol || result.ServerInfo.Name != "grai" || result.ServerInfo.Version != version || p.rpc("notifications/initialized", dict{}, nil) != nil {
 		p.close()
 		return nil, offline
 	}

@@ -52,6 +52,15 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+  it('shows the workspace application version separately from the GRAI CLI version', async () => {
+    snapshot.appVersion = '3.0.0';
+    history.replaceState(null, '', '#settings/general');
+    const fixture = TestBed.createComponent(Workspace);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#workspace-version')?.textContent).toBe('GateRook 3.0.0');
+    });
+  });
   it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {
     const status = vi.fn(async () => ({
       value: { state: 'authorization', version: '0.7.1', count: 0, message: 'Restore access in GRAI.' },

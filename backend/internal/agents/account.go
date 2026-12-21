@@ -12,9 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 var (
@@ -239,31 +242,53 @@ func (b *boundedDiagnostic) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Cursor's GetMeResponse uses int32 IDs. Older runners also return opaque
+// strings. Never round a numeric ID or accept the protobuf default of zero.
+func cursorID(raw json.RawMessage) string {
+	value := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		if json.Unmarshal(raw, &value) != nil || !cursorUserID.MatchString(value) {
+			return ""
+		}
+		if strings.Trim(value, "0123456789") != "" {
+			return value
+		}
+	}
+	n, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || n <= 0 || value[0] == '0' {
+		return ""
+	}
+	return value
+}
+
 func parseAccount(id string, raw []byte) (string, error) {
 	switch id {
 	case "cursor":
 		var v struct {
 			Status                                           string
 			IsAuthenticated, HasAccessToken, HasRefreshToken bool
+			Message, DpopKeyProtection, DpopKeyProvider      string
 			UserInfo                                         struct {
-				Email, UserID string
-				TeamID        json.RawMessage
+				Email, FirstName, LastName, TeamName, CreatedAt string
+				UserID, TeamID                                  json.RawMessage
 			}
 		}
-		if json.Unmarshal(raw, &v) != nil {
+		if ipc.Decode(raw, &v) != nil {
 			return "", identityUnavailable
 		}
-		if v.Status == "unauthenticated" && !v.IsAuthenticated {
+		if v.Status == "unauthenticated" && !v.IsAuthenticated && !v.HasAccessToken && !v.HasRefreshToken {
 			return "", acpLogin
 		}
-		if v.Status != "authenticated" || !v.IsAuthenticated || !v.HasAccessToken || !v.HasRefreshToken || !providerAddress.MatchString(v.UserInfo.Email) || !cursorUserID.MatchString(v.UserInfo.UserID) {
+		user := cursorID(v.UserInfo.UserID)
+		if v.Status != "authenticated" || !v.IsAuthenticated || !v.HasAccessToken || !v.HasRefreshToken || !providerAddress.MatchString(v.UserInfo.Email) || user == "" {
 			return "", identityUnavailable
 		}
+		// Retain the original team encoding in existing session bindings.
 		team := string(v.UserInfo.TeamID)
-		if len(team) > 128 {
+		if len(team) > 128 || team != "" && cursorID(v.UserInfo.TeamID) == "" {
 			return "", identityUnavailable
 		}
-		return v.UserInfo.Email + "\x00" + v.UserInfo.UserID + "\x00" + team, nil
+		return v.UserInfo.Email + "\x00" + user + "\x00" + team, nil
 	case "antigravity":
 		var v struct {
 			Email   string

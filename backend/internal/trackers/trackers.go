@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -33,12 +34,14 @@ var (
 type Account struct {
 	ID         string            `json:"id"`
 	Provider   string            `json:"provider"`
+	Method     string            `json:"method,omitempty"`
 	Host       string            `json:"host"`
 	Account    string            `json:"account"`
 	Checked    time.Time         `json:"checked"`
 	Scopes     []string          `json:"scopes"`
 	ScopeNames map[string]string `json:"scopeNames,omitempty"`
 	Pending    bool              `json:"pending"`
+	Truncated  bool              `json:"truncated,omitempty"`
 }
 
 // Binding is private to the encrypted profile. Only Account can cross the UI boundary.
@@ -46,6 +49,9 @@ type Binding struct {
 	Imported bool
 	Account
 	Principal, Email, Token string
+	CloudID, RefreshToken   string
+	ExpiresAt               time.Time
+	JiraWriteGranted        bool
 	Containers              map[string]string
 }
 
@@ -133,6 +139,7 @@ type change struct {
 
 type client struct {
 	collectNames bool
+	jiraWrite    bool
 	ctx          context.Context
 	transport    http.RoundTripper
 	Binding
@@ -234,7 +241,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if decode(raw, &input) != nil {
 			return Result{}, invalid
 		}
-		c.Binding = Binding{Account: Account{ID: rand.Text(), Provider: input.Provider, Host: input.Host, Pending: true}, Email: input.Email, Token: input.Token, Containers: map[string]string{}}
+		c.Binding = Binding{Account: Account{ID: rand.Text(), Provider: input.Provider, Method: "token", Host: input.Host, Pending: true}, Email: input.Email, Token: input.Token, Containers: map[string]string{}}
 		for part := range strings.SplitSeq(input.Scope, ",") {
 			scope := strings.TrimSpace(part)
 			if input.Provider == "github" {
@@ -278,16 +285,17 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		bindings = slices.Clone(bindings)
 		if method == "integration.disconnect" {
 			bindings = slices.DeleteFunc(bindings, func(b Binding) bool {
-				return b.ID == action.ID || (!c.Pending && !c.Imported && !b.Imported && b.Provider == c.Provider)
+				return b.ID == action.ID || !c.Imported && !b.Imported && b.Provider == c.Provider &&
+					(!c.Pending || c.Method == "signin" && b.Method == "signin" && b.Pending)
 			})
 		} else {
 			if c.Imported {
 				return Result{}, denied
 			}
-			if c.Pending && (time.Since(c.Checked) > 5*time.Minute || time.Since(c.Checked) < 0) {
-				return Result{}, errors.New("EXPIRED")
+			if !c.reviewCurrent() {
+				return Result{}, expired
 			}
-			if len(action.Scopes) == 0 {
+			if len(action.Scopes) == 0 || len(action.Scopes) > 20 {
 				return Result{}, invalid
 			}
 			for i, s := range action.Scopes {
@@ -304,15 +312,24 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 					return Result{}, err
 				}
 			}
+			if !bindings[idx].reviewCurrent() {
+				return Result{}, expired
+			}
 			for _, b := range bindings {
 				if b.Provider == c.Provider && !b.Pending && !b.Imported {
-					if b.Principal != c.Principal || b.Host != c.Host {
+					if !sameAccount(b, c.Binding) {
 						return Result{}, denied
 					}
 					c.Account.ID = b.ID
 				}
 			}
 			c.Scopes = action.Scopes
+			selected := make(map[string]string, len(action.Scopes))
+			for _, s := range action.Scopes {
+				selected[s] = c.Containers[s]
+			}
+			c.Containers = selected
+			c.Truncated = false
 			c.Pending = false
 			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider && !b.Imported })
 			bindings = append(bindings, c.Binding)
@@ -388,11 +405,17 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 	}
 	views := make([]Account, 0, len(bindings))
 	for _, b := range bindings {
-		if !b.Pending || time.Since(b.Checked) <= 5*time.Minute {
+		if !b.Pending || b.reviewCurrent() {
 			views = append(views, b.Account)
 		}
 	}
 	return Result{bindings, views}, nil
+}
+
+func (b Binding) reviewCurrent() bool {
+	age := time.Since(b.Checked)
+	return (!b.Pending || age >= 0 && age <= 5*time.Minute) &&
+		(b.ExpiresAt.IsZero() || time.Now().Before(b.ExpiresAt))
 }
 
 func validScope(provider, s string) bool {
@@ -440,14 +463,34 @@ func (c *client) call(method, path string, in, out any) error {
 		body = bytes.NewReader(encoded)
 	}
 	host := "api.github.com"
-	if c.Provider == "jira" {
+	if c.Method == "signin" {
+		if err := c.signInCredential(); err != nil {
+			return err
+		}
+		if c.Pending && method != http.MethodGet {
+			return denied
+		}
+		if !c.ExpiresAt.IsZero() && !time.Now().Before(c.ExpiresAt) {
+			return expired
+		}
+		if c.Provider == "jira" {
+			host = "api.atlassian.com"
+			if path != resourcesPath || method != http.MethodGet {
+				if !cloudID.MatchString(c.CloudID) || !site.MatchString(c.Host) ||
+					!strings.HasPrefix(path, "/rest/") || method != http.MethodGet && !c.jiraWrite {
+					return denied
+				}
+				path = "/ex/jira/" + c.CloudID + path
+			}
+		}
+	} else if c.Provider == "jira" {
 		host = c.Host
 	}
 	req, err := http.NewRequestWithContext(c.ctx, method, "https://"+host+path, body)
 	if err != nil {
 		return invalid
 	}
-	if c.Provider == "jira" {
+	if c.Provider == "jira" && c.Method != "signin" {
 		req.SetBasicAuth(c.Email, c.Token)
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -463,11 +506,17 @@ func (c *client) call(method, path string, in, out any) error {
 	}
 	res, err := h.Do(req)
 	if err != nil {
+		if method == "GET" {
+			return contextFailure(c.ctx, failure)
+		}
 		return failure
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case 401:
+		if c.Method == "signin" {
+			return denied
+		}
 		return errors.New("AUTH_REQUIRED")
 	case 301, 302, 303, 307, 308, 403, 404, 410:
 		return denied
@@ -476,7 +525,7 @@ func (c *client) call(method, path string, in, out any) error {
 	case 400, 422:
 		return invalid
 	case 429:
-		return errors.New("RATE_LIMITED")
+		return rateLimited
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return failure
@@ -485,18 +534,31 @@ func (c *client) call(method, path string, in, out any) error {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	if err != nil || len(data) == 8<<20 || json.Unmarshal(data, out) != nil {
+	if err != nil || len(data) == 8<<20 || c.Method == "signin" && !jsontext.Value(data).IsValid() || json.Unmarshal(data, out) != nil {
 		return failure
 	}
 	return nil
 }
 
 func (c *client) verify() error {
-	if len(c.Token) == 0 || len(c.Token) > 8192 || strings.ContainsAny(c.Token, " \r\n\t") {
+	if c.Method == "signin" {
+		if c.Principal == "" || len(c.Scopes) == 0 || !c.Pending && len(c.Scopes) > 20 || len(c.Containers) != len(c.Scopes) {
+			return denied
+		}
+		if err := c.signInCredential(); err != nil {
+			return err
+		}
+		if c.Provider == "jira" {
+			if err := c.verifySite(); err != nil {
+				return err
+			}
+		}
+		return c.verifyAccount()
+	}
+	if c.Method != "" && c.Method != "token" || c.CloudID != "" || c.RefreshToken != "" || !c.ExpiresAt.IsZero() || c.JiraWriteGranted ||
+		len(c.Token) == 0 || len(c.Token) > 8192 || strings.ContainsAny(c.Token, " \r\n\t") {
 		return invalid
 	}
-	var me person
-	path := "/user"
 	switch c.Provider {
 	case "github":
 		if c.Host != "github.com" || c.Email != "" {
@@ -506,15 +568,28 @@ func (c *client) verify() error {
 		if !site.MatchString(c.Host) || strings.ContainsAny(c.Email, ": \r\n\t") || !strings.Contains(c.Email, "@") {
 			return invalid
 		}
-		path = "/rest/api/3/myself"
 	default:
 		return invalid
+	}
+	return c.verifyAccount()
+}
+
+func (c *client) verifyAccount() error {
+	var me person
+	path := "/user"
+	if c.Provider == "jira" {
+		path = "/rest/api/3/myself"
 	}
 	if err := c.call("GET", path, nil, &me); err != nil {
 		return err
 	}
 	id := me.identity()
 	if id == "" || (c.Principal != "" && c.Principal != id) {
+		return denied
+	}
+	if c.Method == "signin" && (!c.safeLabel(me.name("")) ||
+		c.Provider == "github" && (me.AccountID != "" || !number.MatchString(id) || me.name("") != me.Login) ||
+		c.Provider == "jira" && !visible(me.AccountID, 256)) {
 		return denied
 	}
 	c.Principal = id
@@ -548,7 +623,7 @@ func (c *client) selectScope(scope string, initial bool) error {
 	} else if c.Containers[scope] != id {
 		return denied
 	}
-	if c.collectNames && c.Provider == "jira" && target.Name != "" && len(target.Name) <= 512 {
+	if c.collectNames && c.Provider == "jira" && c.safeLabel(target.Name) {
 		// A display label must never participate in authorization or request paths.
 		c.ScopeNames[scope] = target.Name
 	}

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
@@ -104,7 +105,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			init.ProtocolVersion = "2025-11-25"
 		}
 		b.initialized = true
-		response["result"] = fields{"protocolVersion": init.ProtocolVersion, "serverInfo": fields{"name": "gaterook", "version": "3"}, "capabilities": fields{"tools": fields{}}}
+		response["result"] = fields{"protocolVersion": init.ProtocolVersion, "serverInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"tools": fields{}}}
 	case "ping":
 		response["result"] = fields{}
 	case "tools/list":

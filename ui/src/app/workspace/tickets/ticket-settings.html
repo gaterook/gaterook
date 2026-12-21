@@ -12,6 +12,7 @@
         <button
           type="button"
           class="gw-btn"
+          [disabled]="busy() || waiting()"
           (click)="active ? settings.emit() : open(p.id, browserAuth() ? 'choose' : 'connect')"
           [attr.aria-haspopup]="active ? null : 'dialog'"
         >
@@ -85,7 +86,9 @@
               type="button"
               class="gw-btn gw-btn--sm"
               [class.gw-btn--primary]="!active"
-              [disabled]="!browserAuth() || busy()"
+              [disabled]="!browserAuth() || busy() || waiting()"
+              data-tracker-action="signin"
+              [attr.data-tracker-provider]="p.id"
               [attr.title]="browserAuth() ? null : unavailable"
               [attr.aria-description]="browserAuth() ? null : unavailable"
               aria-haspopup="dialog"
@@ -120,12 +123,24 @@
           }
         </div>
       </header>
-      @if (proposal(p.id); as pending) {
+      @if (browserAuth() && !simulated()) {
         <div class="gw-card__body">
-          <button type="button" class="gw-btn" (click)="open(p.id, 'review', pending)">
-            Review connection for {{ pending.account }}
-          </button>
+          <p class="gw-text-small gw-fg-muted">{{ permissions[p.id] }}</p>
         </div>
+      }
+      @for (pending of store.pending(); track pending.id) {
+        @if (pending.provider === p.id) {
+          <div class="gw-card__body">
+            <button
+              type="button"
+              class="gw-btn"
+              [disabled]="busy() || waiting()"
+              (click)="open(p.id, 'review', pending)"
+            >
+              Review connection for {{ pending.account }} · {{ pending.host }}
+            </button>
+          </div>
+        }
       }
       @if (active) {
         <div class="gw-card__body">
@@ -174,7 +189,9 @@
               type="button"
               class="gw-btn gw-btn--sm gw-btn--ghost"
               aria-haspopup="dialog"
-              [disabled]="!browserAuth() || busy()"
+              [disabled]="!browserAuth() || busy() || waiting()"
+              data-tracker-action="signin"
+              [attr.data-tracker-provider]="p.id"
               [attr.title]="browserAuth() ? null : unavailable"
               [attr.aria-description]="browserAuth() ? null : unavailable"
               (click)="signIn(p.id)"
@@ -243,7 +260,7 @@
     @if (mode === 'connect') {
       <p class="gw-dialog__description">Choose a service and sign in with a token.</p>
     }
-    @if (mode === 'choose') {
+    @if (mode === 'choose' && !waiting()) {
       <p class="gw-dialog__description">
         {{
           simulated()
@@ -257,20 +274,37 @@
       class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
       aria-label="Close"
       [disabled]="busy()"
-      (click)="dialog().close()"
+      (click)="dismiss()"
     >
       <svg lucideIcon="x" class="gw-icon"></svg>
     </button>
   </header>
   <div class="gw-dialog__body">
     <div class="studio-form">
-      @if (mode === 'choose') {
+      @if (waiting()) {
+        <p role="status">
+          Complete sign-in in your browser. If you closed the tab, cancel sign-in here and try
+          again.
+        </p>
+        <button
+          class="gw-btn"
+          type="button"
+          autofocus
+          data-tracker-action="cancel"
+          [attr.data-tracker-provider]="selected.id"
+          (click)="dismiss()"
+        >
+          Cancel sign-in
+        </button>
+      } @else if (mode === 'choose') {
         <div class="studio-auth gw-stack gw-stack--sm">
           <button
             class="gw-btn"
             type="button"
             autofocus
             [disabled]="busy() || !browserAuth()"
+            data-tracker-action="signin"
+            [attr.data-tracker-provider]="selected.id"
             (click)="signIn(selected.id)"
           >
             <svg lucideIcon="log-in" class="gw-icon gw-fg-brand"></svg>
@@ -303,6 +337,9 @@
             <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg>
           </button>
         </div>
+        @if (!simulated() && browserAuth()) {
+          <p class="gw-field__hint">{{ permissions[selected.id] }}</p>
+        }
       } @else if (mode === 'connect') {
         @if (selected.id === 'jira') {
           <label
@@ -330,25 +367,67 @@
           the system prompt. GateRook will check your account and access before you confirm.
         </p>
       } @else if (current; as account) {
+        @if (
+          account.pending &&
+          account.method === 'signin' &&
+          account.provider === 'jira' &&
+          sites('jira').length > 1
+        ) {
+          <label>
+            Jira Cloud site
+            <select
+              class="gw-select"
+              [ngModel]="account.id"
+              [disabled]="busy()"
+              (ngModelChange)="chooseSite($event)"
+            >
+              @for (site of sites('jira'); track site.id) {
+                <option [value]="site.id">{{ site.host }} · {{ site.account }}</option>
+              }
+            </select>
+          </label>
+        }
         <p>{{ account.account }} · {{ account.host }}</p>
         @if (mode === 'review') {
-          <p>
-            Select at least one scope. Only selected {{ selected.noun }} will appear in GateRook.
-          </p>
+          @if (account.method === 'signin' && !simulated()) {
+            <p>
+              Choose up to 20 {{ selected.noun }} to show in GateRook. This selection does not limit
+              the permissions granted in your browser.
+            </p>
+            <p class="gw-field__hint" role="status">{{ selectedScopes.length }} of 20 selected</p>
+            @if (account.truncated) {
+              <p class="gw-field__hint">
+                Only part of the list is shown. Use a token to specify other {{ selected.noun }}.
+              </p>
+            }
+          } @else {
+            <p>
+              Select at least one scope. Only selected {{ selected.noun }} will appear in GateRook.
+            </p>
+          }
           @for (s of account.scopes; track s) {
+            @let name = account.scopeNames?.[s];
             <label class="gw-checkbox"
               ><input
                 type="checkbox"
                 class="gw-checkbox__input"
+                [attr.data-tracker-scope]="s"
+                [disabled]="busy() || (selectedScopes.length >= 20 && !selectedScopes.includes(s))"
                 [checked]="selectedScopes.includes(s)"
                 (change)="toggle(s)"
               /><span class="gw-checkbox__control"></span
-              ><span class="gw-checkbox__label">{{ s }}</span></label
+              ><span class="gw-checkbox__label"
+                >{{ s }}{{ name && name !== s ? ' · ' + name : '' }}</span
+              ></label
             >
           }
-          <p class="gw-field__hint">
-            To add another scope, replace the token and verify the full list.
-          </p>
+          @if (account.method !== 'signin' || simulated()) {
+            <p class="gw-field__hint">
+              To add another scope, replace the token and verify the full list.
+            </p>
+          } @else if (!account.pending) {
+            <p class="gw-field__hint">Sign in again to choose other {{ selected.noun }}.</p>
+          }
         } @else {
           <p>
             Stop syncing {{ account.scopes.join(', ') }} and remove this connection from GateRook?
@@ -363,15 +442,26 @@
   </div>
   @if (mode !== 'choose') {
     <footer class="gw-dialog__footer">
-      <button class="gw-btn" type="button" [disabled]="busy()" (click)="dialog().close()">
+      <button
+        class="gw-btn"
+        type="button"
+        [disabled]="busy()"
+        [attr.data-tracker-action]="
+          current?.pending && current.method === 'signin' ? 'cancel' : null
+        "
+        [attr.data-tracker-provider]="selected.id"
+        (click)="dismiss()"
+      >
         Cancel
       </button>
       <button
         class="gw-btn gw-btn--primary"
         type="button"
+        data-tracker-action="confirm"
+        [attr.data-tracker-id]="mode === 'review' ? current?.id : null"
         [disabled]="
           busy() ||
-          (mode === 'review' && !selectedScopes.length) ||
+          (mode === 'review' && (!selectedScopes.length || selectedScopes.length > 20)) ||
           (mode === 'connect' &&
             (!scope.trim() || !host.trim() || (selected.id === 'jira' && !email.trim())))
         "
