@@ -120,7 +120,8 @@ function validSaved(item: Saved): boolean {
 
 @Injectable({ providedIn: 'root' })
 export class TaskView {
-  readonly current = signal<Filter>({ ...empty(), choices: { assignees: ['You'] } });
+  private readonly initialAssignees = ['You'];
+  readonly current = signal<Filter>({ ...empty(), choices: { assignees: this.initialAssignees } });
   readonly pageSize = signal(50);
   readonly page = linkedSignal({
     source: () => [this.current(), this.pageSize()],
@@ -159,14 +160,16 @@ export class TaskView {
 
   private async loadDefault() {
     if (this.defaultLoaded) return;
-    const initial = this.current();
     try {
       const mine = (await request<unknown>('preferences.get', { id: 'tasksMine' })) ?? true;
       if (typeof mine !== 'boolean')
         throw new Error('Could not verify the default assignee filter.');
       this.mineByDefault.set(mine);
       this.defaultLoaded = true;
-      if (!mine && this.current() === initial) this.update({ choices: {} });
+      // A late preference may change the initial selection, never an explicit assignee choice.
+      const { choices } = this.current();
+      if (!mine && choices.assignees === this.initialAssignees)
+        this.update({ choices: toggle(choices, 'assignees', 'You') });
     } catch (e) {
       this.defaultError.set(failure(e));
     }

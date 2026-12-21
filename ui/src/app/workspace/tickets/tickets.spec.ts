@@ -103,6 +103,27 @@ describe('Workspace task filters', () => {
     expect(page.needs).toBe(1);
     expect(page.groups[0].rows[0].run).toBe(run);
   });
+  it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
+    let finish!: (result: { value: boolean }) => void;
+    const pending = new Promise<{ value: boolean }>((resolve) => (finish = resolve));
+    window.workspace = {
+      'preferences.get': async (p) =>
+        (p as { id: string }).id === 'tasksMine' ? pending : { value: [] },
+    };
+    try {
+      const search = new TaskView();
+      const selected = new TaskView();
+      const loading = Promise.all([search.load(), selected.load()]);
+      search.update({ query: 'api', tab: 'Done' });
+      selected.update({ choices: { assignees: ['You', 'Alex'] } });
+      finish({ value: false });
+      await loading;
+      expect(search.current()).toEqual({ ...empty(), query: 'api', tab: 'Done' });
+      expect(selected.current().choices.assignees).toEqual(['You', 'Alex']);
+    } finally {
+      delete window.workspace;
+    }
+  });
   it('stores a copy of the criteria and leaves the current view intact on delete', async () => {
     let stored: unknown = null;
     window.workspace = {
