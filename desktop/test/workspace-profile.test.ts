@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+import { selectProfile } from '../src/workspace/profile.ts';
+
+test('workspace uses a stable development Keychain identity and a separate profile across launches', () => {
+  const root = resolve('example', 'desktop');
+  const home = resolve('example', 'user');
+  const run = (isPackaged: boolean) => {
+    const names: string[] = [];
+    const path = selectProfile(
+      { isPackaged, setName: name => names.push(name) },
+      resolve(root, 'dist', 'workspace'),
+      home,
+    );
+    return { names, path };
+  };
+  const dev = run(false);
+  assert.deepEqual(dev, { names: ['GateRook Workspace Dev'], path: resolve(root, '.dev', 'workspace-dev') });
+  assert.deepEqual(run(true), { names: ['GateRook'], path: resolve(home, '.gaterook') });
+  assert.deepEqual(run(false), dev);
+});
