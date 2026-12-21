@@ -10,6 +10,7 @@ import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installGrai } from './grai.ts';
 import { Core } from './core.ts';
+import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
@@ -48,9 +49,7 @@ if (
       /* The launcher closed first. */
     }
   });
-  process.stdin.on('data', (chunk: Buffer) => {
-    if (chunk.toString() === 'quit\n') app.quit();
-  });
+  watchDevLauncher(process.stdin, () => app.quit());
 }
 const home = selectProfile(app, __dirname, homedir());
 mkdirSync(home, { recursive: true, mode: 0o700 });
