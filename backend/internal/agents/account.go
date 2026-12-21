@@ -130,13 +130,18 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 }
 
 func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	return p.probe(ctx, exe, dir, nil)
+}
+
+// Reuse the verified handshake when discovering a connected account's models.
+func (p providerSpec) probe(ctx context.Context, exe, dir string, inspect func(*acpSession, string)) error {
 	scratch, err := p.scratch(dir)
 	if err != nil {
 		return unavailable
 	}
 	defer os.RemoveAll(scratch)
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
 	version := []string{"--version"}
 	if p.id == "cursor" {
 		version = []string{"--disable-auto-update", "--version"}
@@ -154,6 +159,9 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 		return err
 	}
 	defer agent.close()
+	if inspect != nil {
+		inspect(agent, scratch)
+	}
 	return nil
 }
 
@@ -165,13 +173,7 @@ func (p providerSpec) versionOK(out string) bool {
 	return line == p.version
 }
 
-func (p providerSpec) discover(ctx context.Context, dir string) (App, string) {
-	return p.scan(ctx, dir, nil)
-}
-
-func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (App, string) {
-	ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
-	defer cancel()
+func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
 	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
 	for _, candidate := range p.apps {
 		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
@@ -197,6 +199,20 @@ func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (Ap
 		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
 		return app, ""
 	}
+	return app, exe
+}
+
+func (p providerSpec) discover(ctx context.Context, dir string) (App, string) {
+	return p.scan(ctx, dir, nil)
+}
+
+func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (App, string) {
+	ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
+	defer cancel()
+	app, exe := p.findApp(ctx, dir)
+	if exe == "" {
+		return app, ""
+	}
 	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
 		app.RunnerIssue = "protocol"
 		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
@@ -211,12 +227,7 @@ func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (Ap
 	}
 	if binding != nil {
 		return discoverProfiles(p.id, dir, *binding, func(path string) App {
-			row := p.inspectAccount(ctx, exe, path, app)
-			row.Local, row.Extra = usesCLIAccount(path), usesExtraProfile(path)
-			if row.Local {
-				row.CanSignIn = false
-			}
-			return row
+			return p.inspectAccount(ctx, exe, path, app).withProfile(path)
 		}), ""
 	}
 	app = p.inspectAccount(ctx, exe, dir, app)
@@ -240,10 +251,7 @@ func (p providerSpec) inspectAccount(ctx context.Context, exe, dir string, app A
 	app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
 	app.Reason = ""
 	app.Ready = true
-	if settings, ok := acpOptions.Load(app.Binding); ok {
-		app.Models = settings.(acpSettings).models()
-		app.Efforts = settings.(acpSettings).efforts()
-	}
+	app.modelCatalog = cachedModels(app.Binding, time.Now())
 	return app
 }
 

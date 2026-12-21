@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,38 +127,50 @@ func (s *session) account() (string, error) {
 	}
 	return result.UserID + "\x00" + result.Account.Email + "\x00" + result.Account.WorkspaceName, nil
 }
-func (s *session) models() ([]string, error) {
-	var list []string
+func (s *session) models(app *App) error {
+	// Publish choices only after every page has been read successfully.
+	catalog := App{ID: app.ID}
+	catalog.ModelEfforts = make(map[string][]string)
 	var cursor string
 	for range 50 {
-		params := fields{"limit": 100}
+		params := fields{"limit": 100, "includeHidden": false}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
 		var page struct {
 			Data []struct {
-				ID, Model string
-				Hidden    bool
+				Model, DisplayName        string
+				Hidden                    bool
+				SupportedReasoningEfforts []struct{ ReasoningEffort string }
 			}
 			NextCursor string
 		}
 		if err := s.call("model/list", params, &page); err != nil {
-			return nil, err
+			return err
 		}
 		for _, m := range page.Data {
-			if !m.Hidden && modelID.MatchString(m.Model) {
-				list = append(list, m.Model)
+			if m.Hidden || !catalog.addModel(m.Model, m.DisplayName) || m.SupportedReasoningEfforts == nil {
+				continue
 			}
+			// An explicit empty list disables effort. Missing metadata uses the runner defaults.
+			levels := []string{}
+			for _, choice := range m.SupportedReasoningEfforts {
+				if level := choice.ReasoningEffort; validEffort(level) && !slices.Contains(levels, level) {
+					levels = append(levels, level)
+				}
+			}
+			catalog.ModelEfforts[m.Model] = levels
 		}
 		if page.NextCursor == "" {
-			return list, nil
+			app.modelCatalog = catalog.modelCatalog
+			return nil
 		}
-		if page.NextCursor == cursor {
-			return nil, protocolError
+		if page.NextCursor == cursor || len(page.NextCursor) > 4096 {
+			return protocolError
 		}
 		cursor = page.NextCursor
 	}
-	return nil, protocolError
+	return protocolError
 }
 
 func (s *session) run(ctx context.Context, req Request, files roots, key string, emit func(Event)) error {

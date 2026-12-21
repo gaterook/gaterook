@@ -1,11 +1,14 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { afterRenderEffect, ChangeDetectorRef, Component, DestroyRef, ElementRef, inject, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type { AgentModelOption } from '../core/api/development.api';
 import { GwSidebarToggle } from '../kit/sidebar';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
+import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
+import { GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
@@ -32,6 +35,21 @@ import {
   type Status,
   type Thread,
 } from './model';
+
+const NO_EFFORTS: readonly string[] = [];
+const NO_MODELS: readonly AgentModelOption[] = [];
+const MODEL_TTL_MS = 60 * 60_000;
+const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
+
+function modelAge(app: Agent) {
+  const now = Date.now();
+  const age = now - (app.modelsCheckedAt ?? now);
+  return age >= 0 ? age : Infinity;
+}
+
+function withCatalogTime(app: Agent) {
+  return { ...app, modelsCheckedAt: app.modelsCheckedAt ?? Date.now() };
+}
 
 const appCatalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
 const appOrder = (a: Agent, b: Agent) => appCatalog.indexOf(a.id) - appCatalog.indexOf(b.id);
@@ -61,6 +79,7 @@ interface Pull {
     AccessBanner,
     GwMenu,
     GwMenuTrigger,
+    GwModelPicker,
     GraiConsole,
     WorkspaceBrowser,
     WorkspaceUpgrade,
@@ -109,6 +128,9 @@ export class Workspace {
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
   apps: Agent[] = [];
+  private readonly catalogs = new WeakMap<Agent, AgentModelOption[]>();
+  private readonly refreshingModels = new WeakSet<Agent>();
+  private readonly prefetchedModels = new WeakSet<Agent>();
   draft = blank();
   draftID = 'launch';
   files: Attachment[] = [];
@@ -212,7 +234,7 @@ export class Workspace {
       const row = (await request<Agent[]>('agent.list', { id })).find((a) => a.id === id);
       if (row && this.checkingApps.get(id) === check) {
         if (row.connected && this.state) this.state.connected[id] = true;
-        this.apps = [...this.apps.filter((a) => a.id !== id), row].sort(appOrder);
+        this.apps = [...this.apps.filter((a) => a.id !== id), withCatalogTime(row)].sort(appOrder);
       }
     } catch (error) {
       if (this.checkingApps.get(id) === check && !(error instanceof Error && 'code' in error && error.code === 'STALE')) {
@@ -220,6 +242,7 @@ export class Workspace {
       }
     } finally {
       if (this.checkingApps.get(id) === check) this.checkingApps.delete(id);
+      this.prefetchModels();
       this.change.markForCheck();
     }
   }
@@ -229,6 +252,58 @@ export class Workspace {
       return this.discovery;
     }
     return (this.discovery = this.scanApps());
+  }
+  modelAccount(app: Agent) {
+    return [app.id, app.local ? 'local' : app.extra ? 'extra' : 'managed', app.account || ''].join('/');
+  }
+  private checkingAccount(app: Agent) {
+    return !!this.discovery || this.checkingApps.has(app.id) || this.appActions.has(app.id);
+  }
+  modelsLoading(app: Agent) {
+    return this.checkingAccount(app) || this.refreshingModels.has(app);
+  }
+  private prefetchModels() {
+    const app = this.app;
+    if (this.run || !app?.connected || this.modelsLoading(app) || this.prefetchedModels.has(app)) return;
+    if (app.models?.length && modelAge(app) < MODEL_TTL_MS) return;
+    this.prefetchedModels.add(app);
+    void this.refreshModels();
+  }
+  async refreshModels() {
+    const app = this.app;
+    if (!app || this.modelsLoading(app)) return;
+    if (app.models?.length && modelAge(app) < MODEL_REFRESH_AFTER_MS) return;
+    this.refreshingModels.add(app);
+    this.change.markForCheck();
+    // A scan or profile switch can invalidate a response even for the same account label.
+    const current = () => !this.checkingAccount(app) && this.apps.includes(app) && this.linked(app);
+    try {
+      const next = withCatalogTime(await request<Agent>('agent.models', { id: app.id }));
+      if (!current()) return;
+      if (this.modelAccount(next) !== this.modelAccount(app) || (next.local && next.extra) ||
+          !this.linked(next) || (app.connected && !next.connected) || next.canSignIn || next.runnerIssue) {
+        this.invalidateModels(app);
+      } else if (next.models?.length && modelAge(next) < MODEL_TTL_MS &&
+          (!app.models?.length || modelAge(next) <= modelAge(app))) {
+        // Keep the verified discovery row and its alternate account, replacing only the model catalog.
+        const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt } = next;
+        this.apps = this.apps.map(a => a === app ? { ...app, models, modelLabels, modelEfforts, efforts, modelsCheckedAt } : a);
+      }
+    } catch (error) {
+      // A temporary failure leaves the old catalog usable only until its original expiry.
+      if (current() && error instanceof Error && 'code' in error && ['DENIED', 'AUTH_REQUIRED', 'STALE'].includes(String(error.code))) {
+        this.invalidateModels(app);
+      }
+    } finally {
+      this.refreshingModels.delete(app);
+      this.change.markForCheck();
+    }
+  }
+  private invalidateModels(app: Agent) {
+    if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
+    this.apps = this.apps.map(a => a === app
+      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      : a);
   }
   private async scanApps() {
     this.checkingApps.clear();
@@ -240,7 +315,7 @@ export class Workspace {
         const rows = await request<Agent[]>('agent.list');
         // A connection can finish before an older scan. Keep its verified row.
         if (this.apps === previous) {
-          this.apps = rows.sort(appOrder);
+          this.apps = rows.map(withCatalogTime).sort(appOrder);
           for (const row of rows) {
             if (row.connected && this.state) this.state.connected[row.id] = true;
             if (row.ready && !this.appActions.has(row.id)) this.appErrors.delete(row.id);
@@ -251,6 +326,7 @@ export class Workspace {
       }
     } while (this.scanAgain);
     this.discovery = undefined;
+    this.prefetchModels();
     this.change.markForCheck();
   }
   resumeDiscovery() {
@@ -362,7 +438,7 @@ export class Workspace {
         result.canSignIn || result.runnerIssue || !result.account || !this.linked(result) ||
         !!target.local !== !!result.local || !!target.extra !== !!result.extra || (target.ready && result.account !== target.account)) return false;
     this.checkingApps.delete(app.id);
-    this.apps = this.apps.map((row) => row === app ? result : row);
+    this.apps = this.apps.map((row) => row === app ? withCatalogTime(result) : row);
     return true;
   }
   async manageApp(
@@ -458,6 +534,7 @@ export class Workspace {
       }
     } finally {
       if (this.appActions.get(id) === operation) this.appActions.delete(id);
+      this.prefetchModels();
       this.change.markForCheck();
     }
   }
@@ -511,18 +588,56 @@ export class Workspace {
     this.pickerTarget = '';
     if (this.draft.agent === id) return;
     this.draft.agent = id;
+    this.prefetchModels();
     if (previousApp !== id) {
       this.draft.model = '';
       this.draft.effort = '';
     }
     this.edited();
   }
+  modelOptions(app: Agent) {
+    if (modelAge(app) >= MODEL_TTL_MS) return NO_MODELS;
+    let options = this.catalogs.get(app);
+    if (!options) {
+      const labels = app.modelLabels;
+      options = [...new Set(app.models)].map(id => ({
+        id, label: labels && Object.hasOwn(labels, id) ? labels[id] : id,
+      }));
+      this.catalogs.set(app, options);
+    }
+    return options;
+  }
+  private offeredModel(app: Agent, model: string) {
+    // A saved Cursor variant can reappear with its parameters in a different order.
+    if (app.id !== 'cursor' || !model || app.models?.includes(model)) return model;
+    return cursorModelOption(model, this.modelOptions(app))?.id ?? model;
+  }
+  runModelLabel(run: Run) {
+    if (!run.model) return 'Default model';
+    const app = this.apps.find(a => a.id === run.agent);
+    const id = app ? this.offeredModel(app, run.model) : run.model;
+    const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
+    return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
+  }
+  chooseModel(app: Agent, model: string, effort: string) {
+    if (this.run || app !== this.app || this.busy) return;
+    if (model && modelAge(app) >= MODEL_TTL_MS) return;
+    const id = this.offeredModel(app, model);
+    if (id && !app.models?.includes(id)) return;
+    // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
+    this.chooseApp(app.id);
+    this.draft.model = id;
+    this.draft.effort = this.efforts.includes(effort) ? effort : '';
+    this.edited();
+  }
   get efforts() {
     const a = this.app;
-    if (a?.modelEfforts && Object.hasOwn(a.modelEfforts, this.draft.model)) {
-      return a.modelEfforts[this.draft.model] ?? [];
+    if (!a || modelAge(a) >= MODEL_TTL_MS) return NO_EFFORTS;
+    const id = this.offeredModel(a, this.draft.model);
+    if (a.modelEfforts && Object.hasOwn(a.modelEfforts, id)) {
+      return a.modelEfforts[id] ?? NO_EFFORTS;
     }
-    return a?.efforts ?? [];
+    return a.efforts ?? NO_EFFORTS;
   }
   total(agent: string) {
     return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
@@ -1163,7 +1278,12 @@ export class Workspace {
       this.error = 'Check the repository and selected branch.';
       return;
     }
-    if (!r && ((d.model && !this.app.models?.includes(d.model)) || (d.effort && !this.efforts.includes(d.effort)))) {
+    if (!r && (d.model || d.effort) && modelAge(this.app) >= MODEL_TTL_MS) {
+      this.error = 'The model list expired. Open the model picker to refresh your selection.';
+      return;
+    }
+    const model = r ? r.model : this.offeredModel(this.app, d.model);
+    if (!r && ((model && !this.app.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
       this.error = 'This app no longer offers the selected model or effort. Review your selection.';
       return;
     }
@@ -1175,7 +1295,7 @@ export class Workspace {
       draftID: id,
       agent: app,
       mode: d.mode,
-      model: d.model,
+      model,
       effort: d.effort,
       project: d.project,
       projectRevision: this.selected?.revision ?? 0,
@@ -1210,7 +1330,7 @@ export class Workspace {
             project: d.project,
             agent: app,
             mode: d.mode,
-            model: d.model,
+            model,
             effort: d.effort,
           });
           this.go('chat/' + run.id);

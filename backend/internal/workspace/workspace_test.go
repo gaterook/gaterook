@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
@@ -106,5 +107,56 @@ func TestDraftOwnershipAndRestart(t *testing.T) {
 	}
 	if _, e = s.Handle(ctx, "run.answer", []byte(`{"id":"run-a","revision":7,"answers":{"consent-expired":"Approve"}}`)); e == nil {
 		t.Fatal("reused stale approval")
+	}
+}
+
+func TestModelRefreshRequiresTheSameConnectedAccount(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	const id = "cursor"
+	for _, raw := range []string{`{}`, `{"id":"cursor","account":"another"}`, `{"id":"cursor"}`} {
+		if _, err := s.Handle(ctx, "agent.models", []byte(raw)); err == nil {
+			t.Fatal("accepted unbound account or renderer-supplied identity")
+		}
+	}
+	connect := func(key string) {
+		st, rev, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Connected[id] = true
+		st.Bindings[id] = key
+		if err := s.DB.Put("state", rev, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect("active")
+	probe := func(ctx context.Context, provider, binding string, profile ...string) agents.App {
+		if provider != id || binding != "active" || len(profile) != 1 {
+			t.Fatal("untrusted probe scope")
+		}
+		app := agents.App{ID: id, Binding: binding, Ready: true}
+		app.Models = []string{"example"}
+		return app
+	}
+	if app, err := s.agentModels(ctx, id, probe); err != nil || len(app.Models) != 1 {
+		t.Fatal(err)
+	}
+	for _, result := range []agents.App{
+		{ID: id, Binding: "active", Ready: false},
+		{ID: id, Binding: "other", Ready: true},
+		{ID: id, CanSignIn: true},
+	} {
+		_, err := s.agentModels(ctx, id, func(context.Context, string, string, ...string) agents.App { return result })
+		if err != stale {
+			t.Fatal("did not invalidate the previous account catalog", err)
+		}
+	}
+	app, err := s.agentModels(ctx, id, func(ctx context.Context, provider, binding string, profile ...string) agents.App {
+		connect("other")
+		return probe(ctx, provider, binding, profile...)
+	})
+	if err != stale || len(app.Models) > 0 {
+		t.Fatal("released choices after an account switch")
 	}
 }

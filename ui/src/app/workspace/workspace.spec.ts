@@ -330,7 +330,7 @@ describe('Workspace', () => {
     menu.querySelector<HTMLButtonElement>('[data-agent-id="cursor"]')!.click();
     await vi.waitFor(() => expect(root.draft.agent).toBe('cursor'));
     expect(root.scanning).toBe(true);
-    expect(root.app).toEqual(cursor);
+    expect(root.app).toMatchObject(cursor);
     expect(list).toHaveBeenCalledTimes(5);
     pending.get('claude-desktop')!({ value: [claude] });
     pending.get('copilot')!({ error: 'DENIED' });
@@ -339,7 +339,7 @@ describe('Workspace', () => {
     await vi.waitFor(() => expect(root.scanning).toBe(false));
     fixture.detectChanges();
     expect(root.apps.map((app) => app.id)).toEqual(['claude-desktop', 'codex', 'cursor']);
-    expect(root.app).toEqual(cursor);
+    expect(root.app).toMatchObject(cursor);
     expect(root.draft.text).toBe('Keep this draft');
     expect(menu.textContent).toContain('Some apps could not be checked');
     expect(menu.querySelector('.gw-spinner')).toBeNull();
@@ -380,6 +380,196 @@ describe('Workspace', () => {
     const menu = host.querySelector<HTMLElement>('#studio-agent')!;
     return { fixture, root, host, trigger, menu };
   }
+  const pickerCursor: Agent = {
+    ...claude, id: 'cursor', name: 'Cursor', runner: 'Cursor Agent CLI', models: [], efforts: [], modelEfforts: {},
+  };
+  it('filters the quick chat catalog by family, searches all Cursor variants and sends the exact Fast choice', async () => {
+    history.replaceState(null, '', '#new');
+    snapshot.connected = { cursor: true };
+    const slow = 'grok-4.7[context=256k,reasoning_effort=medium]';
+    const fast = 'grok-4.7[fast=true,reasoning_effort=medium,context=256k]';
+    const save = vi.fn(async (_input: object) => ({ value: 1 }));
+    window.workspace!['draft.save'] = save;
+    const { root, host, fixture } = await composerWith([{
+      ...pickerCursor,
+      models: ['default[]', 'grok-4.6[]', fast, slow, 'composer-3[]'],
+      modelLabels: { [slow]: 'Super Grok', [fast]: 'Super Grok' },
+      modelEfforts: { [slow]: ['medium', 'high'], [fast]: ['medium', 'high'] },
+    }]);
+    const scan = vi.fn();
+    window.workspace!['agent.list'] = scan;
+    const click = (selector: string) => {
+      host.querySelector<HTMLElement>(selector)!.click();
+      fixture.detectChanges();
+    };
+    const trigger = '#studio-model-picker';
+    const rows = () => [...host.querySelectorAll<HTMLElement>('#studio-model-picker-options [role="option"]')];
+    root.append('Review the parser');
+    click(trigger);
+    expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]']);
+    expect(rows()[1].textContent).toContain('Super Grok (256k, Medium)');
+    click('.other-models');
+    expect(rows().map(row => row.dataset['value'])).toContain(fast);
+    expect(rows().find(row => row.dataset['value'] === 'default[]')?.textContent).toContain('Auto');
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    search.value = 'super fast';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(rows().map(row => row.dataset['value'])).toEqual([fast]);
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(root.draft).toMatchObject({ agent: 'cursor', model: fast, text: 'Review the parser' });
+    expect(host.querySelector(trigger)?.textContent).toContain('Super Grok');
+    expect(host.querySelector(trigger)?.textContent).not.toContain('reasoning_effort');
+    expect(send).not.toHaveBeenCalled();
+    click(trigger);
+    click('.effort-entry');
+    const levels = [...host.querySelectorAll<HTMLElement>('#studio-model-picker-effort [role="option"]')];
+    expect(levels.map(row => row.dataset['value'])).toEqual(['', 'medium', 'high']);
+    click('#studio-model-picker-effort [data-value="high"]');
+    click(trigger);
+    click('.picker-main [role="switch"]');
+    expect(root.draft).toMatchObject({ model: slow, effort: 'high' });
+    click('.picker-main [role="switch"]');
+    await root.send();
+    expect(scan).not.toHaveBeenCalled();
+    expect(save).toHaveBeenLastCalledWith({
+      id: 'launch', draft: expect.objectContaining({ agent: 'cursor', model: fast, effort: 'high' }),
+    });
+    expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: fast, effort: 'high' });
+  });
+  it('loads a missing catalog once without scanning the other apps', async () => {
+    snapshot.connected = { cursor: true };
+    const { root, host, fixture } = await composerWith([pickerCursor]);
+    let finish!: (result: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn(() => pending);
+    window.workspace!['agent.models'] = refresh;
+    const scan = vi.fn();
+    window.workspace!['agent.list'] = scan;
+    const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
+    const toggle = () => { trigger.click(); fixture.detectChanges(); };
+    toggle();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('.picker-main [role="status"]')?.textContent).toContain('Loading models');
+    });
+    toggle();
+    toggle();
+    finish({ value: { ...pickerCursor, models: ['composer-3[]'] } });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.app?.models).toEqual(['composer-3[]']);
+    });
+    host.querySelector<HTMLButtonElement>('[data-value="composer-3[]"]')!.click();
+    fixture.detectChanges();
+    expect(trigger.textContent).toContain('Composer 3');
+    expect(host.querySelector('.effort-entry')).toBeNull();
+    expect(scan).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+  });
+  it('serves models instantly for 55 minutes and swaps labels and settings together in the background', async () => {
+    snapshot.connected = { cursor: true };
+    const model = 'composer-3[]';
+    const now = Date.now();
+    const { root, host, fixture } = await composerWith([{
+      ...pickerCursor, models: [model], modelsCheckedAt: now, modelEfforts: { [model]: ['low'] },
+    }]);
+    root.chooseModel(root.app!, model, 'low');
+    let finish!: (result: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn(() => pending);
+    window.workspace!['agent.models'] = refresh;
+    const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
+    const toggle = () => { trigger.click(); fixture.detectChanges(); };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 55 * 60_000 - 1);
+    try {
+      toggle();
+      expect(refresh).not.toHaveBeenCalled();
+      toggle();
+      clock.mockReturnValue(now + 55 * 60_000);
+      toggle();
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+      expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
+      expect(trigger.textContent).toContain('Composer 3');
+      expect(root.efforts).toEqual(['low']);
+      finish({ value: {
+        ...pickerCursor, models: [model, 'grok-4.7[]'], modelLabels: { [model]: 'New Composer' },
+        modelEfforts: { [model]: ['low', 'high'] },
+      } });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(trigger.textContent).toContain('New Composer');
+      });
+      expect(root.efforts).toEqual(['low', 'high']);
+      expect(root.draft).toMatchObject({ model, effort: 'low' });
+      expect(host.querySelector('[data-value="grok-4.7[]"]')).not.toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('keeps choices on transient failure until one hour, then blocks expired choices without losing the draft', async () => {
+    snapshot.connected = { cursor: true };
+    const model = 'composer-3[]';
+    const now = Date.now();
+    snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model, text: 'Review this' };
+    const { root, host, fixture } = await composerWith([{ ...pickerCursor, models: [model], modelsCheckedAt: now }]);
+    window.workspace!['agent.models'] = async () => ({ error: 'BUSY' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000 - 1);
+    try {
+      await root.refreshModels();
+      expect(root.modelOptions(root.app!)).toHaveLength(1);
+      clock.mockReturnValue(now + 60 * 60_000);
+      await root.refreshModels();
+      fixture.detectChanges();
+      expect(host.querySelector('[data-value="composer-3[]"]')).toBeNull();
+      expect(host.querySelector('.picker-main [role="status"]')?.textContent).toContain('Models unavailable');
+      await root.send();
+      expect(send).not.toHaveBeenCalled();
+      expect(root.error).toContain('expired');
+      expect(root.draft).toMatchObject({ model, text: 'Review this' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('discards late model responses after account discovery and rejects a mismatched account', async () => {
+    snapshot.connected = { cursor: true };
+    const { root } = await composerWith([pickerCursor]);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    window.workspace!['agent.models'] = async () => {
+      await pending;
+      return { value: { ...pickerCursor, models: ['old-1[]'] } };
+    };
+    const refresh = root.refreshModels();
+    window.workspace!['agent.list'] = async () => ({ value: [{ ...pickerCursor, account: 'new@example.org' }] });
+    await root.scan();
+    finish();
+    await refresh;
+    expect(root.app).toMatchObject({ account: 'new@example.org', models: [] });
+    await root.refreshModels();
+    expect(root.app).toBeUndefined();
+    expect(root.error).toContain('reconnect');
+  });
+  it('blocks stale launch variants but recognizes equivalent Cursor parameters in the current catalog', async () => {
+    snapshot.connected = { cursor: true };
+    const saved = 'grok-4.7[reasoning_effort=medium,fast=false,context=256k]';
+    const current = 'grok-4.7[context=256k,reasoning_effort=medium]';
+    snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model: saved, effort: 'high', text: 'Review' };
+    const { root, fixture, host } = await composerWith([{ ...pickerCursor, models: ['grok-4.7[context=128k]'] }]);
+    await root.send();
+    expect(send).not.toHaveBeenCalled();
+    expect(root.error).toContain('no longer offers');
+    window.workspace!['agent.list'] = async () => ({
+      value: [{ ...pickerCursor, models: [current], modelEfforts: { [current]: ['high'] } }],
+    });
+    await root.scan();
+    fixture.detectChanges();
+    expect(host.querySelector<HTMLElement>('#studio-model-picker-options [aria-selected="true"]')?.dataset['value'])
+      .toBe(current);
+    await root.send();
+    expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: current, effort: 'high' });
+  });
   const localCursor = { ...cursor, local: true, account: 'local@example.org' };
   const separate = { ...cursor, account: '', ready: false, canSignIn: true };
   it('keeps full account labels available on hover for connected and detected apps', async () => {
@@ -390,6 +580,45 @@ describe('Workspace', () => {
     const labels = menu.querySelectorAll<HTMLElement>('.gw-menu__label');
     expect(Array.from(labels, label => label.title)).toEqual([`Cursor · ${account}`, `Claude Desktop · ${account}`]);
     for (const label of labels) expect(label.textContent).toBe(label.title);
+  });
+  it('prefetches the bound profile before other runners finish and preserves the alternate account', async () => {
+    snapshot.connected = {};
+    const { fixture, root, host, pending } = await startDiscovery();
+    const row = { ...pickerCursor, local: true, connected: true, alternate: separate };
+    const refresh = vi.fn(async () => ({ value: { ...pickerCursor, local: true, connected: true, models: ['composer-3[]'] } }));
+    window.workspace!['agent.models'] = refresh;
+    pending.get('cursor')!({ value: [row] });
+    await vi.waitFor(() => expect(root.app?.models).toEqual(['composer-3[]']));
+    expect(root.app?.alternate).toEqual(separate);
+    expect(root.app?.connected).toBe(true);
+    expect(root.scanning).toBe(true);
+    fixture.detectChanges();
+    host.querySelector<HTMLButtonElement>('#studio-model-picker')!.click();
+    fixture.detectChanges();
+    expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
+    for (const [id, finish] of pending) if (id !== 'cursor') finish({ value: [] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+  });
+  it('discards an old profile response when switching profiles with the same account name', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { cursor: true };
+    const managed = { ...pickerCursor, connected: true };
+    const local = { ...managed, local: true, alternate: managed };
+    let finish!: (value: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValue({ value: { ...managed, models: ['managed-1[]'] } });
+    window.workspace!['agent.models'] = refresh;
+    window.workspace!['agent.switch'] = async () => ({ value: { ...managed, alternate: { ...local, alternate: undefined } } });
+    const { root } = await composerWith([local]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await root.manageApp(root.app!, 'switch');
+    await vi.waitFor(() => expect(root.app?.models).toEqual(['managed-1[]']));
+    finish({ value: { ...local, models: ['old-1[]'] } });
+    await vi.waitFor(() => expect(root.modelsLoading(root.app!)).toBe(false));
+    expect(root.app?.models).toEqual(['managed-1[]']);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
   it('uses the verified startup account without sign-in or waiting for the full scan', async () => {
     snapshot.connected = {};
@@ -557,11 +786,11 @@ describe('Workspace', () => {
       snapshot.connected[claude.id] = true;
       return { value: claude };
     };
-    await root.connectFromPicker(signedOut);
-    expect(root.app).toEqual(claude);
+    await root.connectFromPicker(root.detected[0]);
+    expect(root.app).toMatchObject(claude);
     finish();
     await scan;
-    expect(root.app).toEqual(claude);
+    expect(root.app).toMatchObject(claude);
   });
   it('refreshes a stale sign-in and shows the detected account for explicit confirmation', async () => {
     const { fixture, root, host } = await composerWith([signedOut]);

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,33 +21,80 @@ import (
 type claudeInfo struct {
 	Version string `json:"claude_code_version"`
 	Account struct{ Email, TokenSource, APIProvider string }
-	Models  []struct {
-		Value                 string
-		SupportedEffortLevels []string
+	Models  []claudeModel
+}
+
+type claudeModel struct {
+	Value, DisplayName, ResolvedModel, Description string
+	Hidden                                         bool
+	SupportedEffortLevels                          []string
+}
+
+var (
+	claudeRelease       = regexp.MustCompile(`^claude-([a-z]+)-([0-9]{1,2}(?:[-.][0-9]{1,2}){0,2})(?:-[0-9]{8})?(?:\[1m\])?$`)
+	claudeLegacyRelease = regexp.MustCompile(`^([A-Za-z]+) ([0-9]{1,2}(?:\.[0-9]{1,2}){0,2})(?: |$)`)
+)
+
+func (m claudeModel) label() string {
+	family := strings.TrimSuffix(m.DisplayName, " (1M context)")
+	switch family {
+	case "Fable", "Opus", "Sonnet", "Haiku":
+	default:
+		return m.DisplayName
 	}
+	release := claudeRelease.FindStringSubmatch(m.ResolvedModel)
+	if m.ResolvedModel == "" {
+		release = claudeRelease.FindStringSubmatch(m.Value)
+		if strings.EqualFold(strings.TrimSuffix(m.Value, "[1m]"), family) {
+			// Legacy aliases give the version only in the description prefix.
+			release = claudeLegacyRelease.FindStringSubmatch(m.Description)
+		}
+	}
+	if release == nil || !strings.EqualFold(release[1], family) {
+		return m.DisplayName
+	}
+	return family + " " + strings.ReplaceAll(release[2], "-", ".") + m.DisplayName[len(family):]
+}
+
+func (m claudeModel) efforts() []string {
+	levels := []string{}
+	for _, level := range m.SupportedEffortLevels {
+		switch level {
+		case "low", "medium", "high", "xhigh", "max":
+			if !slices.Contains(levels, level) {
+				levels = append(levels, level)
+			}
+		}
+	}
+	return levels
 }
 
 func (i claudeInfo) matches(a claudeIdentity) bool {
 	return i.Account.APIProvider == "firstParty" && i.Account.Email == a.Email && i.Account.TokenSource != "" && i.Account.TokenSource != "none"
 }
-func (i claudeInfo) options(selected string) (models, efforts []string) {
-	if selected == "" {
-		selected = "default"
-	}
+func (i claudeInfo) populateModels(app *App) {
+	app.ModelEfforts = make(map[string][]string)
 	for _, m := range i.Models {
-		if modelID.MatchString(m.Value) && m.Value != "default" && !slices.Contains(models, m.Value) {
-			models = append(models, m.Value)
+		if m.Hidden {
+			continue
 		}
-		if m.Value == selected {
-			for _, level := range m.SupportedEffortLevels {
-				switch level {
-				case "low", "medium", "high", "xhigh", "max":
-					efforts = append(efforts, level)
-				}
+		if m.Value == "default" {
+			if app.Efforts == nil {
+				app.Efforts = m.efforts()
 			}
+		} else if app.addModel(m.Value, m.label()) {
+			app.ModelEfforts[m.Value] = m.efforts()
 		}
 	}
-	return
+}
+
+func (i claudeInfo) options(selected string) (models, efforts []string) {
+	app := App{ID: claudeID}
+	i.populateModels(&app)
+	if selected == "" {
+		return app.Models, app.Efforts
+	}
+	return app.Models, app.ModelEfforts[selected]
 }
 
 type claudeStream struct {

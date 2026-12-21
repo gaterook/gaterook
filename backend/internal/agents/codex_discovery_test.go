@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,7 @@ func TestCodexDiscoverySession(t *testing.T) {
 		{"interrupted account read", "", false, false},
 		{"interrupted model list", signedIn, false, false},
 		{"model list unavailable", signedIn + `{"id":2,"error":{"code":-32000}}`, false, false},
+		{"incomplete model list", signedIn + `{"id":2,"result":{"data":[{"model":"one","displayName":"One","supportedReasoningEfforts":[]}],"nextCursor":"more"}}`, false, false},
 		{"ready", signedIn + models, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,9 +54,33 @@ func TestCodexDiscoverySession(t *testing.T) {
 				if got.Binding == "" || got.Account != "dev@example.com" || len(got.Models) != 1 {
 					t.Fatal("missing verified account or models")
 				}
-			} else if got.Binding != "" || got.Account != "" || len(got.Models) != 0 {
+			} else if got.Binding != "" || got.Account != "" || len(got.Models)+len(got.ModelLabels)+len(got.ModelEfforts) != 0 {
 				t.Fatal("published an unverified account")
 			}
 		})
+	}
+}
+
+func TestCodexModelCatalog(t *testing.T) {
+	frames := strings.Join([]string{
+		`{"id":1,"result":{"account":{"type":"chatgpt","email":"dev@example.com"},"userId":"member"}}`,
+		`{"id":2,"result":{"data":[{"id":"catalog-id","model":"one","displayName":"Model One","description":"private detail","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":"unknown"},{"reasoningEffort":"ultra"}]},{"model":"hidden","hidden":true},{"model":"invalid id"}],"nextCursor":"second"}}`,
+		`{"id":3,"result":{"data":[{"model":"one","displayName":"Duplicate","supportedReasoningEfforts":[]},{"model":"two","supportedReasoningEfforts":[]},{"model":"three"}]}}`,
+	}, "\n")
+	out := new(output)
+	p := &session{in: out, out: bufio.NewScanner(strings.NewReader(frames)), cancel: func() {}}
+	app := inspectCodexSession(App{ID: "codex", Installed: true}, temp(t), p)
+	if !app.Ready || strings.Join(app.Models, ",") != "one,two,three" || app.ModelLabels["one"] != "Model One" {
+		t.Fatal("unexpected models", app)
+	}
+	if strings.Join(app.ModelEfforts["one"], ",") != "high,ultra" || app.ModelEfforts["two"] == nil || len(app.ModelEfforts["two"]) != 0 {
+		t.Fatal("incorrect advertised efforts", app.ModelEfforts)
+	}
+	if _, ok := app.ModelEfforts["three"]; ok || strings.Join(app.Efforts, ",") != "low,medium,high,xhigh" {
+		t.Fatal("missing default efforts")
+	}
+	wire, err := json.Marshal(app)
+	if err != nil || strings.Contains(string(wire), "private detail") || !strings.Contains(out.String(), `"cursor":"second"`) {
+		t.Fatal("incorrect catalog projection or pagination")
 	}
 }

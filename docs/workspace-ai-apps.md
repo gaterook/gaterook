@@ -24,6 +24,16 @@ Use **Locate** to select an installed application or compatible runner. A matchi
 
 If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
+## Choose a model
+
+In a new chat or task, open **Default model** next to the connected app. Search by name or ID, or open **Other models** to see the full catalog. Use the arrow keys and Enter to select a match. Choose **Default** to let the runner decide.
+
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** and search include older releases and all other variants. **Fast mode** switches between available speeds while keeping the other settings. **Effort** lists the levels the runner offers for the selected model.
+
+GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
+
+GateRook keeps the available models and their settings in memory for up to one hour per account. Opening the list in the last five minutes displays the cached choices immediately and starts a background refresh. If the catalog expires before a refresh succeeds, reopen the picker to retry. The runner checks the selection again before starting a conversation.
+
 ## Local accounts on macOS
 
 - GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.
@@ -34,7 +44,7 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 
 - A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
 - Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and enumerate the private tool channel before a prompt is sent. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
-- The first ACP conversation can use the runner's default model. Later model and effort options come from the runner's session capabilities for that account. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account.
+- GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 

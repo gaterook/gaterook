@@ -37,6 +37,7 @@ type Service struct {
 	hub          serviceMonitor
 	indexMu      sync.Mutex
 	indexing     map[string]*indexJob
+	modelProbes  sync.Map
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
@@ -252,6 +253,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return migration.Archive(s.DB, input.ID, input.Cursor)
+	case "agent.models":
+		var req struct{ ID string }
+		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
+			return nil, invalid
+		}
+		return s.agentModels(ctx, req.ID, agents.RefreshModels)
 	case "private.agent.inspect":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {

@@ -5,6 +5,7 @@
   "agent.install": "write",
   "agent.list": "read",
   "agent.locate": "write",
+  "agent.models": "read",
   "agent.open": "write",
   "agent.switch": "write",
   "chat.link": "write",

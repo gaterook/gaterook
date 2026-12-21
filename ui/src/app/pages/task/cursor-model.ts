@@ -62,8 +62,13 @@ export function cursorModelLabel(id: string, catalogLabel?: string, includeVaria
   if (base === 'default') return 'Auto';
   // Older catalogs decorate a raw slug with its parameter values, or use the whole ACP ID as the label.
   const label = catalogLabel?.trim();
-  const display = label && label !== id && label !== base && !label.startsWith(base + ' (')
+  let display = label && label !== id && label !== base && !label.startsWith(base + ' (')
     ? label : base.split(/[-_]+/).map(title).join(' ');
+  // Cursor can omit the Gemini release from the display name while keeping it in the ID.
+  const gemini = /^gemini-(\d+(?:[.-]\d+)*)-([a-z]+)$/i.exec(base);
+  if (gemini && display.toLowerCase() === 'gemini ' + gemini[2].toLowerCase()) {
+    display = 'Gemini ' + gemini[1].replaceAll('-', '.') + ' ' + title(gemini[2]);
+  }
   if (!includeVariant || !choice) return display;
   const details: string[] = [];
   for (const [name, value] of choice.parameters) {

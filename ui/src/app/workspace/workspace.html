@@ -940,7 +940,7 @@
               <aside class="studio-details"
                 ><section class="gw-stack"
                   ><h2 class="gw-text-h2">Details</h2
-                  ><p>{{ appLabel(r.agent) }} · {{ r.model || 'Default model' }} · {{ r.mode }}</p
+                  ><p>{{ appLabel(r.agent) }} · {{ runModelLabel(r) }} · {{ r.mode }}</p
                   ><p>{{ r.tokens || '—' }} tokens</p></section
                 >
                 <section class="gw-stack"
@@ -1638,7 +1638,7 @@
           ></button>
           <span class="gw-divider gw-divider--vertical"></span>
           @if (run; as r) {
-            <span class="gw-text-small">{{ appLabel(r.agent) }} · {{ r.model || 'Default model' }}</span>
+            <span class="gw-text-small">{{ appLabel(r.agent) }} · {{ runModelLabel(r) }}</span>
           } @else {
             @let connected = available;
             @let unlinked = detected;
@@ -1698,29 +1698,27 @@
                 </a>
               </div>
             </div>
-            @if (app) {
-              <select
-                class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
-                aria-label="Model"
-                [(ngModel)]="draft.model"
-                (ngModelChange)="draft.effort = ''; edited()"
-                ><option value="">Default model</option>
-                @for (m of app.models; track m) {
-                  <option>{{ m }}</option>
-                }
-              </select>
-              @if (efforts.length || draft.effort) {
-                <select
-                  class="gw-btn gw-btn--ghost gw-btn--sm gw-truncate"
-                  aria-label="Effort"
-                  [(ngModel)]="draft.effort"
-                  (ngModelChange)="edited()"
-                  ><option value="">Effort</option>
-                  @for (v of efforts; track v) {
-                    <option>{{ v }}</option>
-                  }
-                </select>
-              }
+            @if (app; as selectedApp) {
+              @let models = modelOptions(selectedApp);
+              <gw-model-picker
+                controlId="studio-model-picker"
+                [compact]="true"
+                defaultLabel="Default model"
+                [agent]="selectedApp.id === 'claude-desktop' ? 'claude-code' : selectedApp.id"
+                [accountId]="modelAccount(selectedApp)"
+                [contextId]="draftID"
+                [options]="models"
+                [strictCatalog]="true"
+                [value]="draft.model"
+                [effort]="draft.effort"
+                [effortLevels]="efforts"
+                [disabled]="busy"
+                [loading]="!models.length && modelsLoading(selectedApp)"
+                [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
+                (opened)="refreshModels()"
+                (picked)="chooseModel(selectedApp, $event, draft.effort)"
+                (effortPicked)="chooseModel(selectedApp, draft.model, $event)"
+              />
             }
           }
         </div>

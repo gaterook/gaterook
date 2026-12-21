@@ -53,47 +53,6 @@ func (p providerSpec) supports(h acpHello) bool {
 	return slices.ContainsFunc(h.AuthMethods, func(auth struct{ ID string }) bool { return auth.ID == method })
 }
 
-type acpSettings struct {
-	SessionID string
-	Models    struct {
-		CurrentModelID  string
-		AvailableModels []struct{ ModelID string }
-	}
-	ConfigOptions []struct {
-		ID, Category, CurrentValue string
-		Options                    []struct{ Value string }
-	}
-}
-
-func (s acpSettings) models() []string {
-	ids := []string{}
-	for _, m := range s.Models.AvailableModels {
-		if modelID.MatchString(m.ModelID) && len(ids) < 256 {
-			ids = append(ids, m.ModelID)
-		}
-	}
-	if values := s.options("model"); len(values) != 0 {
-		return values
-	}
-	return ids
-}
-func (s acpSettings) efforts() []string { return s.options("thought_level") }
-func (s acpSettings) options(category string) []string {
-	for _, o := range s.ConfigOptions {
-		if o.Category != category && o.ID != category && !(category == "thought_level" && (o.ID == "effort" || o.ID == "reasoning_effort")) {
-			continue
-		}
-		values := []string{}
-		for _, item := range o.Options {
-			if modelID.MatchString(item.Value) && len(values) < 256 {
-				values = append(values, item.Value)
-			}
-		}
-		return values
-	}
-	return nil
-}
-
 var acpSessionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}$`)
 
 type acpSession struct {
@@ -266,6 +225,20 @@ func (s *acpSession) call(ctx context.Context, method string, params fields, res
 	return protocolError
 }
 
+// Cursor can ask the client to activate its existing sign-in. A workspace
+// account check must still succeed before the single authentication retry.
+func (s *acpSession) accountCall(ctx context.Context, method string, params fields, result any) error {
+	err := s.call(ctx, method, params, result)
+	if !errors.Is(err, acpLogin) || s.spec.id != "cursor" || s.req.current == nil || !s.req.current() {
+		return err
+	}
+	var auth any
+	if err := s.call(ctx, "authenticate", fields{"methodId": "cursor_login"}, &auth); err != nil {
+		return err
+	}
+	return s.call(ctx, method, params, result)
+}
+
 func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (acpSettings, error) {
 	var state acpSettings
 	method := "session/new"
@@ -288,13 +261,7 @@ func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (ac
 			return state, unavailable
 		}
 	}
-	err := s.call(ctx, method, params, &state)
-	if errors.Is(err, acpLogin) && s.spec.id == "cursor" && s.req.current != nil && s.req.current() {
-		var auth any
-		if err = s.call(ctx, "authenticate", fields{"methodId": "cursor_login"}, &auth); err == nil {
-			err = s.call(ctx, method, params, &state)
-		}
-	}
+	err := s.accountCall(ctx, method, params, &state)
 	if err != nil {
 		return state, err
 	}
@@ -308,55 +275,6 @@ func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (ac
 	return state, nil
 }
 
-func (s *acpSession) configure(ctx context.Context, state acpSettings) error {
-	state.SessionID = ""
-	acpOptions.Store(s.req.Binding, state)
-	for _, choice := range []struct{ category, value string }{{"model", s.req.Model}, {"thought_level", s.req.Effort}} {
-		if choice.value == "" {
-			continue
-		}
-		matched := false
-		for _, opt := range state.ConfigOptions {
-			if opt.Category != choice.category && opt.ID != choice.category && !(choice.category == "thought_level" && (opt.ID == "effort" || opt.ID == "reasoning_effort")) {
-				continue
-			}
-			if !slices.Contains(state.options(choice.category), choice.value) {
-				return invalid
-			}
-			if opt.CurrentValue != choice.value {
-				var changed acpSettings
-				if err := s.call(ctx, "session/set_config_option", fields{"sessionId": s.id, "configId": opt.ID, "value": choice.value}, &changed); err != nil {
-					return err
-				}
-				confirmed := false
-				for _, field := range changed.ConfigOptions {
-					if field.ID == opt.ID && field.CurrentValue == choice.value {
-						confirmed = true
-					}
-				}
-				if !confirmed {
-					return protocolError
-				}
-				state.ConfigOptions = changed.ConfigOptions
-			}
-			matched = true
-			break
-		}
-		if matched {
-			continue
-		}
-		if choice.category != "model" || !slices.Contains(state.models(), choice.value) {
-			return invalid
-		}
-		if choice.value != state.Models.CurrentModelID {
-			var result any
-			if err := s.call(ctx, "session/set_model", fields{"sessionId": s.id, "modelId": choice.value}, &result); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 func (s *acpSession) update(raw []byte) error {
 	var p struct {
 		SessionID string

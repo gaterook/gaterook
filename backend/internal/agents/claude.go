@@ -215,15 +215,10 @@ func claudeDiscover(ctx context.Context, dir string) App {
 		app.Reason = "The compatible runner could not verify the signed-in Claude Code account."
 		return app
 	}
-	app.Models, app.Efforts = info.options("")
+	info.populateModels(&app)
 	if len(app.Models) == 0 {
 		app.Reason = "The compatible runner did not report any models."
 		return app
-	}
-	app.ModelEfforts = make(map[string][]string, len(app.Models))
-	for _, model := range app.Models {
-		_, levels := info.options(model)
-		app.ModelEfforts[model] = append([]string{}, levels...)
 	}
 	app.Account = account.Email
 	app.Binding = sessionKey(Request{Agent: claudeID, Profile: dir}, account.key())

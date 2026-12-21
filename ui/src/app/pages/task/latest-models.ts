@@ -3,11 +3,19 @@ import { modelFamily } from './model-family';
 
 const CODEX = ['gpt-astra', 'gpt-sol', 'gpt-terra', 'gpt-luna'];
 const CLAUDE = ['claude-fable', 'claude-opus', 'claude-sonnet', 'claude-haiku'];
+const CURSOR = ['grok', 'claude-fable', 'claude-opus', 'gpt-astra', 'gpt-sol', 'gemini-neon', 'gemini-carbon'];
 
 interface Candidate {
   readonly option: AgentModelOption;
   readonly version: readonly number[];
   readonly variantRank: number;
+}
+
+function cursorFamilies(latest: ReadonlyMap<string, Candidate>): string[] {
+  // Fill the two remaining slots in catalog order when a preferred family is missing.
+  const extras = new Set(['composer', 'deepseek', 'deepseek-flash', ...latest.keys()]);
+  const available = [...extras].filter(family => latest.has(family) && !CURSOR.includes(family));
+  return CURSOR.concat(available.slice(0, 2));
 }
 
 function compare(a: Candidate, b: Candidate): number {
@@ -32,8 +40,7 @@ export function latestModels(agent: string, options: readonly AgentModelOption[]
     if (!previous || compare(candidate, previous) > 0) latest.set(model.family, candidate);
   }
 
-  // Cursor keeps the order in which its catalog introduces each family.
-  return Array.from(families ?? latest.keys()).flatMap(family => {
+  return (families ?? cursorFamilies(latest)).flatMap(family => {
     const winner = latest.get(family);
     return winner ? [winner.option] : [];
   });

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sync"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -68,6 +69,43 @@ func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup
 		}
 	}
 	return apps, nil
+}
+
+// Model discovery runs outside the workspace lock. Recheck the binding
+// before returning a slow result so a disconnect cannot restore old choices.
+func (s *Service) agentModels(ctx context.Context, id string, discover func(context.Context, string, string, ...string) agents.App) (agents.App, error) {
+	st, _, err := s.read()
+	if err != nil {
+		return agents.App{}, err
+	}
+	binding := st.Bindings[id]
+	if !st.Connected[id] || binding == "" {
+		return agents.App{}, denied
+	}
+	// Share a slow runner probe across overlapping requests for this binding.
+	probe, alreadyRunning := s.modelProbes.LoadOrStore(binding, sync.OnceValue(func() agents.App {
+		return discover(ctx, id, binding, s.agentProfile())
+	}))
+	if !alreadyRunning {
+		defer s.modelProbes.Delete(binding)
+	}
+	app := probe.(func() agents.App)()
+	if ctx.Err() != nil {
+		return agents.App{}, ctx.Err()
+	}
+	st, _, err = s.read()
+	if err != nil {
+		return agents.App{}, err
+	}
+	if !st.Connected[id] || st.Bindings[id] != binding || app.ID != id || app.CanSignIn || app.Reconnect ||
+		app.Binding != "" && (!app.Ready || app.Binding != binding) {
+		return agents.App{}, stale
+	}
+	if !app.Ready || app.Binding == "" || len(app.Models) == 0 {
+		return agents.App{}, errors.New("UNAVAILABLE")
+	}
+	app.Connected = true
+	return app, nil
 }
 
 // An empty account is an explicit sign-in request. SignIn verifies the runner
