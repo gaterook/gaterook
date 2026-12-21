@@ -2,7 +2,7 @@ import { formatted } from './ticket-editor';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
-import { TaskView, empty, groupTasks, taskUsage, toggle } from './task-view';
+import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
 import { Binding, Issue, NewTicket, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
 
 const binding: Binding = {
@@ -59,6 +59,29 @@ describe('Workspace task filters', () => {
     expect(page.total).toBe(3);
     expect(page.groups.map((g) => g.title)).toEqual(['Current', 'Backlog', 'Without sprints']);
   });
+  it('pages after grouping and keeps full sprint totals across page boundaries', () => {
+    const issues = Array.from({ length: 52 }, (_, index) => ({
+      ...news,
+      id: String(index),
+      phase: 'done' as const,
+    }));
+    const result = groupTasks([issue, ...issues], [], empty());
+    const first = taskPage(result, 1, 50);
+    const last = taskPage(result, 99, 50);
+    expect(first.groups[0]).toMatchObject({ total: 52, done: 52 });
+    expect(first.groups[0].rows).toHaveLength(50);
+    expect(last).toMatchObject({ page: 2, pages: 2, from: 51, to: 53 });
+    expect(last.groups.map((g) => [g.title, g.rows.length, g.total])).toEqual([
+      ['Current', 2, 52],
+      ['Without sprints', 1, 1],
+    ]);
+    expect(last.groups[0].rows[0].issue.id).toBe('50');
+    expect(taskPage(groupTasks([], [], empty()), 2, 50)).toMatchObject({
+      groups: [],
+      from: 0,
+      to: 0,
+    });
+  });
   it('matches any value within a field and all fields together', () => {
     const choices = toggle(
       toggle(toggle({}, 'labels', 'frontend'), 'labels', 'backend'),
@@ -80,10 +103,33 @@ describe('Workspace task filters', () => {
     expect(page.needs).toBe(1);
     expect(page.groups[0].rows[0].run).toBe(run);
   });
+  it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
+    let finish!: (result: { value: boolean }) => void;
+    const pending = new Promise<{ value: boolean }>((resolve) => (finish = resolve));
+    window.workspace = {
+      'preferences.get': async (p) =>
+        (p as { id: string }).id === 'tasksMine' ? pending : { value: [] },
+    };
+    try {
+      const search = new TaskView();
+      const selected = new TaskView();
+      const loading = Promise.all([search.load(), selected.load()]);
+      search.update({ query: 'api', tab: 'Done' });
+      selected.update({ choices: { assignees: ['You', 'Alex'] } });
+      finish({ value: false });
+      await loading;
+      expect(search.current()).toEqual({ ...empty(), query: 'api', tab: 'Done' });
+      expect(selected.current().choices.assignees).toEqual(['You', 'Alex']);
+    } finally {
+      delete window.workspace;
+    }
+  });
   it('stores a copy of the criteria and leaves the current view intact on delete', async () => {
     let stored: unknown = null;
     window.workspace = {
-      'preferences.get': async () => ({ value: stored }),
+      'preferences.get': async (p) => ({
+        value: (p as { id: string }).id === 'filters' ? stored : null,
+      }),
       'preferences.save': async (input) => {
         stored = (input as { value: unknown }).value;
         return { value: stored };
@@ -121,6 +167,7 @@ describe('Direct tracker workflows', () => {
   });
   it('prefers explicit project assignment to suggested projects and names every match', async () => {
     const f = TestBed.createComponent(Tasks);
+    f.componentInstance.clear();
     const project = {
       folders: [],
       sources: ['github:example/api'],
@@ -142,6 +189,7 @@ describe('Direct tracker workflows', () => {
   });
   it('dismisses staged filters without changing the list', async () => {
     const f = TestBed.createComponent(Tasks);
+    f.componentInstance.clear();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
@@ -154,6 +202,113 @@ describe('Direct tracker workflows', () => {
     c.choose('labels', 'missing');
     c.apply();
     expect(c.results().total).toBe(0);
+  });
+  it('starts with my assignments and toggles people independently, including unassigned', async () => {
+    const rows = [['Alice', 'You'], ['Bob'], [], ['You']].map((assignees, n) => ({
+      ...issue,
+      id: 'b.' + n,
+      assignees,
+      reporter: 'You',
+    }));
+    window.workspace!['issue.list'] = async () => ({ value: { issues: rows, partial: false } });
+    const f = TestBed.createComponent(Tasks);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    const button = (name: string) => f.nativeElement.querySelector(`button[aria-label="${name}"]`);
+    expect(c.results().total).toBe(2);
+    expect(button('Assigned to me').getAttribute('aria-pressed')).toBe('true');
+    button('Bob').click();
+    expect(c.results().total).toBe(3);
+    button('Assigned to me').click();
+    expect(c.results().total).toBe(1);
+    button('Bob').click();
+    expect(c.results().total).toBe(4);
+    button('Unassigned').click();
+    expect(c.groups()[0].rows.map((r) => r.issue.id)).toEqual(['b.2']);
+    c.stage();
+    expect(c.selected().assignees).toEqual(['Unassigned']);
+    expect(c.store.issues()).toHaveLength(4);
+  });
+  it('persists the startup choice only on Apply and keeps temporary avatar changes local', async () => {
+    let mine = true;
+    const save = vi.fn(async (input: object) => {
+      mine = (input as { value: boolean }).value;
+      return { value: true };
+    });
+    window.workspace!['preferences.get'] = async (p) => ({
+      value: (p as { id: string }).id === 'tasksMine' ? mine : [],
+    });
+    window.workspace!['preferences.save'] = save;
+    const f = TestBed.createComponent(Tasks);
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    c.stage();
+    c.changeDefault(false);
+    c.filters().close();
+    expect(save).not.toHaveBeenCalled();
+    expect(c.filter().choices.assignees).toEqual(['You']);
+    c.stage();
+    expect(c.defaultMine()).toBe(true);
+    c.changeDefault(false);
+    await c.apply();
+    expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'tasksMine', value: false });
+    expect(c.results().total).toBe(1);
+    c.toggleChoice('assignees', 'You');
+    const view = new TaskView();
+    await view.load();
+    expect(view.mineByDefault()).toBe(false);
+    expect(view.current().choices).toEqual({});
+  });
+  it('keeps the filter dialog open on a failed default save', async () => {
+    window.workspace!['preferences.save'] = async () => ({ error: 'UNAVAILABLE' });
+    const f = TestBed.createComponent(Tasks);
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    c.stage();
+    c.changeDefault(false);
+    await c.apply();
+    expect(c.view.defaultError()).toBeTruthy();
+    expect(c.view.mineByDefault()).toBe(true);
+    expect(c.filter().choices.assignees).toEqual(['You']);
+    expect(c.filters().element.open).toBe(true);
+  });
+  it('paginates filtered rows, keeps the page on refresh and resets on criteria and size changes', async () => {
+    const rows = Array.from({ length: 1000 }, (_, index) => ({
+      ...issue,
+      id: 'b.' + index,
+      title: 'Ticket ' + index,
+      assignees: ['You'],
+    }));
+    window.workspace!['issue.list'] = async () => ({ value: { issues: rows, partial: false } });
+    const f = TestBed.createComponent(Tasks);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    expect(f.nativeElement.querySelectorAll('.studio-row')).toHaveLength(50);
+    expect(c.results().total).toBe(1000);
+    f.nativeElement.querySelector('button[aria-label="Next page"]').click();
+    await c.store.refresh();
+    f.detectChanges();
+    expect(c.page().from).toBe(51);
+    expect(c.groups()[0].rows[0].issue.title).toBe('Ticket 50');
+    f.nativeElement.querySelector('button[aria-label="Page 20"]').click();
+    f.detectChanges();
+    expect(c.page().from).toBe(951);
+    expect(f.nativeElement.querySelector('button[aria-label="Next page"]').disabled).toBe(true);
+    c.view.pageSize.set(25);
+    expect(c.page()).toMatchObject({ page: 1, pages: 40 });
+    c.goTo(4, true);
+    c.view.update({ query: 'Ticket 999' });
+    expect(c.page()).toMatchObject({ page: 1, pages: 1, from: 1, to: 1 });
+    c.clear();
+    c.goTo(20, false);
+    c.toggleChoice('assignees', 'You');
+    expect(c.page().page).toBe(1);
   });
   it('only opens browser sign-in after the native capability and an explicit action', async () => {
     const pending = { ...binding, pending: true, method: 'signin' };

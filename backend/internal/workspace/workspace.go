@@ -319,21 +319,25 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			ID    string
 			Value json.RawMessage
 		}
-		if ipc.Decode(b, &p) != nil || p.ID != "filters" || len(b) > 128<<10 {
+		if ipc.Decode(b, &p) != nil || (p.ID != "filters" && p.ID != "tasksMine") || len(b) > 128<<10 {
 			return nil, invalid
 		}
 		var value json.RawMessage
-		n, e := s.DB.Get("filters", &value)
+		n, e := s.DB.Get(p.ID, &value)
 		if e != nil {
 			return nil, e
 		}
 		if m == "preferences.get" {
 			return value, nil
 		}
-		if len(p.Value) == 0 || p.Value[0] != '[' {
+		if p.ID == "tasksMine" {
+			if string(p.Value) != "true" && string(p.Value) != "false" {
+				return nil, invalid
+			}
+		} else if len(p.Value) == 0 || p.Value[0] != '[' {
 			return nil, invalid
 		}
-		return true, s.DB.Put("filters", n, p.Value)
+		return true, s.DB.Put(p.ID, n, p.Value)
 	case "private.services.console":
 		var p map[string]*string
 		if ipc.Decode(b, &p) != nil || len(p) != 1 || p["pairing"] == nil {
