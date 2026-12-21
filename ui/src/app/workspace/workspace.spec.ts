@@ -199,16 +199,27 @@ describe('Workspace', () => {
     fixture.detectChanges();
     expect(button('connect').disabled).toBe(false);
   });
-  it('opens a desktop app and installs a runner only by provider ID, without connecting', async () => {
+  it('omits manual launch and empty toolbars for every desktop runner', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    const apps = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'].map((id) => ({
+      ...claude, id, ready: false, canSignIn: true, version: '1.0.129',
+    }));
+    window.workspace!['agent.list'] = async () => ({ value: apps });
+    const fixture = TestBed.createComponent(Workspace);
+    await vi.waitFor(() => expect(fixture.componentInstance.apps).toHaveLength(5));
+    fixture.detectChanges();
+    const list = fixture.nativeElement.querySelector('.studio-apps');
+    expect(list.querySelectorAll('[data-agent-action="connect"]')).toHaveLength(5);
+    expect(list.querySelector('[data-agent-action="open"]')).toBeNull();
+    expect(list.querySelector('.gw-card__heading .gw-toolbar')).toBeNull();
+    expect(list.textContent).not.toContain('Open application');
+  });
+  it('installs a runner only by provider ID, without connecting', async () => {
     const root = await setup();
     const app = { ...claude, id: 'copilot', ready: false, canInstall: true };
-    const open = vi.fn(async (_input: object) => ({ value: true }));
     const install = vi.fn(async (_input: object) => ({ value: true }));
-    window.workspace!['agent.open'] = open;
     window.workspace!['agent.install'] = install;
-    await root.manageApp(app, 'open');
     await root.manageApp(app, 'install');
-    expect(open).toHaveBeenCalledWith({ id: 'copilot' });
     expect(install).toHaveBeenCalledWith({ id: 'copilot' });
     expect(root.app?.id).toBe('codex');
     expect(snapshot.connected['copilot']).toBeFalsy();

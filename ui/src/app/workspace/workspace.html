@@ -542,20 +542,17 @@
                               @if (appErrors.get(a.id); as message) {
                                 <p class="gw-card__description" role="alert">{{ message }}</p>
                               }
-                              @if (a.desktop || a.reconnect) {
+                              @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
+                              @let disconnect = a.reconnect && s.connected[a.id];
+                              @if (install || disconnect) {
                                 <div class="gw-toolbar">
-                                  @if (a.desktop) {
-                                    <button class="gw-btn gw-btn--sm" [disabled]="!!pending"
-                                      [attr.data-agent-id]="a.id" data-agent-action="open"
-                                      [attr.aria-label]="'Open ' + a.name" (click)="manageApp(a, 'open')">Open application</button>
-                                  }
-                                  @if (a.id === 'copilot' && a.desktop && a.canInstall && !a.version) {
+                                  @if (install) {
                                     <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
                                       [attr.data-agent-id]="a.id" data-agent-action="install"
                                       title="Install Copilot CLI 1.0.129" aria-label="Install Copilot CLI 1.0.129, 174 MB"
                                       (click)="manageApp(a, 'install')">{{ pending?.action === 'install' ? 'Installing…' : 'Install CLI 1.0.129 · 174 MB' }}</button>
                                   }
-                                  @if (a.reconnect && s.connected[a.id]) {
+                                  @if (disconnect) {
                                     <button class="gw-btn gw-btn--sm" [disabled]="!!pending"
                                       [attr.data-agent-id]="a.id" data-agent-action="disconnect"
                                       (click)="manageApp(a, 'disconnect')">Disconnect</button>

@@ -273,7 +273,7 @@ export class Workspace {
   readonly appErrors = new Map<string, string>();
   async manageApp(
     app: Agent,
-    action: 'connect' | 'disconnect' | 'open' | 'install' | 'locate' | 'cancel',
+    action: 'connect' | 'disconnect' | 'install' | 'locate' | 'cancel',
   ) {
     const id = app.id;
     const pending = this.appActions.get(id);
@@ -307,7 +307,7 @@ export class Workspace {
     this.change.markForCheck();
     try {
       await request('agent.' + action, { id });
-      if (this.appActions.get(id) !== operation || action === 'open') return;
+      if (this.appActions.get(id) !== operation) return;
       this.appActions.delete(id);
       await this.reload();
       await this.scan();

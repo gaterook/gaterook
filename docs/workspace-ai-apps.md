@@ -1,6 +1,6 @@
 # Managed AI apps
 
-In the [v3 workspace](workspace.md), open **Settings → AI apps**. Choose **Open application** to launch a verified desktop app independently. Review the runner and account shown in the row. Choose **Connect** to bind that account, or **Sign in** to have the verified runner start browser authorization. GateRook uses the selected button as confirmation. If you close the browser tab before finishing, choose **Cancel** on that row and then **Sign in** to start again. Other rows and **Scan again** remain available. An abandoned sign-in times out automatically. A desktop app and its runner can be signed into different accounts.
+In the [v3 workspace](workspace.md), open **Settings → AI apps**. Review the runner and account shown in the row. Choose **Connect** to bind that account, or **Sign in** to have the verified runner start browser authorization. GateRook uses the selected button as confirmation. If you close the browser tab before finishing, choose **Cancel** on that row and then **Sign in** to start again. Other rows and **Scan again** remain available. An abandoned sign-in times out automatically. A desktop app and its runner can be signed into different accounts.
 
 GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
 
