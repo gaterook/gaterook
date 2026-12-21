@@ -21,6 +21,7 @@ import { captureRunScreen, manageRunWindow, selectRunWindow, sendWindowInput } f
 import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
+import { activeReview, applySiteRules, canExcludeSite, type SiteReview } from './browser-review.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -41,7 +42,7 @@ import {
   siteOf,
   typedAddress,
 } from '../main/run-browser-policy.ts';
-import { IPC, type ProfileSite } from '../shared/contract.ts';
+import { IPC, type BrowserSignIns as SignInState, type ProfileSite } from '../shared/contract.ts';
 
 type Tab = {
   id: string;
@@ -63,6 +64,7 @@ const settings = new Set([
   'import',
   'remove',
   'exclude',
+  'excludeSite',
   'include',
   'files',
   'computer',
@@ -161,7 +163,7 @@ export function installBrowser(
   let exclusions: readonly string[] = [];
   let visible: Tab | undefined;
   let busy = false;
-  let reviewed: { profile: string; label: string; rows: ProfileSite[] } | undefined;
+  let reviewed: SiteReview | undefined;
   const current = (run: Run) => run.tabs.get(run.current);
   const owner = (id: string) =>
     !win.isDestroyed() &&
@@ -550,6 +552,8 @@ export function installBrowser(
   }
 
   async function configure(action: string, data: Input, confirm: (message: string, detail: string) => Promise<void>) {
+    let state: SignInState | undefined;
+    let profileSites: ProfileSite[] | undefined;
     if (action === 'toggle') {
       if (enabled)
         await confirm(
@@ -577,6 +581,8 @@ export function installBrowser(
       await vault.action('settings');
     } else if (action === 'sites' || action === 'import') {
       const profile = data['profile'];
+      const plan = reviewed;
+      reviewed = undefined;
       required(typeof profile === 'string' && authorizedUntil > Date.now());
       const status = await vault.state();
       const selected = status.profiles.find((p) => p.id === profile);
@@ -589,9 +595,7 @@ export function installBrowser(
         reviewed = { profile: selected.id, label, rows };
         return rows;
       }
-      const plan = reviewed;
-      reviewed = undefined;
-      if (!plan || plan.profile !== profile || plan.label !== label) throw new Error('STALE');
+      if (!plan || !activeReview(plan, profile, status, authorizedUntil)) throw new Error('STALE');
       const selectedSites = plan.rows.filter((r) => !r.excluded);
       required(selectedSites.length > 0 && selectedSites.length <= 5000);
       await confirm(
@@ -603,35 +607,39 @@ export function installBrowser(
       );
       const fresh = await vault.state();
       if (
-        fresh.unavailable ||
-        !fresh.profiles.some((p) => p.id === profile && p.browser + ' · ' + p.profile === label) ||
+        !activeReview(plan, profile, fresh, authorizedUntil) ||
         JSON.stringify(plan.rows) !== JSON.stringify(await read()) ||
-        authorizedUntil < Date.now()
+        authorizedUntil <= Date.now()
       )
         throw new Error('STALE');
       return vault.action('import', { profile, sites: selectedSites.map((r) => r.site) });
-    } else if (action === 'remove' || action === 'exclude' || action === 'include') {
+    } else if (action === 'remove' || action === 'exclude' || action === 'excludeSite' || action === 'include') {
       const domain = normalizeDomain(data['domain']);
-      reviewed = undefined;
       const stored = await vault.state();
-      const affected = stored.sites.filter((s) => underDomain(s.site, domain) || underDomain(domain, s.site));
-      const details = affected.map((s) => s.site).join(', ');
+      const plan = activeReview(reviewed, data['profile'], stored, authorizedUntil);
       if (action === 'remove') {
         required(stored.sites.some((s) => s.site === domain));
         await confirm(
           'Remove the copy of ' + domain + '?',
           'This signs out matching task browsers. Your original browser stays signed in.',
         );
-      } else if (action === 'exclude') {
-        await confirm(
-          'Exclude ' + domain + ' and its subdomains?',
-          'Remove matching data from GateRook and open task browsers. A page under a shared parent sign-in may become unavailable.\n' +
-            details,
-        );
-        exclusions = [...stored.excluded, domain];
-      } else {
+      } else if (action === 'include') {
         required(stored.excluded.includes(domain));
         await confirm('Allow future imports of ' + domain + '?', 'No deleted data will be restored.');
+      } else {
+        if (action === 'excludeSite') {
+          // Preload binds a trusted click to this row. Only a site already shown in this review qualifies.
+          if (!plan) throw new Error('STALE');
+          required(win.isFocused() && domain === data['domain'] && canExcludeSite(plan, domain));
+        } else {
+          const affected = stored.sites.filter((s) => underDomain(s.site, domain) || underDomain(domain, s.site));
+          await confirm(
+            'Exclude ' + domain + ' and its subdomains?',
+            'Remove matching data from GateRook and open task browsers. A page under a shared parent sign-in may become unavailable.\n' +
+              affected.map((s) => s.site).join(', '),
+          );
+        }
+        exclusions = [...stored.excluded, domain];
       }
       if (action !== 'include') {
         for (const run of runs.values())
@@ -640,12 +648,20 @@ export function installBrowser(
             if (host && underDomain(host, domain)) close(run, tab);
           }
       }
-      await vault.action(action, action === 'remove' ? [domain] : domain);
+      const change = action === 'excludeSite' ? 'exclude' : action;
+      state = (await vault.action(change, change === 'remove' ? [domain] : domain)) as SignInState;
+      if (action !== 'remove' && plan && plan === activeReview(reviewed, data['profile'], state, authorizedUntil)) {
+        profileSites = applySiteRules(plan.rows, state);
+        plan.rows = profileSites;
+      } else {
+        reviewed = undefined;
+      }
     }
-    const state = await vault.state();
+    state ??= await vault.state();
     exclusions = state.excluded;
     return {
       ...state,
+      profileSites,
       enabled,
       capabilities: { tabPairing, sampleData: false },
       computer: mac

@@ -24,6 +24,12 @@ async function exercise() {
   const wc = win.webContents;
   const calls = [];
   const login = Promise.withResolvers();
+  const browserCalls = [];
+  ipcMain.handle('workspace:browser', (event, action, input) => {
+    assert.equal(event.senderFrame, wc.mainFrame);
+    browserCalls.push([action, input]);
+    return { value: true };
+  });
   const trackerCalls = [];
   for (const method of ['integration.begin', 'integration.result']) {
     ipcMain.handle('workspace:' + method, (event, input) => {
@@ -52,6 +58,10 @@ async function exercise() {
       <input type="checkbox" data-tracker-scope="org/web">
       <button data-tracker-action="confirm" data-tracker-id="proposal">Continue</button>
     </dialog>
+    <dialog>
+      <select id="signin-profile"><option value="example">Example</option></select>
+      <div id="signin-sites"><button data-exclude-site="mail.example">Exclude</button></div>
+    </dialog>
     <script nonce="fixture">
       const button=document.querySelector('button');
       const review=document.querySelector('dialog');
@@ -60,6 +70,14 @@ async function exercise() {
       confirmReview.onclick=()=>window.workspace['integration.result']({id:'proposal',scopes})
         .then(r=>replies.push(r.error??r.value));
       let replies=[],mode='direct';
+      const sites=document.querySelector('#signin-sites');
+      const exclude=sites.querySelector('[data-exclude-site]');
+      const selection={profile:'example',domain:'mail.example'};
+      exclude.onclick=()=>{
+        const submit=()=>window.workspaceBrowser('excludeSite',selection).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
       button.addEventListener('click',()=>{
         if(mode==='tracker'){
           window.workspace['integration.begin']({provider:'github',method:'signin'})
@@ -120,6 +138,24 @@ async function exercise() {
     ['integration.begin', { provider: 'github', method: 'signin' }],
     ['integration.result', { id: 'proposal', scopes: ['org/api'] }],
   ]);
+
+  await evaluate(`review.close(); exclude.closest('dialog').showModal(); exclude.focus();
+    replies=[]; exclude.click()`);
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
+  for (const [setup, expected] of [
+    ["sites.id='outside-list'", ['DENIED', 'DENIED']],
+    ["sites.id='signin-sites'; selection.domain='other.example'", ['DENIED', 'DENIED']],
+    ["selection.domain='mail.example'; selection.profile='other'", ['DENIED', 'DENIED']],
+    ["selection.profile='example'; mode='delayed'", ['DENIED']],
+    ["mode='direct'", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected);
+  }
+  assert.deepEqual(browserCalls, [['excludeSite', { profile: 'example', domain: 'mail.example' }]]);
   win.close();
 }
 

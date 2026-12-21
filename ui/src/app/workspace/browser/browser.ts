@@ -496,13 +496,14 @@ export class BrowserSettings {
   current(site: string) {
     return this.site === site || !!this.site?.endsWith('.' + site);
   }
-  readonly eligible = computed(() =>
-    this.rows()
-      .filter((r) => !r.excluded)
-      .sort((a, b) => Number(this.current(b.site)) - Number(this.current(a.site))),
+  private readonly ordered = computed(() =>
+    [...this.rows()].sort((a, b) => Number(this.current(b.site)) - Number(this.current(a.site))),
   );
-
-  readonly visible = computed(() => this.eligible().filter((r) => r.site.includes(this.query().trim().toLowerCase())));
+  readonly eligible = computed(() => this.ordered().filter((r) => !r.excluded));
+  readonly visible = computed(() => {
+    const query = this.query().trim().toLowerCase();
+    return this.ordered().filter((r) => r.site.includes(query));
+  });
   readonly selected = computed(() => this.state()?.profiles.find((p) => p.id === this.profile()));
   readonly count = computed(() => (this.eligible().length === 1 ? '1 site' : this.eligible().length + ' sites'));
   amounts(site: Site) {
@@ -556,7 +557,12 @@ export class BrowserSettings {
         this.dialog().close();
         name = 'settings';
       }
-      const state = await browser<Settings>(name, data);
+      const ruleChange = name === 'excludeSite' || name === 'exclude' || name === 'include';
+      const profile = ruleChange && this.dialog().isOpen() && this.profile();
+      const { profileSites, ...state } = await browser<Settings & { profileSites?: Site[] }>(
+        name,
+        profile ? { ...data, profile } : data,
+      );
       this.state.set(state);
       if (name === 'profiles') {
         this.rows.set([]);
@@ -565,11 +571,11 @@ export class BrowserSettings {
         this.profile.set('');
         this.dialog().openAfterRender();
       }
-      if (name === 'exclude' || name === 'include') {
-        this.domain = '';
-        if (this.dialog().isOpen() && this.profile()) {
-          this.rows.set([]);
-          this.rows.set(await browser<Site[]>('sites', { profile: this.profile() }));
+      if (ruleChange) {
+        if (name !== 'excludeSite') this.domain = '';
+        if (profile) {
+          this.rows.set(profileSites ?? []);
+          if (!profileSites) this.error.set(errors['STALE']);
         }
       }
     } catch (e) {
