@@ -1,6 +1,10 @@
 # Managed AI apps
 
-In the [v3 workspace](workspace.md), open **Settings → AI apps**. Review the runner and account shown in the row. Choose **Connect** to bind that account, or **Sign in** to have the verified runner start browser authorization. GateRook uses the selected button as confirmation. If you close the browser tab before finishing, choose **Cancel** on that row and then **Sign in** to start again. Other rows and **Scan again** remain available. An abandoned sign-in times out automatically. A desktop app and its runner can be signed into different accounts.
+When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** preserves the runner's login and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
+
+In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. Return to the original account to continue an existing conversation. Cancelling sign-in keeps the current account.
+
+If a runner needs a browser login, **Sign in** starts it explicitly. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
 
 GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
 
@@ -29,6 +33,12 @@ Cursor shows the newest available version of each model family first. The list i
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
 GateRook keeps the available models and their settings in memory for up to one hour per account. Opening the list in the last five minutes displays the cached choices immediately and starts a background refresh. If the catalog expires before a refresh succeeds, reopen the picker to retry. The runner checks the selection again before starting a conversation.
+
+## Local accounts on macOS
+
+- GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.
+- Codex and Antigravity can use their standard, owner-only CLI credential files through read-only links. The original CLI owns credential refresh. Cursor uses its default login Keychain through the system security helper, with workspace-specific configuration and project data. Claude Code and Copilot use verified workspace profiles.
+- When Antigravity omits an email address, GateRook shows a short profile label. The signed CLI must return a successful authenticated usage report with a stable credential file generation. Replacing or updating that credential invalidates the binding and may require reconnecting and starting a new chat.
 
 ## Access and recovery
 

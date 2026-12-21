@@ -37,6 +37,7 @@ type Service struct {
 	hub          serviceMonitor
 	indexMu      sync.Mutex
 	indexing     map[string]*indexJob
+	modelProbes  sync.Map
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
@@ -135,17 +136,19 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 			folders[id] = st.Roots[id].Name
 		}
 	}
-	// This flag exists only in the live snapshot. The request handle stays
+	// These flags exist only in the live snapshot. The request handle stays
 	// on the authenticated desktop channel and never enters the run record.
 	type liveSummary struct {
 		summary
 		AppAccessRequested bool `json:"appAccessRequested,omitempty"`
+		AccountMismatch    bool `json:"accountMismatch,omitempty"`
 	}
 	list := []liveSummary{}
 	for _, r := range st.Runs {
 		t := turns[r.ID]
 		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
-		list = append(list, liveSummary{r.summary, requested})
+		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
+		list = append(list, liveSummary{summary: r.summary, AppAccessRequested: requested, AccountMismatch: mismatch})
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -204,31 +207,6 @@ func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) 
 	return issue, nil
 }
 
-// Model discovery runs outside the workspace lock. Recheck the binding
-// before returning a slow result so a disconnect cannot restore old choices.
-func (s *Service) agentModels(ctx context.Context, id string, discover func(context.Context, string, string, ...string) agents.App) (agents.App, error) {
-	st, _, err := s.read()
-	if err != nil {
-		return agents.App{}, err
-	}
-	binding := st.Bindings[id]
-	if !st.Connected[id] || binding == "" {
-		return agents.App{}, denied
-	}
-	app := discover(ctx, id, binding, filepath.Join(s.Root, "profiles", "codex"))
-	st, _, err = s.read()
-	if err != nil {
-		return agents.App{}, err
-	}
-	if !st.Connected[id] || st.Bindings[id] != binding || app.ID != id || app.CanSignIn || app.Binding != "" && app.Binding != binding {
-		return agents.App{}, stale
-	}
-	if !app.Ready || app.Binding == "" || len(app.Models) == 0 {
-		return agents.App{}, errors.New("UNAVAILABLE")
-	}
-	return app, nil
-}
-
 func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any, error) {
 	switch m {
 	case "private.integration.signin":
@@ -277,24 +255,24 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return migration.Archive(s.DB, input.ID, input.Cursor)
 	case "agent.models":
 		var req struct{ ID string }
-		if ipc.Decode(b, &req) != nil || req.ID == "" {
+		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
 			return nil, invalid
 		}
-		return s.agentModels(ctx, req.ID, agents.DiscoverApp)
+		return s.agentModels(ctx, req.ID, agents.RefreshModels)
 	case "private.agent.inspect":
 		var req struct{ ID string }
-		if ipc.Decode(b, &req) != nil || !slices.Contains([]string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}, req.ID) {
+		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
 			return nil, invalid
 		}
-		return agents.InspectApp(ctx, req.ID, filepath.Join(s.Root, "profiles", "codex")), nil
-	case "migration.transfer", "agent.install", "agent.open", "agent.cancel":
+		return agents.InspectApp(ctx, req.ID, s.agentProfile()), nil
+	case "migration.transfer", "agent.install", "agent.open", "agent.cancel", "agent.switch":
 		return nil, denied
 	case "private.agent.install":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || req.ID != "copilot" {
 			return nil, invalid
 		}
-		if agents.Install(ctx, req.ID, filepath.Join(s.Root, "profiles", "codex")) != nil {
+		if agents.Install(ctx, req.ID, s.agentProfile()) != nil {
 			return nil, denied
 		}
 		return true, nil
@@ -362,7 +340,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return grai.Console(ctx, s.Root, *p["pairing"])
-	case "services.status", "services.refresh", "private.services.start", "migration.inspect", "agent.list":
+	case "agent.list", "private.agent.startup":
+		return s.listAgents(ctx, b, m == "private.agent.startup")
+	case "services.status", "services.refresh", "private.services.start", "migration.inspect":
 		if ipc.Decode(b, &struct{}{}) != nil {
 			return nil, invalid
 		}
@@ -374,23 +354,6 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
-		case "agent.list":
-			before, _, err := s.read()
-			if err != nil {
-				return nil, err
-			}
-			apps := agents.Discover(ctx, before.Bindings, filepath.Join(s.Root, "profiles", "codex"))
-			st, _, err := s.read()
-			if err != nil {
-				return nil, err
-			}
-			for i, app := range apps {
-				if st.Connected[app.ID] && app.Ready && st.Bindings[app.ID] != app.Binding {
-					apps[i].Reconnect = true
-					apps[i].Reason = "Account changed. Reconnect to confirm this account."
-				}
-			}
-			return apps, nil
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
@@ -478,36 +441,31 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		st.Roots[id] = folder{Path: repo.Root, Name: name, Identity: repo.Identity()}
 		return map[string]string{"id": id, "name": name}, s.DB.Put("state", n, st)
 	}
-	var app, binding string
+	var app string
+	var target agents.App
 	if m == "agent.connect" || m == "agent.disconnect" {
-		var p struct{ ID, Account string }
-		if ipc.Decode(b, &p) != nil || p.ID == "" {
+		var p struct {
+			ID           string
+			Account      *string
+			Local, Extra bool
+		}
+		if ipc.Decode(b, &p) != nil || !agents.Supported(p.ID) || (m == "agent.connect") != (p.Account != nil) ||
+			p.Local && (p.Extra || p.Account == nil || *p.Account == "" || !agents.SupportsCLIAccount(p.ID)) || p.Extra && p.Account == nil {
 			return nil, invalid
 		}
 		app = p.ID
 		if m == "agent.connect" {
-			profile := filepath.Join(s.Root, "profiles", "codex")
-			target := agents.InspectApp(ctx, app, profile)
-			if target.Ready && (p.Account == "" || target.Account != p.Account) || !target.Ready && p.Account != "" {
-				return nil, stale
+			profile := s.agentProfile()
+			if p.Local {
+				profile = agents.CLIProfile(profile)
+			} else if p.Extra {
+				profile = agents.ExtraProfile(profile)
 			}
-			if target.ID == app && !target.Ready && target.CanSignIn {
-				if err := agents.SignIn(ctx, app, profile); errors.Is(err, context.DeadlineExceeded) {
-					return nil, errors.New("EXPIRED")
-				} else if ctx.Err() != nil {
-					return nil, ctx.Err()
-				} else if err != nil {
-					return nil, errors.New("AUTH_REQUIRED")
-				}
-				target = agents.InspectApp(ctx, app, profile)
+			var err error
+			target, err = connectAgent(ctx, app, *p.Account, profile, agents.SignIn, agents.InspectApp)
+			if err != nil {
+				return nil, err
 			}
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if target.ID != app || !target.Ready || target.Binding == "" {
-				return nil, denied
-			}
-			binding = target.Binding
 		}
 	}
 	s.mu.Lock()
@@ -540,11 +498,14 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, ctx.Err()
 		}
 		st.Connected[app] = m == "agent.connect"
+		binding := target.Binding
 		old := st.Bindings[app]
 		if binding == "" {
 			delete(st.Bindings, app)
 		} else {
 			st.Bindings[app] = binding
+			target.Connected = true
+			result = target
 		}
 		if !st.Connected[app] || old != binding {
 			for _, r := range st.Runs {

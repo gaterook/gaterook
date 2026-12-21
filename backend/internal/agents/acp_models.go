@@ -172,6 +172,45 @@ func (s *acpSession) catalog(ctx context.Context, scratch string) (modelCatalog,
 	return state.catalog(s.spec.id), nil
 }
 
+// RefreshModels only inspects the bound profile. Account discovery can
+// choose between multiple profiles, but a catalog refresh cannot switch one.
+func RefreshModels(ctx context.Context, id, binding string, selected ...string) App {
+	if binding == "" || !Supported(id) {
+		return App{ID: id}
+	}
+	base := ProfileForBinding(profilePath(selected...), binding)
+	p, ok := providers[id]
+	if !ok {
+		return InspectApp(ctx, id, base)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	dir := privateProfile(id, base)
+	app, exe := p.findApp(ctx, dir)
+	if exe == "" || safeACPProfile(dir) != nil {
+		return app
+	}
+	err := p.probe(ctx, exe, dir, func(agent *acpSession, scratch string) {
+		if !p.currentExecutable(ctx, exe) {
+			return
+		}
+		app.Version = p.version
+		app = p.inspectAccount(ctx, exe, dir, app)
+		if !app.Ready || app.Binding != binding {
+			return
+		}
+		agent.req.current = func() bool {
+			account, err := p.account(ctx, exe, dir)
+			return err == nil && sessionKey(Request{Agent: id, Profile: dir}, account) == binding
+		}
+		agent.refreshModels(ctx, scratch, &app)
+	})
+	if err != nil {
+		return App{ID: id}
+	}
+	return app.withProfile(dir)
+}
+
 func cachedModels(binding string, now time.Time) modelCatalog {
 	if settings, ok := acpOptions.Load(binding); ok {
 		catalog := settings.(modelCatalog)

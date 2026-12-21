@@ -142,6 +142,16 @@ func TestModelRefreshRequiresTheSameConnectedAccount(t *testing.T) {
 	if app, err := s.agentModels(ctx, id, probe); err != nil || len(app.Models) != 1 {
 		t.Fatal(err)
 	}
+	for _, result := range []agents.App{
+		{ID: id, Binding: "active", Ready: false},
+		{ID: id, Binding: "other", Ready: true},
+		{ID: id, CanSignIn: true},
+	} {
+		_, err := s.agentModels(ctx, id, func(context.Context, string, string, ...string) agents.App { return result })
+		if err != stale {
+			t.Fatal("did not invalidate the previous account catalog", err)
+		}
+	}
 	app, err := s.agentModels(ctx, id, func(ctx context.Context, provider, binding string, profile ...string) agents.App {
 		connect("other")
 		return probe(ctx, provider, binding, profile...)

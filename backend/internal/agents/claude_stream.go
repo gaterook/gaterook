@@ -143,7 +143,7 @@ func openClaude(ctx context.Context, exe, dir, work, endpoint string, port int, 
 		args = append(args, "--effort", req.Effort)
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	cmd, err := managedCmd(ctx, exe, dir, work, hosts, args, claudeEnv(dir, work), port)
+	cmd, err := managedCmd(ctx, exe, dir, work, hosts, args, claudeEnv(dir, work), port, claudeID)
 	if err != nil {
 		cancel()
 		return nil, err

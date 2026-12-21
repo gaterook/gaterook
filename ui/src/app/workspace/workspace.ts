@@ -1,9 +1,10 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectorRef, Component, DestroyRef, ElementRef, inject, viewChild } from '@angular/core';
+import { afterRenderEffect, ChangeDetectorRef, Component, DestroyRef, ElementRef, inject, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { AgentModelOption } from '../core/api/development.api';
 import { GwSidebarToggle } from '../kit/sidebar';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
 import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
@@ -50,8 +51,12 @@ function withCatalogTime(app: Agent) {
   return { ...app, modelsCheckedAt: app.modelsCheckedAt ?? Date.now() };
 }
 
+const appCatalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
+const appOrder = (a: Agent, b: Agent) => appCatalog.indexOf(a.id) - appCatalog.indexOf(b.id);
+
 interface AppOperation {
-  action: 'connect' | 'disconnect' | 'install' | 'locate' | 'refresh';
+  action: 'connect' | 'switch' | 'disconnect' | 'install' | 'locate' | 'refresh';
+  readonly signIn: boolean;
   cancelling: boolean;
 }
 
@@ -119,12 +124,13 @@ export class Workspace {
   search = '';
   error = '';
   busy = false;
-  scanning = false;
+  scanFailed = false;
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
   apps: Agent[] = [];
   private readonly catalogs = new WeakMap<Agent, AgentModelOption[]>();
-  readonly refreshingModels = new WeakSet<Agent>();
+  private readonly refreshingModels = new WeakSet<Agent>();
+  private readonly prefetchedModels = new WeakSet<Agent>();
   draft = blank();
   draftID = 'launch';
   files: Attachment[] = [];
@@ -160,6 +166,15 @@ export class Workspace {
   private again = false;
   private checkingHub = false;
   constructor() {
+    // Keep an open picker on screen as more providers arrive.
+    const menus = inject(MenuService);
+    afterRenderEffect((onCleanup) => {
+      const panel = menus.current?.panel;
+      if (panel?.id !== 'studio-agent' || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => { if (menus.current?.panel === panel) menus.place(); });
+      observer.observe(panel);
+      onCleanup(() => observer.disconnect());
+    });
     void this.boot();
     const refresh = window.setInterval(() => {
       if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
@@ -176,7 +191,7 @@ export class Workspace {
   private async boot() {
     await this.attempt(async () => {
       await this.reload();
-      void this.scan();
+      for (const id of appCatalog) void this.discoverApp(id);
       void this.probe('initial');
       void this.tickets.refresh();
       if (!location.hash) {
@@ -208,6 +223,29 @@ export class Workspace {
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
+  private readonly checkingApps = new Map<string, symbol>();
+  get scanning() {
+    return this.checkingApps.size > 0 || !!this.discovery;
+  }
+  private async discoverApp(id: string) {
+    const check = Symbol(id);
+    this.checkingApps.set(id, check);
+    try {
+      const row = (await request<Agent[]>('agent.list', { id })).find((a) => a.id === id);
+      if (row && this.checkingApps.get(id) === check) {
+        if (row.connected && this.state) this.state.connected[id] = true;
+        this.apps = [...this.apps.filter((a) => a.id !== id), withCatalogTime(row)].sort(appOrder);
+      }
+    } catch (error) {
+      if (this.checkingApps.get(id) === check && !(error instanceof Error && 'code' in error && error.code === 'STALE')) {
+        this.scanFailed = true;
+      }
+    } finally {
+      if (this.checkingApps.get(id) === check) this.checkingApps.delete(id);
+      this.prefetchModels();
+      this.change.markForCheck();
+    }
+  }
   scan() {
     if (this.discovery) {
       this.scanAgain = true;
@@ -215,24 +253,45 @@ export class Workspace {
     }
     return (this.discovery = this.scanApps());
   }
+  modelAccount(app: Agent) {
+    return [app.id, app.local ? 'local' : app.extra ? 'extra' : 'managed', app.account || ''].join('/');
+  }
+  private checkingAccount(app: Agent) {
+    return !!this.discovery || this.checkingApps.has(app.id) || this.appActions.has(app.id);
+  }
+  modelsLoading(app: Agent) {
+    return this.checkingAccount(app) || this.refreshingModels.has(app);
+  }
+  private prefetchModels() {
+    const app = this.app;
+    if (this.run || !app?.connected || this.modelsLoading(app) || this.prefetchedModels.has(app)) return;
+    if (app.models?.length && modelAge(app) < MODEL_TTL_MS) return;
+    this.prefetchedModels.add(app);
+    void this.refreshModels();
+  }
   async refreshModels() {
     const app = this.app;
-    if (!app || this.scanning || this.refreshingModels.has(app)) return;
+    if (!app || this.modelsLoading(app)) return;
     if (app.models?.length && modelAge(app) < MODEL_REFRESH_AFTER_MS) return;
     this.refreshingModels.add(app);
     this.change.markForCheck();
+    // A scan or profile switch can invalidate a response even for the same account label.
+    const current = () => !this.checkingAccount(app) && this.apps.includes(app) && this.linked(app);
     try {
       const next = withCatalogTime(await request<Agent>('agent.models', { id: app.id }));
-      // A full scan replaces the app objects, even if a new account uses the same runner.
-      if (this.scanning || !this.apps.includes(app) || !this.linked(app)) return;
-      if (next.id !== app.id || next.account !== app.account || !this.linked(next)) {
+      if (!current()) return;
+      if (this.modelAccount(next) !== this.modelAccount(app) || (next.local && next.extra) ||
+          !this.linked(next) || (app.connected && !next.connected) || next.canSignIn || next.runnerIssue) {
         this.invalidateModels(app);
-      } else if (modelAge(next) < MODEL_TTL_MS && modelAge(next) <= modelAge(app)) {
-        this.apps = this.apps.map(a => a === app ? next : a);
+      } else if (next.models?.length && modelAge(next) < MODEL_TTL_MS &&
+          (!app.models?.length || modelAge(next) <= modelAge(app))) {
+        // Keep the verified discovery row and its alternate account, replacing only the model catalog.
+        const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt } = next;
+        this.apps = this.apps.map(a => a === app ? { ...app, models, modelLabels, modelEfforts, efforts, modelsCheckedAt } : a);
       }
     } catch (error) {
       // A temporary failure leaves the old catalog usable only until its original expiry.
-      if (error instanceof Error && 'code' in error && ['DENIED', 'AUTH_REQUIRED', 'STALE'].includes(String(error.code))) {
+      if (current() && error instanceof Error && 'code' in error && ['DENIED', 'AUTH_REQUIRED', 'STALE'].includes(String(error.code))) {
         this.invalidateModels(app);
       }
     } finally {
@@ -247,18 +306,27 @@ export class Workspace {
       : a);
   }
   private async scanApps() {
-    this.scanning = true;
-    const catalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
+    this.checkingApps.clear();
     do {
       this.scanAgain = false;
-      await this.attempt(async () => {
-        this.apps = (await request<Agent[]>('agent.list')).map(withCatalogTime).sort(
-          (a, b) => catalog.indexOf(a.id) - catalog.indexOf(b.id),
-        );
-      });
+      this.scanFailed = false;
+      const previous = this.apps;
+      try {
+        const rows = await request<Agent[]>('agent.list');
+        // A connection can finish before an older scan. Keep its verified row.
+        if (this.apps === previous) {
+          this.apps = rows.map(withCatalogTime).sort(appOrder);
+          for (const row of rows) {
+            if (row.connected && this.state) this.state.connected[row.id] = true;
+            if (row.ready && !this.appActions.has(row.id)) this.appErrors.delete(row.id);
+          }
+        }
+      } catch (error) {
+        this.scanFailed = !(error instanceof Error && 'code' in error && error.code === 'STALE');
+      }
     } while (this.scanAgain);
     this.discovery = undefined;
-    this.scanning = false;
+    this.prefetchModels();
     this.change.markForCheck();
   }
   resumeDiscovery() {
@@ -349,20 +417,40 @@ export class Workspace {
   accountLabel(a: Agent) {
     return a.account ? a.name + ' · ' + a.account : a.name;
   }
+  alternate(app: Agent) {
+    const other = app.alternate;
+    if (!other || other.alternate || other.id !== app.id || other.name !== app.name ||
+        other.runner !== app.runner || (other.local && other.extra) || (!!other.local === !!app.local && !!other.extra === !!app.extra) || !this.canConnect(other)) return;
+    if (other.ready ? !other.account || other.canSignIn : other.local || other.account || !other.canSignIn) return;
+    return other;
+  }
+  switchLabel(other: Agent) {
+    return other.ready ? 'Switch to ' + other.account : 'Sign in with another account';
+  }
   connectFromPicker(a: Agent) {
     if (this.run || !this.canConnect(a) || this.linked(a) || this.appActions.has(a.id)) return;
     this.pickerTarget = a.id;
     return this.manageApp(a, 'connect');
   }
+  private applyConnected(app: Agent, target: Agent, result: Agent | boolean) {
+    if (!this.apps.includes(app) || !result || typeof result !== 'object' ||
+        result.id !== app.id || result.name !== app.name || result.runner !== app.runner ||
+        result.canSignIn || result.runnerIssue || !result.account || !this.linked(result) ||
+        !!target.local !== !!result.local || !!target.extra !== !!result.extra || (target.ready && result.account !== target.account)) return false;
+    this.checkingApps.delete(app.id);
+    this.apps = this.apps.map((row) => row === app ? withCatalogTime(result) : row);
+    return true;
+  }
   async manageApp(
     app: Agent,
-    action: 'connect' | 'disconnect' | 'install' | 'locate' | 'cancel',
+    action: 'connect' | 'switch' | 'disconnect' | 'install' | 'locate' | 'cancel',
   ) {
     const id = app.id;
     const pending = this.appActions.get(id);
     if (action === 'cancel') {
-      if (!pending || pending.action !== 'connect' || pending.cancelling) return;
+      if (!pending || (pending.action !== 'connect' && pending.action !== 'switch') || pending.cancelling) return;
       pending.cancelling = true;
+      this.appErrors.delete(id);
       this.change.markForCheck();
       try {
         const stopped = await request<boolean>('agent.cancel', { id });
@@ -384,42 +472,85 @@ export class Workspace {
       return;
     }
     if (pending) return;
+    const target = action === 'switch' ? this.alternate(app) : app;
+    if (!target) return;
+    if (action === 'switch') {
+      if (this.path !== 'settings/apps' || !this.apps.includes(app)) return;
+      if (this.pickerTarget === id) this.pickerTarget = '';
+    }
+    const connecting = action === 'connect' || action === 'switch';
     // A late browser callback must not replace a newer choice or a different draft.
-    const choice = action === 'connect' ? ++this.selection : this.selection;
+    const choice = connecting ? ++this.selection : this.selection;
     const draft = this.draft;
     const previousApp = this.app?.id;
-    const operation: AppOperation = { action, cancelling: false };
+    // Scanning can change canSignIn while the original request is still in progress.
+    const operation: AppOperation = { action, signIn: connecting && target.canSignIn, cancelling: false };
     this.appActions.set(id, operation);
     this.appErrors.delete(id);
     this.change.markForCheck();
     try {
-      await request('agent.' + action, { id });
+      const result = await request<Agent | boolean>('agent.' + action, { id });
       if (this.appActions.get(id) !== operation) return;
       operation.action = 'refresh';
+      this.appErrors.delete(id);
+      this.change.markForCheck();
       await this.reload();
-      await this.scan();
-      if (action === 'connect' && choice === this.selection && this.draft === draft && !operation.cancelling) {
-        this.chooseApp(id, previousApp);
+      if (!connecting || !this.applyConnected(app, target, result)) {
+        await this.scan();
+      } else if (operation.signIn && typeof result === 'object' && result.connected && !result.alternate) {
+        // The first workspace sign-in can make a second account available.
+        void this.discoverApp(id);
+      }
+      if (choice === this.selection && this.draft === draft && !operation.cancelling) {
+        if (action === 'connect') this.chooseApp(id, previousApp);
+        // An account switch in Settings must not move an existing draft to another app.
+        if (action === 'switch' && !draft.agent && previousApp && this.app?.id !== previousApp) {
+          this.chooseApp(previousApp, previousApp);
+        }
       }
     } catch (error) {
       if (!operation.cancelling && this.appActions.get(id) === operation) {
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
         let message = error instanceof Error ? error.message : 'Try again.';
-        if (action === 'connect' && app.canSignIn) {
-          if (code === 'EXPIRED') message = 'Browser sign-in timed out. Choose Sign in to try again.';
-          if (code === 'AUTH_REQUIRED') message = 'Browser sign-in did not finish. Choose Sign in to try again.';
-          if (code === 'DENIED') message = 'Sign-in was blocked. Return to GateRook and choose Sign in again.';
+        if (connecting && operation.action !== 'refresh' && code === 'STALE') {
+          operation.action = 'refresh';
+          this.change.markForCheck();
+          if (this.discovery) await this.scan();
+          else await this.discoverApp(id);
+          const current = this.apps.find((row) => row.id === id);
+          if (action === 'switch') {
+            message = 'The account changed. Review the available accounts in AI apps and choose again.';
+          } else if (current?.ready && this.canConnect(current) && !this.linked(current)) {
+            message = `Review the current account, then choose ${this.actionLabel(current)}.`;
+          }
+        } else if (operation.action !== 'refresh' && operation.signIn) {
+          const retry = action === 'switch' ? this.switchLabel(target) : 'Sign in';
+          if (code === 'EXPIRED') message = `Browser sign-in timed out. Choose ${retry} to try again.`;
+          if (code === 'AUTH_REQUIRED') message = `Browser sign-in did not finish. Choose ${retry} to try again.`;
+          if (code === 'ACCOUNT_UNVERIFIED') message = 'Sign-in finished, but the account could not be verified. Choose Scan again in AI apps.';
+          if (code === 'DENIED') message = `Sign-in was blocked. Return to GateRook and choose ${retry} again.`;
         }
         this.appErrors.set(id, message);
       }
     } finally {
       if (this.appActions.get(id) === operation) this.appActions.delete(id);
+      this.prefetchModels();
       this.change.markForCheck();
     }
   }
+  connectingApp(id: string) {
+    const pending = this.appActions.get(id);
+    return (pending?.action === 'connect' || pending?.action === 'switch') &&
+      !pending.cancelling && !this.appErrors.has(id);
+  }
   appStatus(a: Agent) {
     const pending = this.appActions.get(a.id);
-    if (pending?.action === 'connect') return pending.cancelling ? 'Cancelling…' : a.canSignIn ? 'Signing in…' : 'Connecting…';
+    if (pending?.action === 'connect' || pending?.action === 'switch') {
+      if (pending.cancelling) return 'Cancelling…';
+      if (pending.signIn) return 'Signing in…';
+      return pending.action === 'switch' ? 'Switching…' : 'Connecting…';
+    }
+    if (pending?.action === 'refresh') return 'Refreshing…';
     if (!a.installed) return 'Not found';
     if (a.runnerIssue === 'missing') return 'CLI not found';
     if (a.runnerIssue) return 'Check CLI';
@@ -440,8 +571,12 @@ export class Workspace {
       case 'locate':
         return 'Locate…';
       case 'connect':
-        return a.canSignIn ? 'Sign in' : a.reconnect ? 'Reconnect' : 'Connect';
+        return this.connectLabel(a);
     }
+  }
+  connectLabel(a: Agent) {
+    if (a.canSignIn) return 'Sign in';
+    return a.reconnect ? 'Reconnect' : a.local ? 'Use account' : 'Connect';
   }
   appLabel(id: string) {
     const a = this.apps.find((app) => app.id === id);
@@ -453,6 +588,7 @@ export class Workspace {
     this.pickerTarget = '';
     if (this.draft.agent === id) return;
     this.draft.agent = id;
+    this.prefetchModels();
     if (previousApp !== id) {
       this.draft.model = '';
       this.draft.effort = '';
@@ -522,8 +658,18 @@ export class Workspace {
     return this.apps.filter((a) => this.linked(a));
   }
   get app() {
+    if (this.run?.accountMismatch) return;
     const id = this.run?.agent || this.draft.agent;
-    return id ? this.available.find((a) => a.id === id) : this.available[0];
+    if (id) return this.available.find((a) => a.id === id);
+    const first = this.available[0];
+    // Keep the default independent of the order in which runners respond.
+    if (first && this.checkingApps.size) {
+      for (const other of appCatalog) {
+        if (other === first.id) break;
+        if (this.checkingApps.has(other) && this.state?.connected[other]) return;
+      }
+    }
+    return first;
   }
   get project() {
     return this.state?.projects.find((p) => p.id === this.id);

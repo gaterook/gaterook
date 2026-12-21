@@ -16,7 +16,14 @@ import (
 
 func sessionKey(req Request, account string) string {
 	scope := sha256.Sum256([]byte(strings.Join(append([]string{req.Agent, account, req.Profile}, req.Directories...), "\x00")))
-	return hex.EncodeToString(scope[:]) + ":"
+	key := hex.EncodeToString(scope[:]) + ":"
+	if usesCLIAccount(req.Profile) {
+		return localBinding + key
+	}
+	if usesExtraProfile(req.Profile) {
+		return extraBinding + key
+	}
+	return key
 }
 
 func verifiedCode(ctx context.Context, path, identifier, team string) bool {
@@ -54,7 +61,7 @@ func launchApp(ctx context.Context, path, identifier, team string) error {
 
 // Grant a single provider only its private configuration, a throwaway cwd,
 // TLS tunnels to its service, and (during a turn) one local MCP listener.
-func managedCmd(ctx context.Context, exe, profileDir, scratch string, hosts, args, extraEnv []string, localPort int) (*exec.Cmd, error) {
+func managedCmd(ctx context.Context, exe, profileDir, scratch string, hosts, args, extraEnv []string, localPort int, provider string) (*exec.Cmd, error) {
 	if runtime.GOOS != "darwin" || localPort < 0 || localPort > 65535 {
 		return nil, unavailable
 	}
@@ -87,6 +94,28 @@ func managedCmd(ctx context.Context, exe, profileDir, scratch string, hosts, arg
 	if filepath.Base(exe) == "node" && len(args) > 1 && args[1] == filepath.Join(filepath.Dir(exe), "index.js") {
 		opts = append(opts, "-D", "MODULES="+filepath.Dir(exe))
 		policy += "(allow file-read* file-map-executable (subpath (param \"MODULES\")))\n"
+	}
+	if usesCLIAccount(profileDir) {
+		if filepath.Base(profileDir) != provider {
+			return nil, unavailable
+		}
+		switch provider {
+		case "antigravity":
+			params, rule, err := localAuthPolicy(profileDir, provider)
+			if err != nil {
+				return nil, unavailable
+			}
+			opts = append(opts, params...)
+			policy += rule
+		case "cursor":
+			params, rule, home, err := cursorAuthPolicy(profileDir)
+			if err != nil {
+				return nil, err
+			}
+			opts = append(opts, params...)
+			policy += rule
+			extraEnv = append(extraEnv, "HOME="+home)
+		}
 	}
 	opts = append(opts, "-p", policy, exe)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", append(opts, args...)...)

@@ -2,6 +2,7 @@
 // synchronous call from that button's trusted click can spend it once.
 const actions = new Set([
   'agent.connect',
+  'agent.switch',
   'agent.cancel',
   'agent.disconnect',
   'agent.open',

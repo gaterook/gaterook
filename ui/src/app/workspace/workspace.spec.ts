@@ -294,6 +294,81 @@ describe('Workspace', () => {
     expect(root.appStatus({ ...ready, reconnect: true })).toBe('Check account');
   });
   const signedOut = { ...claude, account: '', ready: false, canSignIn: true };
+  const cursor = { ...claude, id: 'cursor', name: 'Cursor', runner: 'Cursor Agent CLI' };
+  async function startDiscovery() {
+    const pending = new Map<string, (response: { value?: Agent[]; error?: string }) => void>();
+    const list = vi.fn((input: object) => new Promise<{ value?: Agent[]; error?: string }>((resolve) => {
+      pending.set((input as { id: string }).id, resolve);
+    }));
+    window.workspace!['agent.list'] = list;
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(pending.size).toBe(5));
+    fixture.detectChanges();
+    return { fixture, root, host: fixture.nativeElement as HTMLElement, pending, list };
+  }
+  it('opens the picker immediately and connects a discovered runner without waiting for slower apps', async () => {
+    snapshot.connected = {};
+    const { fixture, root, host, pending, list } = await startDiscovery();
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-controls="studio-agent"]')!;
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    expect(host.textContent).not.toContain('No AI apps found');
+    trigger.click();
+    const menu = host.querySelector<HTMLElement>('#studio-agent')!;
+    expect(menu.hidden).toBe(false);
+    expect(menu.textContent).toContain('Looking for apps…');
+    expect(menu.querySelector('a')?.getAttribute('href')).toBe('#settings/apps');
+    pending.get('cursor')!({ value: [{ ...cursor, account: '', ready: false, canSignIn: true }] });
+    await vi.waitFor(() => expect(root.detected).toHaveLength(1));
+    fixture.detectChanges();
+    root.append('Keep this draft');
+    window.workspace!['agent.connect'] = async () => {
+      snapshot.connected[cursor.id] = true;
+      return { value: cursor };
+    };
+    menu.querySelector<HTMLButtonElement>('[data-agent-id="cursor"]')!.click();
+    await vi.waitFor(() => expect(root.draft.agent).toBe('cursor'));
+    expect(root.scanning).toBe(true);
+    expect(root.app).toMatchObject(cursor);
+    expect(list).toHaveBeenCalledTimes(5);
+    pending.get('claude-desktop')!({ value: [claude] });
+    pending.get('copilot')!({ error: 'DENIED' });
+    pending.get('antigravity')!({ error: 'STALE' });
+    pending.get('codex')!({ value: [{ ...claude, id: 'codex', name: 'Codex' }] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    fixture.detectChanges();
+    expect(root.apps.map((app) => app.id)).toEqual(['claude-desktop', 'codex', 'cursor']);
+    expect(root.app).toMatchObject(cursor);
+    expect(root.draft.text).toBe('Keep this draft');
+    expect(menu.textContent).toContain('Some apps could not be checked');
+    expect(menu.querySelector('.gw-spinner')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('shows results in AI apps as they arrive and keeps the default independent of response order', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { 'claude-desktop': true, cursor: true };
+    const { fixture, root, host, pending } = await startDiscovery();
+    const section = host.querySelector('#ai-apps')!;
+    expect(section.querySelector('[role="status"] .gw-spinner')).not.toBeNull();
+    expect(section.textContent).not.toContain('No AI apps found');
+    pending.get('cursor')!({ value: [cursor] });
+    await vi.waitFor(() => expect(root.available).toHaveLength(1));
+    fixture.detectChanges();
+    expect(section.querySelector('[data-ai-app="cursor"]')?.textContent).toContain('Connected');
+    expect(root.app).toBeUndefined();
+    pending.get('claude-desktop')!({ value: [claude] });
+    await vi.waitFor(() => expect(root.app?.id).toBe(claude.id));
+    pending.get('copilot')!({ error: 'STALE' });
+    pending.get('antigravity')!({ value: [] });
+    pending.get('codex')!({ value: [] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    fixture.detectChanges();
+    expect(section.querySelector('.gw-spinner, [role="alert"]')).toBeNull();
+    expect(section.textContent).toContain('2 found · 2 connected');
+    expect(root.app?.id).toBe(claude.id);
+    expect(root.draft.agent).toBe('');
+  });
   async function composerWith(apps: Agent[]) {
     window.workspace!['agent.list'] = async () => ({ value: apps.slice() });
     const fixture = TestBed.createComponent(Workspace);
@@ -305,7 +380,7 @@ describe('Workspace', () => {
     const menu = host.querySelector<HTMLElement>('#studio-agent')!;
     return { fixture, root, host, trigger, menu };
   }
-  const cursor: Agent = {
+  const pickerCursor: Agent = {
     ...claude, id: 'cursor', name: 'Cursor', runner: 'Cursor Agent CLI', models: [], efforts: [], modelEfforts: {},
   };
   it('filters the quick chat catalog by family, searches all Cursor variants and sends the exact Fast choice', async () => {
@@ -316,7 +391,7 @@ describe('Workspace', () => {
     const save = vi.fn(async (_input: object) => ({ value: 1 }));
     window.workspace!['draft.save'] = save;
     const { root, host, fixture } = await composerWith([{
-      ...cursor,
+      ...pickerCursor,
       models: ['default[]', 'grok-4.6[]', fast, slow, 'composer-3[]'],
       modelLabels: { [slow]: 'Super Grok', [fast]: 'Super Grok' },
       modelEfforts: { [slow]: ['medium', 'high'], [fast]: ['medium', 'high'] },
@@ -365,7 +440,7 @@ describe('Workspace', () => {
   });
   it('loads a missing catalog once without scanning the other apps', async () => {
     snapshot.connected = { cursor: true };
-    const { root, host, fixture } = await composerWith([cursor]);
+    const { root, host, fixture } = await composerWith([pickerCursor]);
     let finish!: (result: { value: Agent }) => void;
     const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
     const refresh = vi.fn(() => pending);
@@ -381,7 +456,7 @@ describe('Workspace', () => {
     });
     toggle();
     toggle();
-    finish({ value: { ...cursor, models: ['composer-3[]'] } });
+    finish({ value: { ...pickerCursor, models: ['composer-3[]'] } });
     await vi.waitFor(() => {
       fixture.detectChanges();
       expect(root.app?.models).toEqual(['composer-3[]']);
@@ -398,7 +473,7 @@ describe('Workspace', () => {
     const model = 'composer-3[]';
     const now = Date.now();
     const { root, host, fixture } = await composerWith([{
-      ...cursor, models: [model], modelsCheckedAt: now, modelEfforts: { [model]: ['low'] },
+      ...pickerCursor, models: [model], modelsCheckedAt: now, modelEfforts: { [model]: ['low'] },
     }]);
     root.chooseModel(root.app!, model, 'low');
     let finish!: (result: { value: Agent }) => void;
@@ -419,7 +494,7 @@ describe('Workspace', () => {
       expect(trigger.textContent).toContain('Composer 3');
       expect(root.efforts).toEqual(['low']);
       finish({ value: {
-        ...cursor, models: [model, 'grok-4.7[]'], modelLabels: { [model]: 'New Composer' },
+        ...pickerCursor, models: [model, 'grok-4.7[]'], modelLabels: { [model]: 'New Composer' },
         modelEfforts: { [model]: ['low', 'high'] },
       } });
       await vi.waitFor(() => {
@@ -438,7 +513,7 @@ describe('Workspace', () => {
     const model = 'composer-3[]';
     const now = Date.now();
     snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model, text: 'Review this' };
-    const { root, host, fixture } = await composerWith([{ ...cursor, models: [model], modelsCheckedAt: now }]);
+    const { root, host, fixture } = await composerWith([{ ...pickerCursor, models: [model], modelsCheckedAt: now }]);
     window.workspace!['agent.models'] = async () => ({ error: 'BUSY' });
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000 - 1);
     try {
@@ -459,15 +534,15 @@ describe('Workspace', () => {
   });
   it('discards late model responses after account discovery and rejects a mismatched account', async () => {
     snapshot.connected = { cursor: true };
-    const { root } = await composerWith([cursor]);
+    const { root } = await composerWith([pickerCursor]);
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     window.workspace!['agent.models'] = async () => {
       await pending;
-      return { value: { ...cursor, models: ['old-1[]'] } };
+      return { value: { ...pickerCursor, models: ['old-1[]'] } };
     };
     const refresh = root.refreshModels();
-    window.workspace!['agent.list'] = async () => ({ value: [{ ...cursor, account: 'new@example.org' }] });
+    window.workspace!['agent.list'] = async () => ({ value: [{ ...pickerCursor, account: 'new@example.org' }] });
     await root.scan();
     finish();
     await refresh;
@@ -481,12 +556,12 @@ describe('Workspace', () => {
     const saved = 'grok-4.7[reasoning_effort=medium,fast=false,context=256k]';
     const current = 'grok-4.7[context=256k,reasoning_effort=medium]';
     snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model: saved, effort: 'high', text: 'Review' };
-    const { root, fixture, host } = await composerWith([{ ...cursor, models: ['grok-4.7[context=128k]'] }]);
+    const { root, fixture, host } = await composerWith([{ ...pickerCursor, models: ['grok-4.7[context=128k]'] }]);
     await root.send();
     expect(send).not.toHaveBeenCalled();
     expect(root.error).toContain('no longer offers');
     window.workspace!['agent.list'] = async () => ({
-      value: [{ ...cursor, models: [current], modelEfforts: { [current]: ['high'] } }],
+      value: [{ ...pickerCursor, models: [current], modelEfforts: { [current]: ['high'] } }],
     });
     await root.scan();
     fixture.detectChanges();
@@ -494,6 +569,172 @@ describe('Workspace', () => {
       .toBe(current);
     await root.send();
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: current, effort: 'high' });
+  });
+  const localCursor = { ...cursor, local: true, account: 'local@example.org' };
+  const separate = { ...cursor, account: '', ready: false, canSignIn: true };
+  it('prefetches the bound profile before other runners finish and preserves the alternate account', async () => {
+    snapshot.connected = {};
+    const { fixture, root, host, pending } = await startDiscovery();
+    const row = { ...pickerCursor, local: true, connected: true, alternate: separate };
+    const refresh = vi.fn(async () => ({ value: { ...pickerCursor, local: true, connected: true, models: ['composer-3[]'] } }));
+    window.workspace!['agent.models'] = refresh;
+    pending.get('cursor')!({ value: [row] });
+    await vi.waitFor(() => expect(root.app?.models).toEqual(['composer-3[]']));
+    expect(root.app?.alternate).toEqual(separate);
+    expect(root.app?.connected).toBe(true);
+    expect(root.scanning).toBe(true);
+    fixture.detectChanges();
+    host.querySelector<HTMLButtonElement>('#studio-model-picker')!.click();
+    fixture.detectChanges();
+    expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
+    for (const [id, finish] of pending) if (id !== 'cursor') finish({ value: [] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+  });
+  it('discards an old profile response when switching profiles with the same account name', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { cursor: true };
+    const managed = { ...pickerCursor, connected: true };
+    const local = { ...managed, local: true, alternate: managed };
+    let finish!: (value: { value: Agent }) => void;
+    const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
+    const refresh = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValue({ value: { ...managed, models: ['managed-1[]'] } });
+    window.workspace!['agent.models'] = refresh;
+    window.workspace!['agent.switch'] = async () => ({ value: { ...managed, alternate: { ...local, alternate: undefined } } });
+    const { root } = await composerWith([local]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await root.manageApp(root.app!, 'switch');
+    await vi.waitFor(() => expect(root.app?.models).toEqual(['managed-1[]']));
+    finish({ value: { ...local, models: ['old-1[]'] } });
+    await vi.waitFor(() => expect(root.modelsLoading(root.app!)).toBe(false));
+    expect(root.app?.models).toEqual(['managed-1[]']);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+  it('uses the verified startup account without sign-in or waiting for the full scan', async () => {
+    snapshot.connected = {};
+    window.workspace!['agent.connect'] = vi.fn();
+    const { fixture, root, host, pending } = await startDiscovery();
+    pending.get('cursor')!({ value: [{ ...localCursor, connected: true, alternate: separate }] });
+    await vi.waitFor(() => expect(root.app?.account).toBe(localCursor.account));
+    fixture.detectChanges();
+    expect(root.scanning).toBe(true);
+    expect(host.querySelector('[aria-controls="studio-agent"]')?.textContent).toContain('Cursor');
+    expect(host.querySelector('#app-needed')).toBeNull();
+    expect(window.workspace!['agent.connect']).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    for (const [id, finish] of pending) if (id !== 'cursor') finish({ value: [] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    expect(root.app?.id).toBe('cursor');
+  });
+  it('keeps earlier chats on their original account after a switch', async () => {
+    const root = await setup();
+    const run = { id: 'previous', agent: 'codex', accountMismatch: true } as Snapshot['runs'][number];
+    snapshot.runs = [run];
+    root.page = 'chat';
+    root.id = run.id;
+    root.draft.text = 'Keep this unsent';
+    expect(root.app).toBeUndefined();
+    await root.send();
+    expect(send).not.toHaveBeenCalled();
+    expect(root.draft.text).toBe('Keep this unsent');
+    run.accountMismatch = false;
+    expect(root.app?.id).toBe('codex');
+  });
+  it('offers a second private profile when the default is already managed', async () => {
+    const root = await setup();
+    const alternate = { ...separate, extra: true };
+    expect(root.alternate({ ...cursor, alternate })).toBe(alternate);
+    expect(root.alternate({ ...cursor, alternate: { ...localCursor, extra: true } })).toBeUndefined();
+  });
+  it('offers the local CLI account in the picker without starting a separate sign-in', async () => {
+    const row = { ...localCursor, alternate: separate };
+    const { root, fixture, menu, trigger, host } = await composerWith([row]);
+    let finish!: () => void;
+    const connect = vi.fn((_input: object) => new Promise<{ value: Agent }>((resolve) => {
+      finish = () => resolve({ value: row });
+    }));
+    window.workspace!['agent.connect'] = connect;
+    window.workspace!['agent.switch'] = vi.fn();
+    root.append('Keep this draft');
+    trigger.click();
+    expect(menu.querySelector('[data-agent-action="switch"]')).toBeNull();
+    const button = menu.querySelector<HTMLButtonElement>('[data-agent-id="cursor"]')!;
+    expect(button.textContent).toContain(localCursor.account);
+    expect(button.textContent).toContain('Use account');
+    expect(connect).not.toHaveBeenCalled();
+    button.click();
+    fixture.detectChanges();
+    expect(connect).toHaveBeenCalledExactlyOnceWith({ id: cursor.id });
+    expect(host.querySelector('#app-needed')?.textContent).toContain('Connecting…');
+    expect(host.querySelector('#app-needed')?.textContent).not.toContain('browser');
+    snapshot.connected[cursor.id] = true;
+    finish();
+    await vi.waitFor(() => expect(root.draft.agent).toBe(cursor.id));
+    expect(root.app?.account).toBe(localCursor.account);
+    expect(root.draft.text).toBe('Keep this draft');
+    expect(window.workspace!['agent.switch']).not.toHaveBeenCalled();
+  });
+  it('keeps the active account on cancellation or failure and switches only after verification in Settings', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { cursor: true, 'claude-desktop': true };
+    snapshot.drafts['launch'] = { ...blank(), agent: claude.id, model: 'model-one', text: 'Unsent' };
+    const local = { ...localCursor, alternate: separate };
+    const managed = { ...cursor, alternate: localCursor };
+    const { root, fixture, host } = await composerWith([local, claude]);
+    let finish!: (result: { value?: Agent; error?: string }) => void;
+    const change = vi.fn((_input: object) => new Promise<{ value?: Agent; error?: string }>((resolve) => { finish = resolve; }));
+    window.workspace!['agent.switch'] = change;
+    window.workspace!['agent.cancel'] = vi.fn(async () => ({ value: true }));
+    const row = host.querySelector('[data-ai-app="cursor"]')!;
+    const button = (action: string) => row.querySelector<HTMLButtonElement>('[data-agent-action="' + action + '"]')!;
+    const current = () => root.available.find((a) => a.id === cursor.id)?.account;
+    const done = async () => {
+      await vi.waitFor(() => expect(root.appActions.has(cursor.id)).toBe(false));
+      fixture.detectChanges();
+    };
+    expect(row.textContent).toContain('Signed in locally as ' + local.account);
+    expect(button('switch').textContent).toBe('Sign in with another account');
+    button('switch').click();
+    fixture.detectChanges();
+    expect(change).toHaveBeenCalledExactlyOnceWith({ id: cursor.id });
+    expect(button('switch').disabled).toBe(true);
+    expect(row.querySelector('.gw-spinner')).not.toBeNull();
+    expect(row.textContent).toContain('Follow the steps in your browser.');
+    expect(current()).toBe(local.account);
+    const late = finish;
+    button('cancel').click();
+    await done();
+    expect(window.workspace!['agent.cancel']).toHaveBeenCalledExactlyOnceWith({ id: cursor.id });
+    expect(current()).toBe(local.account);
+    button('switch').click();
+    late({ value: managed });
+    finish({ error: 'AUTH_REQUIRED' });
+    await done();
+    expect(row.querySelector('[role="alert"]')?.textContent).toContain('did not finish');
+    expect(current()).toBe(local.account);
+    button('switch').click();
+    finish({ value: managed });
+    await done();
+    expect(current()).toBe(managed.account);
+    expect(button('switch').textContent).toBe('Switch to ' + local.account);
+    button('switch').click();
+    fixture.detectChanges();
+    expect(row.textContent).toContain('Switching…');
+    expect(row.textContent).not.toContain('browser');
+    expect(current()).toBe(managed.account);
+    finish({ value: { ...localCursor, alternate: cursor } });
+    await done();
+    expect(current()).toBe(local.account);
+    expect(root.draft).toMatchObject({ text: 'Unsent', agent: claude.id, model: 'model-one' });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('does not offer a switch to a nested, unrelated or unverified account', async () => {
+    const root = await setup();
+    for (const alternate of [claude, localCursor, { ...cursor, alternate: localCursor }, { ...cursor, account: '' },
+      { ...cursor, runnerIssue: 'unverified' as const }]) {
+      expect(root.alternate({ ...localCursor, alternate })).toBeUndefined();
+    }
   });
   it('connects a detected app from the menu, selects its verified account and keeps the unsent draft', async () => {
     snapshot.connected = {};
@@ -527,6 +768,49 @@ describe('Workspace', () => {
     expect(root.page).toBe('home');
     expect(send).not.toHaveBeenCalled();
   });
+  it('keeps the returned account when a scan started before connect finishes late', async () => {
+    const { root } = await composerWith([signedOut]);
+    let finish!: () => void;
+    window.workspace!['agent.list'] = () => new Promise((resolve) => { finish = () => resolve({ value: [signedOut] }); });
+    const scan = root.scan();
+    window.workspace!['agent.connect'] = async () => {
+      snapshot.connected[claude.id] = true;
+      return { value: claude };
+    };
+    await root.connectFromPicker(root.detected[0]);
+    expect(root.app).toMatchObject(claude);
+    finish();
+    await scan;
+    expect(root.app).toMatchObject(claude);
+  });
+  it('refreshes a stale sign-in and shows the detected account for explicit confirmation', async () => {
+    const { fixture, root, host } = await composerWith([signedOut]);
+    const list = vi.fn(async (_input: object) => ({ value: [claude] }));
+    window.workspace!['agent.list'] = list;
+    const login = vi.fn(async (_input: object) => ({ error: 'STALE' }));
+    window.workspace!['agent.connect'] = login;
+    await root.connectFromPicker(signedOut);
+    fixture.detectChanges();
+    expect(list).toHaveBeenCalledExactlyOnceWith({ id: claude.id });
+    expect(login).toHaveBeenCalledTimes(1);
+    const notice = host.querySelector('#app-needed')!;
+    expect(notice.textContent).toContain('developer@example.org');
+    expect(notice.textContent).toContain('Review the current account');
+    expect(notice.querySelector('button')?.textContent).toBe('Connect');
+    expect(root.draft.agent).toBe('');
+    expect(root.available).toHaveLength(0);
+  });
+  it('explains a completed sign-in without a verified account', async () => {
+    const { root } = await composerWith([signedOut]);
+    window.workspace!['agent.connect'] = async () => ({ error: 'ACCOUNT_UNVERIFIED' });
+    await root.connectFromPicker(signedOut);
+    expect(root.appErrors.get(claude.id)).toContain('Choose Scan again in AI apps');
+    expect(root.available).toHaveLength(0);
+    window.workspace!['agent.list'] = async () => ({ value: [claude] });
+    await root.scan();
+    expect(root.appErrors.has(claude.id)).toBe(false);
+    expect(root.available).toHaveLength(0);
+  });
   it('cancels browser sign-in inline and retries without leaving the composer', async () => {
     snapshot.connected = {};
     const login = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ error: 'EXPIRED' });
@@ -542,19 +826,53 @@ describe('Workspace', () => {
     };
     connect();
     expect(menu.textContent).toContain('Cancel');
+    const notice = () => host.querySelector('#app-needed');
+    expect(notice()?.querySelector('.gw-spinner--sm')).not.toBeNull();
+    expect(notice()?.textContent).toContain('Signing in… Follow the steps in your browser.');
     await root.send();
     expect(location.hash).toBe('#home');
     host.querySelector<HTMLButtonElement>('#app-needed [data-agent-action="cancel"]')!.click();
+    fixture.detectChanges();
+    expect(notice()?.textContent).toContain('Cancelling…');
+    expect(notice()?.querySelector('.gw-spinner')).toBeNull();
     await vi.waitFor(() => expect(root.pickerNotice).toBeUndefined());
     expect(cancel).toHaveBeenCalledWith({ id: claude.id });
     fixture.detectChanges();
+    expect(notice()?.querySelector('.gw-spinner')).toBeNull();
     connect();
     await vi.waitFor(() => expect(root.appErrors.get(claude.id)).toContain('timed out'));
     fixture.detectChanges();
+    expect(notice()?.querySelector('.gw-spinner')).toBeNull();
+    expect(notice()?.textContent).not.toContain('Follow the steps');
     host.querySelector<HTMLButtonElement>('#app-needed [data-agent-action="connect"]')!.click();
     expect(login).toHaveBeenCalledTimes(3);
     expect(root.draft.text).toBe('Keep this draft');
     expect(send).not.toHaveBeenCalled();
+  });
+  it('shows sign-in progress through discovery and clears it before refreshing the linked account', async () => {
+    snapshot.connected = {};
+    const apps: Agent[] = [{ ...cursor, ready: false, canSignIn: true, account: '' }];
+    const { fixture, root, trigger, menu, host } = await composerWith(apps);
+    let finish!: () => void;
+    window.workspace!['agent.connect'] = () => new Promise((resolve) => { finish = () => resolve({ value: true }); });
+    trigger.click();
+    menu.querySelector<HTMLButtonElement>('[data-agent-action="connect"]')!.click();
+    apps[0] = cursor;
+    await root.scan();
+    fixture.detectChanges();
+    expect(host.querySelector('#app-needed .gw-spinner--sm')).not.toBeNull();
+    let refresh!: () => void;
+    window.workspace!['workspace.snapshot'] = () => new Promise((resolve) => { refresh = () => resolve({ value: snapshot }); });
+    finish();
+    await vi.waitFor(() => expect(root.appActions.get(cursor.id)?.action).toBe('refresh'));
+    fixture.detectChanges();
+    expect(host.querySelector('#app-needed')?.textContent).toContain('Refreshing…');
+    expect(host.querySelector('#app-needed .gw-spinner')).toBeNull();
+    snapshot.connected[cursor.id] = true;
+    refresh();
+    await vi.waitFor(() => expect(root.draft.agent).toBe(cursor.id));
+    fixture.detectChanges();
+    expect(host.querySelector('#app-needed')).toBeNull();
   });
   it('keeps an explicit choice and its model when an earlier login finishes during discovery', async () => {
     const codex = { ...claude, id: 'codex', name: 'Codex', desktop: false };
@@ -610,8 +928,13 @@ describe('Workspace', () => {
     fixture.detectChanges();
     const get = (selector: string): HTMLButtonElement => fixture.nativeElement.querySelector(selector);
     const button = (action: string) => get('[data-agent-id="claude-desktop"][data-agent-action="' + action + '"]');
+    const spinner = () => get('[data-ai-app="claude-desktop"] .gw-status .gw-spinner--sm');
+    expect(spinner()).toBeNull();
     button('connect').click();
     fixture.detectChanges();
+    expect(spinner()).not.toBeNull();
+    expect(get('[data-ai-app="claude-desktop"] [role="status"]').textContent).toContain('Follow the steps in your browser.');
+    expect(get('[data-ai-app="cursor"] .gw-spinner')).toBeNull();
     expect(login).toHaveBeenCalledTimes(1);
     expect(root.busy).toBe(false);
     expect(get('#app-scan').disabled).toBe(false);
@@ -621,6 +944,7 @@ describe('Workspace', () => {
     await vi.waitFor(() => expect(root.appActions.has(claude.id)).toBe(false));
     expect(cancel).toHaveBeenCalledWith({ id: claude.id });
     fixture.detectChanges();
+    expect(spinner()).toBeNull();
     const stale = finish;
     button('connect').click();
     expect(login).toHaveBeenCalledTimes(2);
@@ -628,9 +952,12 @@ describe('Workspace', () => {
     await Promise.resolve();
     expect(root.appActions.get(claude.id)?.action).toBe('connect');
     expect(root.appErrors.has(claude.id)).toBe(false);
+    fixture.detectChanges();
+    expect(spinner()).not.toBeNull();
     finish({ error: 'EXPIRED' });
     await vi.waitFor(() => expect(root.appActions.has(claude.id)).toBe(false));
     fixture.detectChanges();
+    expect(spinner()).toBeNull();
     expect(button('connect').disabled).toBe(false);
     expect(root.appErrors.get(claude.id)).toContain('timed out');
     button('connect').click();

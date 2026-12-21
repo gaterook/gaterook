@@ -79,6 +79,10 @@ func (p providerSpec) start(ctx context.Context, exe, dir, scratch string, port 
 		cancel()
 		return nil, err
 	}
+	return p.startACP(ctx, cmd, cancel)
+}
+
+func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc) (*acpSession, error) {
 	manageGroup(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -190,6 +194,10 @@ func (s *acpSession) call(ctx context.Context, method string, params fields, res
 				if err := s.update(f.Params); err != nil {
 					return err
 				}
+			} else if f.Method == "account/updated" && method == "authenticate" && s.spec.id == "antigravity" {
+				// The explicit sign-in may change the account. Still require
+				// its own reply and a fresh account probe before binding it.
+				continue
 			} else if f.Method == "account/updated" || f.Method == "auth/logout" {
 				return accountChanged
 			}
