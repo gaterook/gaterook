@@ -188,3 +188,54 @@ func TestFreshAutomaticInstallation(t *testing.T) {
 		t.Fatal("expected one workspace client")
 	}
 }
+
+func TestTransitionCLIAndOwnerTransfer(t *testing.T) {
+	v := cliVersion{Version: version, ProtocolVersion: 1, GateRookImport: "gate-v132-v1"}
+	if !v.supportsImport() {
+		t.Fatal("matching capability")
+	}
+	for _, bad := range []cliVersion{{Version: version, ProtocolVersion: 1}, {Version: version, ProtocolVersion: 1, GateRookImport: "old"}, {Version: version, ProtocolVersion: 1, GateRookImport: v.GateRookImport, ExtraUpdateKeys: true}} {
+		if bad.supportsImport() {
+			t.Fatal("accepted incompatible CLI")
+		}
+	}
+	release, ok := PauseStartup(t.Context())
+	if !ok {
+		t.Fatal("pause")
+	}
+	defer release()
+	if _, _, _, _, state := installation(t.Context(), "", false); state.State != "offline" {
+		t.Fatal("attempted automatic startup")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok := PauseStartup(ctx); ok {
+		t.Fatal("cancelled reservation")
+	}
+}
+
+func TestTransitionCLIPin(t *testing.T) {
+	if _, ok := pins[runtime.GOARCH]; !ok {
+		t.Skip("unsupported host")
+	}
+	prev, size := BundledDigest, BundledSize
+	defer func() { BundledDigest, BundledSize = prev, size }()
+	BundledDigest, BundledSize = digest([]byte("fixture")), "7"
+	p, ok := installPin()
+	if !ok || p.binaryHash != BundledDigest || p.binarySize != 7 {
+		t.Fatal("lost CLI pin")
+	}
+	if _, err := installerBytes(t.Context(), p); err == nil {
+		t.Fatal("missing bundle used network fallback")
+	}
+	for _, s := range []string{"", "0", "-1", "134217729", "bad"} {
+		BundledSize = s
+		if _, ok := installPin(); ok {
+			t.Fatal("invalid CLI length")
+		}
+	}
+	BundledDigest, BundledSize = "../fake", "1"
+	if _, ok := installPin(); ok {
+		t.Fatal("invalid digest")
+	}
+}

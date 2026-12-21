@@ -45,7 +45,7 @@ export async function requestTransfer(
     const sections: string[] = [];
     if (scope === 'services' || scope === 'all')
       sections.push(
-        `GRAI will store up to ${services} services and their stored credentials with access disabled. Stop other GRAI writers first.`,
+        `GRAI will store up to ${services} services and their stored credentials with access disabled. Close active GRAI sessions first. Review imported services in GRAI under Connections.`,
       );
     if (scope === 'trackers' || scope === 'all')
       sections.push(

@@ -502,7 +502,7 @@
                         }}</p></div
                       >
                       <div class="gw-toolbar__end"
-                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning || busy"
+                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning"
                           ><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg
                           >{{ scanning ? 'Scanning…' : 'Scan again' }}</button
                         ></div
@@ -516,7 +516,8 @@
                     <ul class="gw-card studio-apps" role="list" aria-label="AI apps">
                       @for (a of apps; track a.id) {
                         @let linked = this.linked(a);
-                        @let action = primaryAction(a);
+                        @let pending = appActions.get(a.id);
+                        @let action = pending?.action === 'connect' ? 'cancel' : primaryAction(a);
                         <li class="studio-app-row" [attr.data-ai-app]="a.id">
                           <span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
                             ><img
@@ -533,22 +534,30 @@
                               @if (a.runner) {
                                 <p class="gw-card__description gw-wrap-anywhere">{{ a.runner }}{{ a.version ? ' ' + a.version : '' }}{{ a.ready && a.account ? ' · ' + a.account : '' }}</p>
                               }
-                              @if (a.reason) {
+                              @if (pending?.action === 'connect' && a.canSignIn) {
+                                <p class="gw-card__description" role="status">Complete sign-in in your browser. If you closed the tab, cancel and sign in again.</p>
+                              } @else if (a.reason) {
                                 <p class="gw-card__description">{{ a.reason }}</p>
+                              }
+                              @if (appErrors.get(a.id); as message) {
+                                <p class="gw-card__description" role="alert">{{ message }}</p>
                               }
                               @if (a.desktop || a.reconnect) {
                                 <div class="gw-toolbar">
                                   @if (a.desktop) {
-                                    <button class="gw-btn gw-btn--sm" [disabled]="busy || scanning"
+                                    <button class="gw-btn gw-btn--sm" [disabled]="!!pending"
+                                      [attr.data-agent-id]="a.id" data-agent-action="open"
                                       [attr.aria-label]="'Open ' + a.name" (click)="manageApp(a, 'open')">Open application</button>
                                   }
                                   @if (a.id === 'copilot' && a.desktop && a.canInstall && !a.version) {
-                                    <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="busy || scanning"
-                                      title="Install Copilot CLI 1.0.129" aria-label="Install Copilot CLI 1.0.129"
-                                      (click)="manageApp(a, 'install')">{{ appAction === 'install/copilot' ? 'Installing…' : 'Install CLI 1.0.129' }}</button>
+                                    <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
+                                      [attr.data-agent-id]="a.id" data-agent-action="install"
+                                      title="Install Copilot CLI 1.0.129" aria-label="Install Copilot CLI 1.0.129, 174 MB"
+                                      (click)="manageApp(a, 'install')">{{ pending?.action === 'install' ? 'Installing…' : 'Install CLI 1.0.129 · 174 MB' }}</button>
                                   }
                                   @if (a.reconnect && s.connected[a.id]) {
-                                    <button class="gw-btn gw-btn--sm" [disabled]="busy || scanning"
+                                    <button class="gw-btn gw-btn--sm" [disabled]="!!pending"
+                                      [attr.data-agent-id]="a.id" data-agent-action="disconnect"
                                       (click)="manageApp(a, 'disconnect')">Disconnect</button>
                                   }
                                 </div>
@@ -561,20 +570,21 @@
                             [class.gw-status--neutral]="!linked"
                             ><span class="gw-status__dot"></span
                             ><span class="gw-status__label">{{
-                              linked ? 'Connected' : s.connected[a.id] ? 'Check account' : a.installed ? 'Detected' : 'Not found'
+                              appStatus(a)
                             }}</span></span
                           >
                           <button
                             class="gw-btn gw-btn--sm"
                             [class.gw-btn--primary]="action === 'connect'"
                             [class.gw-btn--ghost]="action === 'disconnect'"
-                            [disabled]="busy || scanning"
+                            [disabled]="!!pending && (action !== 'cancel' || pending.cancelling)"
+                            [attr.data-agent-id]="a.id" [attr.data-agent-action]="action"
                             (click)="manageApp(a, action)"
                             ><svg
-                              [lucideIcon]="action === 'disconnect' ? 'unplug' : action === 'connect' ? 'plug' : 'folder-open'"
+                              [lucideIcon]="action === 'cancel' ? 'x' : action === 'disconnect' ? 'unplug' : action === 'connect' ? 'plug' : 'folder-open'"
                               class="gw-icon gw-icon--sm"
                             ></svg
-                            >{{ appAction === action + '/' + a.id ? 'Working…' : actionLabel(a) }}</button
+                            >{{ action === 'cancel' ? 'Cancel' : pending?.action === action ? 'Working…' : actionLabel(a) }}</button
                           >
                         </li>
                       }

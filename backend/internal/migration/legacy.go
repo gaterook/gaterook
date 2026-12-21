@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 
+	"github.com/gaterook/gaterook/backend/internal/upgrade"
 	"github.com/tink-crypto/tink-go/v2/tink"
 )
 
@@ -38,6 +39,7 @@ func (*LegacySnapshot) MarshalJSON() ([]byte, error) { return nil, errors.New("C
 // Enabled records only the source switch. No legacy client, endpoint, tool,
 // template or bypass grant is transferable. The destination must stage OFF.
 type LegacyService struct {
+	Policy                      *upgrade.PolicyProof
 	ID, Name, Type, Env, Reason string
 	Version                     int64
 	Enabled                     bool

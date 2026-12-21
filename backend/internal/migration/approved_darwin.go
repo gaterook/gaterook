@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/migration/broker"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/upgrade"
@@ -87,6 +88,16 @@ func Launch(ctx context.Context, db *store.Store, src, root string, req Request)
 		scopes = []string{upgrade.Services, upgrade.Trackers, upgrade.History}
 	default:
 		return errTrust
+	}
+	if req.Scope == "all" || req.Scope == "services" {
+		release, ok := grai.PauseStartup(ctx)
+		if !ok {
+			return errors.New("BUSY")
+		}
+		defer release()
+		if !grai.SupportsImport(ctx, root) {
+			return errors.New("GRAI_UPGRADE_REQUIRED")
+		}
 	}
 	dir := filepath.Join(filepath.Dir(exe), "transition")
 	exporter, e := artifact(ctx, dir, "gaterook-export", "com.gaterook.workspace.export", ExporterDigest, req.Scope)

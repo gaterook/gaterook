@@ -105,3 +105,15 @@ func TestHubReaderCancellationDoesNotInterruptStartup(t *testing.T) {
 		jobs.Wait()
 	})
 }
+
+func TestPrivateAppInspectionRejectsInjectedTargets(t *testing.T) {
+	s := runWorkspace(t)
+	for _, raw := range []string{`{}`, `{"id":"unknown"}`, `{"id":"copilot","path":"/ignored"}`, `{"id":"cursor","url":"https://example.invalid"}`} {
+		if _, err := s.Handle(t.Context(), "private.agent.inspect", []byte(raw)); !errors.Is(err, invalid) {
+			t.Fatal("invalid inspection accepted")
+		}
+	}
+	if _, err := s.Handle(t.Context(), "agent.cancel", []byte(`{"id":"cursor"}`)); !errors.Is(err, denied) {
+		t.Fatal("only the desktop can resolve cancellation to a pending request")
+	}
+}

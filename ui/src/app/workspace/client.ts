@@ -20,6 +20,8 @@ const errors: Record<string, string> = {
   LIMIT: 'The response is too large. Narrow the selection.',
   SOURCE_BUSY: 'Close GateRook 2 and inspect the source again.',
   LEGACY_UNLOCK_REQUIRED: 'Unlock the GateRook 2 profile in the system keychain and try again.',
+  GRAI_UPGRADE_REQUIRED:
+    'This GRAI installation cannot review protected imports. Update GRAI before moving services. You can transfer ticket systems and history separately.',
   TRANSFER_DENIED: 'GateRook could not verify this transfer. Inspect the source and destinations again.',
   RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
   INCOMPATIBLE: 'This action is unavailable on this system.',

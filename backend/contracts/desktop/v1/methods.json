@@ -1,4 +1,5 @@
 {
+  "agent.cancel": "write",
   "agent.connect": "write",
   "agent.disconnect": "write",
   "agent.install": "write",
@@ -37,6 +38,7 @@
   "private.access.inspect": "read",
   "private.access.poll": "read",
   "private.access.stop": "write",
+  "private.agent.inspect": "read",
   "private.agent.install": "write",
   "private.agent.launch": "write",
   "private.migration.transfer": "write",

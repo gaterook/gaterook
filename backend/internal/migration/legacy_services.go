@@ -87,7 +87,8 @@ func (r *legacyReader) service(x *LegacyService, mac []byte) string {
 	if _, ok := candidates[x.Type]; !ok {
 		return "UNSUPPORTED_TYPE"
 	}
-	if !r.verifyType(x.Type) {
+	manifest := r.verifiedType(x.Type)
+	if manifest == nil {
 		return dependencyReview
 	}
 	if meta, ok := metadata.(rowFields); ok {
@@ -110,6 +111,11 @@ func (r *legacyReader) service(x *LegacyService, mac []byte) string {
 			return x.mcpSignIn(cfg)
 		}
 	}
+	proof, err := r.servicePolicy(x, manifest)
+	if err != nil {
+		return dependencyReview
+	}
+	x.Policy = proof
 	placeholders := map[string]string{}
 	if !secretPointers(cfg, "", placeholders) {
 		return secretIntegrity
@@ -131,28 +137,31 @@ func (r *legacyReader) service(x *LegacyService, mac []byte) string {
 	return ""
 }
 
-func (r *legacyReader) verifyType(id string) bool {
+func (r *legacyReader) verifiedType(id string) rowFields {
 	var kind, impl, digest string
 	var plugin sql.NullString
 	var enabled int
 	var version int64
 	var manifest, mac []byte
 	if r.tx.QueryRowContext(r.ctx, `SELECT kind,impl_version,manifest,manifest_sha256,CAST(enabled AS INTEGER),plugin_id,version,mac FROM connector_type WHERE id=?`, id).Scan(&kind, &impl, &manifest, &digest, &enabled, &plugin, &version, &mac) != nil {
-		return false
+		return nil
 	}
 	if plugin.Valid || enabled != 1 || kind != "BUILT_IN" && !(kind == "MCP_SERVER" && id == "mcp-server") {
-		return false
+		return nil
 	}
 	fields := rowFields{"kind": kind, "implVersion": impl, "manifestSha256": digest, "enabled": true, "pluginId": nil}
 	if !r.verify("connector_type", id, version, fields, mac) {
-		return false
+		return nil
 	}
 	value, ok := decodeLegacy(manifest)
 	if !ok {
-		return false
+		return nil
 	}
 	object, ok := value.(rowFields)
-	return ok && object["id"] == id && verifiedDigest(value, digest)
+	if !ok || object["id"] != id || !verifiedDigest(value, digest) {
+		return nil
+	}
+	return object
 }
 
 func verifiedDigest(value any, want string) bool {
@@ -197,10 +206,13 @@ func (r *legacyReader) verifiedMCP(connection, expectedPrefix string) json.RawMe
 }
 
 var (
-	mcpPrefix   = regexp.MustCompile(`^[a-z][a-z0-9]{0,14}_$`)
-	mcpProtocol = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-	mcpHost     = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$`)
-	mcpPath     = regexp.MustCompile(`^/(?:api/)?(?:v[0-9]{1,3}/)?(?:mcp|sse)(?:/v[0-9]{1,3})?/?$`)
+	mcpPrefix          = regexp.MustCompile(`^[a-z][a-z0-9]{0,14}_$`)
+	mcpProtocol        = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	mcpReadOnlyProject = regexp.MustCompile(`^https://mcp[.]supabase[.]com/mcp[?](?:project_ref=[a-z0-9]{20}&read_only=true|read_only=true&project_ref=[a-z0-9]{20})$`)
+	mcpVerbose         = regexp.MustCompile(`^https://(?:mcp[.]netlify[.]com|netlify-mcp[.]netlify[.]app)/mcp[?]verbose=true$`)
+	mcpAzure           = regexp.MustCompile(`^https://mcp[.]dev[.]azure[.]com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$`)
+	mcpHost            = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$`)
+	mcpPath            = regexp.MustCompile(`^/(?:api/)?(?:v[0-9]{1,3}/)?(?:mcp|sse)(?:/v[0-9]{1,3})?/?$`)
 )
 
 // Client-bound OAuth grants never move. Keep a non-executable, inactive
@@ -210,7 +222,32 @@ func (x *LegacyService) mcpSignIn(cfg rowFields) string {
 	raw := textField(cfg, "url")
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() || !mcpHost.MatchString(u.Host) ||
-		!mcpPath.MatchString(u.Path) || raw != "https://"+u.Host+u.Path || len(u.Host) > 253 || historySensitive.MatchString(u.Host) {
+		len(u.Host) > 253 || historySensitive.MatchString(u.Host) {
+		return dependencyReview
+	}
+	out := rowFields{"transport": "http", "url": raw, "toolPrefix": textField(cfg, "toolPrefix"), "auth": rowFields{"type": "oauth"}}
+	if headers, found := cfg["fixedHeaders"]; found {
+		list, ok := headers.([]any)
+		if !ok || len(list) > 1 {
+			return dependencyReview
+		}
+		if len(list) == 1 {
+			h, ok := list[0].(rowFields)
+			if !ok || len(h) != 2 || h["name"] != "X-MCP-Readonly" || h["text"] != "true" {
+				return dependencyReview
+			}
+			out["fixedHeaders"] = list
+		}
+	}
+	switch {
+	case u.Host == "mcp.dev.azure.com":
+		if !mcpAzure.MatchString(raw) || out["fixedHeaders"] == nil {
+			return dependencyReview
+		}
+	case mcpReadOnlyProject.MatchString(raw), mcpVerbose.MatchString(raw):
+	case (u.Host == "knowledge-mcp.global.api.aws" || u.Host == "mcp.vercel.com") && (raw == "https://"+u.Host || raw == "https://"+u.Host+"/"):
+	case mcpPath.MatchString(u.Path) && raw == "https://"+u.Host+u.Path:
+	default:
 		return dependencyReview
 	}
 	sum := sha256.Sum256([]byte(x.ID))
@@ -218,7 +255,7 @@ func (x *LegacyService) mcpSignIn(cfg rowFields) string {
 	x.Enabled = false
 	clear(x.Config)
 	clear(x.Metadata)
-	x.Config, _ = json.Marshal(rowFields{"transport": "http", "url": raw, "toolPrefix": textField(cfg, "toolPrefix"), "auth": rowFields{"type": "oauth"}})
+	x.Config, _ = json.Marshal(out)
 	x.Metadata = nil
 	return needsSignIn
 }

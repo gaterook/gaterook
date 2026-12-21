@@ -25,6 +25,7 @@ func serviceRecords(b *upgrade.Batch, rows []LegacyService) error {
 			s.Config = x.Config
 			s.Metadata = x.Metadata
 			s.MCP = x.MCP
+			s.Policy = x.Policy
 			for _, path := range slices.Sorted(maps.Keys(x.Secrets)) {
 				s.Fields = append(s.Fields, upgrade.Field{OwnerKind: "connection", OwnerID: x.ID, Pointer: path, Version: x.SecretVersions[path], Value: x.Secrets[path]})
 			}

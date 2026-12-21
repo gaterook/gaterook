@@ -91,9 +91,19 @@ func (p providerSpec) locate(ctx context.Context, path string) error {
 }
 
 func (p providerSpec) resolve(ctx context.Context, dir string) (string, error) {
+	exe, issue := p.findRunner(ctx, dir)
+	if issue != "" {
+		return "", unavailable
+	}
+	return exe, nil
+}
+
+// Distinguish a missing CLI from a rejected candidate without sending paths
+// or details of the signature checks to the renderer.
+func (p providerSpec) findRunner(ctx context.Context, dir string) (string, string) {
 	home, e := os.UserHomeDir()
 	if e != nil || !filepath.IsAbs(home) || runtime.GOOS != "darwin" {
-		return "", unavailable
+		return "", "unverified"
 	}
 	candidates := []string{filepath.Join(home, ".local", "bin", p.binary), filepath.Join("/opt/homebrew/bin", p.binary), filepath.Join("/usr/local/bin", p.binary)}
 	if p.id == "cursor" {
@@ -108,18 +118,25 @@ func (p providerSpec) resolve(ctx context.Context, dir string) (string, error) {
 	if chosen, ok := locations.Load(p.id + ":executable"); ok {
 		candidates = []string{chosen.(string)}
 	}
+	issue := "missing"
 	seen := map[string]bool{}
 	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if _, err := os.Lstat(c); !os.IsNotExist(err) {
+			issue = "unverified"
+		}
 		path, err := filepath.EvalSymlinks(c)
 		if err != nil || seen[path] {
 			continue
 		}
 		seen[path] = true
 		if exe, ok := p.verifyRunner(ctx, path); ok {
-			return exe, nil
+			return exe, ""
 		}
 	}
-	return "", unavailable
+	return "", issue
 }
 func (p providerSpec) verifyRunner(ctx context.Context, path string) (string, bool) {
 	st, e := os.Lstat(path)
