@@ -51,6 +51,61 @@ describe('Workspace browser', () => {
     expect(settings.query()).toBe('first');
   });
 
+  it('marks exclusions in place without rereading the profile or losing the filter', async () => {
+    const call = vi.fn(async (name: string, _data: object) => {
+      if (name === 'sites') return { value: sites };
+      if (name === 'excludeSite') {
+        return {
+          value: {
+            ...state,
+            excluded: [...state.excluded, 'second.example'],
+            profileSites: sites.map((r) =>
+              r.site === 'second.example' ? { ...r, excluded: true, imported: false } : r,
+            ),
+          },
+        };
+      }
+      return { value: state };
+    });
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(BrowserSettings);
+    f.detectChanges();
+    await f.whenStable();
+    const settings = f.componentInstance;
+    await vi.waitFor(() => expect(settings.state()).toEqual(state));
+    await settings.act('profiles');
+    f.detectChanges();
+    await f.whenStable();
+    expect(settings.dialog().isOpen()).toBe(true);
+    settings.profile.set('example');
+    await settings.act('sites');
+    f.detectChanges();
+    const dialog = settings.dialog().element;
+    const list = dialog.querySelector('#signin-sites')!;
+    expect(list.children).toHaveLength(3);
+    expect(list.lastElementChild?.textContent).toContain('Excluded');
+    settings.query.set('second');
+    f.detectChanges();
+    const row = list.firstElementChild!;
+    row.querySelector<HTMLButtonElement>('[data-exclude-site="second.example"]')!.click();
+    await f.whenStable();
+    f.detectChanges();
+    expect(call).toHaveBeenLastCalledWith('excludeSite', { profile: 'example', domain: 'second.example' });
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'profiles', 'sites', 'excludeSite']);
+    expect(settings.query()).toBe('second');
+    expect(list.firstElementChild).toBe(row);
+    expect(row.querySelector('.gw-fg-danger')?.textContent).toContain('second.example');
+    expect(row.querySelector('.gw-badge--danger')?.textContent).toContain('Excluded');
+    expect(row.textContent).not.toContain('Imported');
+    expect(row.querySelector('button')).toBeNull();
+    expect(dialog.querySelector('[aria-label="Remove exclusion for second.example"]')).toBeTruthy();
+    expect(dialog.querySelector('#signin-count')?.textContent).toBe('1 site');
+    settings.review.set(true);
+    f.detectChanges();
+    expect(dialog.querySelectorAll('#signin-review li')).toHaveLength(1);
+    expect(dialog.querySelector('#signin-review')?.textContent).toContain('first.example');
+  });
+
   it('checks domain boundaries and rejects a duplicate rule before invoking the desktop', async () => {
     const call = vi.fn(async () => ({ value: state }));
     vi.stubGlobal('workspaceBrowser', call);

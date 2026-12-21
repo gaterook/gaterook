@@ -19,7 +19,7 @@
         }
       </div>
     }
-    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply immediately to all profiles and include subdomains.</p>
+    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply to all profiles and subdomains. GateRook immediately removes matching sign-ins and closes matching task tabs.</p>
   </form>
 </ng-template>
 <div id="web-settings" class="gw-stack">
@@ -126,13 +126,18 @@
           </div>
           <ul class="gw-card__body" id="signin-sites">
             @for(site of visible();track site.site){
-              <li class="studio-signin-row"><div><div class="studio-meta"><span class="gw-mono">{{site.site}}</span>@if(current(site.site)){<span class="gw-badge gw-badge--brand gw-badge--sm">Current site</span>}</div>
+              <li class="studio-signin-row" [style.background-color]="site.excluded ? 'var(--gw-color-danger-subtle)' : null">
+                <div><div class="studio-meta"><span class="gw-mono" [class.gw-fg-danger]="site.excluded">{{site.site}}</span>@if(current(site.site)){<span class="gw-badge gw-badge--brand gw-badge--sm">Current site</span>}</div>
                 <p class="gw-text-caption gw-fg-muted">{{amounts(site)}}{{site.imported?' · Imported':''}}</p></div>
-                <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.aria-label]="'Exclude '+site.site" [disabled]="busy()" (click)="exclude(site.site)"><svg lucideIcon="ban" class="gw-icon gw-icon--sm"></svg>Exclude</button>
+                @if(site.excluded){
+                  <span class="gw-badge gw-badge--danger gw-badge--sm"><svg lucideIcon="ban" class="gw-icon gw-icon--sm"></svg>Excluded</span>
+                }@else{
+                  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.data-exclude-site]="site.site" [attr.aria-label]="'Exclude '+site.site" [disabled]="busy()" (click)="act('excludeSite',{domain:site.site})"><svg lucideIcon="ban" class="gw-icon gw-icon--sm"></svg>Exclude</button>
+                }
               </li>
             }
           </ul>
-          @if(!visible().length){<p class="studio-signin-row gw-text-small gw-fg-muted" id="signin-empty" role="status">{{busy()?'Reading sites…':eligible().length?'No matches. Search only filters this list.':'No eligible sites. Check exclusions and access.'}}</p>}
+          @if(!visible().length){<p class="studio-signin-row gw-text-small gw-fg-muted" id="signin-empty" role="status">{{busy()?'Reading sites…':rows().length?'No matches. Search only filters this list.':'No eligible sites. Check exclusions and access.'}}</p>}
         </section>
       }
     }

@@ -12,17 +12,20 @@ export function isRunnerButton(method: string) {
   return actions.has(method);
 }
 export class RunnerClick {
-  private pending?: { event: MouseEvent; method: string; id: string; scopes?: string[] };
+  private pending?: { event: MouseEvent; method: string; id: string; scopes?: string[]; profile?: string };
   capture(event: MouseEvent) {
     this.pending = undefined;
     if (!event.isTrusted || event.button !== 0 || !navigator.userActivation?.isActive || !document.hasFocus())
       return;
-    const button =
-      event.target instanceof Element
-        ? event.target.closest('button[data-agent-id][data-agent-action],button[data-tracker-action]')
-        : null;
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
-    const { agentAction, agentId, trackerAction, trackerProvider, trackerId } = button.dataset;
+    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite } = button.dataset;
+    if (excludeSite) {
+      const dialog = button.closest('#signin-sites')?.closest('dialog[open]');
+      const profile = dialog?.querySelector<HTMLSelectElement>('select#signin-profile:enabled')?.value;
+      if (profile) this.pending = { event, method: 'browser.excludeSite', id: excludeSite, profile };
+      return;
+    }
     if (trackerAction === 'signin' && trackerProvider) {
       this.pending = { event, method: 'integration.begin', id: trackerProvider };
       return;
@@ -46,6 +49,7 @@ export class RunnerClick {
     if (!p || p.event.eventPhase === Event.NONE || p.method !== method || !input || typeof input !== 'object')
       return false;
     const args = input as Record<string, unknown>;
+    if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'integration.begin') return args['provider'] === p.id && args['method'] === 'signin';
     if (!Object.hasOwn(args, 'id') || args['id'] !== p.id) return false;
     if (method !== 'integration.result') return true;
