@@ -3,6 +3,18 @@ import AppKit
 @main
 struct PermissionChecks {
     static func main() {
+        // Exercise the production pipe framing with the actual desktop transport.
+        // This fixture never calls an input API against a running application.
+        if CommandLine.arguments.count > 1 {
+            let fields = try! readRequestBody(.standardInput, interactive: true)
+            let body = try! RequestBody(fields, action: .typeText)
+            precondition(body.windowToken == String(repeating: "a", count: 64))
+            precondition(body.input == .text("Résumé 💡"))
+            precondition(!CommandLine.arguments.joined().contains("Résumé"))
+            do { try confirmInputLease(.standardInput, .standardOutput) }
+            catch { exit(Failure.cancelled.rawValue) }
+            return
+        }
         let neither = MacGrants(control: false, screen: false)
         let screen = MacGrants(control: false, screen: true)
         let both = MacGrants(control: true, screen: true)
@@ -98,17 +110,70 @@ struct PermissionChecks {
         }
         precondition(body(valid, .pressButton) == nil)
         precondition(body(valid.merging(["button": "Save"]) { _, new in new }, .pressButton)?.button == "Save")
+        precondition(Action(rawValue: "select_window") == .selectWindow)
+        precondition(body(valid, .selectWindow)?.windowToken == nil && body(valid, .selectWindow) != nil)
+        precondition(windowTitle(" \u{202e}Example\n ") == "Example")
+        precondition(windowTitle(" \n ") == "Untitled window")
+        precondition(windowTitle(String(repeating: "a", count: 200)).count == 160)
 
         let first = CaptureWindow(id: 1, owner: 42, frame: settings)
         let second = CaptureWindow(id: 2, owner: 42, frame: small)
         let samePosition = CaptureWindow(id: 3, owner: 42, frame: settings)
         let unrelated = CaptureWindow(id: 4, owner: 43, frame: settings)
+        let run = "dr_123456789abc"
+        let token = first.token(run: run, instance: signed.instance)
+        let pinned = valid.merging(["windowToken": token]) { _, new in new }
+        let click = ["x": 0, "y": 999]
+        let clickFields = pinned.merging(["input": click]) { _, new in new }
+        precondition(body(valid.merging(["input": click]) { _, new in new }, .click) == nil)
+        precondition(body(clickFields, .focus) == nil && body(clickFields, .pressButton) == nil)
+        precondition(body(pinned, .typeText) == nil && body(pinned, .click) == nil)
+        precondition(body(clickFields, .click)?.input == .mouse(.click, CGPoint(x: 0, y: 999), end: nil, delta: nil))
+        for bad in [["x": -1, "y": 20], ["x": 1000, "y": 20], ["x": true, "y": 20], ["x": 1.5, "y": 20],
+                    ["x": 3, "y": 20, "button": "Delete"], ["x": 2]] as [[String: Any]] {
+            precondition(body(pinned.merging(["input": bad]) { _, new in new }, .click) == nil)
+        }
+        for bad in ["", "\nConfirm", "\u{202e}text", "\u{0000}", String(repeating: "💡", count: 129)] {
+            precondition(body(pinned.merging(["input": ["text": bad]]) { _, new in new }, .typeText) == nil)
+        }
+        let textInput = pinned.merging(["input": ["text": "Résumé 💡"]]) { _, new in new }
+        precondition(body(textInput, .typeText)?.input == .text("Résumé 💡"))
+        precondition(body(textInput, .scroll) == nil)
+        let scroll = try? WindowInput(action: .scroll, data: ["x": 1, "y": 99, "delta": -10])
+        precondition(scroll != nil)
+        for delta in [-11, 0, 11] {
+            let bad = try? WindowInput(action: .scroll, data: ["x": 1, "y": 99, "delta": delta])
+            precondition(bad == nil)
+        }
+        let drag = try? WindowInput(action: .drag, data: ["x": 1, "y": 99, "endX": 1, "endY": 99])
+        precondition(drag == nil)
+        precondition(token.utf8.count == 64 && token != signed.instance)
+        precondition(body(pinned, .selectWindow) == nil)
+        for action in [Action.screenshot, .focus, .maximize, .left, .right, .listButtons] {
+            precondition(body(pinned, action)?.windowToken == token)
+        }
+        precondition(body(pinned.merging(["button": "Save"]) { _, new in new }, .pressButton)?.windowToken == token)
+        for forged: Any in ["", token.uppercased(), token + "\n", String(token.dropFirst()), 42, NSNull()] as [Any] {
+            precondition(body(valid.merging(["windowToken": forged]) { _, new in new }) == nil)
+        }
+        let moved = CaptureWindow(id: 1, owner: 42, frame: small)
+        precondition(moved.token(run: run, instance: signed.instance) == token)
+        precondition(samePosition.token(run: run, instance: signed.instance) != token)
+        precondition(first.token(run: run, instance: relaunched.instance) != token)
+        precondition(first.token(run: "dr_abc123456789", instance: signed.instance) != token)
+        precondition(CaptureWindow(id: 1, owner: 43, frame: settings).token(run: run, instance: signed.instance) != token)
         func choose(_ windows: [CaptureWindow], _ focused: CGRect? = nil) -> CaptureWindow? {
             CaptureWindow.select(windows, owner: 42, focused: focused)
         }
         precondition(choose([unrelated]) == nil && choose([first, unrelated]) == first)
         precondition(choose([first, second]) == nil && choose([first, second], small) == second)
         precondition(choose([first, samePosition], settings) == nil && choose([second], settings) == nil)
+        precondition(CaptureWindow.match([second, first], owner: 42, frames: [settings, small], index: 0) == first)
+        precondition(CaptureWindow.match([first, second], owner: 42, frames: [settings, small], index: 1) == second)
+        precondition(CaptureWindow.match([first], owner: 42, frames: [settings, settings], index: 0) == nil)
+        precondition(CaptureWindow.match([first], owner: 42, frames: [nil], index: 0) == nil)
+        precondition(CaptureWindow.match([first, samePosition], owner: 42, frames: [settings], index: 0) == nil)
+        precondition(CaptureWindow.match([first, moved], owner: 42, frames: [settings], index: 0) == nil)
         let info: [String: Any] = [
             kCGWindowOwnerPID as String: NSNumber(value: 42), kCGWindowNumber as String: NSNumber(value: 1),
             kCGWindowLayer as String: NSNumber(value: 0), kCGWindowSharingState as String: NSNumber(value: 1),
@@ -132,6 +197,34 @@ struct PermissionChecks {
         precondition(!safeElement(role: kAXWindowRole, subrole: nil, modal: true, protected: false))
         precondition(!safeElement(role: kAXWindowRole, subrole: nil, modal: false, protected: true))
 
+        // Lay out a private, off-screen review without starting a modal session.
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        runWindowInputTests()
+        for input in [WindowInput.text("Résumé 💡"), .mouse(.click, .zero, end: nil, delta: nil),
+                      .mouse(.drag, .zero, end: CGPoint(x: 999, y: 999), delta: nil)] {
+            let rect = input == .text("Résumé 💡") ? settings.insetBy(dx: 30, dy: 35) : nil
+            let preview = try! inputPreview(NSImage(size: settings.size), frame: settings, input: input,
+                                            field: rect, screen: CGSize(width: 1280, height: 720))
+            precondition(preview.frame.height <= 395 && preview.frame.width <= 820)
+            if let scroll = preview.subviews.last as? NSScrollView {
+                let view = scroll.documentView as! NSTextView
+                precondition(!view.isEditable && !view.isSelectable && view.string == "Résumé 💡")
+            } else { precondition(rect == nil) }
+            let prompt = windowReviewAlert(message: "Review", detail: "Review the target.", accessory: preview, button: "Click")
+            prompt.layout()
+            precondition(prompt.window.defaultButtonCell === prompt.buttons[0].cell && !prompt.window.isVisible)
+        }
+        for action in ["Share window", "Share screenshot"] {
+            let view = NSImageView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+            let alert = windowReviewAlert(message: "Review", detail: "Review the selection.", accessory: view, button: action)
+            alert.layout()
+            precondition(!alert.window.isVisible && alert.accessoryView === view)
+            precondition(alert.buttons.map(\.title) == ["Cancel", action])
+            precondition(alert.window.defaultButtonCell === alert.buttons[0].cell)
+            precondition(alert.buttons[0].keyEquivalent == "\r" && alert.buttons[1].keyEquivalent == "")
+        }
+
         // Exercise the real encoder without reading the person's screen.
         for (width, height, expected) in [(3840, 2160, 1280), (720, 1280, 720), (640, 480, 640)] {
             let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -140,6 +233,8 @@ struct PermissionChecks {
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             let data = try! screenshotJPEG(context.makeImage()!)
             precondition(data.count <= 1024 * 1024 && data.starts(with: [0xff, 0xd8, 0xff]))
+            let preview = try! screenshotJPEG(context.makeImage()!, pinned: true)
+            precondition(preview.count <= 512 * 1024 && NSImage(data: preview) != nil)
             let image = NSBitmapImageRep(data: data)!
             precondition(image.pixelsWide == expected && image.pixelsHigh == height * expected / width)
         }

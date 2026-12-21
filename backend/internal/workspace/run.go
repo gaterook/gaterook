@@ -154,7 +154,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			}
 			t.finishing = true
 			t.answer = nil
-			t.personal.bind(nil, "")
+			t.personal.bind(nil, "", nil)
 			t.cancel()
 			return true, nil
 		}
@@ -390,7 +390,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				edit(func(entry *run) {
 					switch ev.Kind {
 					case "session":
-						t.personal.bind(ctx, ev.Recipient)
+						t.personal.bind(ctx, ev.Recipient, ev.Current)
 						entry.Session = ev.Session
 					case "usage":
 						entry.Tokens = ev.TotalTokens
@@ -413,7 +413,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 			})
 		}
 		s.mu.Lock()
-		t.personal.bind(nil, "")
+		t.personal.bind(nil, "", nil)
 		t.finishing = true
 		s.mu.Unlock()
 		if err == nil && ctx.Err() == nil {

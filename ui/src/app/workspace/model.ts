@@ -34,6 +34,7 @@ export interface Selection {
   included: boolean;
 }
 export interface Run {
+  appAccessRequested?: boolean;
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
   id: string;

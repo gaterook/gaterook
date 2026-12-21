@@ -30,6 +30,14 @@ private func digest(_ fields: String...) -> String {
     SHA256.hash(data: Data(fields.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
+extension CaptureWindow {
+    // Follow the original window across layout changes. The run and process instance are
+    // unique to this grant, even if macOS later reuses a process or window number.
+    func token(run: String, instance: String) -> String {
+        digest("window", run, instance, String(owner), String(id))
+    }
+}
+
 // An identifier or path is never sufficient for a permanent grant. Check the running code against an
 // independent Apple or distribution requirement before incorporating its own designated requirement.
 // Development, ad-hoc and unsigned builds can be selected only for their current process lifetime.

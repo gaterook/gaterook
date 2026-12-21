@@ -34,7 +34,7 @@
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="more" title="Browser options" aria-label="Browser options" aria-haspopup="dialog" (click)="showOptions()"><svg lucideIcon="ellipsis" class="gw-icon gw-icon--sm"></svg></button>
 </div>
 <div class="studio-web-content" [attr.data-phone]="phone()?'':null" [attr.data-inspect]="state()?.selecting?'':null">
-  <gw-access-banner [runId]="runId()"/>
+  <gw-access-banner [runId]="runId()" [requested]="requested()" (answered)="answered.emit()"/>
   @if(error()){<p class="studio-web-notice" role="alert">{{error()}}</p>}
   @if(state()?.selecting){
     <div class="studio-web-notice" role="status"><svg lucideIcon="scan" class="gw-icon gw-icon--sm"></svg>Select an element to mention in chat
@@ -66,7 +66,7 @@
 <div class="studio-web-bottom">
   <span class="studio-web-spacer"></span>
   <button type="button" data-web="import" class="gw-btn gw-btn--sm gw-btn--ghost" title="Import cookies" aria-label="Import cookies" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg><span>Import cookies</span></button>
-  <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share()" (click)="connectBrowser()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
+  <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share() || requested()" (click)="park();banner().open()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
 </div>
 <dialog gwDialog #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
   <header class="gw-dialog__header">
@@ -87,76 +87,4 @@
     <div class="gw-toolbar"><button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" data-web="end" (click)="options.close();action('end')"><svg lucideIcon="power" class="gw-icon gw-icon--sm"></svg>Close browser</button></div>
   </div></div>
   <footer class="gw-dialog__footer"><button type="button" class="gw-btn" autofocus (click)="options.close()">Close</button></footer>
-</dialog>
-<dialog gwDialog gwDialogStatic #connect="gwDialog" [gwDialogGuard]="working()" class="gw-dialog gw-dialog--md" aria-labelledby="connection-title" (keydown.escape)="$event.stopPropagation()">
-  <header class="gw-dialog__header">
-    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg [lucideIcon]="method()==='tab'?'panels-top-left':'monitor'" class="gw-icon"></svg></span>
-    <h2 class="gw-dialog__title" id="connection-title">Connect browser</h2>
-    @if(sharing();as r){<p class="gw-dialog__description">Choose what to share with {{r.agent}} for this run.</p>}
-    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" [disabled]="working()" (click)="connect.close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
-  </header>
-  <div class="gw-dialog__body"><div class="studio-form">
-    @if(sharing();as r){
-      <div class="gw-segmented gw-segmented--block studio-method" role="group" aria-label="Access method">
-        <label class="gw-segmented__option">
-          <input class="gw-segmented__input" type="radio" name="web-method" [disabled]="working()" [checked]="method()==='tab'" (change)="method.set('tab')">
-          <span class="gw-segmented__label"><svg lucideIcon="panels-top-left" class="gw-icon gw-icon--sm"></svg>Share a tab</span>
-        </label>
-        <label class="gw-segmented__option">
-          <input class="gw-segmented__input" type="radio" name="web-method" [disabled]="working()||!r.mac" [checked]="method()==='app'" (change)="method.set('app')">
-          <span class="gw-segmented__label"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg>Control an app</span>
-        </label>
-      </div>
-      @if(method()==='tab'){
-        <label class="gw-field"><span class="gw-field__label">Site to share</span>
-          <input class="gw-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://app.example" maxlength="2048" [disabled]="working()" [(ngModel)]="origin">
-        </label>
-        <section class="gw-card"><div class="gw-card__body gw-stack gw-stack--sm">
-          <div class="studio-meta gw-text-h3"><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="">GateRook Task Browser</div>
-          <p class="gw-text-small">{{r.agent}} can scroll and read visible link labels for up to two minutes. You approve each link before it opens.</p>
-          @if(r.tabPairing){
-            <div class="gw-toolbar"><button class="gw-btn gw-btn--sm" type="button" [disabled]="working()" (click)="requestAccess('extension')">Show extension folder</button></div>
-          }@else{<p class="gw-field__error">The browser extension is unavailable.</p>}
-        </div></section>
-        <details class="studio-disclosure"><summary>How to connect on desktop</summary>
-          <p class="gw-text-small gw-fg-secondary">Install GateRook Task Browser in your browser. Copy the one-time pairing link from GateRook and paste it into the extension on the tab you want to share. Choose Share tab and keep the popup open. Closing it ends sharing.</p>
-        </details>
-      }@else{
-        @if(choices().length){
-          <label class="gw-field"><span class="gw-field__label">Mac app</span>
-            <select id="web-profile" class="gw-select" [disabled]="working()" [ngModel]="selection()" (ngModelChange)="selection.set($event)">
-              @for(item of choices();track item.id){<option [value]="item.id">{{item.name}}</option>}
-            </select>
-          </label>
-        }
-        <div class="gw-card"><div class="gw-card__body gw-stack gw-stack--sm">
-          @if(app();as a){<span class="studio-meta gw-text-h3"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg>{{a.name}} <span class="gw-text-code-sm gw-fg-muted">{{a.bundleId}}</span></span>}
-          <p class="gw-text-small gw-fg-secondary">For a browser, use Share a tab. Only eligible Mac apps appear here.</p>
-          <p class="gw-text-small">{{r.agent}} can arrange windows and read button labels in this app. Labels may reach the model provider. Each button press needs separate approval. No screenshots are shared.</p>
-          <div class="studio-meta gw-text-small" [class.gw-fg-success]="r.permissions" [class.gw-fg-warning]="!r.permissions">
-            <svg [lucideIcon]="r.permissions?'check':'lock'" class="gw-icon gw-icon--sm"></svg>{{r.permissions?'Window control and Screen Recording are on.':'Review Mac permissions before allowing this app.'}}
-          </div>
-        </div></div>
-      }
-      <p class="gw-text-caption gw-fg-muted">Access ends when you leave the chat or the turn ends.</p>
-    }
-    @if(reason()){<p role="alert" class="gw-field__error">{{reason()}}</p>}
-    @if(working()){<p role="status" class="gw-text-small gw-fg-muted">Checking access…</p>}
-  </div></div>
-  <footer class="gw-dialog__footer">
-    <button type="button" class="gw-btn" [disabled]="working()" autofocus (click)="connect.close()">Cancel</button>
-    @if(sharing();as r){
-      @if(method()==='tab'){
-        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()||!origin.trim()||!r.tabPairing" (click)="requestAccess('pair')">Copy pairing link</button>
-      }@else if(!r.permissions){
-        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('permissions')">Review permissions</button>
-      }@else if(!app()){
-        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('apps')">Select an app</button>
-      }@else{
-        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('allow')">Allow for run</button>
-      }
-    }@else{
-      <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('access')">Retry</button>
-    }
-  </footer>
 </dialog>

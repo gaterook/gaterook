@@ -28,6 +28,19 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
+## Share a Mac window with Codex
+
+Open the app and leave the window visible. In a new Codex chat or task, ask the agent to inspect that window or use a specific button. For example, “Look at my document in Preview and tell me whether the title fits on one line.” Older conversations can retain an earlier tool list.
+
+1. Choose **Review access** in the conversation or **Deny** to refuse. Codex waits up to two minutes for your choice. You can leave the embedded browser closed.
+2. If prompted, review Window control and Screen Recording in macOS. These permissions alone give the agent no access. You can also review them in **Settings → Browser → Computer access**.
+3. Choose **Select an app**, pick a running app and choose **Review window**. Confirm the exact window in the Mac picker. Only eligible signed apps appear. Browsers use the separate tab-sharing flow. Password managers, terminals, system authorization dialogs and GateRook itself are excluded.
+4. Codex can focus, move and resize that window and read visible button labels. Each button press requires your approval. For each screenshot, check the preview and choose **Share screenshot** or **Cancel**. Codex and its model provider can receive labels and approved images. Check for private information before sharing. GateRook does not add the image to its chat history.
+5. For a pointer move, click, double-click, scroll or drag, check the circle on the local preview. An arrow shows where a drag ends. GateRook sends events to the chosen window without moving your system pointer. A local action preview stays on the Mac. Sharing an image with Codex requires its own approval.
+6. To enter text, ask Codex to click a field and type a short phrase. Check the highlighted field and the exact text before choosing **Insert text** or **Replace selection**. Only supported native text fields and text areas qualify. Each insertion accepts up to 512 UTF-8 bytes on a single line. It uses no clipboard, keyboard shortcuts or Return key. Never supply secrets. The runner can retain tool arguments.
+
+Use **Stop access** in the conversation to revoke access immediately. Access lasts up to two minutes and ends sooner if you leave the conversation, stop the turn or lock the Mac. A different window requires a new selection. If the target changes during review, the window is covered at the target, or the app cannot confirm an editable field, GateRook stops input. Check what happened before requesting another action. Secure fields, embedded web content and system dialogs cannot receive input through this tool.
+
 ## Verification
 
 From the repository root, run the local protocol, binding and cancellation tests.

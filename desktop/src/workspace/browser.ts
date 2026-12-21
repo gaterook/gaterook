@@ -1,4 +1,4 @@
-// User-driven browser only. No page, agent, task tool or GRAI process receives
+// User-driven browser and personal access. No page, agent, task tool or GRAI process receives
 // a reference to the workspace bridge, the sign-in store or a native helper.
 import {
   app,
@@ -17,7 +17,8 @@ import {
   type Rectangle,
 } from 'electron';
 import { runningApps } from '../main/computer-apps.ts';
-import { manageRunWindow } from '../main/run-window.ts';
+import { captureRunScreen, manageRunWindow, selectRunWindow, sendWindowInput } from '../main/run-window.ts';
+import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
 import { randomUUID } from 'node:crypto';
@@ -176,10 +177,9 @@ export function installBrowser(
     core,
     tabPairing,
     mac,
-    allowed: (id) =>
-      enabled &&
+    allowed: (id, tab) =>
+      (!tab || (enabled && runs.has(id))) &&
       owner(id) &&
-      runs.has(id) &&
       win.isVisible() &&
       !win.isMinimized() &&
       ['active', 'idle'].includes(powerMonitor.getSystemIdleState(1)),
@@ -196,8 +196,13 @@ export function installBrowser(
       };
     },
     list: (signal) => runningApps(helper, signal),
-    perform: (instance, id, action, button, signal, expires) =>
-      manageRunWindow(helper, instance, id, action, signal, undefined, button, expires),
+    select: (instance, id, signal, expires) => selectRunWindow(helper, instance, id, signal, expires),
+    capture: ({ app, nativeId, windowToken }, signal, expires) =>
+      captureRunScreen(helper, app.instance, nativeId, signal, expires, undefined, windowToken),
+    input: ({ app, nativeId, windowToken }, command, signal, expires, authorize) =>
+      sendWindowInput(helper, app.instance, nativeId, windowToken, command, signal, expires, authorize),
+    perform: ({ app, nativeId, windowToken }, action, button, signal, expires) =>
+      manageRunWindow(helper, app.instance, nativeId, action, signal, undefined, button, expires, windowToken),
   });
   const revoke = () => access.revoke();
   powerMonitor.on('lock-screen', revoke);
@@ -662,16 +667,20 @@ export function installBrowser(
       return { error: 'DENIED' };
     const data = raw as Input;
     const here = workspace.getURL();
-    const confirm = async (message: string, detail: string) => {
-      if (!valid() || here !== workspace.getURL() || !win.isFocused()) throw new Error('DENIED');
+    const confirm = async (message: string, detail: string, signal?: AbortSignal) => {
+      if (!valid() || here !== workspace.getURL() || signal?.aborted) throw new Error('DENIED');
+      // A granted focus command or the native picker can leave another window in front.
+      if (signal && win.isVisible() && !win.isMinimized() && !win.isFocused()) win.focus();
+      if (!signal && !win.isFocused()) throw new Error('DENIED');
       const answer = await dialog.showMessageBox(win, {
         message,
         detail,
+        signal,
         buttons: ['Cancel', 'Continue'],
         defaultId: 0,
         cancelId: 0,
       });
-      if (answer.response !== 1 || !valid() || here !== workspace.getURL()) throw new Error('CANCELLED');
+      if (answer.response !== 1 || signal?.aborted || !valid() || here !== workspace.getURL()) throw new Error('CANCELLED');
     };
     try {
       if (settings.has(action)) {
@@ -693,8 +702,7 @@ export function installBrowser(
       }
       if (personalActions.has(action) || action === 'permissions' || action === 'extension') {
         required(owner(id));
-        if (action === 'shareState' && !runs.has(id)) return { value: null };
-        required(enabled && runs.has(id));
+        if (action === 'pair' || action === 'extension') required(enabled && runs.has(id));
         if (action === 'permissions') {
           required(!!computer);
           await confirm(
@@ -724,6 +732,9 @@ export function installBrowser(
       const value = await act(id, action, data, confirm);
       return valid() && owner(id) ? { value } : { error: 'DENIED' };
     } catch (e) {
+      if (action === 'allow' && e instanceof ToolError) {
+        return { error: ['denied', 'cancelled'].includes(e.code) ? 'CANCELLED' : 'WINDOW' };
+      }
       if (refusalAnswer(e)) return { error: 'FILES' };
       return {
         error:

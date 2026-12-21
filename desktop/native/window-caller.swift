@@ -11,7 +11,13 @@ func trustedWindowCaller(_ pid: pid_t) -> Bool {
     let id: String
     if own == bundle.appendingPathComponent("Contents/Resources/native/gaterook-window"),
        executable == bundle.appendingPathComponent("Contents/MacOS/GateRook") {
+        #if GATEROOK_WINDOW_DEV
+        // The local workspace rehearsal has its own app ID. Never admit that identity in release helpers.
+        id = app.bundleIdentifier == "ai.msrv.gaterook.desktop.dev.workspace"
+            ? "ai.msrv.gaterook.desktop.dev.workspace" : "ai.msrv.gaterook.desktop"
+        #else
         id = "ai.msrv.gaterook.desktop"
+        #endif
     } else {
         #if GATEROOK_WINDOW_DEV
         // The development launcher signs and caches its GateRook.app beside this checkout's dist directory.

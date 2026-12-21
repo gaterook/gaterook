@@ -126,16 +126,24 @@ func (st *state) find(id string) *run {
 	}
 	return nil
 }
-func (st *state) snapshot(legacy string) map[string]any {
+func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any {
 	folders := map[string]string{}
 	for _, p := range st.Projects {
 		for _, id := range p.Folders {
 			folders[id] = st.Roots[id].Name
 		}
 	}
-	list := []summary{}
+	// This flag exists only in the live snapshot. The request handle stays
+	// on the authenticated desktop channel and never enters the run record.
+	type liveSummary struct {
+		summary
+		AppAccessRequested bool `json:"appAccessRequested,omitempty"`
+	}
+	list := []liveSummary{}
 	for _, r := range st.Runs {
-		list = append(list, r.summary)
+		t := turns[r.ID]
+		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
+		list = append(list, liveSummary{r.summary, requested})
 	}
 	return map[string]any{"started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -260,7 +268,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return f.Path, nil
 	case "repository.index", "repository.search":
 		return s.index(ctx, m, b)
-	case "private.access.inspect", "private.access.arm", "private.access.poll", "private.access.finish", "private.access.stop":
+	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
 	case "agent.locate":
 		var req struct{ ID, Path string }
@@ -450,7 +458,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		if m == "workspace.snapshot" {
-			snap := st.snapshot(s.Legacy)
+			snap := st.snapshot(s.Legacy, s.turns)
 			result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
 			if err != nil {
 				return nil, err

@@ -43,6 +43,8 @@ type Question struct {
 	Options []string `json:"options"`
 }
 type Event struct {
+	// Session-only guard for desktop actions pending native review.
+	Current                                                             func() bool `json:"-"`
 	Recipient                                                           string
 	Kind, Text, Session                                                 string
 	InputTokens, OutputTokens, TotalTokens, ContextWindow, CachedTokens int64
@@ -51,9 +53,16 @@ type Event struct {
 type Services interface {
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
+
+// BrowserResult carries a single approved result. Only the managed Codex
+// session can turn a JPEG into an image, never a text tool or workspace event.
+type BrowserResult struct {
+	Text string
+	JPEG string
+}
 type Request struct {
 	Binding                                                         string
-	Browser                                                         func(context.Context, string, []byte) (string, error)
+	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
 	current                                                         func() bool
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
 	Directories                                                     []string

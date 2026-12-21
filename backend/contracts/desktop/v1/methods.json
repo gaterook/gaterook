@@ -34,6 +34,7 @@
   "preferences.get": "read",
   "preferences.save": "write",
   "private.access.arm": "write",
+  "private.access.decline": "write",
   "private.access.finish": "write",
   "private.access.inspect": "read",
   "private.access.poll": "read",

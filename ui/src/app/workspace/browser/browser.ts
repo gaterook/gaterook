@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   Injectable,
+  type OnChanges,
   afterNextRender,
   computed,
   inject,
@@ -35,9 +36,10 @@ import { GwDialog } from '../../kit/dialog';
 
 type Bridge = (action: string, payload: object) => Promise<{ error?: string; value?: unknown }>;
 const errors: Record<string, string> = {
-  DENIED: 'Open the browser from the current conversation.',
+  DENIED: 'Check permissions in the current conversation.',
   CANCELLED: 'Cancelled.',
-  STALE: 'The selection changed. Review the sites again.',
+  WINDOW: 'Choose a visible, unprotected window. Check Mac permissions and try the review again.',
+  STALE: 'The selection changed or expired. Review it again.',
   ADDRESS: 'Enter an HTTP or HTTPS address without credentials, query or fragment.',
   FILES: 'Allow GateRook to read browser data under Files & Folders, then retry.',
   BUSY: 'Wait for the current operation to finish.',
@@ -92,32 +94,16 @@ interface Share {
 
 @Component({
   selector: 'gw-access-banner',
-  imports: [GwIcon],
+  imports: [GwIcon, GwDialog, FormsModule],
   providers: [provideLucideIcons(...KIT_ICONS, LucidePanelsTopLeft.icon, LucideSquare.icon)],
   host: { '[style.display]': '"contents"' },
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    @if (share(); as s) {
-      <div class="studio-sharing gw-text-small" role="status">
-        <svg [lucideIcon]="s.kind === 'tab' ? 'panels-top-left' : 'monitor'" class="gw-icon gw-icon--sm"></svg>
-        <span class="gw-truncate" [title]="s.label"
-          >{{ s.agent }} · {{ s.label }} ·
-          {{ !s.connected ? 'Waiting for extension' : s.kind === 'tab' ? 'Sharing tab' : 'App control' }}</span
-        >
-        <span class="gw-text-code-sm" id="web-time" aria-live="off">{{ time() }}</span>
-        <button type="button" class="gw-btn gw-btn--sm" data-web="stop-share" (click)="stop()">
-          <svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg
-          >{{ s.kind === 'tab' ? 'Stop sharing' : 'Stop access' }}
-        </button>
-      </div>
-    }
-    @if (failed()) {
-      <p role="alert" class="gw-field__error">Could not verify access. Close the browser or stop the run.</p>
-    }
-  `,
+  templateUrl: './access.html',
 })
-export class AccessBanner {
+export class AccessBanner implements OnChanges {
   readonly runId = input.required<string>();
+  readonly requested = input(false);
+  readonly answered = output<void>();
   readonly share = linkedSignal({ source: this.runId, computation: (): Share | null => null });
   readonly time = signal('');
   readonly failed = signal(false);
@@ -151,13 +137,131 @@ export class AccessBanner {
     }
   }
   async stop() {
+    const id = this.runId();
     this.seq++;
     try {
-      await browser('revoke', { runId: this.runId() });
+      await browser('revoke', { runId: id });
+      if (!this.live || id !== this.runId()) return;
       this.share.set(null);
       this.failed.set(false);
     } catch {
-      this.failed.set(true);
+      if (this.live && id === this.runId()) this.failed.set(true);
+    }
+  }
+
+  readonly connect = viewChild.required<GwDialog>('connect');
+  readonly sharing = signal<Review | null>(null);
+  readonly choices = signal<AppChoice[]>([]);
+  readonly method = signal<'tab' | 'app'>('tab');
+  readonly working = signal(false);
+  readonly reason = signal('');
+  readonly selection = signal('');
+  readonly app = computed(() => this.choices().find((c) => c.id === this.selection()));
+  origin = '';
+  private scope = 0;
+  readonly denialFailed = signal(false);
+
+  ngOnChanges() {
+    // A poll can end a request while a native permission dialog is open.
+    if (this.scope > 0) this.connect().close();
+    this.scope++;
+    this.failed.set(false);
+    this.working.set(false);
+    this.denialFailed.set(false);
+    this.sharing.set(null);
+    this.choices.set([]);
+  }
+
+  async decline() {
+    if (!this.requested() || this.working()) return;
+    const scope = this.scope;
+    this.working.set(true);
+    this.denialFailed.set(false);
+    try {
+      await browser('decline', { runId: this.runId() });
+      if (this.live && this.scope === scope) this.answered.emit();
+    } catch {
+      if (this.live && this.scope === scope) this.denialFailed.set(true);
+    } finally {
+      if (this.scope === scope) this.working.set(false);
+    }
+  }
+
+  async open() {
+    if (this.working() || this.share()) return;
+    this.reason.set('');
+    this.sharing.set(null);
+    this.method.set(this.requested() ? 'app' : 'tab');
+    this.selection.set('');
+    this.choices.set([]);
+    this.origin = '';
+    this.connect().open();
+    await this.requestAccess('access');
+  }
+
+  async requestAccess(name: 'access' | 'apps' | 'permissions' | 'extension' | 'pair' | 'allow') {
+    if (this.working() || !this.connect().element.open) return;
+    const id = this.runId();
+    const scope = this.scope;
+    const current = () => this.live && this.scope === scope && this.connect().element.open;
+    const call = <T>(action: string, fields: object = {}) => browser<T>(action, { runId: id, ...fields });
+    this.working.set(true);
+    this.reason.set('');
+    try {
+      if (name === 'access' || name === 'permissions') {
+        if (name === 'permissions') {
+          await call(name);
+          if (!current()) return;
+        }
+        const review = await call<Review>('access', this.requested() ? { requested: true } : {});
+        if (current()) this.sharing.set(review);
+      } else if (name === 'apps') {
+        this.choices.set([]);
+        this.selection.set('');
+        const choices = await call<AppChoice[]>(name);
+        if (!current()) return;
+        this.choices.set(choices);
+        if (!choices.length) this.reason.set('No eligible applications found. Open an app and try again.');
+      } else if (name === 'extension') await call(name);
+      else {
+        const site = URL.parse(this.origin.trim());
+        if (
+          name === 'pair' &&
+          (!site ||
+            site.protocol !== 'https:' ||
+            site.username ||
+            site.password ||
+            site.pathname !== '/' ||
+            site.search ||
+            site.hash)
+        ) {
+          this.reason.set('Enter the exact HTTPS origin without a path or credentials.');
+          return;
+        }
+        await call(name, name === 'pair' ? { origin: site!.origin } : { choice: this.selection() });
+        if (!current()) return;
+        this.connect().close();
+        if (this.requested()) this.answered.emit();
+        await this.refresh();
+      }
+    } catch (e) {
+      if (!current()) return;
+      if (name === 'apps' || name === 'allow' || name === 'pair') {
+        this.sharing.set(null);
+        this.choices.set([]);
+        this.selection.set('');
+      }
+      if (name === 'access') {
+        this.reason.set(
+          this.requested()
+            ? 'This request is unavailable. Close the dialog and check the current turn.'
+            : 'Start a turn with a connected, supported AI app to share access.',
+        );
+      } else {
+        this.reason.set((e as Error).message);
+      }
+    } finally {
+      if (scope === this.scope) this.working.set(false);
     }
   }
 }
@@ -178,12 +282,11 @@ interface Page {
 
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [GwIcon, GwDialog, AccessBanner, FormsModule],
+  imports: [GwIcon, GwDialog, AccessBanner],
   providers: [
     provideLucideIcons(
       ...KIT_ICONS,
       LucideSmartphone.icon,
-      LucidePanelsTopLeft.icon,
       LucideCloudOff.icon,
       LucideCookie.icon,
       LucideScan.icon,
@@ -199,6 +302,8 @@ interface Page {
 })
 export class WorkspaceBrowser {
   readonly runId = input.required<string>();
+  readonly requested = input(false);
+  readonly answered = output<void>();
   readonly dismiss = output<void>();
   readonly settings = output<void>();
   readonly mention = output<string>();
@@ -209,75 +314,7 @@ export class WorkspaceBrowser {
   readonly split = signal(53);
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
-  readonly connect = viewChild.required<GwDialog>('connect');
   readonly banner = viewChild.required(AccessBanner);
-  readonly sharing = signal<Review | null>(null);
-  readonly choices = signal<AppChoice[]>([]);
-  readonly method = signal<'tab' | 'app'>('tab');
-  readonly working = signal(false);
-  readonly reason = signal('');
-  readonly selection = signal('');
-  readonly app = computed(() => this.choices().find((c) => c.id === this.selection()));
-  origin = '';
-  async connectBrowser() {
-    if (this.working()) return;
-    this.park();
-    this.reason.set('');
-    this.sharing.set(null);
-    this.method.set('tab');
-    this.selection.set('');
-    this.choices.set([]);
-    this.origin = '';
-    this.connect().open();
-    await this.requestAccess('access');
-  }
-  async requestAccess(name: string) {
-    if (this.working()) return;
-    const id = this.runId();
-    const call = <T>(action: string, fields: object = {}) => browser<T>(action, { runId: id, ...fields });
-    this.working.set(true);
-    this.reason.set('');
-    try {
-      if (name === 'access') this.sharing.set(await call<Review>(name));
-      else if (name === 'apps') {
-        this.choices.set([]);
-        this.selection.set('');
-        const choices = await call<AppChoice[]>(name);
-        this.choices.set(choices);
-        this.selection.set(choices[0]?.id ?? '');
-        if (!choices.length) this.reason.set('No eligible applications found. Open an app and try again.');
-      } else if (name === 'permissions') {
-        await call<boolean>(name);
-        this.sharing.set(await call<Review>('access'));
-      } else if (name === 'extension') await call(name);
-      else {
-        const site = URL.parse(this.origin.trim());
-        if (
-          name === 'pair' &&
-          (!site ||
-            site.protocol !== 'https:' ||
-            site.username ||
-            site.password ||
-            site.pathname !== '/' ||
-            site.search ||
-            site.hash)
-        ) {
-          this.reason.set('Enter the exact HTTPS origin without a path or credentials.');
-          return;
-        }
-        await call(name, name === 'pair' ? { origin: site!.origin } : { choice: this.selection() });
-        if (!this.alive || this.runId() !== id) return;
-        this.connect().close();
-        await this.banner().refresh();
-      }
-    } catch (e) {
-      this.reason.set(
-        name === 'access' ? 'Start a turn with a connected, supported AI app to share access.' : (e as Error).message,
-      );
-    } finally {
-      this.working.set(false);
-    }
-  }
   private request = inject(BrowserImport);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
   private host = inject<ElementRef<HTMLElement>>(ElementRef);

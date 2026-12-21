@@ -3,37 +3,51 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { UserTabShare } from '../main/run-user-tab.ts';
 import type { RunningApp } from '../main/computer-apps.ts';
-import { windowAction } from '../main/run-window.ts';
+import { isWindowInput, windowAction, type WindowInput } from '../main/run-window.ts';
 import type { Core } from './core.ts';
 
-type Action = { id: string; action: string; ref?: string; button?: string; deadline: number };
-type Review = { id: string; generation: string; agent: string; until: number; choices: Map<string, RunningApp> };
+type Action = { id: string; action: string; ref?: string; button?: string; deadline: number } & Record<string, unknown>;
+type Turn = { generation: string; agent: string; request?: string };
+type Review = Turn & {
+  id: string;
+  until: number;
+  choices: Map<string, RunningApp>;
+  abort: AbortController;
+};
+type WindowTarget = { app: RunningApp; nativeId: string; windowToken: string };
 type Session = {
   review: Review;
   expires: number;
   abort: AbortController;
   grant?: string;
-  nativeId: string;
   command?: string;
   timer?: NodeJS.Timeout;
-  app?: RunningApp;
+  target?: WindowTarget;
   tab?: UserTabShare;
   origin?: string;
   clipboard?: () => void;
   nextCheck: number;
 };
-export type Approve = (message: string, detail: string) => Promise<void>;
+export type Approve = (message: string, detail: string, signal?: AbortSignal) => Promise<void>;
 export interface AccessHost {
   core?: Pick<Core, 'call'>;
-  allowed(id: string): boolean;
+  allowed(id: string, tab: boolean): boolean;
   tabPairing: boolean;
   mac: boolean;
   permissions(): boolean;
   copy(link: string): Promise<() => void>;
   list(signal: AbortSignal): Promise<RunningApp[]>;
+  select(instance: string, run: string, signal: AbortSignal, expires: number): Promise<string>;
+  capture(target: WindowTarget, signal: AbortSignal, expires: number): Promise<string>;
+  input(
+    target: WindowTarget,
+    command: WindowInput,
+    signal: AbortSignal,
+    expires: number,
+    authorize: () => Promise<void>,
+  ): Promise<void>;
   perform(
-    instance: string,
-    run: string,
+    target: WindowTarget,
     action: string,
     button: string | undefined,
     signal: AbortSignal,
@@ -56,7 +70,7 @@ export function approvedOrigin(value: unknown) {
     return parsed.origin;
   return;
 }
-export const personalActions = new Set(['access', 'pair', 'apps', 'allow', 'shareState', 'revoke']);
+export const personalActions = new Set(['access', 'pair', 'apps', 'allow', 'decline', 'shareState', 'revoke']);
 export class PersonalAccess {
   private readonly host: AccessHost;
   private active?: Session;
@@ -71,20 +85,22 @@ export class PersonalAccess {
       this.active === s &&
       Date.now() < s.expires &&
       !s.abort.signal.aborted &&
-      this.host.allowed(s.review.id) &&
-      (!s.app || this.host.permissions()) &&
+      this.host.allowed(s.review.id, !!s.origin) &&
+      (!s.target || this.host.permissions()) &&
       !s.tab?.stopped.signal.aborted
     );
   }
   private async inspect(id: string) {
-    check(this.host.core && this.host.allowed(id));
-    const r = (await this.host.core.call('private.access.inspect', { id })) as { generation: string; agent: string };
-    check(this.host.allowed(id) && /^[a-zA-Z0-9_-]{16,80}$/.test(r.generation) && r.agent === 'Codex');
+    check(this.host.core && this.host.allowed(id, false));
+    const r = (await this.host.core.call('private.access.inspect', { id })) as Turn;
+    check(this.host.allowed(id, false) && /^[a-zA-Z0-9_-]{16,80}$/.test(r.generation) && r.agent === 'Codex');
+    check(r.request === undefined || /^[a-zA-Z0-9_-]{16,80}$/.test(r.request));
     return r;
   }
   private async same(r: Review) {
     const now = await this.inspect(r.id);
-    check(this.review === r && Date.now() < r.until && now.generation === r.generation && now.agent === r.agent);
+    check(this.review === r && Date.now() < r.until && now.generation === r.generation &&
+      now.agent === r.agent && now.request === r.request);
   }
   private identity(s: Session) {
     return { id: s.review.id, generation: s.review.generation, grant: s.grant };
@@ -93,7 +109,9 @@ export class PersonalAccess {
     check(this.ready(s));
     const result = (await this.host.core!.call('private.access.arm', {
       ...this.identity(s),
+      request: s.review.request,
       kind: s.tab ? 'tab' : 'app',
+      ...(s.target ? { input: true } : {}),
       expires: s.expires,
     })) as { grant: string };
     check(/^[a-zA-Z0-9_-]{16,80}$/.test(result.grant));
@@ -115,6 +133,7 @@ export class PersonalAccess {
   }
   revoke(s = this.active) {
     if (s && this.active !== s) return;
+    this.review?.abort.abort();
     this.review = undefined;
     this.active = undefined;
     if (!s) return;
@@ -143,34 +162,57 @@ export class PersonalAccess {
     check(
       this.ready(s) &&
         !s.command &&
+        typeof c.id === 'string' && /^[a-zA-Z0-9_-]{16,80}$/.test(c.id) &&
         Number.isSafeInteger(c.deadline) &&
         c.deadline <= s.expires &&
         Date.now() < c.deadline,
     );
-    s.command = c.id;
-    let text: string;
+    const { id, deadline, ...args } = c;
+    s.command = id;
+    let result: { text: string } | { jpeg: string };
     if (s.tab) {
-      check(s.origin && s.tab.origin === s.origin && !c.button);
-      text = await s.tab.act(c.action, c.ref);
+      check(s.origin && s.tab.origin === s.origin && Object.keys(args).every(key => key === 'action' || key === 'ref'));
+      result = { text: await s.tab.act(c.action, c.ref) };
     } else {
-      const app = s.app;
-      check(app && !c.ref && c.action !== 'screenshot');
-      const request = windowAction({ action: c.action, ...(c.button !== undefined ? { button: c.button } : {}) });
+      const target = s.target;
+      check(target && c.ref === undefined);
+      const { app } = target;
       await this.verified(app, s.abort.signal);
       check(this.ready(s));
-      if (c.action === 'press_button') {
-        await confirm(
-          'Allow this button press in ' + app.name + '?',
-          s.review.agent + ' · ' + app.bundleId + '\n' + request.description,
-        );
-        await this.verified(app, s.abort.signal);
+      if (isWindowInput(args)) {
+        let authorized = false;
+        await this.host.input(target, args, s.abort.signal, deadline, async () => {
+          check(!authorized && this.ready(s) && s.command === id && Date.now() < deadline);
+          await this.verified(app, s.abort.signal);
+          const decision = await this.host.core!.call('private.access.poll', { ...this.identity(s), command: id });
+          check((decision as { authorized?: boolean })?.authorized === true &&
+            this.ready(s) && s.command === id && Date.now() < deadline);
+          authorized = true;
+        });
+        check(authorized);
+        result = { text: 'Done.' };
+      } else {
+        check(!('app' in args));
+        const request = windowAction(args);
+        if (c.action === 'press_button') {
+          await confirm(
+            'Allow this button press in ' + app.name + '?',
+            s.review.agent + ' · ' + app.bundleId + '\n' + request.description,
+            s.abort.signal,
+          );
+          await this.verified(app, s.abort.signal);
+          check(this.ready(s));
+          await this.host.core!.call('private.access.poll', this.identity(s));
+        }
+        check(this.ready(s) && Date.now() < deadline);
+        result = c.action === 'screenshot'
+          ? { jpeg: await this.host.capture(target, s.abort.signal, deadline) }
+          : { text: await this.host.perform(target, c.action, c.button, s.abort.signal, deadline) };
       }
-      check(this.ready(s) && Date.now() < c.deadline);
-      text = await this.host.perform(app.instance, s.nativeId, c.action, c.button, s.abort.signal, c.deadline);
       await this.verified(app, s.abort.signal);
     }
     check(this.ready(s) && Date.now() < c.deadline);
-    await this.host.core!.call('private.access.finish', { ...this.identity(s), command: c.id, text });
+    await this.host.core!.call('private.access.finish', { ...this.identity(s), command: c.id, ...result });
     s.command = undefined;
     if (c.action === 'open_link') this.revoke(s);
   }
@@ -178,8 +220,8 @@ export class PersonalAccess {
     const watchdog = setTimeout(() => this.revoke(s), 3000);
     try {
       check(this.ready(s));
-      if (s.app && Date.now() >= s.nextCheck) {
-        await this.verified(s.app, s.abort.signal);
+      if (s.target && Date.now() >= s.nextCheck) {
+        await this.verified(s.target.app, s.abort.signal);
         s.nextCheck = Date.now() + 2000;
       }
       if (s.grant) {
@@ -207,7 +249,7 @@ export class PersonalAccess {
     }
     return {
       kind: s.tab ? 'tab' : 'app',
-      label: s.origin ?? s.app?.name,
+      label: s.origin ?? s.target?.app.name,
       agent: s.review.agent,
       expires: s.expires,
       connected: !!s.grant,
@@ -222,14 +264,22 @@ export class PersonalAccess {
     if (this.busy || this.active) throw new Error('BUSY');
     this.busy = true;
     try {
+      if (name === 'decline') {
+        const { generation, request } = await this.inspect(id);
+        check(request);
+        this.revoke();
+        await this.host.core!.call('private.access.decline', { id, generation, request });
+        return null;
+      }
       if (name === 'access') {
-        this.review = undefined;
+        this.revoke();
         const current = await this.inspect(id);
-        this.review = { ...current, id, choices: new Map(), until: Date.now() + 120000 };
+        check(!input['requested'] || current.request);
+        this.review = { ...current, id, choices: new Map(), until: Date.now() + 120000, abort: new AbortController() };
         return {
           agent: current.agent,
           mac: this.host.mac,
-          tabPairing: this.host.tabPairing,
+          tabPairing: !current.request && this.host.tabPairing && this.host.allowed(id, true),
           permissions: this.host.permissions(),
         };
       }
@@ -237,10 +287,10 @@ export class PersonalAccess {
       check(review && review.id === id);
       await this.same(review);
       let origin: string | undefined;
-      let app: RunningApp | undefined;
+      let target: WindowTarget | undefined;
       if (name === 'pair') {
         origin = approvedOrigin(input['origin']);
-        check(this.host.tabPairing && origin);
+        check(!review.request && this.host.allowed(id, true) && this.host.tabPairing && origin);
         await confirm(
           'Share one tab with ' + review.agent + '?',
           origin +
@@ -257,33 +307,38 @@ export class PersonalAccess {
             'Show eligible running applications in GateRook. No app access is granted yet.',
           );
           await this.same(review);
-          const apps = await this.host.list(AbortSignal.timeout(8000));
+          const apps = await this.host.list(review.abort.signal);
           await this.same(review);
           check(this.host.permissions());
           for (const candidate of apps) if (candidate.identity) review.choices.set(randomUUID(), candidate);
           return [...review.choices].map(([id, { name, bundleId }]) => ({ id, name, bundleId }));
         }
-        app = review.choices.get(String(input['choice']));
+        const app = review.choices.get(String(input['choice']));
         check(name === 'allow' && app);
         await confirm(
           'Allow ' + review.agent + ' to control ' + app.name + '?',
           app.bundleId +
             '\nRun ' +
             id +
-            ' · This turn only, for up to two minutes. The agent and model provider may receive visible button labels. The agent can arrange the window. Button presses require a separate decision. No screenshots are shared.',
+            ' · Choose one window for up to two minutes this turn. The agent can arrange it and read button labels. Labels and approved screenshots can reach the model provider. You approve each screenshot, mouse action, button press and text insertion separately.',
         );
-        await this.verified(app, AbortSignal.timeout(8000));
+        await this.same(review);
+        await this.verified(app, review.abort.signal);
+        const nativeId = 'dr_' + randomBytes(6).toString('hex');
+        const windowToken = await this.host.select(app.instance, nativeId, review.abort.signal, review.until);
+        check(/^[0-9a-f]{64}$/.test(windowToken));
+        await this.verified(app, review.abort.signal);
+        target = { app, nativeId, windowToken };
       }
       await this.same(review);
+      check(origin || target);
       this.review = undefined;
       const s: Session = {
-        app,
+        target,
         origin,
         review,
-        abort: new AbortController(),
+        abort: review.abort,
         expires: Date.now() + 120000,
-        // Private, ephemeral adapter ID for the existing native helper protocol.
-        nativeId: 'dr_' + randomBytes(6).toString('hex'),
         nextCheck: Date.now() + 2000,
       };
       this.active = s;

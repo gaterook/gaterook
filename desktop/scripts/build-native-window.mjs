@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 export const windowSources = [
   'window-macos.swift', 'window-app.swift', 'window-buttons.swift', 'window-caller.swift',
-  'computer-permissions.swift', 'screen-capture.swift',
+  'computer-permissions.swift', 'screen-capture.swift', 'window-input.swift', 'window-input-review.swift',
 ];
 
 /** Separate from the unlock binary so window access and key-store access keep distinct code identities. */
