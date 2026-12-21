@@ -449,10 +449,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 				return nil, stale
 			}
 			if target.ID == app && !target.Ready && target.CanSignIn {
-				if err := agents.SignIn(ctx, app, profile); ctx.Err() != nil {
+				if err := agents.SignIn(ctx, app, profile); errors.Is(err, context.DeadlineExceeded) {
+					return nil, errors.New("EXPIRED")
+				} else if ctx.Err() != nil {
 					return nil, ctx.Err()
 				} else if err != nil {
-					return nil, denied
+					return nil, errors.New("AUTH_REQUIRED")
 				}
 				target = agents.InspectApp(ctx, app, profile)
 			}

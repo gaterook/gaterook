@@ -314,7 +314,14 @@ export class Workspace {
       }
     } catch (error) {
       if (!operation.cancelling && (!this.appActions.has(id) || this.appActions.get(id) === operation)) {
-        this.appErrors.set(id, error instanceof Error ? error.message : 'Try again.');
+        const code = error instanceof Error && 'code' in error ? error.code : undefined;
+        let message = error instanceof Error ? error.message : 'Try again.';
+        if (action === 'connect' && app.canSignIn) {
+          if (code === 'EXPIRED') message = 'Browser sign-in timed out. Choose Sign in to try again.';
+          if (code === 'AUTH_REQUIRED') message = 'Browser sign-in did not finish. Choose Sign in to try again.';
+          if (code === 'DENIED') message = 'Sign-in was blocked. Return to GateRook and choose Sign in again.';
+        }
+        this.appErrors.set(id, message);
       }
     } finally {
       if (this.appActions.get(id) === operation) this.appActions.delete(id);
