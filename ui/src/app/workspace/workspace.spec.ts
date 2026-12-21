@@ -382,6 +382,15 @@ describe('Workspace', () => {
   }
   const localCursor = { ...cursor, local: true, account: 'local@example.org' };
   const separate = { ...cursor, account: '', ready: false, canSignIn: true };
+  it('keeps full account labels available on hover for connected and detected apps', async () => {
+    snapshot.connected = { cursor: true };
+    const account = 'developer.with.a.long.login@engineering.example.org';
+    const { trigger, menu } = await composerWith([{ ...localCursor, account }, { ...claude, account }]);
+    trigger.click();
+    const labels = menu.querySelectorAll<HTMLElement>('.gw-menu__label');
+    expect(Array.from(labels, label => label.title)).toEqual([`Cursor · ${account}`, `Claude Desktop · ${account}`]);
+    for (const label of labels) expect(label.textContent).toBe(label.title);
+  });
   it('uses the verified startup account without sign-in or waiting for the full scan', async () => {
     snapshot.connected = {};
     window.workspace!['agent.connect'] = vi.fn();
