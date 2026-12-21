@@ -57,6 +57,16 @@ async function inspect(win) {
     const bounds = win.getBounds();
     const workArea = screen.getDisplayMatching(bounds).workArea;
     assert.ok(Math.abs(bounds.width - workArea.width) <= 2 && Math.abs(bounds.height - workArea.height) <= 2);
+    assert.equal(win.getContentBounds().height, bounds.height);
+    assert.ok(await win.webContents.executeJavaScript(`(() => {
+      const area = navigator.windowControlsOverlay.getTitlebarAreaRect();
+      const bar = document.querySelector('.gw-titlebar');
+      const logo = bar.querySelector('.gw-titlebar__drag > .gw-logo');
+      const button = bar.querySelector('[data-action=appearance]');
+      return area.left > 0 && logo.getBoundingClientRect().left >= area.left &&
+        bar.offsetHeight === area.height && document.querySelector('main').getBoundingClientRect().top === area.bottom &&
+        getComputedStyle(bar).webkitAppRegion === 'drag' && getComputedStyle(button).webkitAppRegion === 'no-drag';
+    })()`), 'Welcome must share the window titlebar without covering the native controls');
     console.log('Installed UI and preload with isolated Go profile:', heading, {
       maximized: win.isMaximized(),
       bounds,

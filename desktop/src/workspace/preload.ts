@@ -5,6 +5,13 @@ import { isRunnerButton, RunnerClick } from './runner-click.ts';
 const clicks = new RunnerClick();
 window.addEventListener('click', (event) => clicks.capture(event), true);
 
+contextBridge.exposeInMainWorld('workspaceTitlebar', true);
+if (process.platform !== 'darwin') {
+  window.addEventListener('gw-theme-change', () =>
+    ipcRenderer.send('workspace:titlebar-theme', document.documentElement.dataset.theme === 'dark'),
+  );
+}
+
 contextBridge.exposeInMainWorld(
   'workspace',
   Object.fromEntries([

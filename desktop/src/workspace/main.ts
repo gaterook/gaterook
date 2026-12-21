@@ -139,6 +139,11 @@ async function launch() {
     minWidth: 780,
     minHeight: 560,
     title: 'GateRook',
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    // Expose the native button bounds to the kit's env(titlebar-area-*) insets, including at page zoom.
+    titleBarOverlay: { height: 40 },
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 13 } } : {}),
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
@@ -156,6 +161,16 @@ async function launch() {
     win.focus();
   });
   const wc = win.webContents;
+  if (process.platform !== 'darwin') {
+    wc.ipc.on('workspace:titlebar-theme', (event, dark: unknown) => {
+      if (event.senderFrame !== wc.mainFrame || !isAppPage(wc.getURL()) || typeof dark !== 'boolean') return;
+      // Match the kit's surface and primary text, including when the app overrides the OS theme.
+      win.setTitleBarOverlay({
+        color: dark ? '#12151C' : '#FFFFFF',
+        symbolColor: dark ? '#E7E9EE' : '#11141A',
+      });
+    });
+  }
   const runners = new RunnerActions();
   const trackerLogins = new TrackerLogins();
   const cancelLogins = () => {

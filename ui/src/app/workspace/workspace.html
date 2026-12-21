@@ -1,8 +1,28 @@
 <a class="gw-skip-link" href="#main" (click)="$event.preventDefault(); main.focus()">Skip to content</a>
-<div class="gw-shell gw-studio" [attr.data-welcome]="page === 'welcome' || !state ? '' : null">
+@let welcome = page === 'welcome' || !state;
+<ng-template #sidebarControls>
+  <a class="gw-logo" href="#home" aria-label="GateRook home"
+    ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name">GateRook</span></a
+  >
+  <button
+    class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
+    gwSidebarToggle
+    aria-label="Collapse sidebar"
+    aria-expanded="true"
+    aria-controls="gw-sidebar"
+    ><svg lucideIcon="panel-left" class="gw-icon"></svg
+  ></button>
+</ng-template>
+<div class="gw-shell gw-studio" [attr.data-welcome]="welcome ? '' : null">
   <header class="gw-titlebar">
     <div class="gw-titlebar__drag">
-      @if (page === 'welcome' || !state) {
+      @if (desktopTitlebar) {
+        <div class="gw-toolbar" [hidden]="welcome">
+          <ng-container *ngTemplateOutlet="sidebarControls"></ng-container>
+          <span class="gw-divider gw-divider--vertical"></span>
+        </div>
+      }
+      @if (welcome) {
         <span class="gw-logo"
           ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name"
             >GateRook</span
@@ -68,19 +88,11 @@
     </div>
   </header>
   <div class="gw-sidebar" id="gw-sidebar">
-    <div class="gw-sidebar__header">
-      <a class="gw-logo" href="#home" aria-label="GateRook home"
-        ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name">GateRook</span></a
-      >
-      <button
-        class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
-        gwSidebarToggle
-        aria-label="Collapse sidebar"
-        aria-expanded="true"
-        aria-controls="gw-sidebar"
-        ><svg lucideIcon="panel-left" class="gw-icon"></svg
-      ></button>
-    </div>
+    @if (!desktopTitlebar) {
+      <div class="gw-sidebar__header">
+        <ng-container *ngTemplateOutlet="sidebarControls"></ng-container>
+      </div>
+    }
     <nav class="gw-sidebar__body gw-nav" aria-label="Workspace">
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">

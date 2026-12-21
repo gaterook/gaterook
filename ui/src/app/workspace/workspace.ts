@@ -67,6 +67,7 @@ interface Pull {
     TicketSettings,
   ],
   host: {
+    '[class.workspace-desktop]': 'desktopTitlebar',
     '(window:hashchange)': 'route()',
     '(window:keydown)': 'key($event)',
     '(window:focus)': 'resumeDiscovery()',
@@ -74,6 +75,7 @@ interface Pull {
   },
 })
 export class Workspace {
+  readonly desktopTitlebar = window.workspaceTitlebar === true;
   readonly theme = inject(ThemeService);
   readonly tickets = inject(TicketsStore);
   readonly change = inject(ChangeDetectorRef);

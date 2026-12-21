@@ -4,6 +4,7 @@ interface Response {
 }
 declare global {
   interface Window {
+    readonly workspaceTitlebar?: boolean;
     workspace?: Record<string, (input: object) => Promise<Response>>;
   }
 }
