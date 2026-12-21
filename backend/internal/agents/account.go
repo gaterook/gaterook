@@ -135,7 +135,7 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 		return unavailable
 	}
 	defer os.RemoveAll(scratch)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	version := []string{"--version"}
 	if p.id == "cursor" {
@@ -170,17 +170,24 @@ func (p providerSpec) discover(ctx context.Context, dir string) (App, string) {
 }
 
 func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (App, string) {
-	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	defer cancel()
 	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
 	for _, candidate := range p.apps {
 		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
 	}
-	if _, _, ok := p.desktop(ctx); !ok {
+	// The desktop signature and the CLI package are independent. Do both
+	// checks before running any command, even when only one account is needed.
+	desktop := make(chan bool, 1)
+	go func() {
+		_, _, ok := p.desktop(ctx)
+		desktop <- ok
+	}()
+	exe, issue := p.findRunner(ctx, dir)
+	if !<-desktop {
 		return app, ""
 	}
 	app.Desktop, app.Installed = true, true
-	exe, issue := p.findRunner(ctx, dir)
 	if issue != "" {
 		app.RunnerIssue = issue
 		app.Reason = "The desktop app is installed. Locate " + p.runner + " " + p.version + " to run tasks."
@@ -196,8 +203,7 @@ func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (Ap
 		return app, ""
 	}
 	app.Version = p.version
-	// Check the executable once immediately before the concurrent status
-	// calls. Each profile still has to pass its own configuration checks.
+	// Recheck the exact package after the handshake, immediately before account access.
 	if !p.currentExecutable(ctx, exe) {
 		app.RunnerIssue = "unverified"
 		app.Reason = "The CLI changed during discovery. Scan again."

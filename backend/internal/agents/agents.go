@@ -205,7 +205,7 @@ func inspectApp(ctx context.Context, id string, selected ...string) App {
 	}
 	profile := profilePath(selected...)
 	app := App{ID: "codex", Name: "Codex", Runner: "Codex app-server", Reason: "Install a signed Codex CLI or application and search again."}
-	// Two discovery passes and a three-minute login share the 200s connect deadline.
+	// Keep account discovery bounded independently of the browser login deadline.
 	ctx, cancel = context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()
 	exe, err := verifiedCodex(ctx)
