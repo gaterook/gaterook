@@ -18,6 +18,7 @@ import (
 )
 
 type App struct {
+	RunnerIssue  string              `json:"runnerIssue,omitempty"`
 	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
 	CanInstall   bool                `json:"canInstall,omitempty"`
 	Reconnect    bool                `json:"reconnect,omitempty"`
@@ -252,6 +253,19 @@ func checkProfile(dir string) error {
 // SignIn is an explicit native action. The signed CLI owns the browser flow
 // and credential file. Neither stdout nor login tokens reach the renderer.
 func SignIn(ctx context.Context, id string, selected ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := signIn(ctx, id, selected...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func signIn(ctx context.Context, id string, selected ...string) error {
 	if p, ok := providers[id]; ok {
 		return p.signIn(ctx, privateProfile(id, selected...))
 	}
@@ -261,8 +275,6 @@ func SignIn(ctx context.Context, id string, selected ...string) error {
 	if id != "codex" {
 		return unavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
 	exe, err := verifiedCodex(ctx)
 	if err != nil {
 		return err
@@ -274,11 +286,7 @@ func SignIn(ctx context.Context, id string, selected ...string) error {
 	cmd := exec.CommandContext(ctx, exe, "login", "-c", `cli_auth_credentials_store="file"`)
 	cmd.Env = []string{"HOME=" + dir, "CODEX_HOME=" + dir, "PATH=/usr/bin:/bin"}
 	cmd.Dir = dir
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
-		return errors.New("Sign-in did not complete. Try again in AI apps.")
-	}
-	return nil
+	return runBrowserLogin(ctx, cmd)
 }
 
 func Run(ctx context.Context, req Request, emit func(Event)) error {

@@ -125,7 +125,8 @@ export class Core {
     this.seq++;
     this.child!.stdin!.write(packet);
   }
-  call(method: keyof typeof methods, input: object) {
+  call(method: keyof typeof methods, input: object, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('CANCELLED');
     if (this.closed || this.pending.size >= 32) throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
     const ms =
@@ -143,7 +144,21 @@ export class Core {
       deadline: Date.now() + ms,
       operation: methods[method] === 'write' ? randomUUID() : undefined,
     });
-    return this.awaitReply(id, ms);
+    const reply = this.awaitReply(id, ms);
+    if (!signal) return reply;
+    // Cancellation uses only this authenticated channel's request ID. Keep
+    // listening for the original result so a late cancel cannot hide success.
+    const abort = () => {
+      const pending = this.pending.get(id);
+      if (!pending || this.closed) return;
+      clearTimeout(pending.timeout);
+      pending.timeout = setTimeout(() => {
+        if (this.pending.delete(id)) pending.reject(new Error('OUTCOME_UNKNOWN'));
+      }, 5000);
+      this.write({ id: randomUUID(), method: 'cancel', input: { id }, deadline: Date.now() + 1000 });
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    return reply.finally(() => signal.removeEventListener('abort', abort));
   }
   stop() {
     if (this.closed) return this.stopped;

@@ -10,7 +10,8 @@ import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { Core } from './core.ts';
 import { selectProfile } from './profile.ts';
-import { runnerAction, selectedApp } from './runner.ts';
+import { RunnerActions, selectedApp } from './runner.ts';
+import { isRunnerButton } from './runner-click.ts';
 import { requestTransfer, verifyImportedTracker } from './transfer.ts';
 
 import {
@@ -118,7 +119,8 @@ async function launch() {
   const credentials = await key();
   const storage = Buffer.from(credentials.key, 'base64');
   try {
-    await core.start(__dirname, home, storage, credentials.profile);
+    const binaries = app.isPackaged ? join(process.resourcesPath, 'workspace') : __dirname;
+    await core.start(binaries, home, storage, credentials.profile);
   } finally {
     storage.fill(0);
   }
@@ -129,6 +131,7 @@ async function launch() {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({
+    show: false,
     width: 1320,
     height: 880,
     minWidth: 780,
@@ -142,7 +145,21 @@ async function launch() {
       preload: join(__dirname, 'preload.cjs'),
     },
   });
+  // Match the original desktop's first presentation. Subsequent shows
+  // preserve a restored window's size, including on a second display.
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    win.maximize();
+    win.show();
+    win.focus();
+  });
   const wc = win.webContents;
+  const runners = new RunnerActions();
+  wc.on('did-start-navigation', (event) => {
+    if (event.isMainFrame && !event.isSameDocument) runners.cancelAll();
+  });
+  wc.on('render-process-gone', () => runners.cancelAll());
+  wc.once('destroyed', () => runners.cancelAll());
   let ids = new Set<string>();
   let publication:
     | {
@@ -196,6 +213,10 @@ async function launch() {
       try {
         if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))
           throw new Error('DENIED');
+        if (isRunnerButton(method)) {
+          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          selectedApp(input);
+        }
         let data: object = input;
         if (
           [
@@ -231,11 +252,14 @@ async function launch() {
           );
           return { value };
         }
-        if (method === 'agent.connect' || method === 'agent.open' || method === 'agent.install') {
-          const value = await runnerAction(method, input, core, valid, (options) =>
-            dialog.showMessageBox(win, options),
-          );
-          return { value };
+        if (
+          method === 'agent.connect' ||
+          method === 'agent.cancel' ||
+          method === 'agent.open' ||
+          method === 'agent.install' ||
+          method === 'agent.disconnect'
+        ) {
+          return { value: await runners.run(method, input, core, valid) };
         }
         if (method === 'agent.locate') {
           const { id, name, runner } = selectedApp(input);
@@ -385,6 +409,7 @@ async function launch() {
         }
         if (!valid()) throw new Error('DENIED');
         const value = await core.call(method, data);
+        if (method === 'agent.list' && valid()) runners.presented(value);
         if (method === 'pull.preview') publication = value as typeof publication;
         if (method === 'workspace.snapshot')
           ids = new Set((value as { runs: { id: string }[] }).runs.map((r) => r.id));

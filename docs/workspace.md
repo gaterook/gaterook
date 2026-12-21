@@ -11,10 +11,10 @@ npm ci
 npm run run:v3
 ```
 
-This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. The Java build, default launcher, installed application and their data remain separate.
+The first window opens maximized within the available work area. This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. The Java build, default launcher, installed application and their data remain separate.
 
 1. Open **Settings → AI apps**. Choose the signed app and verify the account and execution channel. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
-2. GateRook connects to GRAI automatically after unlocking the workspace. On macOS, if the user CLI is missing, GateRook downloads the pinned release and verifies its archive, executable, signature and notarization before installing it under the private workspace directory. It starts the compatible daemon and registers one client on the default endpoint. It leaves an existing installation and other IDE configurations intact. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
+2. GateRook connects to GRAI automatically after unlocking the workspace. On macOS, if the user CLI is missing, a transition build installs its pinned GRAI CLI under the private workspace directory. A standard build downloads the pinned release and verifies the archive. Both paths require the executable digest, signature and notarization. It starts the compatible daemon and registers one client on the default endpoint. It leaves an existing installation and other IDE configurations intact. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
 3. Open **Settings → Ticket systems** to authorize a GitHub or Jira Cloud account through native token entry on macOS. Review the account and selected scopes. Browser sign-in for trackers is unavailable. Jira descriptions use plain text.
 4. Add a project with one or more Git repositories. The first folder is primary. Each selected repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.
 5. Start a chat or launch work from a ticket. A request for direct access or automatic edits opens a system confirmation. The managed file tools support text. The embedded browser is available in the conversation. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
@@ -34,7 +34,7 @@ The inspector reads the current database without opening credentials. `EXPORTER_
 
 The signed transition supports a quiescent schema 132 installation with a native macOS key reference. Inspect the source in Settings and select the destination sections. A native confirmation identifies the count and scope. macOS authorizes the reader on each transfer attempt. Ordinary startup does not run this reader. A new installation has no previous vault to unlock. Access to the new workspace's OS-backed key is separate.
 
-* GRAI must have its offline writer available. The dedicated importer keeps verified services in private, inactive storage with no tool grants. The Connections page shows outstanding review. Client-bound OAuth accounts require a new sign-in. Driver conversion, safe policy equivalence and live promotion remain separate qualification work.
+* Use a matching GRAI build that reports the protected import capability. Close GRAI browser sessions and finish pending actions first. The importer can acquire the exclusive writer from a verified idle daemon. An active session blocks transfer. GateRook pauses automatic startup during this handoff. The importer retains verified services in private, inactive storage. Open **Connections → Review imports** in GRAI to see each converted service, environment, available read tools and any restrictions. Select the services and confirm them on the Mac. A separate approval is required for each read check. Agents, write operations and background probes remain excluded. Client-bound OAuth accounts require a new sign-in. An absent, unverified or incompatible policy cannot grant access.
 * GateRook receives tracker credentials separately. Select the imported account and projects or repositories. The native confirmation names the destination. GateRook checks the original principal and every selected scope before activation. Disconnect removes the active token. Source copies cannot silently reactivate it.
 * History includes verified account preferences, project selections and a read-only run archive. A failed transcript check withholds the dialogue even when the signed header can be retained. The archive hides ticket text without live authority. Files, IDE profiles, account sessions and executable controls do not become grants.
 
@@ -53,6 +53,19 @@ go run ./cmd/gaterook-rehearse /absolute/path/to/grai ../ai/synthetic-transfer-1
 ```
 
 A real private copy on macOS requires system confirmation. No secret or profile path belongs in a shared log. This harness uses a fresh in-memory authority for isolated processes. It cannot publish to a live home.
+
+## Local macOS package
+
+Build a disposable local DMG and updater ZIP with a separate application ID, Keychain identity and profile. Run the commands at the repository root. The optional transition build uses a reviewed GRAI checkout and the directory containing the matching platform's pinned 0.7.1 package index. The smoke test briefly displays a window and uses temporary credentials.
+
+```sh
+npm run build:v3
+node scripts/workspace-transition.mjs --grai-checkout "/absolute/path/to/grai" \
+  --grai-packages "/absolute/path/to/packages" --retire-at "$(( $(date +%s) + 604800 ))"
+node desktop/scripts/workspace-mac.mjs --with-transition --smoke
+```
+
+For a workspace-only package, omit the transition step and the `--with-transition` option. The local builder uses ad hoc signatures. It verifies executable pins, first start, profile continuity, update checksums and owner-write permissions in the app, mounted image copy and freshly extracted ZIP. This does not authorize a live vault transfer or qualify an update through Squirrel.
 
 ## Verify
 

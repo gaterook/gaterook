@@ -93,6 +93,7 @@ export interface Agent {
   efforts?: string[];
   modelEfforts?: Record<string, string[]>;
   runner?: string;
+  runnerIssue?: 'missing' | 'unverified' | 'protocol';
   account?: string;
   desktop?: boolean;
   reconnect?: boolean;

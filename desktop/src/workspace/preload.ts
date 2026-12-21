@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { rendererMethods } from './renderer-methods.ts';
+import { isRunnerButton, RunnerClick } from './runner-click.ts';
+
+const clicks = new RunnerClick();
+window.addEventListener('click', (event) => clicks.capture(event), true);
 
 contextBridge.exposeInMainWorld(
   'workspace',
@@ -10,7 +14,11 @@ contextBridge.exposeInMainWorld(
     ],
     ...rendererMethods.map((method) => [
       method,
-      (input: object) => ipcRenderer.invoke('workspace:' + method, input),
+      (input: object) => {
+        if (isRunnerButton(method) && !clicks.take(method, input))
+          return Promise.resolve({ error: 'DENIED' });
+        return ipcRenderer.invoke('workspace:' + method, input);
+      },
     ]),
   ]),
 );

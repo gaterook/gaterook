@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -48,11 +49,66 @@ func fresh(now time.Time) bool {
 	return !now.Before(time.Date(2026, 12, 21, 14, 58, 18, 0, time.UTC)) && now.Before(time.Date(2027, 3, 21, 0, 0, 0, 0, time.UTC))
 }
 
+// Only a controller built with a pinned CLI may provision it. The CLI is
+// verified separately from the one-use importer, even inside a signed app.
+var BundledDigest, BundledSize string
+
+func installPin() (release, bool) {
+	p, ok := pins[runtime.GOARCH]
+	if !ok {
+		return release{}, false
+	}
+	if BundledDigest == "" && BundledSize == "" {
+		return p, true
+	}
+	n, err := strconv.ParseInt(BundledSize, 10, 64)
+	if _, e := hex.DecodeString(BundledDigest); e != nil || len(BundledDigest) != 64 || err != nil || n <= 0 || n > 128<<20 {
+		return release{}, false
+	}
+	p.binaryHash, p.binarySize = BundledDigest, n
+	return p, true
+}
+
+func installerBytes(ctx context.Context, p release) ([]byte, error) {
+	if BundledDigest == "" {
+		archive, err := download(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return unpack(archive, p)
+	}
+	core, err := os.Executable()
+	if err != nil {
+		return nil, notTrusted
+	}
+	path := filepath.Join(filepath.Dir(core), "transition", "grai")
+	if !matches(path, p) {
+		return nil, notTrusted
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, notTrusted
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, p.binarySize+1))
+	if err != nil || int64(len(data)) != p.binarySize || digest(data) != p.binaryHash {
+		return nil, notTrusted
+	}
+	return data, nil
+}
+
 func privateCLI(profile string) string {
 	if runtime.GOOS != "darwin" || !filepath.IsAbs(profile) || filepath.Clean(profile) != profile || pins[runtime.GOARCH].arch == "" {
 		return ""
 	}
-	return filepath.Join(profile, "tools", "grai-"+version+"-"+runtime.GOARCH, "grai")
+	dir := "grai-" + version + "-" + runtime.GOARCH
+	if _, ok := installPin(); !ok {
+		return ""
+	}
+	if BundledDigest != "" {
+		dir += "-" + BundledDigest
+	}
+	return filepath.Join(profile, "tools", dir, "grai")
 }
 
 func ensure(ctx context.Context, profile string) error {
@@ -97,12 +153,11 @@ func ensure(ctx context.Context, profile string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	pin := pins[runtime.GOARCH]
-	archive, err := download(ctx, pin)
-	if err != nil {
-		return err
+	pin, valid := installPin()
+	if !valid {
+		return notTrusted
 	}
-	binary, err := unpack(archive, pin)
+	binary, err := installerBytes(ctx, pin)
 	if err != nil {
 		return err
 	}
@@ -118,12 +173,8 @@ func ensure(ctx context.Context, profile string) error {
 	if !notarized(ctx, source, pin) {
 		return notTrusted
 	}
-	var info struct {
-		Version         string
-		ProtocolVersion int
-		ExtraUpdateKeys bool
-	}
-	if !readCLI(cli(ctx, source, home, "version", "--json"), &info) || info.Version != version || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
+	var info cliVersion
+	if !readCLI(cli(ctx, source, home, "version", "--json"), &info) || info.Version != version || info.ProtocolVersion != 1 || info.ExtraUpdateKeys || BundledDigest != "" && !info.supportsImport() {
 		return notTrusted
 	}
 	// An atomic, no-replace publication leaves previous versions, any user

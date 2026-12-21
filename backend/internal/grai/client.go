@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/upgrade"
 )
 
 type Status struct {
@@ -121,28 +122,77 @@ func authorized(grants []grant) bool {
 	return active
 }
 
-func installation(ctx context.Context, profile string, connect bool) (string, string, string, string, Status) {
+type cliVersion struct {
+	Version         string
+	ProtocolVersion int
+	ExtraUpdateKeys bool
+	GateRookImport  string
+}
+
+func (v cliVersion) supportsImport() bool {
+	return v.Version == version && v.ProtocolVersion == 1 && !v.ExtraUpdateKeys && v.GateRookImport == upgrade.Revision
+}
+
+// A matching version alone does not prove that GRAI understands the protected
+// collection. Check before opening the legacy vault. Never start a daemon here.
+func SupportsImport(ctx context.Context, profile string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	_, _, info, state := inspectCLI(ctx, profile)
+	return state.State == "" && info.supportsImport()
+}
+
+func inspectCLI(ctx context.Context, profile string) (string, string, cliVersion, Status) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
-		return "", "", "", "", Status{State: "unavailable", Message: unavailable.Error()}
+		return "", "", cliVersion{}, Status{State: "unavailable", Message: unavailable.Error()}
 	}
 	exe := filepath.Join(home, ".local", "bin", "grai")
 	if _, err := os.Lstat(exe); os.IsNotExist(err) {
 		exe = privateCLI(profile)
-		if exe == "" || !matches(exe, pins[runtime.GOARCH]) {
-			return "", "", "", "", Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
+		pin, ok := installPin()
+		if !ok || exe == "" || !matches(exe, pin) {
+			return "", "", cliVersion{}, Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
 		}
 	}
 	if !verified(ctx, exe) {
-		return "", "", "", "", Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
+		return "", "", cliVersion{}, Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
 	}
-	var info struct {
-		Version         string
-		ProtocolVersion int
-		ExtraUpdateKeys bool
-	}
+	var info cliVersion
 	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || info.Version != version || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
-		return "", "", "", "", Status{State: "incompatible", Message: "Use the supported GRAI release " + version + "."}
+		return "", "", cliVersion{}, Status{State: "incompatible", Message: "Use the supported GRAI release " + version + "."}
+	}
+	return exe, home, info, Status{}
+}
+
+// A service transfer drains startup before requesting GRAI's writer. Any
+// other client on this machine is still governed by GRAI's engine lock.
+var startup sync.RWMutex
+
+func PauseStartup(ctx context.Context) (func(), bool) {
+	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for deadline.Err() == nil {
+		if startup.TryLock() {
+			return startup.Unlock, true
+		}
+		select {
+		case <-deadline.Done():
+			return nil, false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil, false
+}
+
+func installation(ctx context.Context, profile string, connect bool) (string, string, string, string, Status) {
+	if !startup.TryRLock() {
+		return "", "", "", "", Status{State: "offline", Version: version, Message: "GRAI is transferring services. Discovery will resume automatically."}
+	}
+	defer startup.RUnlock()
+	exe, home, _, state := inspectCLI(ctx, profile)
+	if state.State != "" {
+		return "", "", "", "", state
 	}
 	instance, vaultID, state := localDaemon(ctx, exe, home, profile, connect)
 	return exe, home, instance, vaultID, state

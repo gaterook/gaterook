@@ -176,8 +176,12 @@ export class Workspace {
     this.state = await request<Snapshot>('workspace.snapshot');
     this.change.markForCheck();
   }
+  private scanAgain = false;
   async scan() {
-    if (this.scanning) return;
+    if (this.scanning) {
+      this.scanAgain = true;
+      return;
+    }
     this.scanning = true;
     await this.attempt(async () => {
       const catalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
@@ -187,6 +191,10 @@ export class Workspace {
     });
     this.scanning = false;
     this.change.markForCheck();
+    if (this.scanAgain) {
+      this.scanAgain = false;
+      await this.scan();
+    }
   }
   resumeDiscovery() {
     if (this.state && !document.hidden) void this.probe('resume');
@@ -261,26 +269,71 @@ export class Workspace {
     this.resumeDiscovery();
     void this.attempt(() => this.reload());
   }
-  appAction = '';
+  readonly appActions = new Map<string, { action: string; cancelling: boolean }>();
+  readonly appErrors = new Map<string, string>();
   async manageApp(
     app: Agent,
-    action: 'connect' | 'disconnect' | 'open' | 'install' | 'locate',
+    action: 'connect' | 'disconnect' | 'open' | 'install' | 'locate' | 'cancel',
   ) {
-    if (this.busy || this.scanning) return;
-    this.busy = true;
-    this.appAction = action + '/' + app.id;
-    await this.attempt(async () => {
-      await request('agent.' + action, { id: app.id });
-      if (action === 'open') return;
+    const id = app.id;
+    const pending = this.appActions.get(id);
+    if (action === 'cancel') {
+      if (!pending || pending.action !== 'connect' || pending.cancelling) return;
+      pending.cancelling = true;
+      this.change.markForCheck();
+      try {
+        const stopped = await request<boolean>('agent.cancel', { id });
+        if (this.appActions.get(id) !== pending) return;
+        this.appActions.delete(id);
+        this.appErrors.delete(id);
+        if (!stopped) {
+          await this.reload();
+          await this.scan();
+        }
+      } catch {
+        if (this.appActions.get(id) === pending) {
+          pending.cancelling = false;
+          this.appErrors.set(id, 'Could not cancel sign-in. Try again.');
+        }
+      } finally {
+        this.change.markForCheck();
+      }
+      return;
+    }
+    if (pending) return;
+    const operation = { action, cancelling: false };
+    this.appActions.set(id, operation);
+    this.appErrors.delete(id);
+    this.change.markForCheck();
+    try {
+      await request('agent.' + action, { id });
+      if (this.appActions.get(id) !== operation || action === 'open') return;
+      this.appActions.delete(id);
       await this.reload();
       await this.scan();
-      if (action === 'connect' && !this.run && this.available.some((a) => a.id === app.id)) {
-        this.chooseApp(app.id);
+      if (action === 'connect' && !operation.cancelling && !this.run && this.available.some((a) => a.id === id)) {
+        this.chooseApp(id);
       }
-    });
-    this.busy = false;
-    this.appAction = '';
-    this.change.markForCheck();
+    } catch (error) {
+      if (!operation.cancelling && (!this.appActions.has(id) || this.appActions.get(id) === operation)) {
+        this.appErrors.set(id, error instanceof Error ? error.message : 'Try again.');
+      }
+    } finally {
+      if (this.appActions.get(id) === operation) this.appActions.delete(id);
+      this.change.markForCheck();
+    }
+  }
+  appStatus(a: Agent) {
+    const pending = this.appActions.get(a.id);
+    if (pending?.action === 'connect') return pending.cancelling ? 'Cancelling…' : a.canSignIn ? 'Signing in…' : 'Connecting…';
+    if (!a.installed) return 'Not found';
+    if (a.runnerIssue === 'missing') return 'CLI not found';
+    if (a.runnerIssue) return 'Check CLI';
+    if (this.linked(a)) return 'Connected';
+    if (a.canSignIn) return 'Sign in';
+    if (this.state?.connected[a.id] || a.reconnect) return 'Check account';
+    if (!a.ready && a.runner) return a.desktop || a.id === 'codex' ? 'Check account' : 'Check app';
+    return 'Detected';
   }
   primaryAction(a: Agent) {
     if (this.state?.connected[a.id] && !a.reconnect) return 'disconnect';

@@ -19,7 +19,20 @@ type Field struct {
 	Version                     int64
 	Value                       []byte
 }
+
+// PolicyProof records a verified upper bound. It is never a client grant.
+// Missing, restricted or incomplete policies do not authorize a service.
+type PolicyProof struct {
+	EnabledRoutes        int
+	Restricted, ReadOnly bool
+	Tools                []PolicyTool
+	Digest               string
+}
+type PolicyTool struct {
+	Name, Mode, Definition string
+}
 type Service struct {
+	Policy                                    *PolicyProof `json:",omitempty"`
 	Kind, ID, Name, Type, Environment, Reason string
 	Version                                   int64
 	Enabled                                   bool

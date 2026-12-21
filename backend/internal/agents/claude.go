@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,14 +158,9 @@ func claudeStatus(ctx context.Context, exe, dir string) (claudeIdentity, error) 
 	if e != nil {
 		return account, e
 	}
-	out, e := cmd.StdoutPipe()
-	if e != nil || cmd.Start() != nil {
-		return account, unavailable
-	}
-	raw, e := io.ReadAll(io.LimitReader(out, 65536))
-	out.Close()
-	exit := cmd.Wait()
-	if e != nil || len(raw) >= 65536 || json.Unmarshal(raw, &account) != nil || account.ConfigDirectory != dir {
+	raw, exit := boundedOutput(cmd, 65536)
+	defer clear(raw)
+	if ctx.Err() != nil || json.Unmarshal(raw, &account) != nil || account.ConfigDirectory != dir {
 		return claudeIdentity{}, unavailable
 	}
 	if !account.LoggedIn {
@@ -190,6 +184,7 @@ func claudeDiscover(ctx context.Context, dir string) App {
 	app.Desktop = true
 	exe, err := claudeBinary(ctx)
 	if err != nil {
+		app.RunnerIssue = "unverified"
 		app.Reason = "Install the signed Claude Code CLI to use the compatible runner."
 		return app
 	}
@@ -256,14 +251,11 @@ func claudeSignIn(ctx context.Context, dir string) error {
 		return unavailable
 	}
 	defer os.RemoveAll(work)
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--setting-sources", "", "--strict-mcp-config", "auth", "login")
 	cmd.Dir = work
 	cmd.Env = append([]string{"HOME=" + dir, "TMPDIR=" + work, "PATH=/usr/bin:/bin"}, claudeEnv(dir, work)...)
-	cmd.WaitDelay = time.Second
-	if cmd.Run() != nil {
-		return errors.New("Claude Code sign-in did not complete. Try again in AI apps.")
+	if err := runBrowserLogin(ctx, cmd); err != nil {
+		return err
 	}
 	_, err = claudeStatus(ctx, exe, dir)
 	return err

@@ -1,4 +1,3 @@
-import type { MessageBoxOptions } from 'electron';
 import type { Core } from './core.ts';
 
 const apps = {
@@ -23,86 +22,113 @@ export function selectedApp(input: Record<string, unknown>) {
   return { id, name, runner };
 }
 
-// Runner choice, identity and installation source come from native discovery.
-// Only a provider ID crosses the renderer boundary.
-export async function runnerAction(
-  action: 'agent.connect' | 'agent.open' | 'agent.install',
-  input: Record<string, unknown>,
-  core: Pick<Core, 'call'>,
-  valid: () => boolean,
-  confirm: (options: MessageBoxOptions) => Promise<{ response: number }>,
-) {
-  if (!valid()) throw new Error('DENIED');
-  const { id, name, runner } = selectedApp(input);
-  const apps = await core.call('agent.list', {});
-  const matches = Array.isArray(apps) ? apps.filter((entry) => entry?.id === id) : [];
-  const app = matches[0];
-  const desktop = id !== 'codex';
+type CoreClient = Pick<Core, 'call'>;
+type Operation = 'agent.connect' | 'agent.open' | 'agent.install' | 'agent.cancel' | 'agent.disconnect';
+type Login = { controller: AbortController; result: Promise<unknown> };
+
+function identity(value: unknown, id: string) {
+  const { name, runner } = selectedApp({ id });
+  if (!value || typeof value !== 'object') throw new Error('DENIED');
+  const app = value as Record<string, unknown>;
   if (
-    !valid() ||
-    matches.length !== 1 ||
+    app.id !== id ||
     app.name !== name ||
     app.runner !== runner ||
     app.installed !== true ||
-    (desktop && app.desktop !== true)
-  ) {
+    (id !== 'codex' && app.desktop !== true)
+  )
     throw new Error('DENIED');
+  return app;
+}
+
+function account(app: Record<string, unknown>) {
+  if (app.ready !== true && app.canSignIn === true) return '';
+  const value = app.account;
+  if (
+    app.ready !== true ||
+    typeof value !== 'string' ||
+    !value ||
+    value.length > 320 ||
+    /[\p{C}\s]/u.test(value)
+  )
+    throw new Error('DENIED');
+  return value;
+}
+
+// Each window has its own native discovery results and independent sign-ins.
+// The renderer supplies only a provider ID, never a path, URL or account.
+export class RunnerActions {
+  private readonly displayed = new Map<string, string>();
+  private readonly active = new Map<string, Login>();
+
+  presented(list: unknown) {
+    this.displayed.clear();
+    if (!Array.isArray(list)) return;
+    for (const id of Object.keys(apps)) {
+      const matches = list.filter((app) => app?.id === id);
+      if (matches.length !== 1) continue;
+      try {
+        this.displayed.set(id, account(identity(matches[0], id)));
+      } catch {
+        // Missing and unverified apps have no connectable account.
+      }
+    }
   }
-  async function approve(message: string, detail: string, button: string) {
-    const choice = await confirm({
-      message,
-      detail,
-      buttons: ['Cancel', button],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (choice.response !== 1) throw new Error('CANCELLED');
+
+  cancelAll() {
+    for (const login of this.active.values()) login.controller.abort();
+    this.displayed.clear();
+  }
+
+  async run(action: Operation, input: Record<string, unknown>, core: CoreClient, valid: () => boolean) {
     if (!valid()) throw new Error('DENIED');
-  }
-  if (action === 'agent.open') {
-    if (!desktop) throw new Error('DENIED');
-    await approve(
-      'Open ' + name + '?',
-      'Launch the verified application without connecting a runner or sending a message.',
-      'Open application',
-    );
-    return core.call('private.agent.launch', { id });
-  }
-  if (action === 'agent.install') {
-    if (id !== 'copilot' || app.canInstall !== true || app.version || app.ready) throw new Error('DENIED');
-    await approve(
-      'Install GitHub Copilot CLI 1.0.129?',
-      'Download @github/copilot-darwin-arm64 from npm (174 MB). GateRook will verify the archive, executable and GitHub signature before installing it in the private workspace. Your system PATH stays unchanged.',
-      'Download and install',
-    );
+    const { id } = selectedApp(input);
+    const pending = this.active.get(id);
+    if (action === 'agent.cancel') {
+      if (!pending) return false;
+      pending.controller.abort();
+      try {
+        await pending.result;
+        return false;
+      } catch (e) {
+        if (e instanceof Error && e.message === 'CANCELLED') return true;
+        throw e;
+      }
+    }
+    if (pending) throw new Error('BUSY');
+    if (action === 'agent.disconnect') return core.call(action, { id });
+    if (action === 'agent.connect') {
+      const controller = new AbortController();
+      const result = this.connect(id, core, valid, controller.signal);
+      this.active.set(id, { controller, result });
+      try {
+        return await result;
+      } finally {
+        this.active.delete(id);
+      }
+    }
+    if (id === 'codex') throw new Error('DENIED');
+    const app = identity(await core.call('private.agent.inspect', { id }), id);
+    if (!valid()) throw new Error('DENIED');
+    if (action === 'agent.open') return core.call('private.agent.launch', { id });
+    if (action !== 'agent.install' || id !== 'copilot' || app.canInstall !== true || app.version || app.ready)
+      throw new Error('DENIED');
     return core.call('private.agent.install', { id });
   }
-  if (action !== 'agent.connect' || (app.ready !== true && app.canSignIn !== true)) throw new Error('DENIED');
-  const account = app.ready === true ? app.account : '';
-  if (
-    app.ready === true &&
-    (typeof account !== 'string' || !account || account.length > 320 || /[\p{C}\s]/u.test(account))
-  ) {
-    throw new Error('DENIED');
+
+  private async connect(id: string, core: CoreClient, valid: () => boolean, signal: AbortSignal) {
+    const expected = this.displayed.get(id);
+    if (expected === undefined) throw new Error('STALE');
+    try {
+      const app = identity(await core.call('private.agent.inspect', { id }, signal), id);
+      if (signal.aborted) throw new Error('CANCELLED');
+      if (!valid()) throw new Error('DENIED');
+      if (account(app) !== expected || this.displayed.get(id) !== expected) throw new Error('STALE');
+      return await core.call('agent.connect', { id, account: expected }, signal);
+    } catch (e) {
+      if (signal.aborted && !(e instanceof Error && e.message === 'OUTCOME_UNKNOWN'))
+        throw new Error('CANCELLED');
+      throw e;
+    }
   }
-  await approve(
-    desktop ? 'Use ' + runner + ' with ' + name + '?' : 'Connect Codex?',
-    [
-      desktop
-        ? 'GateRook opens ' +
-          name +
-          ' and sends your messages to ' +
-          runner +
-          ' in a separate managed profile. The app may use a different account.'
-        : 'GateRook sends your messages to the managed Codex app-server profile.',
-      account
-        ? 'Runner account: ' + account
-        : 'Sign in to ' + runner + ' in your browser to connect the chosen account.',
-      'The runner can discover enabled services under your GRAI policies.',
-    ].join('\n\n'),
-    'Use ' + runner,
-  );
-  if (desktop && (await core.call('private.agent.launch', { id })) !== true) throw new Error('DENIED');
-  if (!valid()) throw new Error('DENIED');
-  return core.call('agent.connect', { id, account });
 }

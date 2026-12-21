@@ -109,7 +109,11 @@ func prepared(t *testing.T) *sourceFixture {
 	signature := f.sign("connector_type", "mysql", 2, rowFields{"kind": "BUILT_IN", "implVersion": "1", "manifestSha256": digest, "enabled": true, "pluginId": nil})
 	statement(t, db, `INSERT INTO connector_type(id,kind,impl_version,manifest,manifest_sha256,enabled,updated_at,version,mac)
 	VALUES('mysql','BUILT_IN','1',?,?,1,1,2,?)`, manifest, digest, signature)
-	cfg := rowFields{"host": "db.example.invalid", "port": 3306, "database": "example", "credentials": rowFields{"user": "example"}, "sshTunnel": rowFields{"host": "tunnel.example.invalid", "port": 22, "credentials": rowFields{"user": "example", "password": rowFields{"$secret": testServiceSecret}}}}
+	cfg := rowFields{
+		"connection":  rowFields{"host": "db.example.invalid", "port": 3306, "database": "example", "sslMode": "verify-full"},
+		"credentials": rowFields{"user": "example"},
+		"sshTunnel":   rowFields{"host": "tunnel.example.invalid", "port": 22, "username": "example", "credentials": rowFields{"method": "password", "password": rowFields{"$secret": testServiceSecret}}, "hostKeys": rowFields{"pinned": []any{"fixture-fingerprint"}}},
+	}
 	config, err := json.Marshal(cfg)
 	must(t, err)
 	signature = f.sign("connection", testConnection, 3, rowFields{"enabled": false, "name": "synthetic", "type": "mysql", "env": "dev", "config": cfg, "metadata": nil})

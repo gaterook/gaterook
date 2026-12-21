@@ -218,7 +218,13 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return migration.Archive(s.DB, input.ID, input.Cursor)
-	case "migration.transfer", "agent.install", "agent.open":
+	case "private.agent.inspect":
+		var req struct{ ID string }
+		if ipc.Decode(b, &req) != nil || !slices.Contains([]string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}, req.ID) {
+			return nil, invalid
+		}
+		return agents.InspectApp(ctx, req.ID, filepath.Join(s.Root, "profiles", "codex")), nil
+	case "migration.transfer", "agent.install", "agent.open", "agent.cancel":
 		return nil, denied
 	case "private.agent.install":
 		var req struct{ ID string }
@@ -415,10 +421,15 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 				return nil, stale
 			}
 			if target.ID == app && !target.Ready && target.CanSignIn {
-				if agents.SignIn(ctx, app, profile) != nil {
+				if err := agents.SignIn(ctx, app, profile); ctx.Err() != nil {
+					return nil, ctx.Err()
+				} else if err != nil {
 					return nil, denied
 				}
 				target = agents.InspectApp(ctx, app, profile)
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
 			if target.ID != app || !target.Ready || target.Binding == "" {
 				return nil, denied
@@ -450,6 +461,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		st.Started = true
 	case "agent.connect", "agent.disconnect":
+		// A cancelled browser attempt must never replace the current binding.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		st.Connected[app] = m == "agent.connect"
 		old := st.Bindings[app]
 		if binding == "" {

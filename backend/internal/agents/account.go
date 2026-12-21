@@ -78,23 +78,7 @@ func (p providerSpec) command(ctx context.Context, exe, dir, scratch string, arg
 	return managedCmd(ctx, exe, dir, scratch, p.hosts, args, env, port)
 }
 
-func boundedOutput(cmd *exec.Cmd) ([]byte, error) {
-	out, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
-		return nil, unavailable
-	}
-	data, err := io.ReadAll(io.LimitReader(out, 256<<10))
-	out.Close()
-	exit := cmd.Wait()
-	if err != nil || len(data) >= 256<<10 {
-		return nil, unavailable
-	}
-	return data, exit
-}
-
 func (p providerSpec) signIn(ctx context.Context, dir string) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
 	if _, _, ok := p.desktop(ctx); !ok || safeACPProfile(dir) != nil {
 		return unavailable
 	}
@@ -114,9 +98,8 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_CONFIG_HOME=" + dir + "/config", "XDG_CACHE_HOME=" + dir + "/cache", "XDG_DATA_HOME=" + dir + "/data"}, env...)
-	cmd.WaitDelay = time.Second
-	if cmd.Run() != nil {
-		return acpLogin
+	if err := runBrowserLogin(ctx, cmd); err != nil {
+		return err
 	}
 	if _, err := p.account(ctx, exe, dir); err != nil {
 		return err
@@ -140,7 +123,7 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 	if err != nil {
 		return err
 	}
-	b, err := boundedOutput(cmd)
+	b, err := boundedOutput(cmd, 256<<10)
 	if err != nil || !p.versionOK(string(b)) {
 		return unavailable
 	}
@@ -169,13 +152,18 @@ func (p providerSpec) discover(ctx context.Context, dir string) App {
 		return app
 	}
 	app.Desktop, app.Installed = true, true
-	app.Reason = "Locate a verified " + p.runner + " " + p.version + " installation."
-	exe, err := p.resolve(ctx, dir)
-	if err != nil {
+	exe, issue := p.findRunner(ctx, dir)
+	if issue != "" {
+		app.RunnerIssue = issue
+		app.Reason = "The desktop app is installed. Locate " + p.runner + " " + p.version + " to run tasks."
+		if issue == "unverified" {
+			app.Reason = "GateRook could not verify the CLI. Locate a signed copy of " + p.runner + " " + p.version + "."
+		}
 		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
 		return app
 	}
 	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
+		app.RunnerIssue = "protocol"
 		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
 		return app
 	}
@@ -231,7 +219,7 @@ func (p providerSpec) account(ctx context.Context, exe, dir string) (string, err
 	if p.id == "copilot" {
 		return copilotStatus(cmd)
 	}
-	b, err := boundedOutput(cmd)
+	b, err := boundedOutput(cmd, 256<<10)
 	text := terminalStyle.ReplaceAllString(string(b)+"\n"+stderr.String(), "")
 	if strings.Contains(strings.ToLower(text), "not logged in") || strings.Contains(text, "Please sign in to view account usage") {
 		return "", acpLogin
@@ -311,7 +299,7 @@ func parseAccount(id string, raw []byte) (string, error) {
 func copilotStatus(cmd *exec.Cmd) (string, error) {
 	const query = `{"jsonrpc":"2.0","id":1,"method":"auth.getStatus","params":{}}`
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(query), query))
-	data, err := boundedOutput(cmd)
+	data, err := boundedOutput(cmd, 256<<10)
 	if err != nil {
 		return "", identityUnavailable
 	}
