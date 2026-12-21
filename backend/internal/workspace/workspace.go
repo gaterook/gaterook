@@ -32,6 +32,7 @@ var (
 )
 
 type Service struct {
+	hub          serviceMonitor
 	indexMu      sync.Mutex
 	indexing     map[string]*indexJob
 	publishing   map[string]bool
@@ -286,15 +287,18 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return true, s.DB.Put("filters", n, p.Value)
-	case "services.open", "services.status", "services.refresh", "services.connect", "migration.inspect", "agent.list":
+	case "services.open", "services.status", "services.refresh", "private.services.start", "migration.inspect", "agent.list":
 		if ipc.Decode(b, &struct{}{}) != nil {
 			return nil, invalid
 		}
 		switch m {
 		case "services.open":
 			return true, grai.Open(ctx, s.Root)
-		case "services.connect":
-			return grai.Connect(ctx, s.Root), nil
+		case "private.services.start":
+			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
+				return grai.Probe(ctx, s.Root)
+			})
+			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
 		case "agent.list":
@@ -311,7 +315,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			}
 			return apps, nil
 		default:
-			return grai.Probe(ctx, s.Root), nil
+			return s.hub.read(ctx, m == "services.refresh")
 		}
 	case "run.start", "run.send", "run.stop", "run.answer":
 		return s.control(ctx, m, b)

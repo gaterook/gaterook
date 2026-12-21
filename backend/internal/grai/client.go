@@ -39,13 +39,11 @@ var (
 
 type dict = map[string]any
 
-// Only the application can authorize the initial workspace connection. In
-// 0.7.1 even an initialize request can register a previously unknown client.
+// Only the trusted application probe may attempt first registration.
+// A probe without a workspace profile stays read-only.
 func Probe(ctx context.Context, profile ...string) Status {
-	return status(ctx, false, location(profile))
-}
-func Connect(ctx context.Context, profile ...string) Status {
-	return status(ctx, true, location(profile))
+	dir := location(profile)
+	return status(ctx, dir != "", dir)
 }
 func location(selected []string) string {
 	if len(selected) == 1 {
@@ -59,7 +57,7 @@ func location(selected []string) string {
 func Open(ctx context.Context, profile ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	exe, home, _, state := installation(ctx, location(profile), false)
+	exe, home, _, _, state := installation(ctx, location(profile), false)
 	if state.State != "" {
 		return errors.New(state.Message)
 	}
@@ -107,9 +105,9 @@ func readCLI(cmd *exec.Cmd, v any) bool {
 	return cmd.Wait() == nil && err == nil && len(b) < 1<<20 && json.Unmarshal(b, v) == nil
 }
 
-type grant struct{ Name, Endpoint, EndpointID, Status, RevokedAt string }
+type grant struct{ ID, GrantID, Name, Endpoint, EndpointID, Status, RevokedAt string }
 
-func authorized(grants []grant, connect bool) bool {
+func authorized(grants []grant) bool {
 	active := false
 	for _, g := range grants {
 		if !strings.EqualFold(g.Name, "gaterook") || g.EndpointID != "ep_default" {
@@ -120,23 +118,23 @@ func authorized(grants []grant, connect bool) bool {
 		}
 		active = true
 	}
-	return active || connect
+	return active
 }
 
-func installation(ctx context.Context, profile string, connect bool) (string, string, string, Status) {
+func installation(ctx context.Context, profile string, connect bool) (string, string, string, string, Status) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
-		return "", "", "", Status{State: "unavailable", Message: unavailable.Error()}
+		return "", "", "", "", Status{State: "unavailable", Message: unavailable.Error()}
 	}
 	exe := filepath.Join(home, ".local", "bin", "grai")
 	if _, err := os.Lstat(exe); os.IsNotExist(err) {
 		exe = privateCLI(profile)
 		if exe == "" || !matches(exe, pins[runtime.GOARCH]) {
-			return "", "", "", Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
+			return "", "", "", "", Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
 		}
 	}
 	if !verified(ctx, exe) {
-		return "", "", "", Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
+		return "", "", "", "", Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
 	}
 	var info struct {
 		Version         string
@@ -144,72 +142,35 @@ func installation(ctx context.Context, profile string, connect bool) (string, st
 		ExtraUpdateKeys bool
 	}
 	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || info.Version != version || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
-		return "", "", "", Status{State: "incompatible", Message: "Use the supported GRAI release " + version + "."}
+		return "", "", "", "", Status{State: "incompatible", Message: "Use the supported GRAI release " + version + "."}
 	}
-	// Only a confirmed first connection may initialize a clean GRAI home.
-	// An existing home (even an empty one) requires a running compatible daemon.
-	shared := filepath.Join(home, ".grai")
-	if _, err := os.Lstat(shared); os.IsNotExist(err) {
-		if !connect {
-			return "", "", "", Status{State: "authorization", Version: version, Message: "Connect GateRook to start GRAI for this user."}
-		}
-		if os.Mkdir(shared, 0700) != nil || cli(ctx, exe, home, "daemon").Run() != nil {
-			return "", "", "", Status{State: "offline", Version: version, Message: "Start GRAI and retry."}
-		}
-	}
-	// Never use the automatically upgrading bridge on an old or unknown home.
-	dir := filepath.Join(home, ".grai", "run")
-	metaPath := filepath.Join(dir, "daemon.json")
-	stat, err := os.Lstat(metaPath)
-	real, canonicalErr := filepath.EvalSymlinks(metaPath)
-	if err != nil || canonicalErr != nil || real != metaPath || !stat.Mode().IsRegular() || stat.Size() > 4096 || stat.Mode().Perm()&0077 != 0 {
-		return "", "", "", Status{State: "offline", Version: version, Message: "Start the matching GRAI daemon and retry."}
-	}
-	meta, err := os.ReadFile(metaPath)
-	var daemon struct {
-		Version         string
-		ProtocolVersion int
-		GoWorkers       bool
-		Instance        string
-	}
-	sock, statErr := os.Lstat(filepath.Join(dir, "daemon.sock"))
-	offline := Status{State: "offline", Version: version, Message: "Start the matching GRAI daemon and retry."}
-	if err != nil || len(meta) > 4096 || json.Unmarshal(meta, &daemon) != nil || daemon.Version != version || daemon.ProtocolVersion != 1 || !daemon.GoWorkers || daemon.Instance == "" || statErr != nil || sock.Mode()&os.ModeSocket == 0 || sock.Mode().Perm()&0077 != 0 {
-		return "", "", "", offline
-	}
-	// Unlike first use of the MCP bridge, status never starts a daemon.
-	var live struct {
-		Running         bool
-		Version         string
-		ProtocolVersion int
-		HomeDir         string
-		Integrity       struct {
-			OK            bool
-			RecordProblem string
-			Hold          json.RawMessage
-		}
-	}
-	if !readCLI(cli(ctx, exe, home, "status", "--json"), &live) || !live.Running || live.Version != version || live.ProtocolVersion != 1 || live.HomeDir != filepath.Join(home, ".grai") {
-		return "", "", "", offline
-	}
-	if !live.Integrity.OK || live.Integrity.RecordProblem != "" || len(live.Integrity.Hold) > 0 && string(live.Integrity.Hold) != "null" {
-		return "", "", "", Status{State: "unavailable", Version: version, Message: "Review integrity warnings in GRAI before using services."}
-	}
-	return exe, home, daemon.Instance, Status{}
+	instance, vaultID, state := localDaemon(ctx, exe, home, profile, connect)
+	return exe, home, instance, vaultID, state
 }
 
 func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
-	exe, home, instance, state := installation(ctx, profile, connect)
+	exe, home, instance, vaultID, state := installation(ctx, profile, connect)
 	if state.State != "" {
 		return nil, state
 	}
 	offline := Status{State: "offline", Version: version, Message: "Start the matching GRAI daemon and retry."}
-	var grants []grant
-	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) {
-		return nil, offline
+	authorization := Status{State: "authorization", Version: version, Message: "Check GateRook access and the default endpoint in GRAI. Restore revoked access there."}
+	check := func(first bool) bool {
+		var grants []grant
+		if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) {
+			return false
+		}
+		meta, ok := validMetadata(filepath.Join(home, ".grai", "run"))
+		return ok && meta.Instance == instance && registrationAllowed(profile, filepath.Join(home, ".grai"), vaultID, grants, first)
 	}
-	if !authorized(grants, connect) {
-		return nil, Status{State: "authorization", Version: version, Message: "Authorize GateRook once for the default endpoint. Restore revoked access in GRAI."}
+	// On first contact check the endpoint before reserving registration.
+	// This local catalog lookup verifies enablement without calling a service
+	// or creating a client grant. No catalog data leaves the CLI.
+	if connect && absent(registration(profile)) && cli(ctx, exe, home, "tools", "find", "--endpoint", "default", "--connection", "gaterook.endpoint.check", "--json").Run() != nil {
+		return nil, authorization
+	}
+	if !check(connect) {
+		return nil, authorization
 	}
 	cmd := cli(ctx, exe, home, "mcp", "--client", "gaterook", "--endpoint", "default")
 	in, err := cmd.StdinPipe()
@@ -230,6 +191,10 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 	if err := p.rpc("initialize", dict{"protocolVersion": protocol, "clientInfo": dict{"name": "gaterook", "version": "3"}, "capabilities": dict{}}, &result); err != nil || result.ProtocolVersion != protocol || result.ServerInfo.Name != "grai" || result.ServerInfo.Version != version || p.rpc("notifications/initialized", dict{}, nil) != nil {
 		p.close()
 		return nil, offline
+	}
+	if !check(false) {
+		p.close()
+		return nil, authorization
 	}
 	return p, Status{}
 }

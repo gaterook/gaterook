@@ -1,0 +1,107 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/grai"
+)
+
+func TestHubOnlyStartsFromDesktop(t *testing.T) {
+	s := runWorkspace(t)
+	for _, method := range []string{"services.status", "services.refresh", "services.connect"} {
+		if _, err := s.Handle(t.Context(), method, []byte("{}")); err == nil {
+			t.Fatalf("renderer started GRAI using %s", method)
+		}
+	}
+	if _, err := s.Handle(t.Context(), "private.services.start", []byte(`{"endpoint":"other"}`)); !errors.Is(err, invalid) {
+		t.Fatal("accepted injected endpoint")
+	}
+}
+
+func TestHubRecoversWithoutRendererAndCoalescesRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var m serviceMonitor
+		var jobs sync.WaitGroup
+		var count atomic.Int32
+		probe := func(context.Context) grai.Status {
+			n := count.Add(1)
+			if n < 3 {
+				return grai.Status{State: "offline"}
+			}
+			if n == 4 {
+				return grai.Status{State: "authorization"}
+			}
+			return grai.Status{State: "ready", Count: 2}
+		}
+		m.start(ctx, &jobs, probe)
+		m.start(ctx, &jobs, probe)
+		synctest.Wait()
+		if count.Load() != 1 {
+			t.Fatalf("startup probes %d", count.Load())
+		}
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		if s, err := m.read(ctx, false); err != nil || s.State != "ready" || count.Load() != 3 {
+			t.Fatal(s, err, count.Load())
+		}
+		time.Sleep(6 * time.Second)
+		var readers sync.WaitGroup
+		for range 10 {
+			readers.Go(func() {
+				if s, err := m.read(ctx, true); err != nil || s.State != "authorization" || s.Count != 0 {
+					t.Error(s, err)
+				}
+			})
+		}
+		readers.Wait()
+		synctest.Wait()
+		if count.Load() != 4 {
+			t.Fatalf("refresh probes %d", count.Load())
+		}
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+		if s, err := m.read(ctx, false); err != nil || s.State != "ready" || count.Load() != 5 {
+			t.Fatal(s, err, count.Load())
+		}
+		cancel()
+		jobs.Wait()
+		if _, err := m.read(t.Context(), true); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHubReaderCancellationDoesNotInterruptStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var jobs sync.WaitGroup
+		var m serviceMonitor
+		m.start(ctx, &jobs, func(ctx context.Context) grai.Status {
+			select {
+			case <-ctx.Done():
+				return grai.Status{State: "offline"}
+			case <-time.After(time.Second):
+				return grai.Status{State: "ready"}
+			}
+		})
+		reader, stop := context.WithCancel(ctx)
+		stop()
+		if _, err := m.read(reader, true); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if s, err := m.read(ctx, false); err != nil || s.State != "ready" {
+			t.Fatal(s, err)
+		}
+		cancel()
+		jobs.Wait()
+	})
+}

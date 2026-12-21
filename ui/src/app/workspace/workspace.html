@@ -48,7 +48,7 @@
             <span class="gw-status__dot"></span>
           }
           <span class="gw-status__label">{{
-            hub.state === 'ready' ? 'GRAI' : connecting ? 'Checking GRAI…' : 'GRAI offline'
+            hub.state === 'ready' ? 'GRAI' : connecting ? 'Checking GRAI…' : hub.state === 'authorization' ? 'GRAI access' : 'GRAI offline'
           }}</span></span
         ></button
       >
@@ -668,9 +668,6 @@
                         ? 'GateRook installs the CLI automatically. This preview simulates installation and indexing locally.'
                         : hub.message
                     }}</p>
-                    @if (hub.state === 'authorization') {
-                      <button class="gw-btn" (click)="probe(true)">Connect GateRook</button>
-                    }
                   </section>
                   <section class="gw-section"
                     ><h2 class="gw-section__title">Repository indexing</h2>
@@ -1450,14 +1447,16 @@
           ? 'GRAI ' + hub.version + ' · ' + hub.count + ' services'
           : connecting
             ? 'Checking'
-            : 'GRAI offline'
+            : hub.state === 'authorization' ? 'Access required' : 'GRAI offline'
       }}</span>
       @if (hub.state === 'authorization') {
-        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe(true)">Connect GateRook</button>
+        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="manage()">Open GRAI</button>
+      } @else {
+        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe()">{{
+          hub.state === 'ready' ? 'Refresh' : 'Retry'
+        }}</button>
       }
-      <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe()">{{
-        hub.state === 'ready' ? 'Refresh' : 'Retry'
-      }}</button></div
+    </div
     ></div
   >
 </ng-template>

@@ -64,7 +64,12 @@ interface Pull {
     NewTicket,
     TicketSettings,
   ],
-  host: { '(window:hashchange)': 'route()', '(window:keydown)': 'key($event)' },
+  host: {
+    '(window:hashchange)': 'route()',
+    '(window:keydown)': 'key($event)',
+    '(window:focus)': 'resumeDiscovery()',
+    '(window:online)': 'resumeDiscovery()',
+  },
 })
 export class Workspace {
   readonly theme = inject(ThemeService);
@@ -123,13 +128,18 @@ export class Workspace {
   private timer?: number;
   private reading = false;
   private again = false;
+  private checkingHub = false;
   constructor() {
     void this.boot();
     const refresh = window.setInterval(() => {
       if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
     }, 1400);
+    const status = window.setInterval(() => {
+      if (!document.hidden && this.state) void this.probe('background');
+    }, 10000);
     inject(DestroyRef).onDestroy(() => {
       window.clearInterval(refresh);
+      window.clearInterval(status);
       window.clearTimeout(this.timer);
     });
   }
@@ -137,7 +147,7 @@ export class Workspace {
     await this.attempt(async () => {
       await this.reload();
       void this.scan();
-      void this.probe();
+      void this.probe('initial');
       void this.tickets.refresh();
       if (!location.hash) {
         const legacy =
@@ -178,11 +188,17 @@ export class Workspace {
     this.scanning = false;
     this.change.markForCheck();
   }
-  async probe(connect = false) {
-    if (this.connecting) return;
-    this.connecting = true;
+  resumeDiscovery() {
+    if (this.state && !document.hidden) void this.probe('resume');
+  }
+  async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
+    if (this.checkingHub) return;
+    this.checkingHub = true;
+    this.connecting = reason === 'initial' || reason === 'retry';
     try {
-      this.hub = await request<Status>(connect ? 'services.connect' : 'services.status');
+      this.hub = await request<Status>(
+        reason === 'retry' || reason === 'resume' ? 'services.refresh' : 'services.status',
+      );
     } catch {
       this.hub = {
         state: 'offline',
@@ -190,6 +206,7 @@ export class Workspace {
         message: 'GRAI is offline. Check the local installation and retry.',
       };
     }
+    this.checkingHub = false;
     this.connecting = false;
     this.change.markForCheck();
   }
@@ -241,6 +258,7 @@ export class Workspace {
     });
   }
   afterTransfer() {
+    this.resumeDiscovery();
     void this.attempt(() => this.reload());
   }
   appAction = '';

@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { selectProfile } from '../src/workspace/profile.ts';
+import { rendererMethods } from '../src/workspace/renderer-methods.ts';
+
+test('renderer can inspect GRAI but cannot enroll a workspace client', () => {
+  const methods = new Set<string>(rendererMethods);
+  assert(methods.has('services.status'));
+  assert(methods.has('services.refresh'));
+  assert(!methods.has('services.connect'));
+  assert(!methods.has('private.services.start'));
+});
 
 test('workspace uses a stable development Keychain identity and a separate profile across launches', () => {
   const root = resolve('example', 'desktop');

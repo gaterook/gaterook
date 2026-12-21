@@ -52,6 +52,32 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+  it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {
+    const status = vi.fn(async () => ({
+      value: { state: 'authorization', version: '0.7.1', count: 0, message: 'Restore access in GRAI.' },
+    }));
+    const refresh = vi.fn(async () => ({
+      value: { state: 'ready', version: '0.7.1', count: 3, message: 'Enabled services are available.' },
+    }));
+    window.workspace!['services.status'] = status;
+    window.workspace!['services.refresh'] = refresh;
+    history.replaceState(null, '', '#settings/grai');
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(root.hub.state).toBe('authorization'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Open GRAI');
+    expect(fixture.nativeElement.textContent).not.toContain('Connect GateRook');
+    expect(status).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(root.hub.count).toBe(3));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledWith({});
+    fixture.destroy();
+    window.dispatchEvent(new Event('online'));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
   const claude: Agent = {
     id: 'claude-desktop',
     name: 'Claude Desktop',

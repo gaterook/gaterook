@@ -107,3 +107,84 @@ func TestPinnedRelease(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the actual macOS installer in an empty, owner-only home.
+// Only the disposable daemon uses the test keystore. No system installation,
+// login Keychain entry or IDE configuration is created by this test.
+func TestFreshAutomaticInstallation(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("GATEROOK_TEST_GRAI_DOWNLOAD") != "1" {
+		t.Skip("requires the signed macOS release and network access")
+	}
+	root, err := filepath.Abs("../../../ai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.MkdirTemp(root, "g-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	t.Setenv("HOME", home)
+	profile := filepath.Join(home, "workspace")
+	if err = os.Mkdir(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	defer cancel()
+	if err = ensure(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+	exe := privateCLI(profile)
+	first, err := os.Lstat(exe)
+	if err != nil || !privatePath(exe, 0) || !notarized(ctx, exe, pins[runtime.GOARCH]) {
+		t.Fatal("untrusted installation")
+	}
+	if !absent(filepath.Join(home, ".local")) || !absent(filepath.Join(home, ".grai")) {
+		t.Fatal("changed shared state during setup")
+	}
+	if err = ensure(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.Lstat(exe)
+	if err != nil || !os.SameFile(first, next) || first.ModTime() != next.ModTime() {
+		t.Fatal("replaced an installed CLI")
+	}
+	run := func(args ...string) error {
+		cmd := cli(ctx, exe, home, args...)
+		cmd.Env = append(cmd.Env, "GRAI_KEYSTORE=file", "GRAI_NO_AUTO_UPDATE=1", "GRAI_HOME="+filepath.Join(home, ".grai"))
+		return cmd.Run()
+	}
+	starts := 0
+	defer func() {
+		if starts > 0 {
+			if err := run("stop"); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	_, _, state := running(home, profile, true, func(s *localStatus) bool {
+		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
+	}, func() bool {
+		if run("daemon") != nil {
+			return false
+		}
+		starts++
+		return true
+	})
+	if state.State != "" || starts != 1 {
+		t.Fatal("startup", state)
+	}
+	for i := range 2 {
+		s := Probe(ctx, profile)
+		if s.State != "ready" || s.Count != 0 {
+			t.Fatal(i, s)
+		}
+	}
+	var grants []grant
+	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || !authorized(grants) {
+		t.Fatal("expected one workspace client")
+	}
+}
