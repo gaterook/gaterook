@@ -42,6 +42,7 @@ describe('Workspace', () => {
     TestBed.configureTestingModule({ imports: [Workspace], providers: [workspaceIcons()] });
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     delete window.workspace;
     history.replaceState(null, '', previous);
     send.mockClear();
@@ -52,6 +53,39 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+  it('shares one desktop titlebar between navigation and workspace actions', async () => {
+    vi.stubGlobal('workspaceTitlebar', true);
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(root.page).toBe('home'));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const bar = host.querySelector('.gw-titlebar')!;
+    expect(host.classList.contains('workspace-desktop')).toBe(true);
+    expect(host.querySelector('.gw-sidebar__header')).toBeNull();
+    expect(bar.querySelector('a[aria-label="GateRook home"]')?.getAttribute('href')).toBe('#home');
+    expect(bar.querySelector('.gw-truncate')?.textContent).toBe('Home');
+    const toggle = bar.querySelector<HTMLButtonElement>('[aria-controls="gw-sidebar"]')!;
+    toggle.click();
+    expect(host.querySelector('.gw-shell')?.hasAttribute('data-collapsed')).toBe(true);
+    expect(toggle.getAttribute('aria-label')).toBe('Expand sidebar');
+    bar.querySelector<HTMLButtonElement>('#workspace-search')!.click();
+    expect(root.dialog).toBe('Search workspace');
+    root.go('welcome');
+    await vi.waitFor(() => expect(root.page).toBe('welcome'));
+    fixture.detectChanges();
+    expect(toggle.closest('[hidden]')).not.toBeNull();
+    expect(bar.querySelector('[aria-label="Appearance"]')).not.toBeNull();
+  });
+  it('keeps navigation in the sidebar outside the desktop window', async () => {
+    const fixture = TestBed.createComponent(Workspace);
+    await vi.waitFor(() => expect(fixture.componentInstance.page).toBe('home'));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.classList.contains('workspace-desktop')).toBe(false);
+    expect(host.querySelectorAll('[aria-controls="gw-sidebar"]')).toHaveLength(1);
+    expect(host.querySelector('.gw-sidebar__header .gw-sidebar__toggle')).not.toBeNull();
+  });
   it('shows the workspace application version separately from the GRAI CLI version', async () => {
     snapshot.appVersion = '3.0.0';
     history.replaceState(null, '', '#settings/general');

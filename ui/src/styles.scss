@@ -5,6 +5,52 @@ gw-root {
   display: contents; // raw: structural, no token for a layout-transparent host
 }
 
+// The desktop workspace shares the top row with the native window controls.
+gw-root.workspace-desktop {
+  --workspace-titlebar-height: max(var(--gw-layout-titlebar-height), env(titlebar-area-height, 0px));
+
+  .gw-skip-link:focus-visible {
+    top: calc(var(--workspace-titlebar-height) + var(--gw-space-2));
+  }
+
+  .gw-shell.gw-studio:not([data-welcome]) {
+    grid-template-areas: 'titlebar titlebar' 'sidebar main';
+  }
+
+  .gw-shell.gw-studio .gw-titlebar {
+    height: var(--workspace-titlebar-height);
+    padding-inline: 0 var(--gw-space-2);
+
+    .gw-toolbar {
+      flex: none;
+      flex-wrap: nowrap;
+    }
+
+    // Collapsing the sidebar must not move its toggle or resize the window logo.
+    .gw-sidebar__toggle {
+      margin-inline-start: 0;
+    }
+
+    .gw-logo__name {
+      font-size: var(--gw-type-h2-size);
+      line-height: var(--gw-type-h2-line);
+      letter-spacing: var(--gw-type-h2-tracking);
+    }
+
+    @media (width < 960px) {
+      .gw-toolbar .gw-logo__name {
+        display: none;
+      }
+    }
+
+    // The compact kit layout clears the insets on both inner groups.
+    @media (width < 640px) {
+      padding-left: calc(var(--gw-space-1) + env(titlebar-area-x, 0px));
+      padding-right: calc(var(--gw-space-1) + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+    }
+  }
+}
+
 // Hosts that wrap several sibling blocks of the kit's markup (a page stub's header and empty state; a setup map's
 // description, chain and caption; a dialog component, whose closed <dialog> must not become a flex item with a
 // gap; the schema renderer's section, rows and fields, which sit in gw-form__rows): their children belong to the parent's flex column, with its gap, as in the kit.
