@@ -1,0 +1,18 @@
+import { join, resolve } from 'node:path';
+
+// Electron uses the application name for the macOS Safe Storage item.
+// Select it before readiness or session creation, together with its matching home.
+export function selectProfile(
+  app: { readonly isPackaged: boolean; setName(name: string): void },
+  bundleDir: string,
+  userHome: string,
+) {
+  if (app.isPackaged) {
+    app.setName('GateRook');
+    return join(userHome, '.gaterook');
+  }
+  // A preview key may belong to another Keychain identity. Never try it
+  // under this name or switch to the installed application's key on error.
+  app.setName('GateRook Workspace Dev');
+  return resolve(bundleDir, '../../.dev/workspace-dev');
+}

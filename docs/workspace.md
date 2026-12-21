@@ -11,7 +11,7 @@ npm ci
 npm run run:v3
 ```
 
-This development build stores its profile in `desktop/.dev/workspace-v3`. The operating system protects the storage key. If the profile cannot be unlocked, check key storage and whether another instance is open. Keep the key file and encrypted database together. Deleting the key prevents recovery. The Java build, default launcher, installed application and their data remain separate.
+This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. The Java build, default launcher, installed application and their data remain separate.
 
 1. Open **Settings → AI apps**. Choose the signed app and verify the account and execution channel. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. Check **Settings → GRAI**. GateRook can install the pinned, signed macOS CLI into a private directory. Confirm the initial client grant when prompted. Restore revoked permissions in GRAI. An existing installation needs a compatible running daemon.

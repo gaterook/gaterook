@@ -36,7 +36,7 @@ Under **Run → Edit Configurations**, create these **npm** configurations. For 
 | `GateRook: Run` | `run` | `run:v3` | Empty | None |
 | `GateRook: Demo` | `run` | `start` | `-- --demo --home ./desktop/.dev/idea-demo` | Run `GateRook: Build` |
 
-The v3 Run configuration builds the Go core, workspace UI and Electron bundle on every launch. Include Node and Go on the configuration PATH. It uses a separate `desktop/.dev/workspace-v3` profile. Keep legacy home arguments and the legacy before-launch task off this configuration.
+The v3 Run configuration builds the Go core, workspace UI and Electron bundle on every launch. Include Node and Go on the configuration PATH. It uses a separate `desktop/.dev/workspace-dev` profile. Keep legacy home arguments and the legacy before-launch task off this configuration.
 
 For Demo, add **Run Another Configuration → GateRook: Build** to **Before launch**. The full npm build produces the Java core, UI, and Electron bundle before starting the application. IDEA's Java **Build Project** action does not run this complete build.
 

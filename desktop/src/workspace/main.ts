@@ -9,6 +9,7 @@ import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.t
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { Core } from './core.ts';
+import { selectProfile } from './profile.ts';
 import { runnerAction, selectedApp } from './runner.ts';
 import { requestTransfer, verifyImportedTracker } from './transfer.ts';
 
@@ -48,7 +49,7 @@ if (
     if (chunk.toString() === 'quit\n') app.quit();
   });
 }
-const home = app.isPackaged ? join(homedir(), '.gaterook') : resolve(__dirname, '../../.dev/workspace-v3');
+const home = selectProfile(app, __dirname, homedir());
 mkdirSync(home, { recursive: true, mode: 0o700 });
 if (realpathSync(home) !== home) throw new Error('Invalid workspace location');
 if (app.isPackaged) {
