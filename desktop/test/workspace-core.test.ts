@@ -1,0 +1,72 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Core } from '../src/workspace/core.ts';
+
+// This opt-in boundary test uses the actual Go process with fresh, in-memory
+// test keys. It neither unlocks the developer profile nor starts any provider.
+test(
+  'workspace private transport, process restart and profile isolation',
+  {
+    skip: process.env['GATEROOK_TEST_CORE'] !== '1',
+    timeout: 180000,
+  },
+  async () => {
+    const root = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+    const scratch = join(root, 'ai');
+    mkdirSync(scratch, { recursive: true });
+    const dir = mkdtempSync(join(scratch, 'core-test-'));
+    const exe = join(dir, process.platform === 'win32' ? 'gaterook-core.exe' : 'gaterook-core');
+    const profile = randomUUID();
+    const key = randomBytes(32);
+    const launch = async (id: string) => {
+      const core = new Core();
+      try {
+        await core.start(dir, dir, key, id);
+        return core;
+      } catch (error) {
+        core.stop();
+        throw error;
+      }
+    };
+    let active: Core | undefined;
+    try {
+      execFileSync('go', ['build', '-trimpath', '-o', exe, './cmd/gaterook-core'], {
+        cwd: join(root, 'backend'),
+      });
+      writeFileSync(join(dir, 'core.sha256'), createHash('sha256').update(readFileSync(exe)).digest('hex'));
+      active = await launch(profile);
+      assert.equal(((await active.call('workspace.snapshot', {})) as { started: boolean }).started, false);
+      await active.call('workspace.welcome', {});
+      const update = { id: 'launch', draft: { text: 'Local persistence test', revision: 0, mode: 'manual' } };
+      assert.equal(await active.call('draft.save', update), 1);
+      await assert.rejects(active.call('draft.save', update), /STALE/);
+      await assert.rejects(active.call('workspace.snapshot', { unexpected: true }), /INVALID_INPUT/);
+      await assert.rejects(active.call('repository.branches', { id: 'unknown' }), /DENIED/);
+      await active.stop();
+      await assert.rejects(launch(randomUUID()), /INTEGRITY/);
+      active = await launch(profile);
+      const state = (await active.call('workspace.snapshot', {})) as {
+        started: boolean;
+        drafts: { launch: { text: string; revision: number } };
+      };
+      assert.equal(state.started, true);
+      assert.equal(state.drafts.launch.text, update.draft.text);
+      assert.equal(state.drafts.launch.revision, 1);
+      assert.equal(JSON.stringify(state).includes(key.toString('base64')), false);
+      await active.stop();
+      const db = readFileSync(join(dir, 'workspace', 'v1', 'workspace.db'));
+      assert.equal(db.includes(update.draft.text), false);
+      writeFileSync(join(dir, 'core.sha256'), '0'.repeat(64));
+      await assert.rejects(launch(profile), /INTEGRITY/);
+    } finally {
+      await active?.stop();
+      key.fill(0);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

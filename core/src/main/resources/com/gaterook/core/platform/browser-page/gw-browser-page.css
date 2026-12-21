@@ -56,7 +56,7 @@ table{border-collapse:collapse;border-spacing:0}
 .gw-btn{color:var(--gw-color-text-primary);background:var(--gw-color-bg-surface);border-color:var(--gw-color-border-strong)}
 .gw-btn:hover:not(:disabled):not([aria-disabled=true]){background:var(--gw-color-bg-raised)}
 .gw-btn:active:not(:disabled):not([aria-disabled=true]){background:var(--gw-color-bg-active)}
-.gw-btn[aria-pressed=true]{color:var(--gw-color-brand-fg);background:var(--gw-color-brand-subtle);border-color:var(--gw-color-brand-border);box-shadow:inset 0 calc(-1 * var(--gw-border-width-strong)) 0 var(--gw-color-brand-fg)}
+.gw-btn[aria-pressed=true]{color:var(--gw-color-brand-fg);background:var(--gw-color-brand-subtle);border-color:var(--gw-color-brand-border);font-weight:var(--gw-font-weight-semibold)}
 .gw-btn--primary{color:var(--gw-color-brand-on-solid);background:var(--gw-color-brand-solid);border-color:var(--gw-color-brand-solid)}
 .gw-btn--primary:hover:not(:disabled):not([aria-disabled=true]){background:var(--gw-color-brand-solid-hover);border-color:var(--gw-color-brand-solid-hover)}
 .gw-btn--primary:active:not(:disabled):not([aria-disabled=true]){background:var(--gw-color-brand-solid-active);border-color:var(--gw-color-brand-solid-active)}

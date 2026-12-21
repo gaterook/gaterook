@@ -1,0 +1,381 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, session } from 'electron';
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
+import methods from '../../../backend/contracts/desktop/v1/methods.json' with { type: 'json' };
+import { installBrowser } from './browser.ts';
+import { Core } from './core.ts';
+
+import {
+  findDangerousEnv,
+  findDangerousSwitches,
+  sanitizeEnvironment,
+  REFUSED_EXIT_CODE,
+} from '../main/switches.ts';
+
+const refused = [
+  ...findDangerousSwitches(process.argv, (name) => app.commandLine.hasSwitch(name), {
+    allowNoSandbox: false,
+  }),
+  ...findDangerousEnv(process.env),
+];
+sanitizeEnvironment(process.env);
+if (refused.length) process.exit(REFUSED_EXIT_CODE);
+const launchDir = process.env['GW_DEV_LAUNCH_DIR'];
+delete process.env['GW_DEV_LAUNCH_DIR'];
+delete process.env['GW_DEV_LAUNCH_CWD'];
+if (
+  process.platform === 'darwin' &&
+  !app.isPackaged &&
+  launchDir &&
+  dirname(launchDir) === tmpdir() &&
+  /^gw-dev-[a-zA-Z0-9]{6}$/.test(basename(launchDir))
+) {
+  process.on('exit', (code) => {
+    try {
+      writeFileSync(join(launchDir, 'exit-code'), String(code), { flag: 'wx', mode: 0o600 });
+    } catch {
+      /* The launcher closed first. */
+    }
+  });
+  process.stdin.on('data', (chunk: Buffer) => {
+    if (chunk.toString() === 'quit\n') app.quit();
+  });
+}
+const home = resolve(__dirname, '../../.dev/workspace-v3');
+mkdirSync(home, { recursive: true, mode: 0o700 });
+if (realpathSync(home) !== home) throw new Error('Invalid workspace location');
+app.setPath('userData', join(home, 'electron'));
+app.enableSandbox();
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+const core = new Core();
+async function key() {
+  const path = join(home, 'profile.key');
+  if (
+    !(await safeStorage.isAsyncEncryptionAvailable()) ||
+    (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+  )
+    throw new Error('INTEGRITY');
+  if (!existsSync(path)) {
+    if (existsSync(join(home, 'workspace', 'v1', 'workspace.db'))) throw new Error('INTEGRITY');
+    writeFileSync(
+      path,
+      await safeStorage.encryptStringAsync(
+        JSON.stringify({ profile: randomUUID(), key: randomBytes(32).toString('base64') }),
+      ),
+      { flag: 'wx', mode: 0o600 },
+    );
+  }
+  if (!lstatSync(path).isFile()) throw new Error('INTEGRITY');
+  return JSON.parse((await safeStorage.decryptStringAsync(readFileSync(path))).result) as {
+    profile: string;
+    key: string;
+  };
+}
+async function trackerToken(args: Record<string, unknown>) {
+  const { provider, host, scope, email } = args;
+  if (process.platform !== 'darwin') throw new Error('INCOMPATIBLE');
+  if (
+    typeof host !== 'string' ||
+    typeof scope !== 'string' ||
+    typeof email !== 'string' ||
+    !/^[\w., /-]{1,512}$/.test(scope) ||
+    !/^[a-zA-Z0-9._+@-]{0,254}$/.test(email) ||
+    !(
+      (provider === 'github' && host === 'github.com') ||
+      (provider === 'jira' && /^[a-z0-9-]+\.atlassian\.net$/.test(host))
+    )
+  )
+    throw new Error('DENIED');
+  const script =
+    'on run argv\nreturn text returned of (display dialog (item 1 of argv) with title "GateRook" default answer "" with hidden answer buttons {"Cancel", "Verify"} default button "Verify" cancel button "Cancel")\nend run';
+  try {
+    const { stdout } = await promisify(execFile)(
+      '/usr/bin/osascript',
+      ['-e', script, '--', 'Enter a token to verify ' + host + ' ' + email + '\nScopes: ' + scope],
+      { timeout: 120000, maxBuffer: 8192 },
+    );
+    return { provider, host, scope, email, token: stdout.trim() };
+  } catch {
+    throw new Error('CANCELLED');
+  }
+}
+async function launch() {
+  const credentials = await key();
+  const storage = Buffer.from(credentials.key, 'base64');
+  try {
+    await core.start(__dirname, home, storage, credentials.profile);
+  } finally {
+    storage.fill(0);
+  }
+  protocol.handle('app', (req) => serveUi(join(__dirname, 'ui'), routeAppUrl(new URL(req.url))));
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 880,
+    minWidth: 780,
+    minHeight: 560,
+    title: 'GateRook',
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      preload: join(__dirname, 'preload.cjs'),
+    },
+  });
+  const wc = win.webContents;
+  let ids = new Set<string>();
+  let publication:
+    | {
+        preview: string;
+        pull: {
+          scope: string;
+          account: string;
+          title: string;
+          body: string;
+          draft: boolean;
+          head: string;
+          headSHA: string;
+          base: string;
+          baseSHA: string;
+        };
+      }
+    | undefined;
+  const controls = installBrowser(win, home, (id) => ids.has(id), core);
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.on('will-attach-webview', (e) => e.preventDefault());
+  ipcMain.handle('workspace:drop', async (event, path: unknown) => {
+    const valid = () =>
+      !win.isDestroyed() &&
+      event.sender === wc &&
+      event.senderFrame === wc.mainFrame &&
+      isAppPage(wc.getURL());
+    if (!valid() || typeof path !== 'string' || !path || path !== resolve(path) || /[\x00-\x1f]/.test(path))
+      return { error: 'DENIED' };
+    const choice = await dialog.showMessageBox(win, {
+      message: 'Allow GateRook to inspect this repository?',
+      detail: path,
+      buttons: ['Cancel', 'Choose folder'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice.response !== 1 || !valid()) return { error: 'CANCELLED' };
+    try {
+      return { value: await core.call('repository.pick', { path }) };
+    } catch {
+      return { error: 'DENIED' };
+    }
+  });
+  for (const method of Object.keys(methods) as (keyof typeof methods)[]) {
+    if (method.startsWith('private.')) continue;
+    ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
+      const valid = () =>
+        !win.isDestroyed() &&
+        event.sender === wc &&
+        event.senderFrame === wc.mainFrame &&
+        isAppPage(wc.getURL());
+      try {
+        if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))
+          throw new Error('DENIED');
+        let data: object = input;
+        if (
+          [
+            'run.stop',
+            'agent.disconnect',
+            'agent.connect',
+            'integration.begin',
+            'integration.disconnect',
+            'services.connect',
+          ].includes(method)
+        )
+          await controls.revoke();
+        if (method === 'agent.locate') {
+          const choice = await dialog.showOpenDialog(win, {
+            properties: ['openFile'],
+            title: 'Select the installed coding app',
+          });
+          if (choice.canceled || !choice.filePaths[0]) throw new Error('CANCELLED');
+          data = { id: input['id'], path: choice.filePaths[0] };
+        }
+        if (method === 'repository.pick' || method === 'context.pick') {
+          const selection = await dialog.showOpenDialog(win, {
+            properties: method === 'repository.pick' ? ['openDirectory'] : ['openFile', 'multiSelections'],
+            title:
+              method === 'repository.pick'
+                ? 'Choose a Git repository'
+                : 'Choose text files to share with the selected agent',
+          });
+          if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
+          data =
+            method === 'repository.pick' ? { path: selection.filePaths[0] } : { paths: selection.filePaths };
+        }
+        if (method === 'integration.begin') data = await trackerToken(input);
+        if (method === 'pull.create') {
+          if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
+          const { pull: p } = publication;
+          publication = undefined;
+          const answer = await dialog.showMessageBox(win, {
+            message: 'Open a ' + (p.draft ? 'draft ' : '') + 'pull request as ' + p.account + '?',
+            detail: [
+              p.scope,
+              p.head + ' (' + p.headSHA + ') → ' + p.base + ' (' + p.baseSHA + ')',
+              p.title,
+              p.body,
+            ].join('\n'),
+            buttons: ['Cancel', 'Create pull request'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (answer.response !== 1) throw new Error('CANCELLED');
+        }
+        if (method === 'repository.index') {
+          const { id, enabled } = input;
+          if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('INVALID_INPUT');
+          if (enabled) {
+            const directory = await core.call('private.repository.path', { id });
+            const choice = await dialog.showMessageBox(win, {
+              message: 'Allow indexing for ' + JSON.stringify(directory) + '?',
+              detail:
+                'GateRook reads committed file names from Git. It saves the index in the encrypted workspace database on this computer. File contents are excluded. Disable indexing to stop reads and hide results.',
+              buttons: ['Cancel', 'Allow indexing'],
+              defaultId: 0,
+              cancelId: 0,
+            });
+            if (choice.response !== 1) throw new Error('CANCELLED');
+          }
+          data = { id, enabled };
+        }
+        if (method === 'run.start') {
+          // Reconstruct using exact spellings. JSON keys accepted case-insensitively
+          // by the core must never bypass a native confirmation.
+          const fields = [
+            'id',
+            'revision',
+            'draftID',
+            'draftRevision',
+            'agent',
+            'mode',
+            'model',
+            'effort',
+            'project',
+            'projectRevision',
+            'ticket',
+            'text',
+            'files',
+            'base',
+            'head',
+            'checkouts',
+          ];
+          if (
+            !Object.keys(input).every((k) => fields.includes(k)) ||
+            !['auto', 'manual'].includes(String(input['mode']))
+          )
+            throw new Error('INVALID_INPUT');
+          const rows = input['checkouts'] ?? [];
+          if (!Array.isArray(rows) || rows.length > 16) throw new Error('INVALID_INPUT');
+          const checkouts = rows.map((r) => {
+            if (
+              !r ||
+              typeof r.id !== 'string' ||
+              typeof r.base !== 'string' ||
+              typeof r.head !== 'string' ||
+              typeof r.direct !== 'boolean'
+            )
+              throw new Error('INVALID_INPUT');
+            return { id: r.id, base: r.base, head: r.head, direct: r.direct };
+          });
+          const direct = checkouts.filter((c) => c.direct);
+          const automatic = input['mode'] === 'auto';
+          if (direct.length || automatic) {
+            const names = await Promise.all(
+              direct.map(
+                async (c) =>
+                  JSON.stringify(await core.call('private.repository.path', { id: c.id })) +
+                  ' · ' +
+                  JSON.stringify(c.base),
+              ),
+            );
+            const choice = await dialog.showMessageBox(win, {
+              message: direct.length
+                ? 'Allow direct edits in the original folders?'
+                : 'Allow automatic text edits in isolated worktrees?',
+              detail: [
+                ...names,
+                automatic
+                  ? 'The agent can edit text without asking again during this run.'
+                  : 'Each edit requires your approval.',
+              ].join('\n'),
+              buttons: ['Cancel', 'Allow edits'],
+              defaultId: 0,
+              cancelId: 0,
+            });
+            if (choice.response !== 1) throw new Error('CANCELLED');
+          }
+          data = { ...input, checkouts, directConfirmed: direct.length > 0 };
+        }
+        if (method === 'run.stop') {
+          const choice = await dialog.showMessageBox(win, {
+            message: 'Stop this run?',
+            detail: 'Changes already made will be kept.',
+            buttons: ['Cancel', 'Stop'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (choice.response !== 1) throw new Error('CANCELLED');
+        }
+        if (method === 'services.connect' || method === 'agent.connect' || method === 'review.execute') {
+          const message =
+            method === 'services.connect'
+              ? 'Authorize GateRook as a GRAI client on default?'
+              : method === 'agent.connect'
+                ? 'Connect this coding app to GateRook?'
+                : 'Fast-forward the original checkout to the reviewed commit?';
+          const answer = await dialog.showMessageBox(win, {
+            message,
+            detail:
+              method === 'services.connect'
+                ? 'All managed agents can discover enabled services under your GRAI policies.'
+                : String(input['id'] ?? '').slice(0, 80),
+            buttons: ['Cancel', 'Continue'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (answer.response !== 1) throw new Error('CANCELLED');
+        }
+        if (!valid()) throw new Error('DENIED');
+        const value = await core.call(method, data);
+        if (method === 'pull.preview') publication = value as typeof publication;
+        if (method === 'workspace.snapshot')
+          ids = new Set((value as { runs: { id: string }[] }).runs.map((r) => r.id));
+        return { value };
+      } catch (e) {
+        return { error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE' };
+      }
+    });
+  }
+  await win.loadURL(APP_URL);
+}
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('before-quit', () => core.stop());
+  app.on('window-all-closed', () => app.quit());
+  app
+    .whenReady()
+    .then(launch)
+    .catch(() => {
+      dialog.showErrorBox(
+        'GateRook',
+        'Could not unlock or start the workspace. Check OS key storage, the local build and other running instances.',
+      );
+      app.quit();
+    });
+}

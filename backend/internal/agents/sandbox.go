@@ -1,0 +1,106 @@
+package agents
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// An isolated provider sees its own profile and a clean scratch directory.
+// Only the Go file tools can touch a selected checkout. No project configuration
+// or user's shell, home, agent socket, helper or MCP config is inherited.
+const profile = `(version 1)
+(deny default)
+(import "system.sb")
+(allow process-exec (literal (param "BINARY")))
+(allow file-read* file-map-executable (literal (param "BINARY")))
+(allow file-read* file-write* (subpath (param "PROFILE")) (subpath (param "WORK")))
+(allow file-read* (subpath "/private/etc/ssl") (literal "/private/etc/localtime"))
+(allow file-read-metadata (path-ancestors (param "PROFILE")) (path-ancestors (param "WORK")) (path-ancestors (param "BINARY")))
+(allow sysctl-read)
+(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer"))
+(allow network-outbound (remote ip "localhost:%d"))
+`
+
+// Provide only TLS tunnels to the selected provider. The operating system
+// prevents the managed process from connecting directly to arbitrary hosts.
+func proxy(ctx context.Context) (string, int, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", 0, unavailable
+	}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 8192,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect || !permittedHost(r.Host) || r.RequestURI != r.Host {
+				http.Error(w, "Denied", 403)
+				return
+			}
+			dialer := net.Dialer{Timeout: 10 * time.Second}
+			up, err := dialer.DialContext(ctx, "tcp", r.Host)
+			if err != nil {
+				http.Error(w, "Unavailable", 502)
+				return
+			}
+			defer up.Close()
+			client, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer client.Close()
+			stop := context.AfterFunc(ctx, func() { up.Close(); client.Close() })
+			defer stop()
+			if _, err := io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+				return
+			}
+			go func() { io.Copy(up, rw); up.Close() }()
+			io.Copy(client, up)
+		}),
+	}
+	go srv.Serve(l)
+	context.AfterFunc(ctx, func() { srv.Close() })
+	return "http://" + l.Addr().String(), l.Addr().(*net.TCPAddr).Port, nil
+}
+
+func permittedHost(h string) bool {
+	switch strings.ToLower(h) {
+	case "chatgpt.com:443", "api.openai.com:443", "auth.openai.com:443":
+		return true
+	}
+	return false
+}
+
+func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
+	if err := checkProfile(dir); err != nil {
+		return nil, err
+	}
+	scratch, err := os.MkdirTemp("", "gaterook-codex-*")
+	if err != nil {
+		return nil, unavailable
+	}
+	scratch, err = filepath.EvalSymlinks(scratch)
+	if err != nil {
+		return nil, unavailable
+	}
+	context.AfterFunc(ctx, func() { os.RemoveAll(scratch) })
+	addr, port, err := proxy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-D", "BINARY=" + exe, "-D", "WORK=" + scratch, "-D", "PROFILE=" + dir, "-p", fmt.Sprintf(profile, port), exe, "app-server", "--stdio", "-c", `cli_auth_credentials_store="file"`, "-c", "project_root_markers=[]", "-c", `web_search="disabled"`}
+	for _, name := range []string{"apps", "plugins", "shell_tool", "shell_snapshot", "unified_exec", "in_app_browser", "in_app_local_automation"} {
+		args = append(args, "--disable", name)
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
+	cmd.Dir = scratch
+	cmd.Env = []string{"HOME=" + scratch, "CODEX_HOME=" + dir, "TMPDIR=" + scratch, "PATH=/usr/bin:/bin", "HTTPS_PROXY=" + addr, "HTTP_PROXY=" + addr}
+	cmd.WaitDelay = time.Second
+	return cmd, nil
+}

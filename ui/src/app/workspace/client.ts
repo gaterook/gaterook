@@ -1,0 +1,34 @@
+interface Response {
+  value?: unknown;
+  error?: string;
+}
+declare global {
+  interface Window {
+    workspace?: Record<string, (input: object) => Promise<Response>>;
+  }
+}
+const errors: Record<string, string> = {
+  DENIED: 'Access denied. Check the account, repository and permissions.',
+  STALE: 'This changed while you were working. Refresh and review it again.',
+  CONFLICT: 'A conflicting change was found. Refresh before trying again.',
+  EXPIRED: 'The selection expired. Choose it again.',
+  BUSY: 'This operation is busy. Try again shortly.',
+  INTEGRITY: 'The record could not be verified. Check the workspace profile.',
+  CANCELLED: 'Cancelled.',
+  INVALID_INPUT: 'Check the selected values and try again.',
+  AUTH_REQUIRED: 'Reconnect this account in Settings.',
+  LIMIT: 'The response is too large. Narrow the selection.',
+  RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
+  INCOMPATIBLE: 'This action is unavailable on this system.',
+  OUTCOME_UNKNOWN: 'The result is unknown. Check the destination before trying again.',
+};
+export async function request<T>(method: string, input: object = {}): Promise<T> {
+  const api = window.workspace;
+  if (!api || !Object.hasOwn(api, method)) throw new Error('Open the GateRook workspace desktop build.');
+  const r = await api[method](input);
+  if (r.error)
+    throw Object.assign(new Error(errors[r.error] ?? 'Unavailable. Check the application and connection.'), {
+      code: r.error,
+    });
+  return r.value as T;
+}

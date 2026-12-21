@@ -1,0 +1,135 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { provideKitIcons } from '../../kit/icons';
+import { AccessBanner, BrowserSettings, WorkspaceBrowser } from './browser';
+
+const state = {
+  enabled: true,
+  unavailable: null,
+  profiles: [{ id: 'example', browser: 'Example', profile: 'Test' }],
+  sites: [],
+  excluded: ['hidden.example'],
+  computer: null,
+};
+const sites = ['first.example', 'second.example', 'hidden.example'].map((site, i) => ({
+  site,
+  cookies: 1,
+  storage: 2,
+  excluded: i === 2,
+  imported: i === 1,
+}));
+
+describe('Workspace browser', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps every eligible site in review while filtering, and never imports until confirmed', async () => {
+    const call = vi.fn(async (action: string) => ({ value: action === 'sites' ? sites : state }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(BrowserSettings);
+    f.detectChanges();
+    await f.whenStable();
+    const settings = f.componentInstance;
+    await vi.waitFor(() => expect(settings.state()).toEqual(state));
+    settings.profile.set('example');
+    await settings.act('sites');
+    settings.query.set('first');
+    expect(settings.visible().map((s) => s.site)).toEqual(['first.example']);
+    settings.review.set(true);
+    f.detectChanges();
+    const rows = f.nativeElement.querySelectorAll('#signin-review li') as NodeListOf<HTMLElement>;
+    expect(rows.length).toBe(2);
+    expect(rows[0].textContent).toContain('New');
+    expect(rows[1].textContent).toContain('Replace');
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'sites']);
+    settings.review.set(false);
+    expect(settings.query()).toBe('first');
+  });
+
+  it('checks domain boundaries and rejects a duplicate rule before invoking the desktop', async () => {
+    const call = vi.fn(async () => ({ value: state }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(BrowserSettings);
+    f.detectChanges();
+    await f.whenStable();
+    const settings = f.componentInstance;
+    await vi.waitFor(() => expect(settings.state()).toEqual(state));
+    settings.exclude('sub.HIDDEN.example.');
+    expect(settings.error()).toContain('already excluded');
+    settings.exclude('https://other.example');
+    expect(settings.error()).toContain('protocol');
+    expect(call).toHaveBeenCalledTimes(1);
+    settings.exclude('nothidden.example');
+    expect(call).toHaveBeenLastCalledWith('exclude', { domain: 'nothidden.example' });
+  });
+
+  it('keeps Stop available while collapsed and isolates the banner by run', async () => {
+    const call = vi.fn(async (name: string, payload: { runId: string }) => ({
+      value:
+        name === 'shareState' && payload.runId === 'one'
+          ? {
+              kind: 'tab',
+              agent: 'Example',
+              label: 'https://preview.example',
+              connected: true,
+              expires: Date.now() + 60000,
+            }
+          : null,
+    }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(AccessBanner);
+    f.componentRef.setInput('runId', 'one');
+    f.detectChanges();
+    await f.componentInstance.refresh();
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('[data-web="stop-share"]').textContent).toContain('Stop sharing');
+    f.componentRef.setInput('runId', 'two');
+    f.detectChanges();
+    expect(f.nativeElement.textContent).not.toContain('preview.example');
+    f.componentRef.setInput('runId', 'one');
+    f.detectChanges();
+    await f.componentInstance.refresh();
+    await f.componentInstance.stop();
+    expect(call).toHaveBeenLastCalledWith('revoke', { runId: 'one' });
+    expect(f.componentInstance.share()).toBeNull();
+  });
+
+  it('binds every call to the run and adjusts the pane using the keyboard', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const call = vi.fn(async () => ({
+      value: { current: 'one', tabs: [{ id: 'one', title: 'Welcome' }], address: 'https://example.org/' },
+    }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(WorkspaceBrowser);
+    f.componentRef.setInput('runId', 'r1');
+    f.detectChanges();
+    const pane = f.componentInstance;
+    await pane.action('new');
+    expect(call).toHaveBeenCalledWith('new', { runId: 'r1' });
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('[aria-current="page"]').textContent).toContain('Welcome');
+    for (const [key, width] of [
+      ['End', 65],
+      ['ArrowLeft', 65],
+      ['Home', 35],
+      ['ArrowLeft', 37],
+      ['Enter', 53],
+    ] as const) {
+      pane.key(new KeyboardEvent('keydown', { key }));
+      expect(pane.split()).toBe(width);
+    }
+    f.destroy();
+    expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
+  });
+});

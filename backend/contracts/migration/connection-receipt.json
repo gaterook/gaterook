@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "migrationId": "migration-3",
+  "sourceNamespace": "installation-A",
+  "planRef": "plan-7",
+  "mappingRevision": "map-1",
+  "targetInstanceRef": "instance-B",
+  "endpoint": "default",
+  "endpointId": "ep_default",
+  "counts": {
+    "inventory": 6, "active": 1, "disabled": 1, "needs_action": 1,
+    "already_mapped": 1, "blocked": 1, "explicitly_excluded": 1,
+    "renamed": 1, "errors": 1
+  },
+  "rows": [
+    {
+      "sourceKind": "connection", "sourceId": "c1", "sourceVersion": "4",
+      "target": { "id": "cn_A", "version": "1" },
+      "safeName": "orders-db-k3", "renamed": true, "type": "postgres", "environment": "prod",
+      "credentials": { "class": "local", "count": 1 },
+      "controls": { "policyRef": "policy-A", "read": "review", "write": "deny" },
+      "disposition": "active", "reason": "none", "remediation": "none", "probe": "verified"
+    },
+    {
+      "sourceKind": "connection", "sourceId": "c2", "sourceVersion": "7",
+      "target": { "id": "cn_B", "version": "1" },
+      "safeName": "cache", "renamed": false, "type": "redis", "environment": "stage",
+      "credentials": { "class": "local", "count": 1 },
+      "controls": { "policyRef": "policy-B", "read": "deny", "write": "deny" },
+      "disposition": "disabled", "reason": "source_disabled", "remediation": "review_access", "probe": "untested"
+    },
+    {
+      "sourceKind": "connection", "sourceId": "c5", "sourceVersion": "3",
+      "target": { "id": "cn_C", "version": "1" },
+      "safeName": "service-catalog", "renamed": false, "type": "mcp-server", "environment": "stage",
+      "credentials": { "class": "local", "count": 1 },
+      "controls": { "policyRef": "policy-C", "read": "deny", "write": "deny" },
+      "disposition": "needs_action", "reason": "sign_in_required", "remediation": "reconnect", "probe": "untested"
+    },
+    {
+      "sourceKind": "connection", "sourceId": "c3", "sourceVersion": "2",
+      "target": { "id": "cn_D", "version": "2" },
+      "safeName": "metrics", "renamed": false, "type": "prometheus", "environment": "dev",
+      "credentials": { "class": "none", "count": 0 },
+      "controls": { "policyRef": "policy-D", "read": "allow", "write": "deny" },
+      "disposition": "already_mapped", "priorDisposition": "active",
+      "reason": "none", "remediation": "none", "probe": "untested"
+    },
+    {
+      "sourceKind": "connection", "sourceId": "c4", "sourceVersion": "1",
+      "target": null, "safeName": "queue", "renamed": false, "type": "rabbitmq", "environment": "stage",
+      "credentials": { "class": "local", "count": 1 },
+      "controls": { "policyRef": "policy-E", "read": "deny", "write": "deny" },
+      "disposition": "blocked", "reason": "unsupported_type", "remediation": "install_capability", "probe": "untested"
+    },
+    {
+      "sourceKind": "connection", "sourceId": "c6", "sourceVersion": "5",
+      "target": null, "safeName": "build-host", "renamed": false, "type": "ssh", "environment": "dev",
+      "credentials": { "class": "local", "count": 1 },
+      "controls": { "policyRef": "policy-F", "read": "deny", "write": "deny" },
+      "disposition": "explicitly_excluded", "reason": "user_excluded", "remediation": "include_on_retry", "probe": "untested"
+    }
+  ]
+}

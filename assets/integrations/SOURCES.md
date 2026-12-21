@@ -884,3 +884,20 @@ The PNG files are the downloaded or extracted bytes, unmodified, and passed a de
 original geometry, colours, proportions and metadata, with no scripts, event handlers, embedded foreign content,
 embedded raster images or remote references. Cards show each one with the service's plain name on a light plate in
 every theme, never recoloured.
+
+## Workspace coding apps
+
+These marks identify the five apps in the workspace preview. Each belongs to its
+respective owner. The vendor application artwork is reproduced intact for
+identification, without endorsement or a transfer of rights. The app icon
+renditions come from the vendor's macOS icon sets. They retain their original
+colours, shadows and margins. Application resource paths below are relative to
+`Contents/Resources`.
+
+| File | Owner and source |
+| --- | --- |
+| `claude-desktop.png` | 2025 Anthropic PBC. Claude 19.39161.4, `electron.icns`, 128 × 128 rendition. |
+| `codex.png` | OpenAI. ChatGPT 26.1215.41732, `icon-codex-light.png`. |
+| `antigravity.png` | Copyright © 2026 Google. Antigravity 2.42.0, `icon.icns`, 128 × 128 rendition. |
+| `cursor.png` | Copyright © 2026 Anysphere. All rights reserved. Cursor 3.35.11, `Cursor.icns`, 128 × 128 rendition. |
+| `github-copilot.svg` | GitHub [Primer Octicons, copilot-24](https://github.com/primer/octicons/blob/main/icons/copilot-24.svg), [MIT license](LICENSE-Octicons.md). |

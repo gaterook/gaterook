@@ -14,7 +14,8 @@
     "test": "ng test --watch=false",
     "dev": "node scripts/dev.mjs",
     "sync-assets": "node ../scripts/sync-ui-assets.mjs",
-    "postinstall": "node ../scripts/prepare-editor.mjs"
+    "postinstall": "node ../scripts/prepare-editor.mjs",
+    "build:v3": "ng build --configuration production,workspace"
   },
   "dependencies": {
     "@angular/common": "^22.2.0",

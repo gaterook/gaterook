@@ -1,0 +1,22 @@
+id,feature,decision,handoff_lines,work,bounds
+P01,Embedded task browser and dev servers,Approved,107-109 472-486 515-522,W08 W10,Separate run partitions and immediate manual browsing. Agent access needs fresh origin and run consent. Revoking agent access preserves manual browsing. No unrestricted script execution or server control.
+P02,Authenticated session import,Approved,107-109 488-495 515-522,W08 W10,"Protected local browser copies only. Confirm every eligible site, recheck exclusions across profiles and prevent reactivation when removing a rule. No grant follows from import."
+P03,Personal browser tab control,Approved,497-503 515-522,W08 W10,"Single-use extension pairing for one selected HTTPS document. Visible scope and stop. End by two minutes, navigation, turn or popup closure. No credential export."
+P04,Computer and window control,Approved,505-522,W08 W10,Check native permissions independently and require a separate application grant for the current run. Exclude protected apps. Stop on revocation or process change.
+P05,Integrated test runner,Undecided,,,Dev and Production checklists stay manual. Developers can still request permitted commands in ordinary coding work.
+P06,Evidence library and reports,Undecided,,,Save checklist progress and revision identity only. No automatic capture or publication.
+P07,TurboCode and worker delegation,Undecided,,,Independent attempts on a ticket still work. No automatic delegation or worker controls.
+P08,Advanced planning and review workflows,Undecided,,,Keep supplied plan progress and editable Code review prompts. No additional review gates.
+P09,Skills and recommendations,Undecided,,,"No skill catalog, retrieval or implicit instruction injection."
+P10,Repository memory and workflow notes,Approved,366-400 544-556,W06 W10 W12,"Expose only approved repository notes to the verified recipient. Recheck scope, revision, deletion and freshness before reuse. Preserve attribution across handoff."
+P11,Message queue and advanced run actions,Approved,372-400 544-556,W06 W10,"Bind queued messages to the intended recipient. Order, deduplicate, edit, cancel and reconcile by identity. Confirm discard separately."
+P12,Reply completion and grouped questions,Approved,396-400 544-556,W06 W10,Keep grouped questions and suggestions bound to a live question. Tab inserts an editable suggestion. Sending requires a separate action.
+P13,"Usage, context limits and costs",Approved,449-470,W06 W08 W10 W12,"Separate plan quota, context snapshots and cumulative costs by account. Deduplicate counters and distinguish unavailable charges from measured zero. Preserve historical source counters."
+P14,Additional tracker capabilities,Undecided,,,"Use the designed Jira and GitHub fields, filters and live permissions. Preserve unsupported bindings without silently redirecting them. Starting a run leaves tracker status unchanged."
+P15,Delivery automation and merge queues,Undecided,,,"Keep local Merge to, PR operations and manual checks. No automated deployment."
+P16,AI app installation and extra profiles,Undecided,,,"The v3 apps keep Scan, Locate, Connect, account selection, sign-in recovery and Disconnect. The automatic GRAI CLI installation is independent."
+P17,History tools and extra settings,Undecided,,,"Keep durable conversations, draft recovery, v3 settings, theme and the bell. Historical backups remain permanently outside scope."
+P18,Former gateway administration screens,Undecided,,,"The old firewall map, connector editor, secrets manager, teams, tunnels, notifications and generic administration API leave GateRook. GRAI owns services and future sharing."
+P19,Additional Git controls,Approved,262-275 422-435 544-556,W07 W10 W11,"Recheck repository, authorization, actual heads and uncommitted work. Require distinct confirmation before destructive operations. Never infer an agent grant."
+P20,Extended context and attachments,Undecided,,,"Keep v3 file attachments, ticket context, Jira screenshots and run repository controls."
+P21,External openers,Undecided,,,"Keep verified provider sign-in, supported rich-text links and GitHub PR navigation. No general-purpose launcher."

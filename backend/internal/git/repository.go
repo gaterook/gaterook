@@ -1,0 +1,335 @@
+// Package git owns the narrow local repository boundary. It accepts native,
+// previously granted roots and pinned commits, never command strings.
+package git
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+type Repository struct {
+	Root     string            `json:"-"`
+	Branch   string            `json:"branch"`
+	Head     string            `json:"head"`
+	Branches []string          `json:"branches"`
+	Heads    map[string]string `json:"heads"`
+	Dirty    bool              `json:"dirty"`
+	common   string
+}
+
+type Diff struct {
+	Patch     string `json:"patch"`
+	Digest    string `json:"digest"`
+	Truncated bool   `json:"truncated"`
+}
+
+var (
+	writers      sync.Mutex
+	object       = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+	unsafeConfig = regexp.MustCompile(`^(?:include(?:if)?\.|filter\.|diff\..*\.(?:command|textconv)$|merge\..*\.driver$|extensions\.(?:worktreeconfig|partialclone)$|core\.(?:worktree|gitproxy|sshcommand|alternaterefscommand)$|remote\..*\.promisor$)`)
+	invalid      = errors.New("Select an existing Git checkout with a local branch and safe Git settings.")
+	stale        = errors.New("The repository or selected revision changed. Review the changes again.")
+)
+
+type limitBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.max-b.buf.Len() {
+		return 0, errors.New("git output exceeds the review limit")
+	}
+	return b.buf.Write(p)
+}
+
+func command(ctx context.Context, dir string, args ...string) (string, error) {
+	return indexed(ctx, dir, "", args...)
+}
+func indexed(ctx context.Context, dir, index string, args ...string) (string, error) {
+	executable := "/usr/bin/git"
+	if runtime.GOOS == "windows" {
+		executable = `C:\Program Files\Git\cmd\git.exe`
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	flags := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "submodule.recurse=false", "-c", "commit.gpgSign=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false", "-c", "diff.external="}
+	cmd := exec.CommandContext(ctx, executable, append(flags, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1"}
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	out := &limitBuffer{max: 32 << 20}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return "", errors.New("Local Git operation failed. Check the repository, branch and working tree.")
+	}
+	return out.buf.String(), nil
+}
+
+func rootPath(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") {
+		return false
+	}
+	actual, err := filepath.EvalSymlinks(path)
+	return err == nil && actual == path
+}
+
+func Inspect(ctx context.Context, path string) (Repository, error) {
+	return inspect(ctx, path, true)
+}
+
+// Index probes must never ask Git to inspect the contents of working files.
+func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, error) {
+	var r Repository
+	if !rootPath(path) {
+		return r, invalid
+	}
+	marker, err := os.Lstat(filepath.Join(path, ".git"))
+	if err != nil || (!marker.IsDir() && !marker.Mode().IsRegular()) {
+		return r, invalid
+	}
+	get := func(args ...string) string {
+		out, err := command(ctx, path, args...)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSuffix(out, "\n")
+	}
+	if get("rev-parse", "--show-toplevel") != path {
+		return r, invalid
+	}
+	common := get("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if !rootPath(common) || filepath.Base(common) != ".git" {
+		return r, invalid
+	}
+	gitDir := get("rev-parse", "--absolute-git-dir")
+	if marker.IsDir() {
+		if common != filepath.Join(path, ".git") || gitDir != common {
+			return r, invalid
+		}
+	} else {
+		if !rootPath(gitDir) || filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
+			return r, invalid
+		}
+		b, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		if err != nil || strings.TrimSuffix(string(b), "\n") != filepath.Join(path, ".git") {
+			return r, invalid
+		}
+	}
+	config, err := command(ctx, path, "config", "--local", "--no-includes", "--null", "--name-only", "--list")
+	if err != nil {
+		return r, invalid
+	}
+	for _, key := range strings.Split(config, "\x00") {
+		if unsafeConfig.MatchString(strings.ToLower(key)) {
+			return r, invalid
+		}
+	}
+	branch := get("symbolic-ref", "--short", "HEAD")
+	head := get("rev-parse", "--verify", "HEAD^{commit}")
+	if branch == "" || !object.MatchString(head) || !utf8.ValidString(branch) {
+		return r, invalid
+	}
+	status := ""
+	if statusNeeded {
+		status, err = command(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty")
+		if err != nil {
+			return r, invalid
+		}
+	}
+	r = Repository{Root: path, Branch: branch, Head: head, Dirty: status != "", common: common, Heads: make(map[string]string)}
+	refs := get("for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/")
+	for line := range strings.SplitSeq(refs, "\n") {
+		sha, name, ok := strings.Cut(line, " ")
+		if !ok || !object.MatchString(sha) || !utf8.ValidString(name) {
+			return Repository{}, invalid
+		}
+		r.Branches = append(r.Branches, name)
+		r.Heads[name] = sha
+	}
+	if r.Heads[branch] != head {
+		return Repository{}, stale
+	}
+	return r, nil
+}
+
+// Prepare creates a new branch and never reuses an existing directory or ref.
+// A failed creation is left for human inspection rather than destructive cleanup.
+func Prepare(ctx context.Context, root, base, expectedHead, branch, destination string) (Repository, error) {
+	writers.Lock()
+	defer writers.Unlock()
+	r, err := Inspect(ctx, root)
+	if err != nil {
+		return Repository{}, err
+	}
+	if !object.MatchString(expectedHead) || r.Heads[base] != expectedHead {
+		return Repository{}, stale
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) || !rootPath(filepath.Dir(destination)) || filepath.Clean(destination) != destination {
+		return Repository{}, invalid
+	}
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "@{") || r.Heads[branch] != "" {
+		return Repository{}, invalid
+	}
+	if _, err := command(ctx, root, "check-ref-format", "--branch", branch); err != nil {
+		return Repository{}, invalid
+	}
+	if _, err := command(ctx, root, "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
+		return Repository{}, err
+	}
+	result, err := Inspect(ctx, destination)
+	if err != nil || result.Head != expectedHead || result.Branch != branch || result.common != r.common {
+		return Repository{}, stale
+	}
+	return result, nil
+}
+
+// Review fingerprints the complete tracked patch, index, and new file bytes
+// before imposing the text preview limit. Reject unsupported special files.
+func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
+	r, err := Inspect(ctx, root)
+	if err != nil {
+		return Diff{}, err
+	}
+	if !object.MatchString(baseSHA) {
+		return Diff{}, invalid
+	}
+	if _, err := command(ctx, root, "merge-base", "--is-ancestor", baseSHA, r.Head); err != nil {
+		return Diff{}, stale
+	}
+	h := sha256.New()
+	record := func(data string) { fmt.Fprintf(h, "%d:", len(data)); io.WriteString(h, data) }
+	for _, v := range []string{root, r.common, r.Branch, r.Head, baseSHA} {
+		record(v)
+	}
+	index, err := command(ctx, root, "ls-files", "--stage", "-z")
+	if err != nil {
+		return Diff{}, err
+	}
+	record(index)
+	patch, err := command(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--ignore-submodules=dirty", baseSHA, "--")
+	if err != nil {
+		return Diff{}, err
+	}
+	record(patch)
+	// The envelope also carries metadata, escaping and the authenticated frame.
+	const maximum = 320000
+	incomplete := !utf8.ValidString(patch) || strings.Contains(patch, "\nGIT binary patch\n")
+	var preview strings.Builder
+	appendText := func(s string) {
+		if left := maximum + 1 - preview.Len(); left > 0 {
+			preview.WriteString(s[:min(left, len(s))])
+		}
+	}
+	appendText(patch)
+	names, err := command(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return Diff{}, err
+	}
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return Diff{}, invalid
+	}
+	defer tree.Close()
+	remaining := int64(32 << 20)
+	for name := range strings.SplitSeq(names, "\x00") {
+		if name == "" {
+			continue
+		}
+		info, err := tree.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > remaining || !utf8.ValidString(name) {
+			return Diff{}, invalid
+		}
+		f, err := tree.Open(name)
+		if err != nil {
+			return Diff{}, invalid
+		}
+		actual, err := f.Stat()
+		if err != nil || !os.SameFile(info, actual) {
+			f.Close()
+			return Diff{}, stale
+		}
+		data, err := io.ReadAll(io.LimitReader(f, remaining+1))
+		f.Close()
+		if err != nil || int64(len(data)) != info.Size() {
+			return Diff{}, stale
+		}
+		remaining -= int64(len(data))
+		record(name)
+		record(info.Mode().String())
+		record(string(data))
+		appendText(fmt.Sprintf("\nNew file %q\n", name))
+		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			incomplete = true
+			appendText("Binary content omitted.\n")
+		} else {
+			appendText(string(data))
+		}
+	}
+	s := preview.String()
+	return Diff{Patch: strings.ToValidUTF8(s[:min(len(s), maximum)], "?"), Digest: hex.EncodeToString(h.Sum(nil)), Truncated: incomplete || len(s) > maximum}, nil
+}
+
+// Merge advances a clean checkout to an already reviewed, committed candidate.
+// Divergent histories require a separate integration and a fresh review.
+func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedTargetSHA, expectedDigest string, expectedBranch ...string) (string, error) {
+	writers.Lock()
+	defer writers.Unlock()
+	target, err := Inspect(ctx, targetRoot)
+	if err != nil {
+		return "", err
+	}
+	source, err := Inspect(ctx, sourceRoot)
+	if err != nil {
+		return "", err
+	}
+	if len(expectedBranch) > 0 && target.Branch != expectedBranch[0] {
+		return "", stale
+	}
+	if targetRoot == sourceRoot || source.common != target.common || target.Dirty || source.Dirty || target.Head != expectedTargetSHA || target.Head != baseSHA || source.Head == target.Head {
+		return "", stale
+	}
+	diff, err := Review(ctx, sourceRoot, baseSHA)
+	if err != nil || diff.Truncated || diff.Digest != expectedDigest {
+		return "", stale
+	}
+	latest, err := Inspect(ctx, targetRoot)
+	if err != nil || latest.Dirty || latest.Head != target.Head || latest.Branch != target.Branch || latest.Heads[source.Branch] != source.Head {
+		return "", stale
+	}
+	if _, err := command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", source.Head); err != nil {
+		return "", err
+	}
+	final, err := Inspect(ctx, targetRoot)
+	if err != nil || final.Head != source.Head || final.Branch != target.Branch || final.Dirty {
+		return "", errors.New("Merge outcome unknown. Inspect the target before continuing.")
+	}
+	return final.Head, nil
+}
+
+// Identity binds a registered repository to its actual common directory.
+// Worktrees of the same repository share this identity.
+func (r Repository) Identity() string {
+	st, err := os.Stat(r.common)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	value := sha256.Sum256([]byte(r.common + "\x00" + diskIdentity(st)))
+	return hex.EncodeToString(value[:])
+}

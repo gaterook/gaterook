@@ -1,0 +1,1046 @@
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { ChangeDetectorRef, Component, DestroyRef, ElementRef, inject, viewChild } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { GwSidebarToggle } from '../kit/sidebar';
+import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { GwIcon } from '../kit/icons';
+import { ThemeService, GwThemeControl } from '../kit/theme';
+import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
+import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { request } from './client';
+import {
+  blank,
+  createIntent,
+  guides,
+  navigation,
+  nextMatch,
+  relevant,
+  settings,
+  steps,
+  type Agent,
+  type Attachment,
+  type Branches,
+  type Draft,
+  type Migration,
+  type Project,
+  type Review,
+  type Selection,
+  type Run,
+  type Snapshot,
+  type Status,
+  type Thread,
+} from './model';
+
+interface Pull {
+  scope: string;
+  account: string;
+  draft: boolean;
+  url: string;
+  head: string;
+  headSHA: string;
+  base: string;
+  baseSHA: string;
+  title: string;
+  body: string;
+}
+@Component({
+  selector: 'gw-root',
+  templateUrl: './workspace.html',
+  imports: [
+    AccessBanner,
+    GwMenu,
+    GwMenuTrigger,
+    WorkspaceBrowser,
+    BrowserSettings,
+    FormsModule,
+    DatePipe,
+    NgTemplateOutlet,
+    GwSidebarToggle,
+    GwIcon,
+    GwThemeControl,
+    Tasks,
+    Ticket,
+    NewTicket,
+    TicketSettings,
+  ],
+  host: { '(window:hashchange)': 'route()', '(window:keydown)': 'key($event)' },
+})
+export class Workspace {
+  readonly theme = inject(ThemeService);
+  readonly tickets = inject(TicketsStore);
+  readonly change = inject(ChangeDetectorRef);
+  readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
+  readonly nav = navigation;
+  readonly settings = settings;
+  readonly guides = guides;
+  readonly steps = steps;
+  readonly filters = ['All', 'Needs you', 'Running', 'In review'];
+  readonly envs = ['Dev', 'Production'] as const;
+  state?: Snapshot;
+  returnTo = '';
+  page = '';
+  id = '';
+  path = '';
+  filter = 'All';
+  search = '';
+  error = '';
+  busy = false;
+  scanning = false;
+  connecting = false;
+  hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
+  migration?: Migration;
+  apps: Agent[] = [];
+  draft = blank();
+  draftID = 'launch';
+  files: Attachment[] = [];
+  choosing = false;
+  history: string[] = [];
+  panel = false;
+  browser = false;
+  editor = false;
+  thread?: Thread;
+  answers: Record<string, string> = {};
+  review?: Review;
+  env: 'Dev' | 'Production' = 'Dev';
+  checked: string[] = [];
+  commitTitle = '';
+  dialog = '';
+  query = '';
+  index = 0;
+  editing?: Project;
+  names: Record<string, string> = {};
+  selections: Selection[] = [];
+  editingRows: Selection[] = [];
+  reviewFolder = '';
+  queueID = '';
+  queueText = '';
+  private branchEpoch = 0;
+  private failedWrites = new Set<string>();
+  private dirtyDrafts = new Map<string, number>();
+  private drafts = new Map<string, Draft>();
+  private attachments = new Map<string, Attachment[]>();
+  private writes = Promise.resolve();
+  private timer?: number;
+  private reading = false;
+  private again = false;
+  constructor() {
+    void this.boot();
+    const refresh = window.setInterval(() => {
+      if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+    }, 1400);
+    inject(DestroyRef).onDestroy(() => {
+      window.clearInterval(refresh);
+      window.clearTimeout(this.timer);
+    });
+  }
+  private async boot() {
+    await this.attempt(async () => {
+      await this.reload();
+      void this.scan();
+      void this.probe();
+      void this.tickets.refresh();
+      if (!location.hash) {
+        const legacy =
+          location.pathname === '/tasks/trackers'
+            ? 'settings'
+            : location.pathname.startsWith('/tasks')
+              ? 'tasks'
+              : '';
+        history.replaceState(null, '', '#' + (legacy || (this.state?.started ? 'home' : 'welcome')));
+      }
+      this.route();
+      if (new URLSearchParams(location.search).get('dialog') === 'new-issue') this.editor = true;
+    });
+  }
+  async attempt(fn: () => Promise<void>) {
+    this.error = '';
+    try {
+      await fn();
+    } catch (e) {
+      this.error = e instanceof Error ? e.message : 'Unavailable. Try again.';
+    } finally {
+      this.change.markForCheck();
+    }
+  }
+  async reload() {
+    this.state = await request<Snapshot>('workspace.snapshot');
+    this.change.markForCheck();
+  }
+  async scan() {
+    if (this.scanning) return;
+    this.scanning = true;
+    await this.attempt(async () => {
+      const catalog = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'];
+      this.apps = (await request<Agent[]>('agent.list')).sort(
+        (a, b) => catalog.indexOf(a.id) - catalog.indexOf(b.id),
+      );
+    });
+    this.scanning = false;
+    this.change.markForCheck();
+  }
+  async probe(connect = false) {
+    if (this.connecting) return;
+    this.connecting = true;
+    try {
+      this.hub = await request<Status>(connect ? 'services.connect' : 'services.status');
+    } catch {
+      this.hub = {
+        state: 'offline',
+        count: 0,
+        message: 'GRAI is offline. Check the local installation and retry.',
+      };
+    }
+    this.connecting = false;
+    this.change.markForCheck();
+  }
+  indexFolder = '';
+  indexMatches: string[] = [];
+  indexResults = false;
+  private searchGeneration = 0;
+  get primary() {
+    return this.run?.checkouts?.[0]?.id || this.project?.folders[0] || this.selected?.folders[0];
+  }
+  get folders() {
+    return Object.keys(this.state?.folders ?? {});
+  }
+  openIndex(id?: string) {
+    this.indexFolder = id || '';
+    this.indexMatches = [];
+    this.indexResults = false;
+    this.searchGeneration++;
+    if (id) this.open('Repository indexing');
+    else this.open('GRAI CLI');
+  }
+  toggleIndex(enable: boolean) {
+    const id = this.indexFolder;
+    this.searchGeneration++;
+    this.indexMatches = [];
+    this.indexResults = false;
+    void this.attempt(async () => {
+      await request('repository.index', { id, enabled: enable });
+      await this.reload();
+    });
+  }
+  async findNames() {
+    const id = this.indexFolder;
+    const seq = ++this.searchGeneration;
+    this.indexMatches = [];
+    this.indexResults = false;
+    if (!this.query.trim() || !this.state?.indexed?.[id]) return;
+    await this.attempt(async () => {
+      const names = await request<string[]>('repository.search', { id, query: this.query });
+      if (seq === this.searchGeneration && this.state?.indexed?.[id]) {
+        this.indexResults = true;
+        this.indexMatches = names;
+      }
+    });
+  }
+  manage() {
+    void this.attempt(async () => {
+      await request('services.open');
+    });
+  }
+  inspect() {
+    void this.attempt(async () => {
+      this.migration = await request<Migration>('migration.inspect');
+    });
+  }
+  async connect(app: Agent) {
+    if (this.busy) return;
+    this.busy = true;
+    await this.attempt(async () => {
+      await request(this.state?.connected[app.id] ? 'agent.disconnect' : 'agent.connect', { id: app.id });
+      await this.reload();
+      await this.scan();
+      if (this.state?.connected[app.id] && !this.run) {
+        this.draft.agent = app.id;
+        this.draft.model = '';
+        this.edited();
+      }
+    });
+    this.busy = false;
+    this.change.markForCheck();
+  }
+  total(agent: string) {
+    return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
+  }
+  get found() {
+    return this.apps.filter((a) => a.installed).length;
+  }
+  locate(a: Agent) {
+    void this.attempt(async () => {
+      await request('agent.locate', { id: a.id });
+      await this.scan();
+    });
+  }
+  get available() {
+    return this.apps.filter((a) => this.state?.connected[a.id] && a.ready);
+  }
+  get app() {
+    return (
+      this.available.find((a) => a.id === this.draft.agent) ||
+      (!this.draft.agent ? this.available[0] : undefined)
+    );
+  }
+  get project() {
+    return this.state?.projects.find((p) => p.id === this.id);
+  }
+  get selected() {
+    return this.state?.projects.find((p) => p.id === this.draft.project);
+  }
+  get run() {
+    return this.page === 'chat' ? this.state?.runs.find((r) => r.id === this.id) : undefined;
+  }
+  get issue() {
+    return this.tickets.issues().find((i) => i.id === this.draft.ticket);
+  }
+  get list() {
+    return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
+  }
+  get waiting() {
+    return this.list.filter(
+      (r) => r.status === 'Needs you' && (!r.ticket || this.tickets.issues().some((i) => i.id === r.ticket)),
+    );
+  }
+  get attention() {
+    return new Set(this.waiting.map((r) => r.ticket).filter(Boolean)).size;
+  }
+  get recent() {
+    const chats = this.list.filter((r) => !r.ticket);
+    const ids = [...new Set([...this.history, ...chats.map((r) => r.id)])];
+    return ids
+      .flatMap((id) => {
+        if (id.startsWith('task/')) {
+          const ticket = id.slice(5);
+          const issue = this.tickets.issues().find((i) => i.id === ticket);
+          return issue
+            ? [
+                {
+                  id: this.list.find((r) => r.ticket === ticket)?.id || id,
+                  ticket,
+                  title: issue.title,
+                  href: '#task/' + encodeURIComponent(ticket),
+                },
+              ]
+            : [];
+        }
+        const r = chats.find((c) => c.id === id);
+        return r ? [{ id, ticket: '', title: r.title, href: '#chat/' + id }] : [];
+      })
+      .slice(0, 6);
+  }
+  get visible() {
+    return this.list
+      .filter(
+        (r) =>
+          (this.page !== 'project' || r.project === this.id) &&
+          (this.page !== 'chats' || !r.ticket) &&
+          (this.filter === 'All' || r.status === this.filter) &&
+          this.matches(r.title, this.search),
+      )
+      .slice(0, this.page === 'home' ? 5 : undefined);
+  }
+  get ticketRuns() {
+    return this.list.filter(
+      (r) => r.ticket === (this.run?.ticket || this.id) || r.linked === (this.run?.ticket || this.id),
+    );
+  }
+  get scopes() {
+    return this.tickets.bindings().flatMap((b) => b.scopes.map((scope) => b.provider + ':' + scope));
+  }
+  get suggestions() {
+    return this.tickets
+      .issues()
+      .filter(
+        (i) =>
+          this.project &&
+          !this.state?.assignments[i.id] &&
+          relevant(i, this.project) &&
+          this.matches(i.key + ' ' + i.title, this.search),
+      );
+  }
+  get assigned() {
+    return this.tickets
+      .issues()
+      .filter(
+        (i) => this.state?.assignments[i.id] === this.id && this.matches(i.key + ' ' + i.title, this.search),
+      );
+  }
+  active(r: Run) {
+    return ['Needs you', 'Running'].includes(r.status);
+  }
+  matches(str: string, query: string) {
+    return str.toLowerCase().includes(query.trim().toLowerCase());
+  }
+  go(path: string) {
+    this.close();
+    location.hash = path;
+  }
+  ticket(id: string) {
+    this.editor = false;
+    this.go('task/' + encodeURIComponent(id));
+  }
+  route() {
+    if (!this.state) return;
+    this.close();
+    this.editor = false;
+    this.browser = false;
+    this.panel = false;
+    this.choosing = false;
+    this.search = '';
+    this.filter = 'All';
+    this.reviewFolder = '';
+    this.commitTitle = '';
+    this.review = undefined;
+    this.thread = undefined;
+    this.answers = {};
+    if (['chat', 'new', 'home'].includes(this.page)) this.returnTo = '#' + this.path;
+    this.path = location.hash.slice(1) || 'home';
+    const [page, id] = this.path.split('/');
+    this.page = page;
+    try {
+      this.id = decodeURIComponent(id || '');
+    } catch {
+      this.id = '';
+    }
+    if (!this.state.started && page !== 'welcome') {
+      this.state.started = true;
+      void this.attempt(async () => {
+        await request('workspace.welcome');
+      });
+    }
+    this.useDraft(this.run?.id ?? 'launch');
+    if (page === 'task' || this.run) {
+      const ticket = this.run?.ticket || (page === 'task' ? this.id : '');
+      const entry = ticket ? 'task/' + ticket : this.id;
+      this.history = [entry, ...this.history.filter((id) => id !== entry)].slice(0, 6);
+    }
+    if (this.run) void this.poll();
+    document.title = this.title() + ' · GateRook';
+    if (page === 'new') this.focus();
+    document.querySelector('main')?.scrollTo?.(0, 0);
+  }
+  useDraft(id: string) {
+    this.draftID = id;
+    this.draft = this.drafts.get(id) ?? this.state?.drafts[id] ?? blank();
+    if (this.run) {
+      Object.assign(this.draft, {
+        agent: this.run.agent,
+        project: this.run.project,
+        mode: this.run.mode,
+        model: this.run.model,
+        effort: this.run.effort,
+      });
+    }
+    this.drafts.set(id, this.draft);
+    this.files = this.attachments.get(id) ?? [];
+    this.attachments.set(id, this.files);
+    this.branchEpoch++;
+    this.selections = [];
+    if (this.selected && !this.run) void this.loadBranches();
+  }
+  edited() {
+    const id = this.draftID;
+    const d = this.draft;
+    if (!d.text.trim()) this.choosing = false;
+    const version = (this.dirtyDrafts.get(id) ?? 0) + 1;
+    this.dirtyDrafts.set(id, version);
+    this.writes = this.writes
+      .then(async () => {
+        if (this.dirtyDrafts.get(id) !== version) return;
+        d.revision = await request<number>('draft.save', { id, draft: { ...d } });
+        this.failedWrites.delete(id);
+      })
+      .catch((e) => {
+        this.failedWrites.add(id);
+        this.error = e.message;
+        this.change.markForCheck();
+      });
+  }
+  focus() {
+    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus());
+  }
+  append(str: string) {
+    this.draft.text += (this.draft.text ? '\n' : '') + str;
+    this.edited();
+    this.focus();
+  }
+  async poll() {
+    if (this.reading) {
+      this.again = true;
+      return;
+    }
+    this.reading = true;
+    const id = this.run?.id;
+    try {
+      await this.reload();
+      if (id && id === this.run?.id && this.thread?.run.revision !== this.run?.revision) {
+        const t = await request<Thread>('run.items', { id });
+        if (id === this.run?.id) {
+          this.thread = t;
+          this.change.markForCheck();
+          if (t.run.status === 'In review' && t.run.branch) await this.getDiff();
+        }
+      }
+    } catch (e) {
+      this.error = (e as Error).message;
+    } finally {
+      this.reading = false;
+      this.change.markForCheck();
+      if (this.again) {
+        this.again = false;
+        void this.poll();
+      }
+    }
+  }
+  title() {
+    return (
+      this.run?.title ||
+      this.project?.name ||
+      this.settings.find((a) => a[0] === this.path)?.[1] ||
+      this.nav.find((a) => a[0] === this.page)?.[1] ||
+      (this.page === 'task'
+        ? this.tickets.issues().find((i) => i.id === this.id)?.key || 'Issue'
+        : this.page === 'welcome'
+          ? 'Welcome'
+          : 'Usage & limits')
+    );
+  }
+  open(name: string) {
+    this.dialog = name;
+    this.query = '';
+    this.index = 0;
+    this.change.detectChanges();
+    const el = this.sheet().nativeElement;
+    if (!el.open) el.showModal();
+    el.querySelector<HTMLElement>('[autofocus],input,textarea')?.focus();
+  }
+  close() {
+    this.sheet()?.nativeElement.close();
+    this.dialog = '';
+    this.editing = undefined;
+  }
+  get results() {
+    const rows = [
+      ...navigation,
+      ['settings/general', 'Settings', 'settings-2'],
+      ['settings', 'Ticket systems', 'blocks', 'Jira · GitHub'],
+      ['settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'],
+      ['settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'],
+      ['usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'],
+      ...(!this.tickets.bindings().length ? [['welcome', 'Workspace setup', 'list-checks']] : []),
+      ...(this.state?.projects.map((p) => [
+        'project/' + p.id,
+        p.name,
+        'folder',
+        p.folders.length + (p.folders.length > 1 ? ' repos' : ' repo'),
+      ]) ?? []),
+      ...this.tickets
+        .issues()
+        .map((i) => ['task/' + encodeURIComponent(i.id), i.key + '  ' + i.title, 'square-check', i.scope]),
+      ...this.list.map((r) => [
+        'chat/' + r.id,
+        r.title,
+        r.ticket ? 'square-check' : 'message-square',
+        r.repository,
+      ]),
+    ];
+    if (this.query.trim())
+      rows.push(
+        ['add', 'New project', 'folder-plus'],
+        ['create', 'New ticket', 'square-pen'],
+        ['settings/grai', 'GRAI', 'database'],
+      );
+    return rows.filter((r) => this.matches(r.join(' '), this.query));
+  }
+  choose(path: string) {
+    this.close();
+    if (path === 'add') this.edit();
+    else if (path === 'create') this.editor = true;
+    else this.go(path);
+  }
+  paletteKey(e: KeyboardEvent) {
+    if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      this.index = nextMatch(e.key, this.index, this.results.length);
+      setTimeout(() => document.getElementById('result-' + this.index)?.scrollIntoView({ block: 'nearest' }));
+    }
+    if (e.key === 'Enter' && this.results[this.index]) {
+      e.preventDefault();
+      this.choose(this.results[this.index][0]);
+    }
+  }
+  key(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('dialog[open]')) return;
+    const tab = (e.target as Element)?.closest<HTMLElement>('[role=tab]');
+    if (tab && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
+      const tabs = Array.from(tab.closest('[role=tablist]')!.querySelectorAll<HTMLElement>('[role=tab]'));
+      const item = tabs[nextMatch(e.key === 'ArrowLeft' ? 'ArrowUp' : e.key, tabs.indexOf(tab), tabs.length)];
+      e.preventDefault();
+      item.focus();
+      item.click();
+      return;
+    }
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      this.open('Search workspace');
+    }
+    if (mod && e.altKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      this.go('new');
+    }
+    if (
+      this.choosing &&
+      ['ArrowRight', 'ArrowLeft'].includes(e.key) &&
+      (e.target as HTMLElement)?.closest('.studio-choice')
+    ) {
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.studio-choice button'));
+      e.preventDefault();
+      buttons[
+        nextMatch(
+          e.key === 'ArrowLeft' ? 'ArrowUp' : e.key,
+          buttons.indexOf(e.target as HTMLButtonElement),
+          buttons.length,
+        )
+      ]?.focus();
+    }
+    if (e.key === 'Escape' && this.choosing) {
+      this.choosing = false;
+      this.focus();
+    }
+    if (e.key === '/' && !(e.target as Element)?.closest('input,textarea,select,[contenteditable]')) {
+      const search = document.querySelector<HTMLInputElement>('main input[type=search]');
+      if (search) {
+        e.preventDefault();
+        search.focus();
+      }
+    }
+  }
+  edit(project?: Project) {
+    this.editing = project
+      ? structuredClone(project)
+      : {
+          id: '',
+          name: '',
+          folders: [],
+          keyword: '',
+          memory: '',
+          revision: 0,
+          sources: this.scopes.filter((s) => s.startsWith('github:')),
+        };
+    this.names = { ...this.state?.folders };
+    this.open(project ? 'Edit project' : 'New project');
+  }
+  get quickAdd() {
+    return Object.keys(this.names).filter((id) => !this.editing?.folders.includes(id));
+  }
+  drop(e: DragEvent) {
+    e.preventDefault();
+    if (!e.isTrusted || !e.dataTransfer) return;
+    const files = Array.from(e.dataTransfer.files).slice(0, 16);
+    void this.attempt(async () => {
+      const p = this.editing;
+      for (const file of files) {
+        if (!p || p !== this.editing) return;
+        const f = await request<{ id: string; name: string }>('repository.drop', { file });
+        if (this.editing === p) this.addKnown(p, f.id, f.name);
+      }
+    });
+  }
+  addFolder() {
+    void this.attempt(async () => {
+      const p = this.editing;
+      if (!p) return;
+      const f = await request<{ id: string; name: string }>('repository.pick');
+      if (this.editing !== p) return;
+      this.addKnown(p, f.id, f.name);
+    });
+  }
+  addKnown(p: Project, id: string, name: string) {
+    const f = { id, name };
+    if (p.folders.includes(f.id)) throw Error('This repository is already included.');
+    p.folders.push(f.id);
+    this.names[f.id] = f.name;
+    if (!p.name.trim()) {
+      p.name = f.name;
+      for (let n = 2; this.state?.projects.some((q) => q.name.toLowerCase() === p.name.toLowerCase()); n++)
+        p.name = f.name + ' ' + n;
+    }
+  }
+  toggle(list: string[], id: string) {
+    const i = list.indexOf(id);
+    if (i < 0) list.push(id);
+    else list.splice(i, 1);
+  }
+  saveProject() {
+    void this.attempt(async () => {
+      const p = await request<Project>('project.save', this.editing);
+      await this.reload();
+      this.go('project/' + p.id);
+    });
+  }
+  selectProject() {
+    this.edited();
+    void this.loadBranches();
+  }
+  async loadBranches() {
+    const epoch = ++this.branchEpoch;
+    this.selections = [];
+    const project = this.selected;
+    if (!project || this.run) return;
+    await this.attempt(async () => {
+      const rows = await Promise.all(
+        project.folders.map(async (id) => {
+          const repo = await request<Branches>('repository.branches', { id });
+          return {
+            id,
+            name: this.state?.folders[id] ?? '',
+            repo,
+            base: repo.branch,
+            direct: false,
+            included: true,
+          };
+        }),
+      );
+      if (this.branchEpoch === epoch && this.selected?.id === project.id) this.selections = rows;
+    });
+  }
+  get selectedRows() {
+    return this.selections.filter((row) => row.included);
+  }
+  get directNames() {
+    return this.editingRows
+      .filter((row) => row.direct && row.included)
+      .map((row) => row.name)
+      .join(', ');
+  }
+  get commonBase() {
+    const base = this.editingRows[0]?.base;
+    return base &&
+      this.editingRows.every((row) => row.repo.branches.includes(base) && !row.direct) &&
+      this.editingRows.some((row) => row.base !== base)
+      ? base
+      : '';
+  }
+  configure() {
+    this.editingRows = structuredClone(this.selections);
+    this.open('Repositories & branches');
+  }
+  resetRows() {
+    this.editingRows = this.selections.map((row) => ({
+      ...row,
+      included: true,
+      direct: false,
+      base: row.repo.branch,
+    }));
+  }
+  applyRows() {
+    this.selections = this.editingRows;
+    this.close();
+  }
+  useBranch(base: string) {
+    for (const row of this.editingRows) row.base = base;
+  }
+  isolate(row: Selection, direct: boolean) {
+    row.direct = direct;
+    if (direct) row.base = row.repo.branch;
+  }
+  get currentCheckout() {
+    return this.run?.checkouts?.find((c) => c.id === this.reviewFolder) ?? this.run?.checkouts?.[0];
+  }
+  queue(action: string, queuedID: string, text = '') {
+    const run = this.run;
+    if (!run || this.busy) return;
+    this.busy = true;
+    void this.attempt(async () => {
+      await request('run.send', { id: run.id, revision: run.revision, action, queuedID, text });
+      this.close();
+      await this.poll();
+    }).finally(() => {
+      this.busy = false;
+      this.change.markForCheck();
+    });
+  }
+  newHere() {
+    if (
+      this.drafts.get('launch')?.text.trim() &&
+      this.draft.project !== this.id &&
+      this.dialog !== 'Change project'
+    ) {
+      this.open('Change project');
+      return;
+    }
+    this.draft.project = this.id;
+    this.selectProject();
+    this.go('new');
+  }
+  assign(i: Issue, project: string) {
+    void this.attempt(async () => {
+      await request('issue.workProject.set', { ticket: i.id, project });
+      await this.reload();
+    });
+  }
+  selectIssue(i: Issue) {
+    this.close();
+    this.choosing = false;
+    if (this.run) {
+      const { id, revision } = this.run;
+      void this.attempt(async () => {
+        await request('chat.link', { id, revision, ticket: i.id });
+        await this.poll();
+      });
+      return;
+    }
+    this.draft.ticket = i.id;
+    const matches = this.state?.projects.filter((p) => relevant(i, p)) ?? [];
+    this.draft.project =
+      this.state?.assignments[i.id] || this.draft.project || (matches.length === 1 ? matches[0].id : '?');
+    this.selectProject();
+    this.focus();
+  }
+  startIssue(i: Issue) {
+    this.useDraft('launch');
+    this.selectIssue(i);
+    this.go('new');
+  }
+  created(id: string) {
+    this.editor = false;
+    if (this.run || this.choosing) {
+      void this.attempt(async () => {
+        const i = await this.tickets.load(id);
+        this.selectIssue(i);
+        await this.tickets.refresh();
+      });
+    } else this.ticket(id);
+  }
+  get choices() {
+    return this.tickets.issues().filter((i) => this.matches([i.key, i.title, i.scope].join(' '), this.query));
+  }
+  paste(e: ClipboardEvent) {
+    if (this.run) return;
+    const value = e.clipboardData?.getData('text/plain').trim() ?? '';
+    const matches = this.tickets
+      .issues()
+      .filter(
+        (i) =>
+          value === i.key ||
+          value === 'https://github.com/' + i.scope + '/issues/' + i.key.split('#').at(-1) ||
+          this.tickets
+            .bindings()
+            .some((b) => b.provider === 'jira' && value === 'https://' + b.host + '/browse/' + i.key),
+      );
+    if (matches.length === 1) {
+      e.preventDefault();
+      this.selectIssue(matches[0]);
+    }
+  }
+  attach() {
+    const files = this.files;
+    void this.attempt(async () => {
+      const batch = await request<Attachment[]>('context.pick');
+      const merged = [...new Map([...files, ...batch].map((f) => [f.id, f])).values()];
+      if (merged.length > 10) throw Error('Select up to ten files.');
+      files.splice(0, files.length, ...merged);
+    });
+  }
+  enter(e: KeyboardEvent) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (!e.repeat) void this.send();
+    }
+  }
+  async send() {
+    if (this.busy) return;
+    const d = this.draft;
+    const id = this.draftID;
+    const r = this.run;
+    if (!this.app) {
+      this.go('settings/apps');
+      return;
+    }
+    if (d.project === '?') {
+      document.querySelector<HTMLElement>('#project')?.focus();
+      return;
+    }
+    if (!d.ticket && !d.text.trim()) {
+      this.focus();
+      return;
+    }
+    if (r?.status === 'Needs you') {
+      document.querySelector<HTMLElement>('#questions input,#questions select')?.focus();
+      return;
+    }
+    if (r?.status === 'Running' && this.files.length) {
+      this.error = 'Wait for this turn to finish before sending files.';
+      return;
+    }
+    if (!(r?.ticket || r?.linked || d.ticket || this.choosing) && createIntent(d.text)) {
+      this.choosing = true;
+      this.editor = true;
+      return;
+    }
+    if (!r && !d.ticket && !this.choosing && this.tickets.bindings().length) {
+      this.choosing = true;
+      if (createIntent(d.text)) this.editor = true;
+      else setTimeout(() => document.getElementById('continue')?.focus());
+      return;
+    }
+    if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
+      this.error = 'Check the repository and selected branch.';
+      return;
+    }
+    const app = this.app.id;
+    this.busy = true;
+    const command = {
+      id: r?.id || '',
+      revision: r?.revision || 0,
+      draftID: id,
+      agent: app,
+      mode: d.mode,
+      model: d.model,
+      effort: d.effort,
+      project: d.project,
+      projectRevision: this.selected?.revision ?? 0,
+      ticket: d.ticket,
+      text: d.text,
+      files: this.files.map((f) => f.id),
+      ...(r ? { queue: r.status === 'Running' } : {}),
+      checkouts: r
+        ? []
+        : this.selectedRows.map(({ id, base, direct, repo }) => ({
+            id,
+            base,
+            direct,
+            head: repo.heads[base],
+          })),
+    };
+    await this.attempt(async () => {
+      await this.writes;
+      if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
+      const run = await request<Run>(r ? 'run.send' : 'run.start', { ...command, draftRevision: d.revision });
+      this.drafts.delete(id);
+      this.attachments.delete(id);
+      this.choosing = false;
+      await this.reload();
+      if (id === this.draftID) {
+        if (r) {
+          this.useDraft(id);
+          await this.poll();
+        } else {
+          this.drafts.set('launch', {
+            ...blank(),
+            project: d.project,
+            agent: app,
+            mode: d.mode,
+            model: d.model,
+            effort: d.effort,
+          });
+          this.go('chat/' + run.id);
+        }
+      }
+    });
+    this.busy = false;
+    this.change.markForCheck();
+  }
+  command(method: string) {
+    const r = this.thread?.run;
+    if (!r) return;
+    void this.attempt(async () => {
+      await request(method, { id: r.id, revision: r.revision, answers: this.answers });
+      this.answers = {};
+      await this.poll();
+    });
+  }
+  async getDiff(folder = this.reviewFolder) {
+    const id = this.run?.id;
+    if (!id) return;
+    this.reviewFolder = folder;
+    this.review = undefined;
+    this.commitTitle = '';
+    await this.attempt(async () => {
+      const data = await request<Review>('review.diff', { id, folder });
+      if (this.run?.id === id && folder === this.reviewFolder) this.review = data;
+    });
+  }
+  openChecklist(env: 'Dev' | 'Production') {
+    this.env = env;
+    this.checked = [...(this.review?.saved[env]?.steps ?? [])];
+    this.open(env === 'Dev' ? 'Test on Dev' : 'Verify on Production');
+  }
+  saveCheck() {
+    const { env, checked, review } = this;
+    if (!review) return;
+    void this.attempt(async () => {
+      const data = await request<Review>('checklist.save', {
+        id: this.id,
+        folder: this.reviewFolder,
+        environment: env,
+        steps: checked,
+        verified: checked.length === 3,
+        revision: review.saved[env]?.revision ?? 0,
+        digest: review.diff.digest,
+      });
+      if (this.review === review) {
+        this.review = data;
+        this.close();
+      }
+    });
+  }
+  guide() {
+    this.close();
+    this.append(
+      'Draft a ' +
+        this.env +
+        ' verification guide for ' +
+        this.title() +
+        ' at ' +
+        this.review?.head +
+        '. Include prerequisites, steps and expected outcomes. ' +
+        this.guides[this.env][0] +
+        ' Do not deploy or change data.',
+    );
+  }
+  pull?: { preview: string; pull: Pull };
+  pullTitle = '';
+  pullBody = '';
+  pullDraft = true;
+  async publish() {
+    if (this.busy || !this.review) return;
+    this.busy = true;
+    const base = { id: this.id, folder: this.reviewFolder, digest: this.review.diff.digest };
+    await this.attempt(async () => {
+      if (!this.pull) {
+        this.pull = await request('pull.preview', {
+          ...base,
+          title: this.pullTitle,
+          body: this.pullBody,
+          draft: this.pullDraft,
+        });
+      } else {
+        this.pull = {
+          preview: '',
+          pull: await request<Pull>('pull.create', { ...base, preview: this.pull.preview }),
+        };
+      }
+    });
+    this.busy = false;
+    this.change.markForCheck();
+  }
+  action() {
+    if (!this.run || !this.review) return;
+    const method = this.review.dirty ? 'review.commit' : 'review.execute';
+    void this.attempt(async () => {
+      await request(method, {
+        id: this.id,
+        folder: this.reviewFolder,
+        digest: this.review?.diff.digest,
+        target: this.currentCheckout?.base || this.run?.base,
+        title: this.commitTitle,
+      });
+      this.close();
+      await this.reload();
+      await this.getDiff();
+    });
+  }
+}

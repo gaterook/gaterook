@@ -1,0 +1,394 @@
+@if (store.error()) {
+  <p class="gw-field__error" role="alert">
+    {{ store.error() }}
+    <button type="button" class="gw-btn gw-btn--sm" (click)="store.refresh()">Retry</button>
+  </p>
+}
+@if (compact()) {
+  <div class="studio-providers">
+    @for (p of providers; track p.id) {
+      @let active = find(p.id);
+      <div [attr.data-system]="p.name">
+        <button
+          type="button"
+          class="gw-btn"
+          (click)="active ? settings.emit() : open(p.id, browserAuth() ? 'choose' : 'connect')"
+          [attr.aria-haspopup]="active ? null : 'dialog'"
+        >
+          <img [src]="'mcp-logos/' + (p.id === 'jira' ? 'atlassian' : 'github') + '.png'" alt="" />
+          <span class="gw-card__heading">
+            <span class="gw-text-h3">{{ active ? p.label : 'Connect ' + p.name }}</span>
+            <span
+              class="gw-text-caption"
+              [class.gw-fg-success]="active"
+              [class.gw-fg-muted]="!active"
+            >
+              {{
+                active
+                  ? 'Connected · ' + active.account
+                  : p.id === 'jira'
+                    ? 'Projects and sprints'
+                    : 'Issues and pull requests'
+              }}
+            </span>
+          </span>
+          @if (active) {
+            <svg lucideIcon="circle-check" class="gw-icon gw-fg-success"></svg>
+          } @else {
+            <svg lucideIcon="arrow-right" class="gw-icon gw-fg-muted"></svg>
+          }
+        </button>
+      </div>
+    }
+  </div>
+} @else {
+  <p class="gw-text-small gw-fg-secondary">
+    Choose which projects and repositories appear in Tasks, search and the ticket picker.
+  </p>
+  @for (p of providers; track p.id) {
+    @let active = find(p.id);
+    @let signin = active?.method === 'signin';
+    @let brand = p.id === 'jira' ? 'Atlassian' : 'GitHub';
+    <section class="gw-card" [attr.data-system]="p.name" [attr.aria-label]="p.label">
+      <header class="gw-card__header">
+        <div class="studio-account">
+          <span
+            class="gw-icon-tile"
+            [class.gw-icon-tile--neutral]="p.id === 'github'"
+            [class.gw-icon-tile--info]="p.id === 'jira'"
+            ><svg [lucideIcon]="p.icon" class="gw-icon"></svg
+          ></span>
+          <div class="gw-card__heading">
+            <div class="gw-toolbar">
+              <h2 class="gw-card__title">{{ p.label }}</h2>
+              <span
+                class="gw-status"
+                [class.gw-status--neutral]="!active"
+                [class.gw-status--success]="active"
+              >
+                <span class="gw-status__dot"></span
+                ><span class="gw-status__label">{{ active ? 'Connected' : 'Disconnected' }}</span>
+              </span>
+            </div>
+            <p class="gw-card__description">
+              {{
+                active
+                  ? active.account + ' · ' + active.host
+                  : 'Connect an account to access your ' + p.noun + '.'
+              }}
+            </p>
+          </div>
+        </div>
+        <div class="gw-card__actions">
+          @if (!active || signin) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm"
+              [class.gw-btn--primary]="!active"
+              [disabled]="!browserAuth() || busy()"
+              [attr.title]="browserAuth() ? null : unavailable"
+              [attr.aria-description]="browserAuth() ? null : unavailable"
+              aria-haspopup="dialog"
+              (click)="signIn(p.id)"
+            >
+              <svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg
+              >{{ active ? 'Sign in again' : 'Sign in with ' + brand }}
+            </button>
+          }
+          @if (!signin) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm"
+              aria-haspopup="dialog"
+              [disabled]="busy()"
+              (click)="open(p.id, 'connect', active)"
+            >
+              <svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg
+              >{{ active ? 'Replace token' : 'Use token' }}
+            </button>
+          }
+          @if (active) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--danger-ghost"
+              aria-haspopup="dialog"
+              [disabled]="busy()"
+              (click)="open(p.id, 'disconnect', active)"
+            >
+              <svg lucideIcon="unplug" class="gw-icon gw-icon--sm"></svg>Disconnect
+            </button>
+          }
+        </div>
+      </header>
+      @if (proposal(p.id); as pending) {
+        <div class="gw-card__body">
+          <button type="button" class="gw-btn" (click)="open(p.id, 'review', pending)">
+            Review connection for {{ pending.account }}
+          </button>
+        </div>
+      }
+      @if (active) {
+        <div class="gw-card__body">
+          <div class="gw-toolbar">
+            <div class="gw-tag-list" [attr.aria-label]="'Selected ' + p.noun">
+              @for (s of active.scopes; track s) {
+                <span class="gw-tag"
+                  ><span class="gw-tag__label">{{ active.scopeNames?.[s] || s }}</span></span
+                >
+              }
+            </div>
+            <div class="gw-toolbar__end">
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm gw-btn--ghost"
+                aria-haspopup="dialog"
+                [disabled]="busy()"
+                (click)="open(p.id, 'review', active)"
+              >
+                <svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Manage {{ p.noun }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <footer class="gw-card__footer gw-card__footer--split">
+          <span
+            class="studio-meta gw-text-caption gw-fg-muted"
+            [title]="active.checked | date: 'medium'"
+          >
+            <svg [lucideIcon]="signin ? 'log-in' : 'key-round'" class="gw-icon gw-icon--sm"></svg>
+            {{ signin ? brand + ' sign-in' : p.token }} · Checked
+            {{ checked(active.checked) }}</span
+          >
+          @if (signin) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost"
+              aria-haspopup="dialog"
+              [disabled]="busy()"
+              (click)="open(p.id, 'connect', active)"
+            >
+              <svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>Use token instead
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost"
+              aria-haspopup="dialog"
+              [disabled]="!browserAuth() || busy()"
+              [attr.title]="browserAuth() ? null : unavailable"
+              [attr.aria-description]="browserAuth() ? null : unavailable"
+              (click)="signIn(p.id)"
+            >
+              <svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>Sign in with {{ brand }}
+            </button>
+          }
+        </footer>
+      }
+    </section>
+  }
+
+  @if (store.bindings().length > 1) {
+    <div class="gw-toolbar">
+      <div class="gw-card__heading">
+        <label for="default-system" class="gw-text-h3">Default for new tickets</label>
+        <p class="gw-card__description">You can change the destination before creating a ticket.</p>
+      </div>
+      <div class="gw-toolbar__end">
+        <select
+          class="gw-select"
+          id="default-system"
+          [ngModel]="store.preferred()"
+          (ngModelChange)="store.preferred.set($event)"
+        >
+          @for (p of providers; track p.id) {
+            <option [value]="p.id">{{ p.name }}</option>
+          }
+        </select>
+      </div>
+    </div>
+  }
+  <p class="studio-meta gw-text-caption gw-fg-muted" id="tracker-note">
+    <svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg
+    >{{
+      simulated()
+        ? 'Local preview. Connections use sample accounts and reset when you reload.'
+        : browserAuth()
+          ? 'Connections are managed in this workspace.'
+          : 'Browser sign-in is unavailable. Use a token to connect your account.'
+    }}
+  </p>
+}
+<dialog
+  (cancel)="busy() && $event.preventDefault()"
+  gwDialog
+  gwDialogStatic
+  [gwDialogGuard]="busy()"
+  class="gw-dialog gw-dialog--md"
+  aria-labelledby="tracker-title"
+  (closed)="cancel()"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg [lucideIcon]="selected.icon" class="gw-icon"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="tracker-title">
+      {{
+        mode === 'connect' || mode === 'choose'
+          ? 'Connect '
+          : mode === 'review'
+            ? 'Review '
+            : 'Disconnect '
+      }}{{ selected.label }}
+    </h2>
+    @if (mode === 'connect') {
+      <p class="gw-dialog__description">Choose a service and sign in with a token.</p>
+    }
+    @if (mode === 'choose') {
+      <p class="gw-dialog__description">
+        {{
+          simulated()
+            ? 'Choose how to connect. This preview uses sample accounts.'
+            : 'Choose how to connect.'
+        }}
+      </p>
+    }
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      [disabled]="busy()"
+      (click)="dialog().close()"
+    >
+      <svg lucideIcon="x" class="gw-icon"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @if (mode === 'choose') {
+        <div class="studio-auth gw-stack gw-stack--sm">
+          <button
+            class="gw-btn"
+            type="button"
+            autofocus
+            [disabled]="busy() || !browserAuth()"
+            (click)="signIn(selected.id)"
+          >
+            <svg lucideIcon="log-in" class="gw-icon gw-fg-brand"></svg>
+            <span class="gw-card__heading"
+              ><span class="gw-text-h3"
+                >Sign in with {{ selected.id === 'jira' ? 'Atlassian' : 'GitHub' }}</span
+              ><span class="gw-text-small gw-fg-muted"
+                >Authorize GateRook in your browser.</span
+              ></span
+            >
+            <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg>
+          </button>
+          <button
+            class="gw-btn"
+            type="button"
+            [disabled]="busy()"
+            (click)="mode = 'connect'; error.set('')"
+          >
+            <svg lucideIcon="key-round" class="gw-icon gw-fg-brand"></svg>
+            <span class="gw-card__heading"
+              ><span class="gw-text-h3">{{
+                selected.id === 'jira' ? 'Use an API token' : 'Use a personal access token'
+              }}</span>
+              <span class="gw-text-small gw-fg-muted">{{
+                selected.id === 'jira'
+                  ? 'Connect with a token from your Atlassian account.'
+                  : 'Connect with a fine-grained GitHub token.'
+              }}</span></span
+            >
+            <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg>
+          </button>
+        </div>
+      } @else if (mode === 'connect') {
+        @if (selected.id === 'jira') {
+          <label
+            >Jira Cloud site<input
+              class="gw-input"
+              [(ngModel)]="host"
+              placeholder="example.atlassian.net"
+              autofocus
+              required
+          /></label>
+          <label
+            >Atlassian email<input class="gw-input" type="email" [(ngModel)]="email" required
+          /></label>
+        }
+        <label
+          >{{ selected.id === 'jira' ? 'Project keys' : 'Repositories'
+          }}<input
+            class="gw-input"
+            [(ngModel)]="scope"
+            [placeholder]="selected.id === 'jira' ? 'APP, OPS' : 'owner/api, owner/web'"
+            required
+        /></label>
+        <p class="gw-text-small gw-fg-muted">
+          Separate {{ selected.noun }} with commas. Enter your {{ selected.token.toLowerCase() }} in
+          the system prompt. GateRook will check your account and access before you confirm.
+        </p>
+      } @else if (current; as account) {
+        <p>{{ account.account }} · {{ account.host }}</p>
+        @if (mode === 'review') {
+          <p>
+            Select at least one scope. Only selected {{ selected.noun }} will appear in GateRook.
+          </p>
+          @for (s of account.scopes; track s) {
+            <label class="gw-checkbox"
+              ><input
+                type="checkbox"
+                class="gw-checkbox__input"
+                [checked]="selectedScopes.includes(s)"
+                (change)="toggle(s)"
+              /><span class="gw-checkbox__control"></span
+              ><span class="gw-checkbox__label">{{ s }}</span></label
+            >
+          }
+          <p class="gw-field__hint">
+            To add another scope, replace the token and verify the full list.
+          </p>
+        } @else {
+          <p>
+            Stop syncing {{ account.scopes.join(', ') }} and remove this connection from GateRook?
+            This keeps local chats, folders, provider access and remote tickets.
+          </p>
+        }
+      }
+      @if (error()) {
+        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      }
+    </div>
+  </div>
+  @if (mode !== 'choose') {
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" [disabled]="busy()" (click)="dialog().close()">
+        Cancel
+      </button>
+      <button
+        class="gw-btn gw-btn--primary"
+        type="button"
+        [disabled]="
+          busy() ||
+          (mode === 'review' && !selectedScopes.length) ||
+          (mode === 'connect' &&
+            (!scope.trim() || !host.trim() || (selected.id === 'jira' && !email.trim())))
+        "
+        (click)="confirm()"
+      >
+        {{
+          busy()
+            ? 'Please wait…'
+            : mode === 'connect'
+              ? 'Enter token'
+              : mode === 'disconnect'
+                ? 'Disconnect'
+                : current?.pending
+                  ? 'Continue as ' + current.account
+                  : 'Save changes'
+        }}
+      </button>
+    </footer>
+  }
+</dialog>

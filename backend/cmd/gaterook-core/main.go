@@ -1,0 +1,144 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	v1 "github.com/gaterook/gaterook/backend/contracts/desktop/v1"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/store"
+	"github.com/gaterook/gaterook/backend/internal/workspace"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+)
+
+type bootstrap struct {
+	Version                  int
+	Home, Profile, Challenge string
+	Session, Storage         []byte
+}
+
+var opaque = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
+
+func code(e error) string {
+	if e == nil {
+		return ""
+	}
+	switch e.Error() {
+	case "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "AUTH_REQUIRED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED":
+		return e.Error()
+	}
+	if errors.Is(e, context.Canceled) {
+		return "CANCELLED"
+	}
+	return "UNAVAILABLE"
+}
+func main() {
+	boot := os.NewFile(3, "bootstrap")
+	if boot == nil {
+		os.Exit(2)
+	}
+	b, e := ipc.Read(boot)
+	boot.Close()
+	var init bootstrap
+	if e != nil || ipc.Decode(b, &init) != nil || !opaque.MatchString(init.Challenge) || !opaque.MatchString(init.Profile) || len(init.Session) != 32 || len(init.Storage) != 32 || init.Version != 1 || !filepath.IsAbs(init.Home) {
+		os.Exit(2)
+	}
+	clear(b)
+	root := filepath.Join(init.Home, "workspace", "v1")
+	c := ipc.Channel{In: os.Stdin, Out: os.Stdout, Key: init.Session, Profile: init.Profile}
+	db, e := store.Open(root, init.Profile, init.Storage)
+	clear(init.Storage)
+	if e != nil {
+		c.Send("workspace.ready", nil, "INTEGRITY")
+		return
+	}
+	defer db.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	service := workspace.Service{DB: db, Root: root, Legacy: init.Home, Ctx: ctx}
+	if service.Recover() != nil {
+		c.Send("workspace.ready", nil, "INTEGRITY")
+		return
+	}
+	if c.Send("workspace.ready", map[string]any{"version": 1, "profile": init.Profile, "challenge": init.Challenge, "build": "v3"}, "") != nil {
+		return
+	}
+	var jobs sync.WaitGroup
+	var active sync.Map
+	slots := make(chan struct{}, 12)
+	defer func() { cancel(); jobs.Wait(); service.Wait() }()
+	seen := map[string]bool{}
+	for {
+		req, err := c.Receive()
+		if err != nil {
+			return
+		}
+		deadline := time.UnixMilli(req.Deadline)
+		if !opaque.MatchString(req.ID) || seen[req.ID] || len(seen) > 1000000 || time.Until(deadline) > 4*time.Minute {
+			return
+		}
+		seen[req.ID] = true
+		if req.Method == "cancel" {
+			var p struct{ ID string }
+			if ipc.Decode(req.Input, &p) != nil {
+				return
+			}
+			if stop, ok := active.Load(p.ID); ok {
+				stop.(context.CancelFunc)()
+			}
+			continue
+		}
+		kind := v1.Methods[req.Method]
+		if kind == "" || kind == "write" && !opaque.MatchString(req.Operation) || kind == "read" && req.Operation != "" || time.Until(deadline) <= 0 {
+			c.Send(req.ID, nil, "INVALID_INPUT")
+			continue
+		}
+		if req.Method != "run.stop" {
+			select {
+			case slots <- struct{}{}:
+			default:
+				c.Send(req.ID, nil, "BUSY")
+				continue
+			}
+		}
+		child, stop := context.WithDeadline(ctx, deadline)
+		active.Store(req.ID, stop)
+		jobs.Add(1)
+		go func() {
+			defer jobs.Done()
+			defer stop()
+			defer active.Delete(req.ID)
+			if req.Method != "run.stop" {
+				defer func() { <-slots }()
+			}
+			if kind == "write" && db.Reserve(req.Operation, req.Method) != nil {
+				c.Send(req.ID, nil, "CONFLICT")
+				return
+			}
+			var result any
+			var err error
+			if child.Err() != nil {
+				err = child.Err()
+			} else {
+				result, err = service.Handle(child, req.Method, json.RawMessage(req.Input))
+			}
+			status := code(err)
+			if kind == "write" {
+				outcome := status
+				if outcome == "" {
+					outcome = "ok"
+				}
+				if db.Finish(req.Operation, outcome) != nil {
+					status = "OUTCOME_UNKNOWN"
+				}
+			}
+			if c.Send(req.ID, result, status) != nil {
+				cancel()
+				os.Stdin.Close()
+			}
+		}()
+	}
+}

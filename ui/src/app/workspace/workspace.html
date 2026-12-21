@@ -1,0 +1,1810 @@
+<a class="gw-skip-link" href="#main" (click)="$event.preventDefault(); main.focus()">Skip to content</a>
+<div class="gw-shell gw-studio" [attr.data-welcome]="page === 'welcome' || !state ? '' : null">
+  <header class="gw-titlebar">
+    <div class="gw-titlebar__drag">
+      @if (page === 'welcome' || !state) {
+        <span class="gw-logo"
+          ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name"
+            >GateRook</span
+          ></span
+        >
+      } @else {
+        @if (page !== 'home') {
+          @let parent = run ? (run.ticket ? 'Tasks' : 'Chats') : page === 'task' ? 'Tasks' : 'Home';
+          <a
+            [href]="'#' + parent.toLowerCase()"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            [attr.aria-label]="'Back to ' + parent"
+            ><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>{{ parent }}</a
+          >
+          <svg lucideIcon="chevron-right" class="gw-icon studio-path gw-icon--sm"></svg>
+        }
+        <span class="gw-text-h3 gw-truncate">{{
+          page === 'settings' ? 'Settings' : run ? run.repository || 'Quick chat' : title()
+        }}</span>
+      }
+    </div>
+    <div class="gw-titlebar__actions">
+      <button
+        class="gw-btn gw-btn--ghost gw-btn--sm"
+        id="workspace-search"
+        data-gw-dialog-open="cmdk"
+        aria-keyshortcuts="Meta+K Control+K"
+        aria-haspopup="dialog"
+        aria-label="Search workspace"
+        (click)="open('Search workspace')"
+        ><svg lucideIcon="search" class="gw-icon"></svg><span>Search</span><kbd class="gw-btn__kbd">⌘K</kbd></button
+      >
+      <button class="gw-btn gw-btn--ghost gw-btn--sm" id="grai" (click)="openIndex(primary)"
+        ><span
+          class="gw-status"
+          [class.gw-status--success]="hub.state === 'ready'"
+          [class.gw-status--checking]="connecting"
+          [class.gw-status--danger]="hub.state !== 'ready' && !connecting"
+        >
+          @if (connecting) {
+            <span class="gw-spinner gw-spinner--sm"></span>
+          } @else {
+            <span class="gw-status__dot"></span>
+          }
+          <span class="gw-status__label">{{
+            hub.state === 'ready' ? 'GRAI' : connecting ? 'Checking GRAI…' : 'GRAI offline'
+          }}</span></span
+        ></button
+      >
+      <span class="gw-divider gw-divider--vertical"></span>
+      <button
+        class="gw-btn gw-btn--ghost gw-btn--icon"
+        aria-label="Notifications"
+        data-action="inbox"
+        (click)="open('Notifications')"
+        ><svg lucideIcon="bell" class="gw-icon"></svg
+      ></button>
+      <button
+        class="gw-btn gw-btn--ghost gw-btn--icon"
+        data-action="appearance"
+        aria-label="Appearance"
+        (click)="page === 'welcome' ? theme.toggle() : go('settings/general')"
+        ><svg lucideIcon="sun-moon" class="gw-icon"></svg
+      ></button>
+      @if (run) {
+        <button
+          class="gw-btn gw-btn--ghost gw-btn--sm"
+          (click)="browser = !browser; panel = false"
+          [attr.aria-expanded]="browser"
+          ><svg lucideIcon="globe" class="gw-icon"></svg> Browser</button
+        >
+        <button
+          class="gw-btn gw-btn--ghost gw-btn--icon"
+          aria-label="Toggle details"
+          (click)="panel = !panel; browser = false"
+          [attr.aria-expanded]="panel"
+          ><svg lucideIcon="panel-right" class="gw-icon"></svg
+        ></button>
+      }
+    </div>
+  </header>
+  <div class="gw-sidebar" id="gw-sidebar">
+    <div class="gw-sidebar__header">
+      <a class="gw-logo" href="#home" aria-label="GateRook home"
+        ><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span class="gw-logo__name">GateRook</span></a
+      >
+      <button
+        class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
+        gwSidebarToggle
+        aria-label="Collapse sidebar"
+        aria-expanded="true"
+        aria-controls="gw-sidebar"
+        ><svg lucideIcon="panel-left" class="gw-icon"></svg
+      ></button>
+    </div>
+    <nav class="gw-sidebar__body gw-nav" aria-label="Workspace">
+      <div class="gw-nav__group"
+        ><ul class="gw-nav__list">
+          @for (item of nav; track item[0]) {
+            <li
+              ><a
+                class="gw-nav__item"
+                [class.gw-btn]="$first"
+                [href]="'#' + item[0]"
+                [attr.aria-label]="item[1]"
+                [attr.aria-current]="page === item[0] ? 'page' : null"
+                ><svg [lucideIcon]="item[2]" class="gw-icon gw-nav__icon"></svg
+                ><span class="gw-nav__label">{{ item[1] }}</span>
+                @if ($first) {
+                  <kbd class="gw-btn__kbd">⌥⌘N</kbd>
+                }
+                @if (item[0] === 'tasks' && attention) {
+                  <span class="gw-nav__counter gw-counter">{{ attention }}</span>
+                }
+              </a></li
+            >
+          }
+        </ul></div
+      >
+      <div class="gw-nav__group">
+        <div class="gw-toolbar studio-project-heading"
+          ><p class="gw-nav__group-label">Projects</p
+          ><button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" aria-label="New project" (click)="edit()"
+            ><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg></button
+        ></div>
+        <ul class="gw-nav__list">
+          @for (p of state?.projects; track p.id) {
+            <li
+              ><a
+                class="gw-nav__item"
+                [href]="'#project/' + p.id"
+                [attr.aria-label]="p.name"
+                [attr.aria-current]="project?.id === p.id ? 'page' : null"
+              >
+                @switch ($index % 3) {
+                  @case (0) {
+                    <svg lucideIcon="folder" class="gw-icon gw-nav__icon studio-folder-0"></svg>
+                  }
+                  @case (1) {
+                    <svg lucideIcon="folder" class="gw-icon gw-nav__icon studio-folder-1"></svg>
+                  }
+                  @default {
+                    <svg lucideIcon="folder" class="gw-icon gw-nav__icon studio-folder-2"></svg>
+                  }
+                }
+                <span class="gw-nav__label gw-truncate">{{ p.name }}</span></a
+              ></li
+            >
+          }
+        </ul></div
+      >
+      @if (recent.length) {
+        <div class="gw-nav__group"
+          ><p class="gw-nav__group-label">Recent</p
+          ><ul id="recent" class="gw-nav__list">
+            @for (r of recent; track r.id) {
+              <li
+                ><a
+                  class="gw-nav__item"
+                  [attr.aria-label]="r.title"
+                  [attr.aria-current]="run?.id === r.id || (page === 'task' && r.ticket === id) ? 'page' : null"
+                  [href]="r.href"
+                  ><svg [lucideIcon]="r.ticket ? 'square-check' : 'message-square'" class="gw-icon gw-nav__icon"></svg
+                  ><span class="gw-nav__label gw-truncate">{{ r.title }}</span></a
+                ></li
+              >
+            }
+          </ul></div
+        >
+      }
+      <div class="gw-nav__group gw-nav__group--end"
+        ><ul class="gw-nav__list">
+          @for (
+            item of [
+              ['usage', 'Usage & limits', 'chart-no-axes-column'],
+              ['settings', 'Settings', 'settings-2'],
+            ];
+            track item[0]
+          ) {
+            <li
+              ><a
+                class="gw-nav__item"
+                [attr.aria-label]="item[1]"
+                [attr.aria-current]="page === item[0] ? 'page' : null"
+                [href]="'#' + item[0]"
+                ><svg [lucideIcon]="item[2]" class="gw-icon gw-nav__icon"></svg
+                ><span class="gw-nav__label">{{ item[1] }}</span></a
+              ></li
+            >
+          }
+        </ul></div
+      ></nav
+    >
+    <div class="gw-sidebar__account"
+      ><button class="gw-sidebar__account-button" aria-label="Account" data-action="account" (click)="open('Account')"
+        ><span class="gw-avatar">{{ state?.identity?.initials || 'GR' }}</span
+        ><span class="gw-sidebar__account-text"
+          ><span class="gw-sidebar__account-name">{{ state?.identity?.name || 'Local workspace' }}</span
+          ><span class="gw-sidebar__account-detail">{{ state?.identity?.workspace || 'This computer' }}</span></span
+        ><svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg></button
+    ></div>
+  </div>
+  <main class="gw-shell__main" #main id="main" tabindex="-1">
+    @if (error && !dialog) {
+      <div class="gw-toolbar" role="alert"
+        ><span class="gw-field__error">{{ error }}</span
+        ><button class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
+      >
+    }
+    <div id="screen">
+      @if (state; as s) {
+        @if (page === 'welcome') {
+          <div class="gw-page studio-welcome">
+            <header class="gw-page-header"
+              ><ng-container *ngTemplateOutlet="sky"></ng-container
+              ><h1 class="gw-text-stat">{{
+                hub.state === 'ready' && tickets.bindings().length ? 'Your workspace is ready' : 'Welcome to GateRook'
+              }}</h1>
+              <p class="gw-page-header__description"
+                >Give your coding agent a ticket or start with a question.</p
+              ></header
+            >
+            <div class="gw-card"
+              ><ol class="gw-card__body gw-stepper gw-stepper--guide" aria-label="Workspace setup">
+                @let installed = hub.state === 'ready' || hub.state === 'authorization' || !!hub.version;
+                <li
+                  class="gw-stepper__step"
+                  id="welcome-cli"
+                  [attr.data-state]="connecting ? 'current' : installed ? 'complete' : 'error'"
+                >
+                  <span class="gw-stepper__marker">
+                    @if (connecting) {
+                      1
+                    } @else {
+                      <svg [lucideIcon]="installed ? 'check' : 'x'" class="gw-icon gw-icon--sm"></svg>
+                    }
+                  </span>
+                  <h2 class="gw-stepper__label gw-toolbar"
+                    >Install GRAI CLI
+                    @if (connecting) {
+                      <span class="gw-status gw-status--checking"
+                        ><span class="gw-spinner gw-spinner--sm"></span
+                        ><span class="gw-status__label">Checking installation…</span></span
+                      >
+                    } @else if (installed) {
+                      <span class="gw-badge gw-badge--success">Installed</span>
+                    } @else {
+                      <button class="gw-btn gw-btn--sm" (click)="probe()"
+                        ><svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm"></svg>Retry installation</button
+                      >
+                    }
+                  </h2>
+                  <p class="gw-stepper__description"
+                    >GateRook AI Connection Kit gives your agent
+                    <strong
+                      >one MCP server for
+                      {{ (s.capabilities?.serviceCount || 0) >= 100 ? '100+' : 'your' }} services</strong
+                    >. You choose where it can query databases, read logs or check deployments.</p
+                  >
+                  <div class="gw-stepper__content gw-stack gw-stack--sm">
+                    <ul
+                      class="gw-toolbar studio-services gw-text-small gw-fg-secondary"
+                      aria-label="Supported services include"
+                    >
+                      @for (mark of ['PostgreSQL', 'Redis', 'Kubernetes', 'Grafana', 'AWS']; track mark) {
+                        <li class="studio-meta"
+                          ><img [src]="'assets/integrations/' + mark.toLowerCase() + '.svg'" alt="" />{{ mark }}</li
+                        >
+                      }
+                    </ul>
+                    @if (!connecting && !installed) {
+                      <p class="gw-text-small gw-fg-danger" role="alert">{{ hub.message }}</p>
+                    }
+                    @if (installed && hub.state !== 'ready') {
+                      <ng-container *ngTemplateOutlet="grai"></ng-container>
+                    }</div
+                ></li>
+                <li class="gw-stepper__step" [attr.data-state]="tickets.bindings().length ? 'complete' : 'current'">
+                  <span class="gw-stepper__marker">
+                    @if (tickets.bindings().length) {
+                      <svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>
+                    } @else {
+                      2
+                    }</span
+                  ><h2 class="gw-stepper__label">Connect a ticket system</h2>
+                  <p class="gw-stepper__description">{{
+                    tickets.bindings().length
+                      ? tickets.issues().length + ' tasks available.'
+                      : s.capabilities?.browserAuth
+                        ? 'Choose a service, then sign in through your browser or use a token.'
+                        : 'Choose a service and sign in with a token.'
+                  }}</p>
+                  <div class="gw-stepper__content"
+                    ><gw-ticket-settings
+                      [simulated]="!!s.capabilities?.simulated"
+                      [browserAuth]="!!s.capabilities?.browserAuth"
+                      [compact]="true"
+                      (browse)="go('tasks')"
+                      (settings)="go('settings')"
+                  /></div> </li
+              ></ol>
+              <div class="gw-card__footer"
+                ><span class="gw-text-small gw-fg-muted">You can connect later in Settings.</span
+                ><a href="#new" class="gw-btn"
+                  ><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg>Start a quick chat</a
+                >
+                @if (tickets.bindings().length) {
+                  <a class="gw-btn gw-btn--primary" href="#tasks">Open tasks</a>
+                }
+              </div></div
+            >
+            <p class="studio-meta gw-text-caption gw-fg-muted"
+              ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg
+              >{{
+                s.capabilities?.simulated
+                  ? 'Local preview. Installation and sign-in are simulated.'
+                  : 'Local workspace. Credentials stay on this computer.'
+              }}</p
+            >
+          </div>
+        } @else if (page === 'home' || page === 'new') {
+          <div class="gw-page gw-page--narrow studio-launch" [class.studio-focus]="page === 'new'">
+            <header class="gw-page-header"
+              ><ng-container *ngTemplateOutlet="sky"></ng-container
+              ><h1 class="gw-text-stat">{{
+                page === 'home' ? 'What are we building today?' : draft.ticket ? 'Start a task' : 'Start a quick chat'
+              }}</h1></header
+            >
+            <ng-container *ngTemplateOutlet="composer"></ng-container>
+            @if (page === 'home') {
+              <section class="studio-work"><ng-container *ngTemplateOutlet="runs"></ng-container></section>
+            } @else if (selected && !draft.ticket && !choosing) {
+              <div class="studio-suggestions">
+                @for (prompt of ['Explain this project', 'Review my branch', 'Find missing tests']; track prompt) {
+                  <button class="gw-btn gw-btn--sm" (click)="append(prompt)">{{ prompt }}</button>
+                }
+              </div>
+            }
+          </div>
+        } @else if (page === 'tasks') {
+          <gw-tasks
+            [projects]="s.projects"
+            [assignments]="s.assignments"
+            [runs]="s.runs"
+            (settings)="go('settings')"
+            (newTicket)="editor = true"
+            (openTicket)="ticket($event)"
+            (openRun)="go('chat/' + $event)"
+          />
+        } @else if (page === 'task') {
+          <gw-ticket
+            [simulated]="!!s.capabilities?.simulated"
+            [ticketId]="id"
+            [runs]="ticketRuns"
+            [projects]="s.projects"
+            [projectID]="s.assignments[id] || ''"
+            (assign)="assign($event.issue, $event.id)"
+            (start)="startIssue($event)"
+          />
+        } @else if (page === 'chats' || (page === 'project' && project)) {
+          <div class="gw-page gw-page--narrow studio-catalog" [class.studio-project]="project">
+            <header class="gw-page-header"
+              ><div class="gw-toolbar"
+                ><h1 class="gw-page-header__title">{{ title() }}</h1
+                ><div class="gw-toolbar__end"
+                  ><button class="gw-btn gw-btn--primary" (click)="project ? newHere() : go('new')"
+                    ><svg lucideIcon="square-pen" class="gw-icon gw-icon--sm"></svg>New chat</button
+                  ></div
+                ></div
+              >
+              @if (!project) {
+                <div class="gw-toolbar"
+                  ><div class="gw-search"
+                    ><svg lucideIcon="search" class="gw-icon gw-search__icon"></svg
+                    ><input
+                      class="gw-search__input"
+                      id="query"
+                      type="search"
+                      placeholder="Search chats…"
+                      aria-label="Search Chats"
+                      [(ngModel)]="search"
+                    /><button class="gw-search__clear" aria-label="Clear search" (click)="search = ''"
+                      ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
+                    ><kbd class="gw-search__kbd">/</kbd></div
+                  ></div
+                >
+              }
+            </header>
+            @if (project; as p) {
+              <div class="studio-project-map">
+                <section class="gw-card"
+                  ><div class="gw-card__body gw-stack"
+                    ><div class="gw-toolbar"
+                      ><h2 class="gw-card__title">Repositories</h2
+                      ><button class="gw-btn gw-btn--sm" (click)="edit(p)">Edit</button></div
+                    >
+                    @for (f of p.folders; track f) {
+                      <p
+                        >{{ s.folders[f] }}
+                        @if ($first) {
+                          <span class="gw-badge">Primary</span>
+                        }
+                      </p>
+                    }
+                  </div></section
+                >
+                <section class="gw-card"
+                  ><div class="gw-card__body gw-stack"
+                    ><div class="gw-toolbar"
+                      ><h2 class="gw-card__title">Task sources</h2
+                      ><button class="gw-btn gw-btn--sm" (click)="edit(p)">Manage</button></div
+                    ><p>{{ p.sources.join(', ') || 'No sources selected' }}</p
+                    ><a class="gw-link" href="#settings">Ticket systems</a></div
+                  ></section
+                >
+              </div>
+              <input
+                class="gw-input"
+                type="search"
+                placeholder="Search work…"
+                aria-label="Search work"
+                [(ngModel)]="search"
+              />
+              @for (
+                group of [
+                  ['Project tasks', assigned],
+                  ['Suggested tasks', suggestions],
+                ];
+                track $index
+              ) {
+                @if (group[1].length) {
+                  <section
+                    ><h2 class="gw-text-h2">{{ group[0] }}</h2>
+                    @for (i of $first ? assigned : suggestions; track i.id) {
+                      <div class="gw-toolbar"
+                        ><button class="gw-btn gw-btn--ghost" (click)="ticket(i.id)">{{ i.key }} {{ i.title }}</button
+                        ><button class="gw-btn gw-btn--sm" (click)="assign(i, s.assignments[i.id] ? '' : id)">{{
+                          s.assignments[i.id] ? 'Unassign' : 'Assign'
+                        }}</button></div
+                      >
+                    }
+                  </section>
+                }
+              }
+            }
+            <section aria-label="Work"><ng-container *ngTemplateOutlet="runs"></ng-container></section
+          ></div>
+        } @else if (page === 'settings') {
+          <div class="gw-page gw-page--narrow studio-catalog studio-settings">
+            <header class="gw-page-header"
+              ><div class="gw-toolbar">
+                <h1 class="gw-page-header__title">Settings</h1>
+                @if (!id && tickets.bindings().length) {
+                  <div class="gw-toolbar__end"
+                    ><a href="#tasks" class="gw-btn gw-btn--sm"
+                      ><svg lucideIcon="list-checks" class="gw-icon gw-icon--sm"></svg>Browse tasks</a
+                    ></div
+                  >
+                }
+                @if ((id === 'apps' || id === 'browser') && returnTo) {
+                  <div class="gw-toolbar__end"
+                    ><a [href]="returnTo" class="gw-btn gw-btn--sm"
+                      ><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>Back to chat</a
+                    ></div
+                  >
+                }
+              </div>
+              <div class="gw-tabs__list" role="tablist" aria-label="Settings">
+                @for (tab of settings; track tab[0]) {
+                  <a
+                    class="gw-tabs__tab"
+                    role="tab"
+                    [attr.tabindex]="tab[0] === path ? 0 : -1"
+                    [attr.aria-selected]="tab[0] === path"
+                    [href]="'#' + tab[0]"
+                    ><svg [lucideIcon]="tab[2]" class="gw-icon gw-icon--sm"></svg>{{ tab[1] }}</a
+                  >
+                }
+              </div></header
+            >
+            <div id="preferences" class="gw-stack" role="tabpanel" [attr.aria-label]="title()">
+              @switch (id) {
+                @case ('') {
+                  <gw-ticket-settings
+                    [simulated]="!!s.capabilities?.simulated"
+                    [browserAuth]="!!s.capabilities?.browserAuth"
+                    (browse)="go('tasks')"
+                  />
+                }
+                @case ('apps') {
+                  <section id="ai-apps" class="gw-stack" aria-labelledby="apps-title">
+                    <div class="gw-toolbar"
+                      ><div class="gw-card__heading"
+                        ><h2 id="apps-title" class="gw-section__title">On this computer</h2>
+                        <p class="gw-card__description" role="status">{{
+                          scanning ? 'Looking for apps…' : found + ' found · ' + available.length + ' connected'
+                        }}</p></div
+                      >
+                      <div class="gw-toolbar__end"
+                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning"
+                          ><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg
+                          >{{ scanning ? 'Scanning…' : 'Scan again' }}</button
+                        ></div
+                      ></div
+                    >
+                    <p class="gw-text-small gw-fg-secondary">{{
+                      found
+                        ? 'Connect an app to use its signed-in accounts in chats and tasks. GRAI gives it access to the tools you enable.'
+                        : 'No AI apps found. Scan again after installing an app, or locate it on this computer.'
+                    }}</p>
+                    <ul class="gw-card studio-apps" role="list" aria-label="AI apps">
+                      @for (a of apps; track a.id) {
+                        @let linked = s.connected[a.id] && a.ready;
+                        <li class="studio-app-row" [attr.data-ai-app]="a.id">
+                          <span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
+                            ><img
+                              alt=""
+                              [src]="
+                                'assets/integrations/' + (a.id === 'copilot' ? 'github-copilot.svg' : a.id + '.png')
+                              "
+                          /></span>
+                          <div class="gw-card__heading"
+                            ><h3 class="gw-text-h3">{{ a.name }}</h3>
+                            <p class="gw-card__description">{{
+                              !a.installed ? 'Select a local installation' : a.reason || a.version || 'Local account'
+                            }}</p></div
+                          >
+                          <span
+                            class="gw-status"
+                            [class.gw-status--success]="linked"
+                            [class.gw-status--neutral]="!linked"
+                            ><span class="gw-status__dot"></span
+                            ><span class="gw-status__label">{{
+                              linked ? 'Connected' : a.installed ? 'Detected' : 'Not found'
+                            }}</span></span
+                          >
+                          <button
+                            class="gw-btn gw-btn--sm"
+                            [class.gw-btn--primary]="a.installed && !linked"
+                            [class.gw-btn--ghost]="linked"
+                            [disabled]="busy || (a.installed && !a.ready && !a.canSignIn && !s.connected[a.id])"
+                            (click)="a.installed ? connect(a) : locate(a)"
+                            ><svg
+                              [lucideIcon]="linked ? 'unplug' : a.installed ? 'plug' : 'folder-open'"
+                              class="gw-icon gw-icon--sm"
+                            ></svg
+                            >{{
+                              s.connected[a.id]
+                                ? 'Disconnect'
+                                : !a.installed
+                                  ? 'Locate…'
+                                  : a.canSignIn
+                                    ? 'Sign in'
+                                    : 'Connect'
+                            }}</button
+                          >
+                        </li>
+                      }
+                    </ul>
+                    <p class="studio-meta gw-text-caption gw-fg-muted"
+                      ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg
+                      >{{
+                        s.capabilities?.simulated
+                          ? 'Local preview. Scans and connections use sample apps and reset on reload.'
+                          : 'Scanning does not connect an account or authorize a service.'
+                      }}</p
+                    >
+                  </section>
+                }
+                @case ('general') {
+                  <section class="gw-section"
+                    ><h2 class="gw-section__title">Appearance</h2>
+                    <div class="gw-toolbar"
+                      ><span class="gw-text-h3">Theme</span
+                      ><div class="gw-toolbar__end">
+                        <fieldset class="gw-segmented"
+                          ><legend class="gw-sr-only">Theme</legend>
+                          @for (t of ['System', 'Light', 'Dark']; track t) {
+                            <label class="gw-segmented__option"
+                              ><input
+                                class="gw-segmented__input"
+                                type="radio"
+                                name="gw-theme"
+                                [value]="t.toLowerCase()"
+                              /><span class="gw-segmented__label">{{ t }}</span></label
+                            >
+                          }
+                        </fieldset></div
+                      ></div
+                    >
+                    <div class="gw-toolbar"
+                      ><span class="gw-text-h3">Contrast</span
+                      ><div class="gw-toolbar__end">
+                        <fieldset class="gw-segmented"
+                          ><legend class="gw-sr-only">Contrast</legend>
+                          @for (t of ['System', 'Normal', 'High']; track t) {
+                            <label class="gw-segmented__option"
+                              ><input
+                                class="gw-segmented__input"
+                                type="radio"
+                                name="gw-contrast"
+                                [value]="t === 'High' ? 'more' : t.toLowerCase()"
+                              /><span class="gw-segmented__label">{{ t }}</span></label
+                            >
+                          }
+                        </fieldset></div
+                      ></div
+                    ></section
+                  >
+                  <section class="gw-section"
+                    ><h2 class="gw-section__title">Keyboard shortcuts</h2>
+                    <dl class="gw-kv">
+                      @for (
+                        t of [
+                          ['Search workspace', '⌘K / Ctrl+K'],
+                          ['New chat', '⌥⌘N / Ctrl+Alt+N'],
+                          ['Search current list', '/'],
+                          ['New line', 'Shift+Enter'],
+                        ];
+                        track t[0]
+                      ) {
+                        <div class="gw-kv__row"
+                          ><dt class="gw-kv__key">{{ t[0] }}</dt
+                          ><dd class="gw-kv__value">{{ t[1] }}</dd></div
+                        >
+                      }
+                    </dl></section
+                  >
+                }
+                @case ('grai') {
+                  <section class="gw-section"
+                    ><div class="gw-toolbar"
+                      ><h2 class="gw-section__title">GRAI CLI</h2>
+                      <div class="gw-toolbar__end">
+                        @if (hub.state === 'ready' || hub.state === 'authorization') {
+                          <button class="gw-btn gw-btn--sm" (click)="manage()">Open GRAI</button>
+                        } @else {
+                          <button class="gw-btn gw-btn--sm" (click)="probe()" [disabled]="connecting">{{
+                            connecting ? 'Checking…' : 'Retry installation'
+                          }}</button>
+                        }
+                      </div></div
+                    >
+                    <p class="gw-text-small gw-fg-muted">{{
+                      s.capabilities?.simulated
+                        ? 'GateRook installs the CLI automatically. This preview simulates installation and indexing locally.'
+                        : hub.message
+                    }}</p>
+                    @if (hub.state === 'authorization') {
+                      <button class="gw-btn" (click)="probe(true)">Connect GateRook</button>
+                    }
+                  </section>
+                  <section class="gw-section"
+                    ><h2 class="gw-section__title">Repository indexing</h2>
+                    @for (f of folders; track f) {
+                      <div class="gw-toolbar"
+                        ><span class="studio-meta gw-text-ui"
+                          ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ s.folders[f] }}</span
+                        >
+                        <div class="gw-toolbar__end"
+                          ><span
+                            class="gw-status"
+                            [class.gw-status--success]="s.indexed?.[f]"
+                            [class.gw-status--neutral]="!s.indexed?.[f]"
+                            ><span class="gw-status__dot"></span
+                            ><span class="gw-status__label">{{ s.indexed?.[f] ? 'Indexed' : 'Off' }}</span></span
+                          >
+                          <button class="gw-btn gw-btn--sm" (click)="openIndex(f)">Manage</button></div
+                        ></div
+                      >
+                    } @empty {
+                      <p class="gw-text-small gw-fg-muted">Add a project to choose which repositories to index.</p>
+                    }
+                  </section>
+                  @if (s.migration.present) {
+                    <section class="gw-card"
+                      ><div class="gw-card__body gw-stack"
+                        ><h2 class="gw-text-h2">Upgrade from GateRook 2</h2
+                        ><button class="gw-btn" (click)="inspect()">Inspect current database</button>
+                        @if (migration; as m) {
+                          @if (m.code === 'EXPORTER_REQUIRED') {
+                            <p>GRAI · {{ m.services }} services, including {{ m.disabled }} disabled</p
+                            ><p
+                              >Workspace · {{ m.trackers }} ticket systems, {{ m.accounts }} profiles,
+                              {{ m.runs }} runs</p
+                            ><p>Transfer pending. A trusted transition reader is required.</p>
+                          } @else {
+                            <p>{{ m.code }} · Close GateRook 2 and verify the source before retrying.</p>
+                          }
+                        }
+                      </div></section
+                    >
+                  }
+                }
+                @case ('browser') {
+                  <gw-browser-settings />
+                }
+                @default {
+                  <a href="#settings">Return to Settings</a>
+                }
+              }
+            </div>
+          </div>
+        } @else if (page === 'usage') {
+          <div class="gw-page gw-page--narrow studio-catalog" id="studio-usage">
+            <header class="gw-page-header"
+              ><div class="gw-toolbar"
+                ><h1 class="gw-page-header__title">Usage &amp; limits</h1
+                ><div class="gw-toolbar__end"><a class="gw-btn gw-btn--sm" href="#settings/apps">AI apps</a></div></div
+              ></header
+            >
+            @if (!list.length) {
+              <div id="usage-results" class="gw-stack"
+                ><section class="gw-empty"
+                  ><h2 class="gw-empty__title">No usage yet</h2
+                  ><p class="gw-empty__text">Start a run to see token counts, costs and plan limits here.</p
+                  ><a class="gw-btn gw-btn--sm" href="#new">New chat</a></section
+                ></div
+              >
+            } @else {
+              <div class="gw-tabs__list"
+                ><a class="gw-tabs__tab" [attr.aria-selected]="!id" href="#usage">Accounts</a
+                ><a class="gw-tabs__tab" [attr.aria-selected]="id === 'runs'" href="#usage/runs">Runs</a></div
+              >
+              <p class="gw-fg-muted">Token counts come from the coding app. Cost and plan limits are unavailable.</p>
+              @if (id === 'runs') {
+                @for (r of list; track r.id) {
+                  <a class="gw-card" [href]="'#chat/' + r.id"
+                    ><div class="gw-card__body gw-toolbar"
+                      ><span class="gw-truncate">{{ r.title }}</span
+                      ><span class="gw-toolbar__end">{{ r.tokens || '—' }} tokens</span></div
+                    ></a
+                  >
+                }
+              } @else {
+                @for (a of available; track a.id) {
+                  <section class="gw-card"
+                    ><div class="gw-card__body">{{ a.name }} · {{ total(a.id) || '—' }} tokens</div></section
+                  >
+                } @empty {
+                  <a href="#settings/apps" class="gw-link">Connect an AI app</a>
+                }
+              }
+            }
+            <details class="studio-disclosure"
+              ><summary>How usage is counted</summary
+              ><p class="gw-text-small gw-fg-secondary"
+                >Counts use the latest cumulative token report from each conversation. Unreported costs, quotas and
+                usage are unavailable.</p
+              ></details
+            >
+          </div>
+        } @else if (run; as r) {
+          <div class="studio-session"
+            ><div class="studio-chat">
+              <header class="gw-page gw-page--narrow studio-heading"
+                ><div class="gw-page-header">
+                  <h1 class="gw-page-header__title">{{ r.title }}</h1
+                  ><div class="gw-toolbar">
+                    @if (r.ticket || r.linked) {
+                      <button class="gw-btn gw-btn--sm" (click)="ticket(r.ticket || r.linked)">View issue</button>
+                    } @else {
+                      <button class="gw-btn gw-btn--sm" (click)="open('Link issue')">Link issue</button>
+                    }
+                    <span class="gw-badge">{{ r.status }}</span>
+                    @if (active(r)) {
+                      <button class="gw-btn" (click)="command('run.stop')">Stop</button>
+                    }
+                  </div></div
+                ></header
+              >
+              @if (r.ticket) {
+                <div class="gw-tabs__list" role="tablist" aria-label="Task runs">
+                  <a class="gw-tabs__tab" role="tab" tabindex="-1" aria-selected="false" [href]="'#task/' + r.ticket"
+                    >Issue</a
+                  >
+                  @for (other of ticketRuns; track other.id) {
+                    <a
+                      class="gw-tabs__tab"
+                      role="tab"
+                      [attr.aria-selected]="other.id === r.id"
+                      [attr.tabindex]="other.id === r.id ? 0 : -1"
+                      [href]="'#chat/' + other.id"
+                      >{{ other.agent }} · Run {{ $index + 1 }}</a
+                    >
+                  }
+                  <button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="ticket(r.ticket)">New run</button></div
+                >
+              }
+              @if (!browser) {
+                <gw-access-banner [runId]="id" />
+              }
+              <div
+                class="gw-page gw-page--narrow studio-thread"
+                id="thread"
+                role="region"
+                aria-label="Conversation"
+                tabindex="0"
+              >
+                <ol class="studio-messages">
+                  @for (msg of thread?.messages; track $index) {
+                    <li [class]="msg.role === 'You' ? 'studio-user' : 'studio-answer'"
+                      ><b class="gw-text-caption">{{ msg.role }}</b
+                      ><p class="studio-copy">{{ msg.text }}</p></li
+                    >
+                  }
+                </ol>
+                @if (thread?.questions?.length) {
+                  <section id="questions" class="gw-card"
+                    ><div class="gw-card__body gw-stack">
+                      @for (q of thread.questions; track q.id) {
+                        <label class="gw-field"
+                          ><span class="studio-copy">{{ q.title }}</span>
+                          @if (q.id.startsWith('consent-')) {
+                            <select class="gw-select" [(ngModel)]="answers[q.id]"
+                              ><option value="">Choose</option
+                              ><option>Deny</option
+                              ><option>Approve</option></select
+                            >
+                          } @else {
+                            <input class="gw-input" [(ngModel)]="answers[q.id]" />
+                            @for (o of q.options; track o) {
+                              <button class="gw-btn gw-btn--sm" (click)="answers[q.id] = o">{{ o }}</button>
+                            }
+                          }
+                        </label>
+                      }
+                      <button class="gw-btn gw-btn--primary" (click)="command('run.answer')">Submit answer</button></div
+                    ></section
+                  >
+                }
+                @if (r.status === 'In review') {
+                  <section id="review-actions" class="gw-stack"
+                    ><button
+                      class="gw-btn"
+                      (click)="
+                        append(
+                          'Review the changes against the acceptance criteria. Report risks first, file and line references and missing tests. Do not edit files.'
+                        )
+                      "
+                      >Code review</button
+                    >
+                    @if ((r.checkouts?.length || 0) > 1) {
+                      <div class="gw-toolbar" aria-label="Review repository">
+                        @for (repo of r.checkouts; track repo.id) {
+                          <button
+                            type="button"
+                            class="gw-btn gw-btn--sm"
+                            [attr.aria-pressed]="currentCheckout?.id === repo.id"
+                            (click)="getDiff(repo.id)"
+                            >{{ repo.name }}</button
+                          >
+                        }
+                      </div>
+                    }
+                    @if (review; as v) {
+                      <div class="studio-environments">
+                        @for (name of envs; track name) {
+                          <button class="gw-card studio-test" (click)="openChecklist(name)"
+                            ><span>{{ name === 'Dev' ? 'Test on Dev' : 'Verify on Production' }}</span
+                            ><span class="gw-text-caption">{{
+                              v.saved[name]?.verified ? 'Verified' : (v.saved[name]?.steps?.length || 0) + '/3'
+                            }}</span></button
+                          >
+                        }
+                      </div>
+                      @if (v.outdated) {
+                        <span>Earlier observations are out of date.</span>
+                      }
+                      @if (v.diff.patch) {
+                        <button class="gw-btn" (click)="open('Review changes')">Review changes</button>
+                      }
+                    } @else if (!r.branch) {
+                      <p>Manual verification requires a repository revision.</p>
+                    }
+                  </section>
+                }</div
+              ><div class="gw-page gw-page--narrow studio-reply"
+                ><ng-container *ngTemplateOutlet="composer"></ng-container></div
+            ></div>
+            @if (browser) {
+              <aside id="web-pane" aria-label="Embedded browser"
+                ><gw-workspace-browser
+                  [runId]="id"
+                  (dismiss)="browser = false"
+                  (settings)="go('settings/browser')"
+                  (mention)="append($event)"
+              /></aside>
+            }
+            @if (panel) {
+              <aside class="studio-details"
+                ><section class="gw-stack"
+                  ><h2 class="gw-text-h2">Details</h2
+                  ><p>{{ r.agent }} · {{ r.model || 'Default model' }} · {{ r.mode }}</p
+                  ><p>{{ r.tokens || '—' }} tokens</p></section
+                >
+                <section class="gw-stack"
+                  ><h2 class="gw-text-h3">Environment</h2>
+                  @for (repo of r.checkouts; track repo.id) {
+                    <p>{{ repo.name }} · {{ repo.direct ? 'Local checkout' : repo.merged ? 'Merged' : 'Worktree' }}</p
+                    ><p class="gw-mono"
+                      >{{ repo.base }}
+                      @if (repo.branch !== repo.base) {
+                        → {{ repo.branch }}
+                      }
+                    </p>
+                    @if (!active(r)) {
+                      <button class="gw-btn gw-btn--sm" (click)="getDiff(repo.id)">Inspect {{ repo.name }}</button>
+                    }
+                  } @empty {
+                    <p>{{ r.repository || 'No project' }} {{ r.branch }}</p>
+                  }
+                  @if (r.branch && !active(r)) {
+                    <button class="gw-btn" (click)="getDiff()">Refresh changes</button>
+                    @if (review) {
+                      <button class="gw-btn" (click)="open('Review changes')">View diff</button>
+                    }
+                  }
+                </section></aside
+              >
+            }
+          </div>
+        } @else {
+          <div class="gw-empty"
+            ><h1 class="gw-empty__title">This item is unavailable</h1
+            ><a href="#home" class="gw-btn">Return home</a></div
+          >
+        }
+      } @else if (!error) {
+        <div class="gw-empty" role="status">Opening workspace…</div>
+      }
+    </div>
+    @if (editor) {
+      <gw-new-ticket
+        [simulated]="!!state?.capabilities?.simulated"
+        [description]="choosing ? draft.text : ''"
+        (dismiss)="editor = false"
+        (settings)="editor = false; go('settings')"
+        (openTicket)="created($event)"
+      />
+    }
+    <dialog
+      class="gw-dialog gw-dialog--md"
+      [class.gw-command-palette]="dialog === 'Search workspace'"
+      #sheet
+      [attr.aria-label]="dialog"
+      (cancel)="close()"
+    >
+      @if (dialog === 'Search workspace') {
+        <div class="gw-command-palette__search"
+          ><div class="gw-search"
+            ><svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+            <input
+              type="search"
+              autofocus
+              class="gw-search__input"
+              name="workspace-search"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="matches"
+              [attr.aria-activedescendant]="results.length ? 'result-' + index : null"
+              aria-label="Search workspace"
+              placeholder="Find a task, chat or project…"
+              [(ngModel)]="query"
+              (ngModelChange)="index = 0"
+              (keydown)="paletteKey($event)"
+            />
+            <button
+              class="gw-search__clear"
+              type="button"
+              aria-label="Clear search"
+              (click)="query = ''; index = 0; sheet.querySelector('input')?.focus()"
+              ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg
+            ></button> </div
+        ></div>
+        <div class="gw-command-palette__results"
+          ><div class="gw-command-palette__list" role="listbox" id="matches" aria-label="Results">
+            @for (row of results; track row[0]) {
+              <a
+                class="gw-menu__item"
+                [attr.data-active]="$index === index ? '' : null"
+                [href]="'#' + row[0]"
+                role="option"
+                tabindex="-1"
+                [attr.aria-selected]="$index === index"
+                [id]="'result-' + $index"
+                (mousedown)="$event.preventDefault()"
+                (click)="$event.preventDefault(); choose(row[0])"
+                ><svg [lucideIcon]="row[2]" class="gw-icon gw-menu__icon"></svg
+                ><span class="gw-menu__label">{{ row[1] }}</span
+                ><span class="gw-menu__hint">{{ row[3] }}</span></a
+              >
+            } @empty {
+              <div class="gw-empty gw-empty--compact" role="status"
+                ><p class="gw-empty__title">No matches for “{{ query }}”</p
+                ><p class="gw-empty__text">Try a ticket key, chat title or project name.</p></div
+              >
+            }
+          </div></div
+        >
+      } @else {
+        <header class="gw-dialog__header">
+          @if (editing) {
+            <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+              ><svg [lucideIcon]="editing.id ? 'folders' : 'folder-plus'" class="gw-icon"></svg
+            ></span>
+          }
+          <h2 class="gw-dialog__title">{{
+            dialog === 'Account' ? state?.identity?.name || 'Local workspace' : dialog
+          }}</h2>
+          @if (editing) {
+            <p class="gw-dialog__description">New runs use all project folders by default.</p>
+          }
+          <button class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()"
+            ><svg lucideIcon="x" class="gw-icon"></svg></button
+        ></header>
+        <div class="gw-dialog__body"
+          ><div class="studio-form">
+            @if (error) {
+              <p class="gw-field__error" role="alert">{{ error }}</p>
+            }
+            @if (editing; as p) {
+              <div class="gw-field" id="project-title">
+                <label for="project-name" class="gw-field__label">Project name</label>
+                <input
+                  id="project-name"
+                  class="gw-input"
+                  [(ngModel)]="p.name"
+                  [placeholder]="p.id ? '' : 'Defaults to the folder name'"
+                  autocomplete="off"
+                  maxlength="80"
+                  required
+                  autofocus
+                />
+              </div>
+              <div class="gw-stack gw-stack--sm" id="repo-sources">
+                <div class="gw-stack gw-stack--sm">
+                  <div class="gw-toolbar"
+                    ><div class="studio-meta"
+                      ><span class="gw-text-h3" id="repo-heading">Source folders</span
+                      ><span class="gw-counter" role="status">{{ p.folders.length }}</span></div
+                    ></div
+                  >
+                  @if (p.folders.length) {
+                    <ul id="repo-list" aria-labelledby="repo-heading" class="gw-stack gw-stack--sm">
+                      @for (f of p.folders; track f) {
+                        <li class="gw-toolbar studio-repo-row">
+                          <div class="gw-toolbar__start"
+                            ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg
+                            ><span class="gw-text-small gw-wrap-anywhere">{{ names[f] }}</span></div
+                          >
+                          <div class="gw-toolbar__end">
+                            @if ($first) {
+                              <span class="gw-tag gw-tag--brand">Primary</span>
+                            } @else {
+                              <button
+                                class="gw-btn gw-btn--ghost gw-btn--sm"
+                                (click)="p.folders.splice($index, 1); p.folders.unshift(f)"
+                                >Make primary</button
+                              >
+                            }
+                            <button
+                              class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
+                              [attr.aria-label]="'Remove ' + names[f]"
+                              (click)="toggle(p.folders, f)"
+                              ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button></div
+                        ></li>
+                      }
+                    </ul>
+                  }
+                </div>
+                <button
+                  class="gw-card gw-card--dashed"
+                  id="repo-choose"
+                  aria-label="Choose folder"
+                  (click)="addFolder()"
+                  (dragover)="$event.preventDefault()"
+                  (drop)="drop($event)"
+                >
+                  <span class="studio-meta gw-text-h3"
+                    ><svg lucideIcon="folder-open" class="gw-icon gw-icon--sm"></svg> Choose folder</span
+                  >
+                  <span class="gw-text-small gw-fg-muted">or drop folders here</span></button
+                >
+                @if (quickAdd.length) {
+                  <div class="gw-toolbar" id="repo-known"
+                    ><span class="gw-text-small gw-fg-muted">Quick add</span
+                    ><div class="gw-toolbar" id="repo-suggestions" role="group" aria-label="Available repositories">
+                      @for (f of quickAdd; track f) {
+                        <button class="gw-btn gw-btn--sm" (click)="addKnown(p, f, names[f])"
+                          ><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg
+                          ><span class="gw-truncate">{{ names[f] }}</span></button
+                        >
+                      }
+                    </div></div
+                  >
+                }
+              </div>
+              <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note"
+                ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg>
+                {{
+                  state?.capabilities?.simulated
+                    ? 'Only the folder name is used. No files are uploaded.'
+                    : 'GateRook checks the local Git repository. No files are uploaded.'
+                }}</p
+              >
+              @if (p.id) {
+                <h3 class="gw-text-h3">Task sources</h3>
+                @for (scope of scopes; track scope) {
+                  <label
+                    ><input type="checkbox" [checked]="p.sources.includes(scope)" (change)="toggle(p.sources, scope)" />
+                    {{ scope }}</label
+                  >
+                } @empty {
+                  <button class="gw-btn" (click)="go('settings')">Connect a ticket system</button>
+                }
+                <label class="gw-field"
+                  >Keyword<input class="gw-input" [(ngModel)]="p.keyword" maxlength="200"
+                /></label>
+                <label class="gw-field"
+                  >Project instructions<textarea
+                    class="gw-textarea"
+                    rows="3"
+                    [(ngModel)]="p.memory"
+                    maxlength="4000"
+                  ></textarea
+                  ><span class="gw-text-caption">Included with each message to the selected agent.</span></label
+                >
+              }
+            } @else {
+              @switch (dialog) {
+                @case ('GRAI CLI') {
+                  <p class="gw-text-small gw-fg-muted">{{
+                    state?.capabilities?.simulated
+                      ? 'Workspace preview · No software or files on this device will change.'
+                      : 'GRAI manages service connections and permissions on this computer.'
+                  }}</p>
+                  @if (connecting) {
+                    <p role="status">Checking the local installation. You can keep chatting.</p>
+                  } @else if (hub.state === 'missing' || hub.state === 'offline') {
+                    <p role="alert">{{
+                      state?.capabilities?.simulated
+                        ? 'GRAI could not be installed. Check your connection or continue without a code index.'
+                        : hub.message
+                    }}</p>
+                    <button class="gw-btn gw-btn--sm" (click)="probe()">Retry installation</button>
+                  } @else {
+                    <ng-container *ngTemplateOutlet="grai"></ng-container
+                    ><a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
+                  }
+                }
+                @case ('Repository indexing') {
+                  <ng-container *ngTemplateOutlet="grai"></ng-container>
+                  <h3 class="gw-text-h3">{{ state?.folders?.[indexFolder] }}</h3>
+                  <p class="gw-text-small gw-fg-secondary"
+                    >GateRook reads committed file names from Git and stores the index in the encrypted workspace
+                    database on this computer. File contents are excluded.</p
+                  >
+                  @if (state?.indexed?.[indexFolder]) {
+                    <input
+                      class="gw-input"
+                      type="search"
+                      placeholder="Find files…"
+                      aria-label="Find files"
+                      [(ngModel)]="query"
+                      (ngModelChange)="findNames()"
+                      maxlength="128"
+                    />
+                    @for (name of indexMatches; track name) {
+                      <p class="gw-text-code-sm gw-wrap-anywhere">{{ name }}</p>
+                    }
+                    @if (indexResults && !indexMatches.length) {
+                      <p class="gw-text-small">No matching files</p>
+                    }
+                    <button class="gw-btn" (click)="toggleIndex(false)">Disable index</button>
+                  } @else {
+                    <button class="gw-btn gw-btn--primary" (click)="toggleIndex(true)">Allow indexing</button>
+                  }
+                  <a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
+                }
+                @case ('Edit queued message') {
+                  <textarea
+                    class="gw-textarea"
+                    maxlength="10000"
+                    [(ngModel)]="queueText"
+                    aria-label="Message"
+                    rows="4"
+                  ></textarea>
+                  <button
+                    class="gw-btn gw-btn--primary"
+                    [disabled]="busy || !queueText.trim()"
+                    (click)="queue('edit', queueID, queueText)"
+                    >Save changes</button
+                  >
+                }
+                @case ('Repositories & branches') {
+                  <p class="gw-text-small gw-fg-muted">{{ selected?.name }} · Changes apply to this run only.</p>
+                  <div id="repo-sources" data-run-setup class="gw-stack gw-stack--sm">
+                    <div class="gw-card studio-checkouts">
+                      <div class="studio-checkout-grid studio-checkout-head gw-text-caption gw-fg-secondary">
+                        <span>Repositories</span
+                        ><div class="studio-base-heading"
+                          ><span>Base branch</span>
+                          @if (commonBase) {
+                            <button class="gw-btn gw-btn--link gw-btn--sm" (click)="useBranch(commonBase)"
+                              >Use {{ commonBase }} for all</button
+                            >
+                          }</div
+                        ><span>Worktree</span></div
+                      >
+                      <ul id="repo-list">
+                        @for (row of editingRows; track row.id) {
+                          <li class="studio-checkout-grid">
+                            <label class="studio-meta studio-repo-name"
+                              ><input type="checkbox" [(ngModel)]="row.included" [disabled]="$first" /><span
+                                class="gw-truncate"
+                                >{{ row.name }}</span
+                              >
+                              @if ($first) {
+                                <span class="gw-badge">Primary</span>
+                              }
+                            </label>
+                            <select
+                              class="gw-select"
+                              [attr.aria-label]="'Base branch for ' + row.name"
+                              [disabled]="!row.included || row.direct"
+                              [(ngModel)]="row.base"
+                            >
+                              @for (branch of row.repo.branches; track branch) {
+                                <option>{{ branch }}</option>
+                              }
+                            </select>
+                            <label class="gw-switch"
+                              ><input
+                                class="gw-switch__input"
+                                type="checkbox"
+                                [attr.aria-label]="'Separate worktree for ' + row.name"
+                                [disabled]="!row.included || row.repo.dirty"
+                                [ngModel]="!row.direct"
+                                (ngModelChange)="isolate(row, !$event)" /><span class="gw-switch__track"></span
+                            ></label>
+                          </li>
+                        }</ul
+                    ></div>
+                    @if (directNames) {
+                      <p class="gw-text-small gw-fg-danger" role="alert">Direct local edits · {{ directNames }}</p>
+                    } @else {
+                      <p class="gw-text-small gw-fg-muted">Each selected repository uses its own worktree.</p>
+                    }
+                  </div>
+                  <div class="gw-toolbar"
+                    ><button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="resetRows()">Restore defaults</button
+                    ><div class="gw-toolbar__end"
+                      ><button class="gw-btn" (click)="close()">Cancel</button
+                      ><button class="gw-btn gw-btn--primary" (click)="applyRows()">Apply to run</button></div
+                    ></div
+                  >
+                }
+                @case ('Change project') {
+                  <p>Use {{ project?.name }} for your unsent message? The text and files will stay in the composer.</p
+                  ><button class="gw-btn" (click)="newHere()">Change project</button>
+                }
+                @case ('Notifications') {
+                  @for (r of waiting; track r.id) {
+                    <button class="gw-btn" (click)="go('chat/' + r.id)">{{ r.title }}</button>
+                  } @empty {
+                    No tasks need you.
+                  }
+                }
+                @case ('Account') {
+                  <dl class="gw-kv"
+                    ><div class="gw-kv__row"
+                      ><dt class="gw-kv__key">Workspace</dt
+                      ><dd class="gw-kv__value">{{ state?.identity?.workspace || 'This computer' }}</dd></div
+                    ><div class="gw-kv__row"
+                      ><dt class="gw-kv__key">Account</dt
+                      ><dd class="gw-kv__value">{{
+                        state?.identity?.account || 'Current operating system user'
+                      }}</dd></div
+                    ></dl
+                  >
+                  @for (b of tickets.bindings(); track b.id) {
+                    <p>{{ b.provider }} · {{ b.account }}</p>
+                  }
+                  <a class="gw-btn gw-btn--sm" href="#settings" (click)="close()">Workspace settings</a>
+                }
+                @case ('Pull request') {
+                  @if (pull; as plan) {
+                    <h3 class="gw-text-h3">{{ plan.pull.scope }} · {{ plan.pull.account }}</h3>
+                    <p class="gw-wrap-anywhere"
+                      >{{ plan.pull.head }} · {{ plan.pull.headSHA }} → {{ plan.pull.base }} ·
+                      {{ plan.pull.baseSHA }}</p
+                    >
+                    @if (plan.pull.url) {
+                      <p class="gw-wrap-anywhere">{{ plan.pull.url }}</p>
+                    } @else {
+                      <h3>{{ plan.pull.title }}</h3
+                      ><p class="studio-copy">{{ plan.pull.body }}</p>
+                      <button class="gw-btn" (click)="pull = undefined">Edit</button>
+                      <button class="gw-btn gw-btn--primary" (click)="publish()" [disabled]="busy"
+                        >Create {{ plan.pull.draft ? 'draft ' : '' }}pull request</button
+                      >
+                    }
+                  } @else {
+                    <p
+                      >Verify the existing GitHub branch and target. Push the reviewed commit separately before
+                      continuing.</p
+                    >
+                    <label class="gw-field"
+                      >Title<input class="gw-input" [(ngModel)]="pullTitle" maxlength="256"
+                    /></label>
+                    <label class="gw-field"
+                      >Description<textarea
+                        class="gw-textarea"
+                        [(ngModel)]="pullBody"
+                        rows="5"
+                        maxlength="32000"
+                      ></textarea>
+                    </label>
+                    <label><input type="checkbox" [(ngModel)]="pullDraft" /> Draft pull request</label>
+                    <button class="gw-btn gw-btn--primary" (click)="publish()" [disabled]="busy || !pullTitle.trim()"
+                      >Preview pull request</button
+                    >
+                  }
+                }
+                @case ('Review changes') {
+                  @if (review; as v) {
+                    <h3 class="gw-text-h3">{{ v.branch }} → {{ currentCheckout?.base || run?.base }}</h3
+                    ><p class="gw-mono gw-wrap-anywhere">{{ v.head }}</p>
+                    <p class="studio-copy gw-mono gw-wrap-anywhere">{{ v.diff.patch || 'No changes' }}</p>
+                    @if (v.diff.truncated) {
+                      <p>Preview truncated. Review the complete changes locally.</p>
+                    } @else if (
+                      v.diff.patch &&
+                      run?.status === 'In review' &&
+                      !currentCheckout?.direct &&
+                      !currentCheckout?.merged
+                    ) {
+                      @if (v.dirty) {
+                        <label class="gw-field"
+                          >Commit message<input class="gw-input" [(ngModel)]="commitTitle" maxlength="120"
+                        /></label>
+                      }
+                      <button
+                        class="gw-btn gw-btn--primary"
+                        [disabled]="v.dirty && !commitTitle.trim()"
+                        (click)="action()"
+                        >{{
+                          v.dirty ? 'Commit reviewed changes' : 'Merge into ' + (currentCheckout?.base || run.base)
+                        }}</button
+                      >
+                      @if (!v.dirty) {
+                        <button
+                          class="gw-btn"
+                          (click)="pull = undefined; pullTitle = run.title; pullBody = ''; open('Pull request')"
+                          >Prepare pull request</button
+                        >
+                      }
+                    }
+                  }
+                }
+                @case ('Link issue') {
+                  <input
+                    class="gw-input"
+                    type="search"
+                    aria-label="Find ticket"
+                    placeholder="Search by key, title or repository…"
+                    [(ngModel)]="query"
+                    (keydown.enter)="choices.length === 1 && selectIssue(choices[0])"
+                  />
+                  @for (i of choices; track i.id) {
+                    <button class="gw-btn gw-btn--ghost" (click)="selectIssue(i)"
+                      ><span class="gw-truncate">{{ i.key }} · {{ i.title }}</span> {{ i.status }}</button
+                    >
+                  } @empty {
+                    <p>No matching tasks.</p>
+                  }
+                  <button class="gw-btn" (click)="close(); editor = true; choosing = true">Create ticket</button>
+                }
+                @case ('Test on Dev') {
+                  <ng-container *ngTemplateOutlet="checklist"></ng-container>
+                }
+                @case ('Verify on Production') {
+                  <ng-container *ngTemplateOutlet="checklist"></ng-container>
+                }
+              }
+            }</div
+        ></div>
+        @if (['Account', 'Notifications', 'GRAI CLI'].includes(dialog)) {
+          <footer class="gw-dialog__footer"
+            ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
+          >
+        }
+        @if (editing; as p) {
+          <footer class="gw-dialog__footer"
+            ><button class="gw-btn" (click)="close()">Cancel</button
+            ><button
+              class="gw-btn gw-btn--primary"
+              [disabled]="!p.name.trim() || !p.folders.length"
+              (click)="saveProject()"
+              >{{ p.id ? 'Save changes' : 'Create project' }}</button
+            ></footer
+          >
+        }
+      }
+    </dialog>
+  </main>
+</div>
+<ng-template #checklist>
+  <h3 class="gw-text-h3">{{ run?.title }}</h3>
+  @for (repo of review?.checkouts; track repo.id) {
+    <p>{{ repo.name }} · {{ repo.branch }}</p
+    ><p class="gw-mono gw-wrap-anywhere">{{ repo.head }}</p>
+  }
+  <p>Perform these checks yourself. GateRook saves only your observations.</p>
+  @for (step of steps; track step) {
+    <label class="gw-toolbar"
+      ><input type="checkbox" [checked]="checked.includes(step)" (change)="toggle(checked, step)" />{{
+        guides[env][$index]
+      }}</label
+    >
+  }
+  <div class="gw-toolbar"
+    ><button class="gw-btn" (click)="guide()">Draft guide</button
+    ><button class="gw-btn" (click)="close()">Cancel</button
+    ><button class="gw-btn gw-btn--primary" (click)="saveCheck()">{{
+      checked.length === 3 ? 'Mark verified' : 'Save progress'
+    }}</button></div
+  >
+</ng-template>
+<ng-template #grai>
+  <div class="gw-stack gw-stack--sm" role="status">
+    <p class="gw-text-small">{{ connecting ? 'Checking GRAI…' : hub.message }}</p>
+    <div class="gw-toolbar"
+      ><span class="gw-badge">{{
+        hub.state === 'ready'
+          ? 'GRAI ' + hub.version + ' · ' + hub.count + ' services'
+          : connecting
+            ? 'Checking'
+            : 'GRAI offline'
+      }}</span>
+      @if (hub.state === 'authorization') {
+        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe(true)">Connect GateRook</button>
+      }
+      <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe()">{{
+        hub.state === 'ready' ? 'Refresh' : 'Retry'
+      }}</button></div
+    ></div
+  >
+</ng-template>
+<ng-template #runs>
+  @if (page === 'home') {
+    <div class="studio-filters"
+      ><div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Run status">
+        @for (f of filters; track f) {
+          <button class="gw-tabs__tab" role="tab" [attr.aria-selected]="filter === f" (click)="filter = f"
+            >{{ f === 'All' ? 'Recent work' : f }}
+            @if (f === 'Needs you' && waiting.length) {
+              <span class="gw-counter">{{ waiting.length }}</span>
+            }
+          </button>
+        }</div
+      ><a class="gw-btn gw-btn--ghost gw-btn--sm" href="#tasks"
+        >All tasks <svg lucideIcon="arrow-right" class="gw-icon gw-icon--sm"></svg></a
+    ></div>
+  }
+  <div id="work-list">
+    @for (r of visible; track r.id) {
+      <a class="studio-row" [href]="'#chat/' + r.id">
+        <svg [lucideIcon]="r.ticket ? 'square-check' : 'message-square'" class="gw-icon"></svg>
+        <span class="studio-subject"
+          ><span class="gw-truncate">{{ r.title }}</span
+          ><span class="gw-text-caption gw-fg-muted">{{ r.repository || 'No project' }}</span></span
+        >
+        <span class="studio-meta">{{ r.agent }} · {{ r.status }}</span
+        ><span class="studio-time gw-text-caption">{{ r.updated | date: 'shortDate' }}</span>
+        <svg lucideIcon="arrow-right" class="gw-icon"></svg
+      ></a>
+    } @empty {
+      <div class="gw-empty gw-empty--compact">
+        @if (page === 'home' && filter === 'All') {
+          <p class="gw-empty__title">No recent work</p><p>Chats and tasks you start will appear here.</p>
+        } @else if (page === 'chats' && !search) {
+          <p class="gw-empty__title">No chats yet</p><a class="gw-link" href="#new">Start a quick chat</a>
+        } @else {
+          <p class="gw-empty__title">No matching work</p
+          ><button class="gw-btn gw-btn--sm" (click)="filter = 'All'; search = ''">Clear filters</button>
+        }
+      </div>
+    }
+  </div>
+</ng-template>
+<ng-template #composer>
+  @if (run; as conversation) {
+    @for (item of conversation.queued; track item.id) {
+      <div class="gw-toolbar"
+        ><span class="gw-text-caption gw-fg-muted">Queued {{ $index + 1 }}</span
+        ><span class="gw-truncate">{{ item.text }}</span>
+        <div class="gw-toolbar__end">
+          @if (!$first) {
+            <button class="gw-btn gw-btn--sm" (click)="queue('first', item.id)">Move first</button>
+          }
+          <button
+            class="gw-btn gw-btn--sm"
+            (click)="queueID = item.id; queueText = item.text; open('Edit queued message')"
+            >Edit</button
+          >
+          <button class="gw-btn gw-btn--sm" (click)="queue('cancel', item.id)">Remove</button></div
+        ></div
+      >
+    }
+  }
+  <div class="gw-composer" id="composer"
+    ><div class="gw-card gw-composer__box">
+      @if (!app) {
+        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
+          ><span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
+            ><img src="assets/integrations/claude-desktop.png" alt="" /></span
+          ><span>{{ found ? 'Connect a coding app to send your draft.' : 'No AI apps found' }}</span
+          ><a href="#settings/apps" class="gw-btn gw-btn--sm">Find AI apps</a></div
+        >
+      }
+      @if (draft.ticket) {
+        <div class="gw-toolbar studio-task-context"
+          ><span class="gw-truncate">{{ issue?.key }} {{ issue?.title || 'Check access to the selected ticket' }}</span
+          ><button class="gw-btn gw-btn--sm" (click)="draft.ticket = ''; edited()">Detach</button></div
+        >
+      }
+      @if (files.length) {
+        <ul class="gw-tag-list gw-composer__added">
+          @for (f of files; track f.id) {
+            <li class="gw-tag"
+              >{{ f.name }} · {{ f.size }} B<button
+                class="gw-tag__remove"
+                [attr.aria-label]="'Remove ' + f.name"
+                (click)="files.splice($index, 1)"
+                >×</button
+              ></li
+            >
+          }
+        </ul>
+      }
+      <textarea
+        id="prompt"
+        rows="2"
+        maxlength="10000"
+        [readOnly]="busy"
+        class="gw-composer__input"
+        [(ngModel)]="draft.text"
+        (ngModelChange)="edited()"
+        (keydown)="enter($event)"
+        (paste)="paste($event)"
+        aria-label="Your message"
+        [placeholder]="
+          draft.ticket
+            ? 'Add instructions (optional)…'
+            : run
+              ? 'Message ' + run.agent + '…'
+              : tickets.bindings().length
+                ? 'Ask a question, describe a task, or paste an issue link…'
+                : 'Ask a question or describe a task…'
+        "
+      ></textarea>
+      <div class="gw-toolbar studio-options"
+        ><div class="gw-toolbar__start">
+          <button
+            class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+            aria-label="Add context"
+            title="Add text files"
+            [disabled]="busy || files.length >= 10"
+            (click)="attach()"
+            ><svg lucideIcon="plus" class="gw-icon"></svg
+          ></button>
+          <span class="gw-divider gw-divider--vertical"></span>
+          @if (run; as r) {
+            <span class="gw-text-small">{{ r.agent }} · {{ r.model || 'Default model' }}</span>
+          } @else {
+            @if (!app) {
+              <div class="gw-menu-host"
+                ><button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('settings/apps')"
+                  ><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
+                  <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg></button
+              ></div>
+            } @else {
+              <select
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                aria-label="AI app"
+                [ngModel]="app.id"
+                (ngModelChange)="draft.agent = $event; draft.model = ''; edited()"
+              >
+                @for (a of available; track a.id) {
+                  <option [value]="a.id">{{ a.name }}</option>
+                } @empty {
+                  <option value="">AI app</option>
+                }
+              </select>
+              <select
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                aria-label="Model"
+                [(ngModel)]="draft.model"
+                (ngModelChange)="edited()"
+                ><option value="">Default model</option>
+                @for (m of app.models; track m) {
+                  <option>{{ m }}</option>
+                }
+              </select>
+              <select
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                aria-label="Effort"
+                [(ngModel)]="draft.effort"
+                (ngModelChange)="edited()"
+                ><option value="">Effort</option>
+                @for (v of ['low', 'medium', 'high', 'xhigh']; track v) {
+                  <option>{{ v }}</option>
+                }
+              </select>
+            }
+          }
+        </div>
+        <div class="gw-toolbar__end">
+          <div class="gw-menu-host"
+            ><button
+              class="gw-btn gw-btn--ghost gw-btn--sm"
+              aria-label="Permissions"
+              [gwMenuTrigger]="modes"
+              [disabled]="!!run"
+              ><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg
+              ><span class="gw-truncate">{{ draft.mode === 'auto' ? 'Auto' : 'Manual' }}</span
+              ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg
+            ></button>
+            <div class="gw-menu" role="menu" id="permissions" gwMenu #modes="gwMenu" hidden>
+              @for (mode of ['Manual', 'Auto']; track mode) {
+                <button
+                  class="gw-menu__item"
+                  role="menuitemradio"
+                  [attr.aria-checked]="mode.toLowerCase() === draft.mode"
+                  (click)="draft.mode = mode.toLowerCase(); edited()"
+                  >{{ mode }}</button
+                >
+              }
+            </div></div
+          >
+          <button
+            class="gw-btn gw-btn--primary"
+            [class.gw-btn--icon]="!draft.ticket && run?.status !== 'Running'"
+            [disabled]="!app || busy || run?.status === 'Needs you' || (run?.status === 'Running' && files.length > 0)"
+            [attr.aria-label]="run?.status === 'Running' ? 'Queue message' : 'Send message'"
+            (click)="send()"
+            >{{ draft.ticket ? 'Start agent' : run?.status === 'Running' ? 'Queue' : ''
+            }}<svg lucideIcon="arrow-up" class="gw-icon gw-icon--lg"></svg
+          ></button> </div
+      ></div>
+      @if (choosing) {
+        <div class="studio-choice gw-stack"
+          ><h3 class="gw-text-h3">Track this work?</h3>
+          <div class="gw-toolbar"
+            ><button class="gw-btn" (click)="editor = true">Create ticket</button
+            ><button class="gw-btn" (click)="open('Link issue')">Link ticket</button
+            ><button class="gw-btn gw-btn--primary" id="continue" (click)="send()">Continue without a ticket</button
+            ><button class="gw-btn gw-btn--ghost" (click)="choosing = false; focus()">Cancel</button></div
+          ></div
+        >
+      }
+    </div>
+    <div class="gw-toolbar studio-scope">
+      @if (run; as r) {
+        <span class="gw-text-caption">{{ r.repository || 'No project' }} {{ r.branch }}</span
+        ><span class="gw-toolbar__end gw-text-caption">{{ r.tokens || '—' }} tokens</span>
+      } @else {
+        <div class="gw-toolbar__start">
+          @if (!state?.projects?.length && !draft.ticket) {
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="edit()"
+              ><svg lucideIcon="folder-plus" class="gw-icon gw-icon--sm"></svg>Add project</button
+            >
+          } @else {
+            <svg lucideIcon="folder" class="gw-icon"></svg>
+            <select
+              class="gw-btn gw-btn--ghost gw-btn--sm"
+              aria-label="Work project"
+              id="project"
+              [(ngModel)]="draft.project"
+              (ngModelChange)="selectProject()"
+            >
+              @if (draft.project === '?') {
+                <option value="?" disabled>Choose project</option>
+              }
+              <option value="">No Project</option>
+              @for (p of state?.projects; track p.id) {
+                <option [value]="p.id">{{ p.name }}</option>
+              }
+            </select>
+            @if (selectedRows[0]; as row) {
+              <button class="gw-btn gw-btn--sm gw-btn--ghost" aria-label="Repositories & branches" (click)="configure()"
+                ><svg lucideIcon="git-branch" class="gw-icon gw-icon--sm"></svg
+                ><span class="gw-truncate">{{ row.base }}</span>
+                @if (selectedRows.length > 1) {
+                  <span class="gw-counter">+{{ selectedRows.length - 1 }}</span>
+                }
+                <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg
+              ></button>
+            } @else if (selected) {
+              <button class="gw-btn gw-btn--sm" (click)="loadBranches()">Check repositories</button>
+            }
+          }
+        </div>
+        @if (!choosing) {
+          @if (tickets.bindings().length) {
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" data-action="link" (click)="open('Link issue')"
+              ><svg lucideIcon="list-checks" class="gw-icon gw-icon--sm"></svg
+              >{{ draft.ticket ? 'Change task' : 'Select task'
+              }}<svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg
+            ></button>
+          } @else {
+            <a class="gw-btn gw-btn--sm" href="#settings">Connect a ticket system</a>
+          }
+        }
+      }
+    </div></div
+  >
+</ng-template>
+<ng-template #sky>
+  <svg
+    class="studio-sky"
+    aria-hidden="true"
+    focusable="false"
+    viewBox="0 0 264 54"
+    shape-rendering="crispEdges"
+    fill="var(--gw-color-scene-lit)"
+  >
+    <defs>
+      <path
+        id="pine"
+        d="M4 0h1v2h1v2h1v2H6v1h1v1h1v1H6v1h1v1h1v1h1v1H5v2H4v-2H0v-1h1v-1h1v-1h1V9H1V8h1V7h1V6H2V4h1V2h1Z"
+      />
+      <path id="cloud" d="M0 6h4V4h4V2h2V1h6v1h3v2h3v1h4v1h4v1H0Z" />
+      <path id="spark" d="M2 0h1v2h2v1H3v2H2V3H0V2h2Z" />
+      <path id="ridge" d="M0 18h4v-2h5v-2h3v-2h3v-2h3V8h3V6h3V3h3V1h4v2h2v2h3v3h3v2h3v2h4v2h4v2h4v2h6v2H0Z" />
+    </defs>
+    <g opacity=".35">
+      <use href="#cloud" x="44" y="19" />
+      <use href="#cloud" x="171" y="7" />
+      <use href="#cloud" transform="translate(86 9) scale(.6)" />
+      <use href="#cloud" transform="translate(213 24) scale(.5)" />
+      <path d="M41 28h13v1H41zm23 0h4v1h-4zm103-12h10v1h-10zm14 0h23v1h-23zM91 8h3v1h-3z" />
+    </g>
+    <g fill="var(--gw-color-warning-solid)">
+      <use href="#spark" x="78" y="17" />
+      <use href="#spark" x="151" y="10" />
+      <path d="M101 21h2v2h-2zm64 1h2v2h-2zM58 9h1v1h-1zm148 9h2v2h-2z" />
+    </g>
+    <g opacity=".25">
+      <use href="#ridge" x="30" y="29" />
+      <use href="#ridge" transform="translate(57 17) scale(1.5)" />
+      <use href="#ridge" transform="translate(124 18) scale(1.45)" />
+      <use href="#ridge" x="172" y="27" />
+    </g>
+    <path
+      fill="var(--gw-color-bg-surface)"
+      d="M91 29h3v-3h4v-2h3v-3h3v3h3v3h3v3h2v2h-5v-2h-4v-2h-3v1h-3v2h-3v-1h-3zm63 1h3v-2h3v-3h3v-3h4v3h3v2h3v3h3v2h-6v-2h-4v-2h-3v2h-3v1h-6Z"
+    />
+    <g opacity=".5">
+      <use href="#ridge" x="50" y="29" />
+      <use href="#ridge" transform="translate(92 24) scale(1.2)" />
+      <use href="#ridge" x="156" y="28" />
+      <use href="#ridge" x="171" y="30" />
+      <use href="#pine" x="39" y="33" />
+      <use href="#pine" x="49" y="36" />
+      <use href="#pine" x="219" y="35" />
+    </g>
+    <path
+      d="M24 49h18v-1h7v-1h8v-2h8v-1h11v-2h18v-1h10v-2h55v2h10v2h20v1h11v2h7v1h12v2h20v1H24zm-13-1h7v1h-7zm235 1h5v1h-5z"
+    />
+    <g fill="var(--gw-color-brand-solid)">
+      <use href="#pine" x="57" y="34" />
+      <use href="#pine" transform="translate(70 29) scale(1.35)" />
+      <use href="#pine" x="83" y="32" />
+      <use href="#pine" transform="translate(172 29) scale(1.2)" />
+      <use href="#pine" x="187" y="34" />
+      <use href="#pine" x="206" y="35" />
+      <path d="M66 47h14v-2h14v-2h11v-3h11v-3h34v3h8v2h10v2h7v1h10v2h11v3H66Z" />
+      <path d="M114 14h7v5h7v-5h8v5h7v-5h7v11h-2v2h-2v2h-2v10h2v3h3v3h-34v-3h3v-3h2V29h-2v-2h-2v-2h-2Z" />
+    </g>
+    <g fill="var(--gw-color-scene-shade)">
+      <path d="M115 24h35v2h-2v2h-3v11h2v3h3v4h-11V29h-20v-2h-2v-2h-2zm26-5h2v-5h2v6h-4zm-14 16h2v-2h6v2h2v8h-10Z" />
+      <use href="#pine" transform="translate(96 23) scale(1.6)" />
+      <use href="#pine" x="108" y="32" />
+      <use href="#pine" transform="translate(152 24) scale(1.5)" />
+      <use href="#pine" x="163" y="33" />
+      <use href="#pine" x="88" y="35" />
+      <use href="#pine" x="195" y="34" />
+      <path d="M74 49h13v-2h9v-1h9v-2h16v-2h21v2h14v1h9v2h11v1h9v2H74Z" />
+    </g>
+    <path
+      d="M115 15h5v1h-4v5h-1zm14 0h6v1h-6zm-8 15h4v1h-3v6h-1zm11 1h3v1h-3zm-14-9h3v1h-3zm15-1h3v1h-3zm-9 16h2v1h-2zm15-5h3v1h-3z"
+    />
+    <path class="studio-gate" fill="var(--gw-color-scene-light)" d="M129 37h1v-2h4v2h1v6h-6z" />
+    <path fill="var(--gw-color-scene-light)" d="M50 48h7v1h-7zm30-2h5v1h-5zm98 1h4v1h-4zm-68-1h8v1h-8zm44 2h3v1h-3z" />
+    <path
+      d="M129 43h6v1h-4v2h-4v1h10v2h5v1h-12v-1h-7v-2h2v-2h4zM61 52h12v1H61zm27 0h23v1H88zm64 0h35v1h-35zm42 0h6v1h-6z"
+    />
+  </svg>
+</ng-template>

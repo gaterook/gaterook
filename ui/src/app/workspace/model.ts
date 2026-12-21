@@ -1,0 +1,170 @@
+export interface Project {
+  id: string;
+  name: string;
+  folders: string[];
+  sources: string[];
+  keyword: string;
+  memory: string;
+  revision: number;
+}
+export interface Draft {
+  text: string;
+  project: string;
+  ticket: string;
+  agent: string;
+  model: string;
+  effort: string;
+  mode: string;
+  revision: number;
+}
+export interface Checkout {
+  id: string;
+  name: string;
+  base: string;
+  branch: string;
+  direct: boolean;
+  merged: boolean;
+}
+export interface Selection {
+  id: string;
+  name: string;
+  repo: Branches;
+  base: string;
+  direct: boolean;
+  included: boolean;
+}
+export interface Run {
+  checkouts?: Checkout[];
+  queued?: { id: string; text: string }[];
+  id: string;
+  title: string;
+  ticket: string;
+  linked: string;
+  project: string;
+  agent: string;
+  model: string;
+  effort: string;
+  mode: string;
+  status: string;
+  revision: number;
+  branch: string;
+  base: string;
+  repository: string;
+  tokens: number;
+  updated: string;
+}
+export interface Migration {
+  present: boolean;
+  code: string;
+  schema: number;
+  services: number;
+  disabled: number;
+  trackers: number;
+  accounts: number;
+  runs: number;
+}
+export interface Snapshot {
+  indexed?: Record<string, boolean>;
+  capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
+  identity?: { name: string; initials: string; workspace: string; account?: string };
+  started: boolean;
+  projects: Project[];
+  assignments: Record<string, string>;
+  folders: Record<string, string>;
+  drafts: Record<string, Draft>;
+  connected: Record<string, boolean>;
+  runs: Run[];
+  migration: Migration;
+}
+export interface Agent {
+  id: string;
+  name: string;
+  models?: string[];
+  installed: boolean;
+  ready: boolean;
+  canSignIn: boolean;
+  reason?: string;
+  version?: string;
+}
+export interface Status {
+  state: string;
+  version?: string;
+  count: number;
+  message: string;
+}
+export interface Thread {
+  run: Run;
+  messages: { role: string; text: string }[];
+  questions: { id: string; title: string; options: string[] }[] | null;
+}
+export interface Branches {
+  branch: string;
+  head: string;
+  heads: Record<string, string>;
+  branches: string[];
+  dirty: boolean;
+}
+export interface Review {
+  checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean })[];
+  diff: { digest: string; patch: string; truncated: boolean };
+  head: string;
+  branch: string;
+  dirty: boolean;
+  saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
+  outdated: boolean;
+}
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+}
+export const steps = ['revision', 'behavior', 'regression'];
+export const guides = {
+  Dev: [
+    'Confirm the Dev build includes these revisions. Use an isolated test account and sample data.',
+    'Follow the main workflow in the brief. Confirm each expected result.',
+    'Repeat the edge case with isolated inputs. Check for duplicate effects and regressions.',
+  ],
+  Production: [
+    'Confirm the approved rollout includes these revisions. Use read-only observations.',
+    'Check existing records for the expected outcome. Do not modify live data.',
+    'Compare error rates and duplicate events with the previous release.',
+  ],
+};
+export const navigation = [
+  ['new', 'New chat', 'square-pen'],
+  ['home', 'Home', 'house'],
+  ['tasks', 'Tasks', 'list-checks'],
+  ['chats', 'Chats', 'messages-square'],
+];
+export const settings = [
+  ['settings', 'Ticket systems', 'blocks'],
+  ['settings/apps', 'AI apps', 'bot'],
+  ['settings/browser', 'Browser', 'globe'],
+  ['settings/general', 'General', 'settings-2'],
+  ['settings/grai', 'GRAI', 'database'],
+];
+export function blank(): Draft {
+  return { text: '', project: '', ticket: '', agent: '', model: '', effort: '', mode: 'manual', revision: 0 };
+}
+export function nextMatch(key: string, index: number, n: number) {
+  if (!n) return 0;
+  return key === 'Home' ? 0 : key === 'End' ? n - 1 : (index + (key === 'ArrowUp' ? -1 : 1) + n) % n;
+}
+export function createIntent(text: string) {
+  return /^(?:create (?:a )?(?:ticket|issue)|\u0441\u043e\u0437\u0434\u0430\u0439 (?:\u0442\u0438\u043a\u0435\u0442|\u0437\u0430\u0434\u0430\u0447\u0443))(?:\s|:|$)/iu.test(
+    text.trimStart(),
+  );
+}
+export function relevant(
+  issue: { source: string; scope: string; key: string; title: string; labels?: string[] },
+  project: Project,
+) {
+  return (
+    project.sources.includes(issue.source + ':' + issue.scope) &&
+    [issue.key, issue.title, ...(issue.labels ?? [])]
+      .join(' ')
+      .toLowerCase()
+      .includes(project.keyword.trim().toLowerCase())
+  );
+}
