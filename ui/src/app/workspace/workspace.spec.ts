@@ -201,8 +201,9 @@ describe('Workspace', () => {
   });
   it('omits manual launch and empty toolbars for every desktop runner', async () => {
     history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = {};
     const apps = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'].map((id) => ({
-      ...claude, id, ready: false, canSignIn: true, version: '1.0.129',
+      ...claude, id, desktop: id !== 'codex', ready: false, canSignIn: true, account: '',
     }));
     window.workspace!['agent.list'] = async () => ({ value: apps });
     const fixture = TestBed.createComponent(Workspace);
@@ -213,6 +214,15 @@ describe('Workspace', () => {
     expect(list.querySelector('[data-agent-action="open"]')).toBeNull();
     expect(list.querySelector('.gw-card__heading .gw-toolbar')).toBeNull();
     expect(list.textContent).not.toContain('Open application');
+    const missing = apps.map((app) =>
+      app.id === 'copilot' ? { ...app, canInstall: true, canSignIn: false } : app,
+    );
+    window.workspace!['agent.list'] = async () => ({ value: missing });
+    await fixture.componentInstance.scan();
+    fixture.detectChanges();
+    const copilot = fixture.nativeElement.querySelector('[data-ai-app="copilot"]');
+    expect(copilot.querySelector('[data-agent-action="install"]')).not.toBeNull();
+    expect(copilot.querySelector('[data-agent-action="open"]')).toBeNull();
   });
   it('installs a runner only by provider ID, without connecting', async () => {
     const root = await setup();
