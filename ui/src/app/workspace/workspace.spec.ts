@@ -230,10 +230,16 @@ describe('Workspace', () => {
     await Promise.resolve();
     expect(root.appActions.get(claude.id)?.action).toBe('connect');
     expect(root.appErrors.has(claude.id)).toBe(false);
-    finish({ error: 'DENIED' });
+    finish({ error: 'EXPIRED' });
     await vi.waitFor(() => expect(root.appActions.has(claude.id)).toBe(false));
     fixture.detectChanges();
     expect(button('connect').disabled).toBe(false);
+    expect(root.appErrors.get(claude.id)).toContain('timed out');
+    button('connect').click();
+    expect(root.appErrors.has(claude.id)).toBe(false);
+    finish({ error: 'AUTH_REQUIRED' });
+    await vi.waitFor(() => expect(root.appErrors.get(claude.id)).toContain('did not finish'));
+    expect(root.appErrors.has('cursor')).toBe(false);
   });
   it('omits manual launch and empty toolbars for every desktop runner', async () => {
     history.replaceState(null, '', '#settings/apps');
