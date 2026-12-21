@@ -146,6 +146,54 @@ describe('Workspace', () => {
     expect(external).not.toHaveBeenCalled();
     fixture.destroy();
   });
+  it('shows live app requests without a new transcript revision and allows denial without opening Browser', async () => {
+    const run = {
+      id: 'chat1',
+      title: 'Review the reader',
+      ticket: '',
+      linked: '',
+      project: '',
+      agent: 'codex',
+      model: '',
+      effort: '',
+      mode: 'manual',
+      status: 'Running',
+      revision: 2,
+      branch: '',
+      base: '',
+      repository: '',
+      tokens: 0,
+      updated: '2026-01-01T00:00:00Z',
+    };
+    snapshot.runs = [run];
+    history.replaceState(null, '', '#chat/chat1');
+    const items = vi.fn(async () => ({ value: { run, messages: [], questions: null } }));
+    window.workspace!['run.items'] = items;
+    const call = vi.fn(async (name: string, _input: object) => {
+      if (name === 'decline') snapshot.runs = [run];
+      return { value: null };
+    });
+    vi.stubGlobal('workspaceBrowser', call);
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    await vi.waitFor(() => expect(root.thread?.run.id).toBe(run.id));
+    fixture.detectChanges();
+    const deny = () => fixture.nativeElement.querySelector('[data-web="deny-app"]');
+    expect(deny()).toBeNull();
+    snapshot.runs = [{ ...run, appAccessRequested: true }];
+    await root.poll();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Codex requests access');
+    deny().click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(deny()).toBeNull();
+    });
+    expect(call.mock.calls.filter(([name]) => name !== 'shareState')).toEqual([['decline', { runId: run.id }]]);
+    expect(items).toHaveBeenCalledTimes(1);
+    expect(root.browser).toBe(false);
+    fixture.destroy();
+  });
   it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {
     const status = vi.fn(async () => ({
       value: { state: 'authorization', version: '0.7.1', count: 0, message: 'Restore access in GRAI.' },

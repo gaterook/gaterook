@@ -794,32 +794,32 @@
                     }
                     <span class="gw-badge">{{ r.status }}</span>
                     @if (active(r)) {
-                      <button class="gw-btn" (click)="command('run.stop')">Stop</button>
+                      <button class="gw-btn gw-btn--sm" (click)="command('run.stop')">Stop</button>
                     }
                   </div></div
-                ></header
-              >
-              @if (r.ticket) {
-                <div class="gw-tabs__list" role="tablist" aria-label="Task runs">
-                  <a class="gw-tabs__tab" role="tab" tabindex="-1" aria-selected="false" [href]="'#task/' + r.ticket"
-                    >Issue</a
-                  >
-                  @for (other of ticketRuns; track other.id) {
-                    <a
-                      class="gw-tabs__tab"
-                      role="tab"
-                      [attr.aria-selected]="other.id === r.id"
-                      [attr.tabindex]="other.id === r.id ? 0 : -1"
-                      [href]="'#chat/' + other.id"
-                      >{{ appLabel(other.agent) }} · Run {{ $index + 1 }}</a
-                    >
-                  }
-                  <button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="ticket(r.ticket)">New run</button></div
                 >
-              }
-              @if (!browser) {
-                <gw-access-banner [runId]="id" />
-              }
+                @if (r.ticket) {
+                  <div class="gw-tabs__list" role="tablist" aria-label="Task runs">
+                    <a class="gw-tabs__tab" role="tab" tabindex="-1" aria-selected="false" [href]="'#task/' + r.ticket"
+                      >Issue</a
+                    >
+                    @for (other of ticketRuns; track other.id) {
+                      <a
+                        class="gw-tabs__tab"
+                        role="tab"
+                        [attr.aria-selected]="other.id === r.id"
+                        [attr.tabindex]="other.id === r.id ? 0 : -1"
+                        [href]="'#chat/' + other.id"
+                        >{{ appLabel(other.agent) }} · Run {{ $index + 1 }}</a
+                      >
+                    }
+                    <button class="gw-btn gw-btn--ghost gw-btn--sm" (click)="ticket(r.ticket)">New run</button></div
+                  >
+                }
+                @if (!browser) {
+                  <gw-access-banner [runId]="id" [requested]="!!r.appAccessRequested" (answered)="poll()" />
+                }
+              </header>
               <div
                 class="gw-page gw-page--narrow studio-thread"
                 id="thread"
@@ -912,6 +912,8 @@
               <aside id="web-pane" aria-label="Embedded browser"
                 ><gw-workspace-browser
                   [runId]="id"
+                  [requested]="!!r.appAccessRequested"
+                  (answered)="poll()"
                   (dismiss)="browser = false"
                   (settings)="go('settings/browser')"
                   (mention)="append($event)"

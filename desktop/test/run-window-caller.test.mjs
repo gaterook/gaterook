@@ -20,7 +20,8 @@ test('a process outside GateRook cannot enumerate apps, request access or use th
     assert.equal(result.status, 7);
     assert.equal(result.stdout, '');
     for (const args of [['--apps'], ['--enable'], ['--review'], ['--permissions'], ['--screen-access'], ['--control-access'], ['--task-control'],
-      ['--task-screen'], ['dr_123456789abc', 'screenshot']]) {
+      ['--task-screen'], ['dr_123456789abc', 'select_window'], ['dr_123456789abc', 'screenshot'],
+      ['dr_123456789abc', 'click'], ['dr_123456789abc', 'type_text']]) {
       const denied = spawnSync(join(dist, 'native', 'gaterook-window'), [...args, String(process.pid)], {
         input: JSON.stringify({ instance: 'a'.repeat(64), expiresAtMs: Date.now() + 30_000 }), encoding: 'utf8', timeout: 5000,
       });

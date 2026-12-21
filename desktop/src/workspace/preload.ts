@@ -38,6 +38,7 @@ const browserActions = new Set([
   'pair',
   'apps',
   'allow',
+  'decline',
   'revoke',
   'permissions',
   'extension',

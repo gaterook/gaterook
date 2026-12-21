@@ -7,7 +7,7 @@ private func pictureSize(_ width: Int, _ height: Int) -> (Int, Int) {
 }
 
 // Redraw into a fresh, bounded bitmap. Only JPEG pixels leave this process.
-func screenshotJPEG(_ image: CGImage) throws -> Data {
+func screenshotJPEG(_ image: CGImage, pinned: Bool = false) throws -> Data {
     let (width, height) = pictureSize(image.width, image.height)
     guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
@@ -16,9 +16,11 @@ func screenshotJPEG(_ image: CGImage) throws -> Data {
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     guard let pixels = context.makeImage() else { throw CocoaError(.coderInvalidValue) }
     let bitmap = NSBitmapImageRep(cgImage: pixels)
+    // Workspace images cross the 1 MiB authenticated IPC frame in two layers of base64.
+    let limit = pinned ? 512 * 1024 : 1024 * 1024
     for quality in [0.85, 0.65, 0.45, 0.25] {
         if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
-           data.count <= 1024 * 1024 { return data }
+           data.count <= limit { return data }
     }
     throw CocoaError(.coderInvalidValue)
 }
@@ -35,8 +37,24 @@ struct CaptureWindow: Equatable {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    static func resolve(_ list: [[String: Any]], owner: pid_t, focused: CGRect?) throws -> CaptureWindow {
-        let choices = try list.compactMap { info -> CaptureWindow? in
+    // Multiple AX windows can have the same frame, including a window on another Space.
+    // Reject ambiguity on either side of the match, even for an already approved token.
+    static func match(_ sources: [CaptureWindow], owner: pid_t, frames: [CGRect?], index: Int) -> CaptureWindow? {
+        guard let frame = frames[index], frames.filter({ $0 == frame }).count == 1,
+              let source = select(sources, owner: owner, focused: frame),
+              sources.filter({ $0.id == source.id }).count == 1 else { return nil }
+        return source
+    }
+
+    static func visible() throws -> [[String: Any]] {
+        guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                     kCGNullWindowID) as? [[String: Any]] else { throw Failure.gone }
+        return list
+    }
+
+    static func candidates(_ list: [[String: Any]], owner: pid_t) throws -> [CaptureWindow] {
+        try list.compactMap { info -> CaptureWindow? in
             guard info[kCGWindowOwnerPID as String] as? pid_t == owner else { return nil }
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   layer != NSWindow.Level.modalPanel.rawValue else { throw Failure.protected }
@@ -51,15 +69,20 @@ struct CaptureWindow: Equatable {
             else { throw Failure.protected }
             return CaptureWindow(id: id, owner: owner, frame: frame)
         }
-        guard let selected = select(choices, owner: owner, focused: focused) else { throw Failure.empty }
+    }
+
+    static func resolve(_ list: [[String: Any]], owner: pid_t, focused: CGRect?) throws -> CaptureWindow {
+        guard let selected = select(try candidates(list, owner: owner), owner: owner, focused: focused)
+        else { throw Failure.empty }
         return selected
     }
 
     @MainActor
-    static func screenshot(_ target: TaskApplication, request: Request) async throws -> Data {
+    static func reviewImage(_ target: TaskApplication, request: Request) async throws -> (Data, CGRect) {
         guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
-        // Accessibility is optional. Without it, only a single visible, shareable window qualifies.
-        let window = try AXIsProcessTrusted() ? Window(target, request: request) : nil
+        // Only legacy, unpinned requests support a single visible window without Accessibility.
+        let pinned = request.body.windowToken != nil
+        let window = try (pinned || AXIsProcessTrusted()) ? Window(target, request: request) : nil
         func current() throws -> CaptureWindow {
             try target.check(request)
             guard CGPreflightScreenCaptureAccess() else { throw Failure.permission }
@@ -70,9 +93,11 @@ struct CaptureWindow: Equatable {
                 guard let frame = bounds(window.element) else { throw Failure.gone }
                 focused = frame
             }
-            guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                         kCGNullWindowID) as? [[String: Any]] else { throw Failure.gone }
-            return try resolve(list, owner: target.app.processIdentifier, focused: focused)
+            let source = try resolve(visible(), owner: target.app.processIdentifier, focused: focused)
+            if let token = request.body.windowToken {
+                guard source.token(run: request.run, instance: request.instance) == token else { throw Failure.gone }
+            }
+            return source
         }
         let selected = try current()
         let image: CGImage
@@ -97,8 +122,35 @@ struct CaptureWindow: Equatable {
             else { throw Failure.unsupported }
             image = frame
         }
-        let data = try screenshotJPEG(image)
+        let data = try screenshotJPEG(image, pinned: pinned)
         guard try current() == selected else { throw Failure.gone }
+        return (data, selected.frame)
+    }
+
+    @MainActor
+    static func screenshot(_ target: TaskApplication, request: Request) async throws -> Data {
+        guard request.action == .screenshot else { throw Failure.invalid }
+        let (data, frame) = try await reviewImage(target, request: request)
+        if request.body.windowToken != nil {
+            // Preview the encoded bytes once. Never capture again after the user approves.
+            guard let picture = NSImage(data: data), let screen = NSScreen.main else { throw Failure.unsupported }
+            let size = screen.visibleFrame.size
+            let scale = min(1, min(size.width - 120, 860) / picture.size.width,
+                            min(size.height - 320, 620) / picture.size.height)
+            guard scale > 0 else { throw Failure.unsupported }
+            let preview = NSImageView(frame: NSRect(origin: .zero, size: NSSize(width: picture.size.width * scale,
+                                                                                height: picture.size.height * scale)))
+            preview.image = picture
+            preview.imageScaling = .scaleProportionallyDown
+            preview.setAccessibilityLabel("Screenshot of the selected \(target.grant.name) window")
+            try reviewWindow(request, message: "Share this screenshot with Codex?",
+                             detail: "\(target.grant.name) · \(target.grant.bundleId)\nCodex and its model provider will receive this image. Check it for private information before sharing.",
+                             accessory: preview, button: "Share screenshot")
+            let window = try Window(target, request: request)
+            try inspectWindow(request, window)
+            try window.check(request)
+            guard bounds(window.element) == frame else { throw Failure.gone }
+        }
         return data
     }
 }

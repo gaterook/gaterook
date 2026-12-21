@@ -1,11 +1,19 @@
 import AppKit
 import ApplicationServices
 
-// The parent passes one fixed action and run id. Window identity never crosses the process boundary.
+// Only an opaque, run-scoped token crosses the process boundary. Native window IDs and titles stay here.
 enum Action: String {
     case focus, left, right, maximize, screenshot
+    case selectWindow = "select_window"
     case listButtons = "list_buttons", pressButton = "press_button"
+    case mouseMove = "mouse_move", click, doubleClick = "double_click", scroll, drag, typeText = "type_text"
     var usesButtons: Bool { self == .listButtons || self == .pressButton }
+    var usesInput: Bool {
+        switch self {
+        case .mouseMove, .click, .doubleClick, .scroll, .drag, .typeText: return true
+        default: return false
+        }
+    }
 }
 
 enum Failure: Int32, Error {
@@ -14,13 +22,15 @@ enum Failure: Int32, Error {
 
 struct RequestBody {
     let instance: String
+    let windowToken: String?
     let button: String?
+    let input: WindowInput?
     let deadlineMs: Double
     let expires: TimeInterval
 
     init(_ bytes: Data, action: Action) throws {
         guard bytes.count <= 4096, let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["instance", "taskLabel", "button", "expiresAtMs"]),
+              Set(fields.keys).isSubset(of: ["instance", "windowToken", "taskLabel", "button", "expiresAtMs", "input"]),
               let instance = fields["instance"] as? String, instance.utf8.count == 64,
               instance.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
               let until = fields["expiresAtMs"] as? NSNumber, CFGetTypeID(until) != CFBooleanGetTypeID(),
@@ -31,6 +41,20 @@ struct RequestBody {
             else { throw Failure.invalid }
         }
         self.instance = instance
+        windowToken = fields["windowToken"] as? String
+        if fields["windowToken"] != nil {
+            guard action != .selectWindow, let windowToken, windowToken.utf8.count == 64,
+                  windowToken.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+            else { throw Failure.invalid }
+        }
+        if action.usesInput {
+            guard windowToken != nil, fields["taskLabel"] == nil, let data = fields["input"] as? [String: Any]
+            else { throw Failure.invalid }
+            input = try WindowInput(action: action, data: data)
+        } else {
+            guard fields["input"] == nil else { throw Failure.invalid }
+            input = nil
+        }
         deadlineMs = until.doubleValue
         let ttl = deadlineMs / 1000 - Date().timeIntervalSince1970
         guard ttl > 0 else { throw Failure.cancelled }
@@ -43,6 +67,7 @@ struct RequestBody {
 }
 
 struct Request {
+    let run: String
     let action: Action
     let parent: pid_t
     let body: RequestBody
@@ -54,12 +79,9 @@ struct Request {
               args[1].range(of: #"^dr_[a-z0-9]{12}$"#, options: .regularExpression) != nil,
               let action = Action(rawValue: args[2]), let pid = pid_t(args[3]), pid > 1, pid == getppid(),
               trustedWindowCaller(pid) else { throw Failure.invalid }
-        var bytes = Data()
-        while let chunk = try FileHandle.standardInput.read(upToCount: 4097 - bytes.count), !chunk.isEmpty {
-            bytes.append(chunk)
-            guard bytes.count <= 4096 else { throw Failure.invalid }
-        }
+        let bytes = try readRequestBody(FileHandle.standardInput, interactive: action.usesInput)
         body = try RequestBody(bytes, action: action)
+        run = args[1]
         self.action = action
         parent = pid
     }
@@ -94,7 +116,7 @@ struct Window {
     let element: AXUIElement
     var app: NSRunningApplication { target.app }
 
-    private static func selected(_ ax: AXUIElement, pid: pid_t) throws -> AXUIElement {
+    private static func eligible(_ ax: AXUIElement, pid: pid_t, all: Bool) throws -> [AXUIElement] {
         var count = 0
         var raw: CFArray?
         let key = kAXWindowsAttribute as CFString
@@ -116,15 +138,88 @@ struct Window {
             var owner: pid_t = 0
             guard AXUIElementGetPid(candidate, &owner) == .success, owner == pid,
                   try checkedAttribute(candidate, kAXModalAttribute, as: Bool.self) != true else { throw Failure.protected }
-            if let preferred, !CFEqual(candidate, preferred) { return false }
+            if !all, let preferred, !CFEqual(candidate, preferred) { return false }
             guard attribute(candidate, kAXMinimizedAttribute) as? Bool == false else { return false }
             guard attribute(candidate, kAXRoleAttribute) as? String == kAXWindowRole,
                   attribute(candidate, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-                  try checkedAttribute(candidate, "AXProtectedContent", as: Bool.self) != true else { throw Failure.protected }
+                  try checkedAttribute(candidate, "AXProtectedContent", as: Bool.self) != true else {
+                if all, let preferred, !CFEqual(candidate, preferred) { return false }
+                throw Failure.protected
+            }
             return true
         }
+        if let preferred, !choices.contains(where: { CFEqual($0, preferred) }) { throw Failure.empty }
+        return choices
+    }
+
+    private struct Choice {
+        let element: AXUIElement
+        let token: String
+        let frame: CGRect
+    }
+
+    // A pinned request can never fall back to the focused window. Require a one-to-one
+    // correspondence between Accessibility and WindowServer in the approved process.
+    private static func choices(_ ax: AXUIElement, pid: pid_t, request: Request) throws -> [Choice] {
+        let windows = try eligible(ax, pid: pid, all: true)
+        let frames = windows.map(bounds)
+        let sources = try CaptureWindow.candidates(CaptureWindow.visible(), owner: pid)
+        return windows.indices.compactMap { index in
+            guard let source = CaptureWindow.match(sources, owner: pid, frames: frames, index: index)
+            else { return nil }
+            return Choice(element: windows[index], token: source.token(run: request.run, instance: request.instance),
+                          frame: source.frame)
+        }
+    }
+
+    private static func selected(_ ax: AXUIElement, pid: pid_t, request: Request) throws -> AXUIElement {
+        if let token = request.body.windowToken {
+            let matches = try choices(ax, pid: pid, request: request).filter { $0.token == token }
+            guard matches.count == 1 else { throw Failure.gone }
+            return matches[0].element
+        }
+        let choices = try eligible(ax, pid: pid, all: false)
         guard choices.count == 1 else { throw Failure.empty }
         return choices[0]
+    }
+
+    @MainActor
+    static func choose(_ target: TaskApplication, request: Request) throws -> String {
+        let pid = target.app.processIdentifier
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        func available() throws -> [Choice] {
+            try target.check(request)
+            guard AXIsProcessTrusted() else { throw Failure.permission }
+            return try choices(ax, pid: pid, request: request)
+        }
+        func title(_ choice: Choice) -> String {
+            let raw = attribute(choice.element, kAXTitleAttribute) as? String ?? ""
+            return windowTitle(raw)
+        }
+        let options = try available()
+        guard !options.isEmpty else { throw Failure.empty }
+        let titles = options.map(title)
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 400, height: 28))
+        picker.setAccessibilityLabel("Window to share")
+        for (index, name) in titles.enumerated() {
+            let frame = options[index].frame
+            let position = String(format: "%.0f × %.0f at %.0f, %.0f", Double(frame.width), Double(frame.height),
+                                  Double(frame.minX), Double(frame.minY))
+            let label = titles.filter({ $0 == name }).count == 1 ? name : "\(position) · \(name)"
+            picker.addItem(withTitle: "\(index + 1). \(label)")
+        }
+        try reviewWindow(request, message: "Share one window of \(target.grant.name)?",
+                         detail: target.grant.bundleId + "\nOnly this window will be available for the approved actions. Choose Cancel if you cannot identify it.",
+                         accessory: picker, button: "Share window")
+        let index = picker.indexOfSelectedItem
+        guard options.indices.contains(index) else { throw Failure.denied }
+        let chosen = options[index]
+        let current = try available().filter { $0.token == chosen.token }
+        guard current.count == 1, CFEqual(current[0].element, chosen.element), current[0].frame == chosen.frame,
+              title(current[0]) == titles[index] else { throw Failure.gone }
+        try target.check(request)
+        return chosen.token
     }
 
     init(_ target: TaskApplication, request: Request) throws {
@@ -134,15 +229,69 @@ struct Window {
         let ax = AXUIElementCreateApplication(target.app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.3)
         appElement = ax
-        element = try Self.selected(ax, pid: target.app.processIdentifier)
+        element = try Self.selected(ax, pid: target.app.processIdentifier, request: request)
     }
 
     func check(_ request: Request) throws {
         try request.check()
         guard AXIsProcessTrusted() else { throw Failure.permission }
-        guard CFEqual(try Self.selected(appElement, pid: app.processIdentifier), element) else { throw Failure.gone }
+        guard CFEqual(try Self.selected(appElement, pid: app.processIdentifier, request: request), element)
+        else { throw Failure.gone }
         try target.check(request)
     }
+}
+
+// Window titles are untrusted, local labels. They never leave the native picker.
+func windowTitle(_ value: String) -> String {
+    let safe = value.unicodeScalars.prefix(160).filter {
+        $0.properties.generalCategory != .format && !CharacterSet.controlCharacters.contains($0)
+            && !CharacterSet.newlines.contains($0)
+    }
+    let label = String(String.UnicodeScalarView(safe)).trimmingCharacters(in: .whitespacesAndNewlines)
+    return label.isEmpty ? "Untitled window" : label
+}
+
+@MainActor
+func windowReviewAlert(message: String, detail: String, accessory: NSView, button: String) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.informativeText = detail
+    alert.accessoryView = accessory
+    let cancel = alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: button).keyEquivalent = ""
+    alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+    alert.window.sharingType = .none
+    return alert
+}
+
+@MainActor
+func reviewWindow(_ request: Request, message: String, detail: String, accessory: NSView, button: String) throws {
+    let alert = windowReviewAlert(message: message, detail: detail, accessory: accessory, button: button)
+    try request.check()
+    // Assigning Escape as the button's key equivalent would remove the safe Return default.
+    let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        if event.window === alert.window && event.charactersIgnoringModifiers == "\u{1b}" {
+            NSApp.abortModal()
+            return nil
+        }
+        return event
+    }
+    defer { if let escape { NSEvent.removeMonitor(escape) } }
+    let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
+        if (try? request.check()) == nil { NSApp.abortModal() }
+    }
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    defer { timer.invalidate() }
+    // Losing the review to another app must not let a stale confirmation redirect input.
+    var observer: NSObjectProtocol?
+    if request.action.usesInput {
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                                          object: NSApp, queue: .main) { _ in NSApp.abortModal() }
+    }
+    defer { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    NSApp.activate(ignoringOtherApps: true)
+    guard alert.runModal() == .alertSecondButtonReturn else { throw Failure.denied }
+    try request.check()
 }
 
 func bounds(_ element: AXUIElement) -> CGRect? {
@@ -204,6 +353,14 @@ private func perform(_ request: Request) async throws {
     NSApp.finishLaunching()
     try request.check()
     let target = try TaskApplication.resolve(request)
+    if request.action == .selectWindow || request.body.windowToken != nil {
+        guard target.grant.identity != nil else { throw Failure.protected }
+    }
+    if request.action == .selectWindow {
+        let token = try Window.choose(target, request: request)
+        FileHandle.standardOutput.write(Data(token.utf8))
+        return
+    }
     if request.action == .screenshot {
         let jpeg = try await CaptureWindow.screenshot(target, request: request)
         try target.check(request)
@@ -213,9 +370,43 @@ private func perform(_ request: Request) async throws {
     }
     // A revoked permission never triggers another prompt mid-action.
     let window = try Window(target, request: request)
-    try apply(request, to: window)
+    if request.action.usesInput {
+        try await reviewInput(request, window)
+    } else {
+        try apply(request, to: window)
+    }
     try target.check(request)
     guard AXIsProcessTrusted() else { throw Failure.permission }
+}
+
+func focusWindow(_ request: Request, _ window: Window) throws {
+    try window.check(request)
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier == window.app.processIdentifier,
+       let focused = attribute(window.appElement, kAXFocusedWindowAttribute), CFEqual(focused, window.element) {
+        return
+    }
+    let activated: Bool
+    if #available(macOS 14.0, *) {
+        NSApp.yieldActivation(to: window.app)
+        activated = window.app.activate(from: NSRunningApplication.current, options: [])
+    } else {
+        activated = window.app.activate(options: [.activateIgnoringOtherApps])
+    }
+    guard activated else { throw Failure.unsupported }
+    try window.check(request)
+    guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else {
+        throw Failure.unsupported
+    }
+    // Activation can finish asynchronously. Only acknowledge the exact window resolved for this request.
+    for _ in 0..<10 {
+        try window.check(request)
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == window.app.processIdentifier,
+           let focused = attribute(window.appElement, kAXFocusedWindowAttribute), CFEqual(focused, window.element) {
+            return
+        }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.04))
+    }
+    throw Failure.unsupported
 }
 
 func apply(_ request: Request, to window: Window) throws {
@@ -225,31 +416,9 @@ func apply(_ request: Request, to window: Window) throws {
     }
     try inspectWindow(request, window)
     try window.check(request)
-    if request.action == .focus {
-        let activated: Bool
-        if #available(macOS 14.0, *) {
-            NSApp.yieldActivation(to: window.app)
-            activated = window.app.activate(from: NSRunningApplication.current, options: [])
-        } else {
-            activated = window.app.activate(options: [.activateIgnoringOtherApps])
-        }
-        guard activated else { throw Failure.unsupported }
-        try window.check(request)
-        guard AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) == .success else {
-            throw Failure.unsupported
-        }
-        // Activation can finish asynchronously. Only acknowledge the exact window resolved for this request.
-        for _ in 0..<10 {
-            try window.check(request)
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == window.app.processIdentifier,
-               let focused = attribute(window.appElement, kAXFocusedWindowAttribute), CFEqual(focused, window.element) {
-                return
-            }
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.04))
-        }
-        throw Failure.unsupported
-    }
-    guard attribute(window.element, "AXFullScreen") as? Bool != true,
+    if request.action == .focus { return try focusWindow(request, window) }
+    guard [.left, .right, .maximize].contains(request.action),
+          attribute(window.element, "AXFullScreen") as? Bool != true,
           settable(kAXPositionAttribute, on: window.element), settable(kAXSizeAttribute, on: window.element),
           let before = bounds(window.element) else { throw Failure.unsupported }
     let target = try layout(request.action, for: before)
