@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -137,7 +139,7 @@ func (st *state) snapshot(legacy string) map[string]any {
 	for _, r := range st.Runs {
 		list = append(list, r.summary)
 	}
-	return map[string]any{"started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
+	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
 func (s *Service) binding(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	s.trackersMu.Lock()
@@ -147,11 +149,24 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 	if e != nil {
 		return nil, e
 	}
+	switch method {
+	case "integration.result", "issue.list", "issue.fields", "issue.create", "issue.get", "issue.edit", "issue.transition", "comment.create", "comment.edit":
+		var key struct{ ID string }
+		if json.Unmarshal(raw, &key) != nil || key.ID == "" {
+			return nil, invalid
+		}
+		if n, e = s.refreshTracker(ctx, list, n, key.ID); e != nil {
+			return nil, e
+		}
+	}
 	res, e := trackers.Execute(ctx, method, raw, list)
 	if e != nil {
 		return nil, e
 	}
 	if strings.HasPrefix(method, "integration.") && trackers.Mutates(method) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if e = s.DB.Put("bindings", n, res.Bindings); e != nil {
 			return nil, e
 		}
@@ -161,9 +176,14 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 	return res.View, nil
 }
 func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) {
+	s.trackersMu.Lock()
+	defer s.trackersMu.Unlock()
 	var list []trackers.Binding
 	n, e := s.DB.Get("bindings", &list)
 	if e != nil {
+		return trackers.Issue{}, e
+	}
+	if n, e = s.refreshTracker(ctx, list, n, id); e != nil {
 		return trackers.Issue{}, e
 	}
 	issue, e := trackers.Read(ctx, list, id)
@@ -178,6 +198,10 @@ func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) 
 
 func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any, error) {
 	switch m {
+	case "private.integration.signin":
+		return s.trackerSignIn(ctx, b, trackers.BrowserSignIn)
+	case "integration.cancel":
+		return s.cancelTracker(ctx, b)
 	case "migration.verify":
 		return nil, denied
 	case "migration.trackers":
@@ -451,6 +475,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if m == "workspace.snapshot" {
 			snap := st.snapshot(s.Legacy)
+			snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
 			result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
 			if err != nil {
 				return nil, err

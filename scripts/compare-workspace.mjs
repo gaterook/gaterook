@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { extname, join, sep } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { APP_URL, routeAppUrl, serveUi } from '../desktop/src/main/app-protocol.ts';
 
 import { populatedRoutes, openPopulated } from './workspace-fixtures.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -15,7 +16,7 @@ const { PNG } = require(join(kit, 'node_modules/playwright-core/lib/utilsBundle.
 const populatedOnly = process.argv.includes('--populated');
 const output = join(root, 'ai', populatedOnly ? 'comparison-populated' : 'comparison');
 mkdirSync(output, { recursive: true });
-async function serve(base) {
+async function serve(base, desktop = false) {
   const types = {
     '.html': 'text/html',
     '.js': 'text/javascript',
@@ -24,8 +25,16 @@ async function serve(base) {
     '.css': 'text/css',
     '.woff2': 'font/woff2',
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     try {
+      // Use the desktop's actual headers and nonce. A permissive test origin
+      // can hide layout regressions caused by blocked inline styles.
+      if (desktop) {
+        const response = await serveUi(base, routeAppUrl(new URL(req.url, APP_URL)));
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));
+        return;
+      }
       const name = new URL(req.url, 'http://localhost').pathname;
       const path = realpathSync(join(base, name === '/' ? 'index.html' : name));
       const type = types[extname(path)];
@@ -39,7 +48,7 @@ async function serve(base) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { url: 'http://127.0.0.1:' + server.address().port, close: () => server.close() };
 }
-const app = await serve(join(root, 'ui/dist/workspace/browser'));
+const app = await serve(join(root, 'ui/dist/workspace/browser'), true);
 const reference = await serve(kit);
 const browser = await chromium.launch({
   channel: 'chrome',

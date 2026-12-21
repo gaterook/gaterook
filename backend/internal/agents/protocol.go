@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
@@ -53,7 +54,7 @@ func start(ctx context.Context, exe, dir string) (*session, error) {
 	s := &session{cmd: cmd, cancel: cancel, in: in, out: bufio.NewScanner(out)}
 	s.out.Buffer(make([]byte, 8192), 8<<20)
 	var result struct{ UserAgent, CodexHome string }
-	if err := s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": "3"}, "capabilities": fields{"experimentalApi": true}}, &result); err != nil || result.CodexHome != dir || !strings.HasPrefix(result.UserAgent, "gaterook/0.173.0 ") {
+	if err := s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result); err != nil || result.CodexHome != dir || !strings.HasPrefix(result.UserAgent, "gaterook/0.173.0 ") {
 		s.close()
 		return nil, errors.New("The managed session requires a compatible Codex app-server (0.173.0).")
 	}

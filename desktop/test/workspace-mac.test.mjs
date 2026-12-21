@@ -13,6 +13,7 @@ import {
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import desktop from '../package.json' with { type: 'json' };
 import { checkCore, checkUpdater } from '../scripts/workspace-mac.mjs';
 import { selectProfile } from '../scripts/workspace-local-profile.mjs';
 
@@ -71,8 +72,9 @@ describe('Local macOS workspace package verification', { skip: process.platform 
       writeFileSync(join(dir, url), url);
       return { url, size: url.length, sha512: createHash('sha512').update(url).digest('base64') };
     });
-    const manifest = { version: '3.0.0-local.1', files, path: files[1].url, sha512: files[1].sha512 };
+    const manifest = { version: desktop.version, files, path: files[1].url, sha512: files[1].sha512 };
     checkUpdater(manifest, dmg, zip);
+    assert.throws(() => checkUpdater({ ...manifest, version: desktop.version + '-other' }, dmg, zip));
     assert.throws(
       () => checkUpdater({ ...manifest, sha512: files[0].sha512 }, dmg, zip),
       /Default update checksum/,

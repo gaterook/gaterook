@@ -74,6 +74,7 @@ export interface Migration {
   runs: number;
 }
 export interface Snapshot {
+  appVersion?: string;
   indexed?: Record<string, boolean>;
   capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
   identity?: { name: string; initials: string; workspace: string; account?: string };

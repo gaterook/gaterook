@@ -52,6 +52,15 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+  it('shows the workspace application version separately from the GRAI CLI version', async () => {
+    snapshot.appVersion = '3.0.0';
+    history.replaceState(null, '', '#settings/general');
+    const fixture = TestBed.createComponent(Workspace);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#workspace-version')?.textContent).toBe('GateRook 3.0.0');
+    });
+  });
   it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {
     const status = vi.fn(async () => ({
       value: { state: 'authorization', version: '0.7.1', count: 0, message: 'Restore access in GRAI.' },
@@ -190,16 +199,37 @@ describe('Workspace', () => {
     fixture.detectChanges();
     expect(button('connect').disabled).toBe(false);
   });
-  it('opens a desktop app and installs a runner only by provider ID, without connecting', async () => {
+  it('omits manual launch and empty toolbars for every desktop runner', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = {};
+    const apps = ['claude-desktop', 'codex', 'antigravity', 'cursor', 'copilot'].map((id) => ({
+      ...claude, id, desktop: id !== 'codex', ready: false, canSignIn: true, account: '',
+    }));
+    window.workspace!['agent.list'] = async () => ({ value: apps });
+    const fixture = TestBed.createComponent(Workspace);
+    await vi.waitFor(() => expect(fixture.componentInstance.apps).toHaveLength(5));
+    fixture.detectChanges();
+    const list = fixture.nativeElement.querySelector('.studio-apps');
+    expect(list.querySelectorAll('[data-agent-action="connect"]')).toHaveLength(5);
+    expect(list.querySelector('[data-agent-action="open"]')).toBeNull();
+    expect(list.querySelector('.gw-card__heading .gw-toolbar')).toBeNull();
+    expect(list.textContent).not.toContain('Open application');
+    const missing = apps.map((app) =>
+      app.id === 'copilot' ? { ...app, canInstall: true, canSignIn: false } : app,
+    );
+    window.workspace!['agent.list'] = async () => ({ value: missing });
+    await fixture.componentInstance.scan();
+    fixture.detectChanges();
+    const copilot = fixture.nativeElement.querySelector('[data-ai-app="copilot"]');
+    expect(copilot.querySelector('[data-agent-action="install"]')).not.toBeNull();
+    expect(copilot.querySelector('[data-agent-action="open"]')).toBeNull();
+  });
+  it('installs a runner only by provider ID, without connecting', async () => {
     const root = await setup();
     const app = { ...claude, id: 'copilot', ready: false, canInstall: true };
-    const open = vi.fn(async (_input: object) => ({ value: true }));
     const install = vi.fn(async (_input: object) => ({ value: true }));
-    window.workspace!['agent.open'] = open;
     window.workspace!['agent.install'] = install;
-    await root.manageApp(app, 'open');
     await root.manageApp(app, 'install');
-    expect(open).toHaveBeenCalledWith({ id: 'copilot' });
     expect(install).toHaveBeenCalledWith({ id: 'copilot' });
     expect(root.app?.id).toBe('codex');
     expect(snapshot.connected['copilot']).toBeFalsy();

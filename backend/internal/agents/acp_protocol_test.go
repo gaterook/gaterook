@@ -214,6 +214,41 @@ func TestTurnBridgeRechecksRecipientAndDeniesReplay(t *testing.T) {
 	}
 }
 
+func TestCursorAccountIdentity(t *testing.T) {
+	const prefix = `{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"hasRefreshToken":true,"dpopKeyProtection":"software","userInfo":{"email":"dev@example.com","firstName":"Dev","userId":`
+	parse := func(ids string) (string, error) {
+		return parseAccount("cursor", []byte(prefix+ids+`}}`))
+	}
+	for _, tc := range []struct{ ids, want string }{
+		{`123,"teamId":7,"teamName":"Development"`, "dev@example.com\x00123\x007"},
+		{`"123","teamId":7`, "dev@example.com\x00123\x007"},
+		{`2147483647`, "dev@example.com\x002147483647\x00"},
+		{`"old|user-1","teamId":"team-a"`, "dev@example.com\x00old|user-1\x00\"team-a\""},
+	} {
+		if got, err := parse(tc.ids); err != nil || got != tc.want {
+			t.Fatalf("identity for %s: %q, %v", tc.ids, got, err)
+		}
+	}
+	for _, invalid := range []string{`null`, `true`, `{}`, `[]`, `""`, `"bad\u0000id"`, `"bad id"`, `-1`, `0`, `1.2`, `1e2`, `2147483648`, `"0"`, `"001"`} {
+		for _, ids := range []string{invalid, `123,"teamId":` + invalid} {
+			if got, err := parse(ids); got != "" || !errors.Is(err, identityUnavailable) {
+				t.Fatalf("accepted invalid identity %s", ids)
+			}
+		}
+	}
+	for _, raw := range []string{
+		prefix + `123,"userID":456}}`,
+		prefix + `123,"teamId":1,"teamId":2}}`,
+		strings.Replace(prefix, `"hasAccessToken":true`, `"hasAccessToken":false`, 1) + `123}}`,
+		strings.Replace(prefix, `"hasRefreshToken":true`, `"hasRefreshToken":false`, 1) + `123}}`,
+		`{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"hasRefreshToken":true,"message":"Logged in (unable to fetch user details)"}`,
+	} {
+		if got, err := parseAccount("cursor", []byte(raw)); got != "" || !errors.Is(err, identityUnavailable) {
+			t.Fatal("accepted an incomplete or conflicting identity")
+		}
+	}
+}
+
 func TestProviderIdentityAndPinnedDownload(t *testing.T) {
 	status := func(value string) (string, error) {
 		msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":%s}`, value)

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/appversion"
 )
 
 type acpHello struct {
@@ -161,7 +163,7 @@ func (p providerSpec) start(ctx context.Context, exe, dir, scratch string, port 
 	if p.id == "cursor" {
 		client["_meta"] = fields{"parameterizedModelPicker": true}
 	}
-	params := fields{"protocolVersion": 1, "clientInfo": fields{"name": "gaterook", "title": "GateRook", "version": "3"}, "clientCapabilities": client}
+	params := fields{"protocolVersion": 1, "clientInfo": fields{"name": "gaterook", "title": "GateRook", "version": appversion.Version}, "clientCapabilities": client}
 	if err := s.call(ctx, "initialize", params, &s.hello); err != nil || !p.supports(s.hello) {
 		s.close()
 		return nil, protocolError

@@ -9,6 +9,7 @@ gw-root {
 // description, chain and caption; a dialog component, whose closed <dialog> must not become a flex item with a
 // gap; the schema renderer's section, rows and fields, which sit in gw-form__rows): their children belong to the parent's flex column, with its gap, as in the kit.
 gw-page-stub,
+gw-ticket-settings,
 gw-setup-map,
 gw-setup-wiring,
 gw-split-dialog,
