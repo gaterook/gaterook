@@ -1,0 +1,551 @@
+// Package trackers owns direct, account-bound Jira Cloud and GitHub Issues access.
+// Nothing in this package uses the service connector, IDE or task tool channels.
+package trackers
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+)
+
+var (
+	invalid     = errors.New("INVALID_INPUT")
+	denied      = errors.New("DENIED")
+	stale       = errors.New("STALE")
+	unavailable = errors.New("UNAVAILABLE")
+	unknown     = errors.New("OUTCOME_UNKNOWN")
+	site        = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.atlassian\\.net$")
+	repo        = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
+	project     = regexp.MustCompile("^[A-Z][A-Z0-9_]{1,63}$")
+	number      = regexp.MustCompile("^[1-9][0-9]{0,19}$")
+)
+
+type Account struct {
+	ID         string            `json:"id"`
+	Provider   string            `json:"provider"`
+	Host       string            `json:"host"`
+	Account    string            `json:"account"`
+	Checked    time.Time         `json:"checked"`
+	Scopes     []string          `json:"scopes"`
+	ScopeNames map[string]string `json:"scopeNames,omitempty"`
+	Pending    bool              `json:"pending"`
+}
+
+// Binding is private to the encrypted profile. Only Account can cross the UI boundary.
+type Binding struct {
+	Account
+	Principal, Email, Token string
+	Containers              map[string]string
+}
+
+type Result struct {
+	Bindings []Binding `json:"-"`
+	View     any
+}
+
+type Issue struct {
+	ID          string    `json:"id"`
+	Revision    string    `json:"revision"`
+	Source      string    `json:"source"`
+	Scope       string    `json:"scope"`
+	Project     string    `json:"project,omitempty"`
+	Due         string    `json:"due,omitempty"`
+	Points      string    `json:"points,omitempty"`
+	Components  []string  `json:"components,omitempty"`
+	FixVersions []string  `json:"fixVersions,omitempty"`
+	Milestone   string    `json:"milestone,omitempty"`
+	Key         string    `json:"key"`
+	Title       string    `json:"title"`
+	Description string    `json:"description,omitempty"`
+	Status      string    `json:"status"`
+	Phase       string    `json:"phase"`
+	Priority    string    `json:"priority,omitempty"`
+	Type        string    `json:"type"`
+	Assignees   []string  `json:"assignees,omitempty"`
+	Reporter    string    `json:"reporter,omitempty"`
+	Labels      []string  `json:"labels,omitempty"`
+	Sprints     []Sprint  `json:"sprints,omitempty"`
+	Comments    []Comment `json:"comments,omitempty"`
+	Transitions []Option  `json:"transitions,omitempty"`
+	Incomplete  bool      `json:"incomplete,omitempty"`
+}
+
+type Page struct {
+	Issues  []Issue `json:"issues"`
+	Partial bool    `json:"partial"`
+}
+
+type Sprint struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	StartDate string `json:"startDate"`
+	EndDate   string `json:"endDate"`
+}
+
+type Comment struct {
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+	Author   string `json:"author"`
+	Body     string `json:"body"`
+	Own      bool   `json:"own"`
+	Edited   bool   `json:"edited"`
+}
+
+type Option struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type Fields struct {
+	Types      []Option `json:"types,omitempty"`
+	Priorities []Option `json:"priorities,omitempty"`
+	Assignees  []Option `json:"assignees,omitempty"`
+	Labels     []Option `json:"labels,omitempty"`
+	Milestones []Option `json:"milestones,omitempty"`
+	Components []Option `json:"components,omitempty"`
+	Versions   []Option `json:"versions,omitempty"`
+}
+
+type create struct {
+	ID                                      string
+	Scope, Title, Description               string
+	Type, Priority, Milestone               string
+	Labels, Assignees, Components, Versions []string
+}
+
+type change struct {
+	ID, Revision                           string
+	Title, Description                     *string
+	Status, Comment, CommentRevision, Body string
+}
+
+type client struct {
+	collectNames bool
+	ctx          context.Context
+	transport    http.RoundTripper
+	Binding
+	scope, container, issueID, issueNumber string
+}
+
+func Mutates(method string) bool {
+	switch method {
+	case "integration.begin", "integration.result", "integration.disconnect", "issue.create", "issue.edit", "issue.transition", "comment.create", "comment.edit":
+		return true
+	}
+	return false
+}
+
+// Disable environment proxies, cookies, redirects and alternate trust origins.
+var direct = &http.Transport{MaxConnsPerHost: 4, IdleConnTimeout: time.Minute, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second}
+
+func Execute(ctx context.Context, method string, input json.RawMessage, bindings []Binding) (Result, error) {
+	return (&client{ctx: ctx, transport: direct}).execute(method, input, bindings)
+}
+
+func Read(ctx context.Context, bindings []Binding, id string) (Issue, error) {
+	c := client{ctx: ctx, transport: direct}
+	if err := c.resolve(id, bindings); err != nil {
+		return Issue{}, err
+	}
+	return c.read(false)
+}
+
+func decode(raw json.RawMessage, out any) error {
+	if len(raw) == 0 || raw[0] != '{' || ipc.Decode(raw, out) != nil {
+		return invalid
+	}
+	return nil
+}
+
+// Each method accepts only its own fields. In particular, an issue read never
+// doubles as an edit, and an existing comment needs its own compare revision.
+func decodeChange(method string, raw json.RawMessage) (change, error) {
+	var c change
+	switch method {
+	case "issue.get":
+		var p struct{ ID string }
+		if decode(raw, &p) != nil {
+			return c, invalid
+		}
+		c.ID = p.ID
+	case "issue.edit":
+		var p struct {
+			ID, Revision, Title string
+			Description         *string
+		}
+		if decode(raw, &p) != nil || p.Title == "" {
+			return c, invalid
+		}
+		c.ID, c.Revision, c.Title, c.Description = p.ID, p.Revision, &p.Title, p.Description
+	case "issue.transition":
+		var p struct{ ID, Revision, Status string }
+		if decode(raw, &p) != nil || p.Status == "" {
+			return c, invalid
+		}
+		c.ID, c.Revision, c.Status = p.ID, p.Revision, p.Status
+	case "comment.create":
+		var p struct{ ID, Revision, Body string }
+		if decode(raw, &p) != nil {
+			return c, invalid
+		}
+		c.ID, c.Revision, c.Body = p.ID, p.Revision, p.Body
+	case "comment.edit":
+		var p struct{ ID, Revision, Comment, CommentRevision, Body string }
+		if decode(raw, &p) != nil || !number.MatchString(p.Comment) || p.CommentRevision == "" {
+			return c, invalid
+		}
+		c.ID, c.Revision, c.Comment, c.CommentRevision, c.Body = p.ID, p.Revision, p.Comment, p.CommentRevision, p.Body
+	default:
+		return c, invalid
+	}
+	if method != "issue.get" && c.Revision == "" {
+		return c, invalid
+	}
+	return c, nil
+}
+
+func (c *client) execute(method string, raw json.RawMessage, bindings []Binding) (Result, error) {
+	var key struct{ ID string }
+	var action struct {
+		ID     string
+		Scopes []string
+	}
+	var cr create
+	var ch change
+	var empty struct{}
+	var err error
+	switch method {
+	case "integration.status":
+		err = decode(raw, &empty)
+	case "integration.begin":
+		var input struct{ Provider, Host, Scope, Email, Token string }
+		if decode(raw, &input) != nil {
+			return Result{}, invalid
+		}
+		c.Binding = Binding{Account: Account{ID: rand.Text(), Provider: input.Provider, Host: input.Host, Pending: true}, Email: input.Email, Token: input.Token, Containers: map[string]string{}}
+		for part := range strings.SplitSeq(input.Scope, ",") {
+			scope := strings.TrimSpace(part)
+			if input.Provider == "github" {
+				scope = strings.ToLower(scope)
+			}
+			if !validScope(c.Provider, scope) || slices.Contains(c.Scopes, scope) || len(c.Scopes) >= 20 {
+				return Result{}, invalid
+			}
+			c.Scopes = append(c.Scopes, scope)
+		}
+		if err = c.verify(); err != nil {
+			return Result{}, err
+		}
+		for _, old := range bindings {
+			if old.Provider == c.Provider && !old.Pending && (old.Principal != c.Principal || old.Host != c.Host) {
+				return Result{}, denied
+			}
+		}
+		c.collectNames, c.ScopeNames = true, map[string]string{}
+		for _, scope := range c.Scopes {
+			if err = c.selectScope(scope, true); err != nil {
+				return Result{}, err
+			}
+		}
+		bindings = slices.DeleteFunc(slices.Clone(bindings), func(b Binding) bool { return b.Provider == c.Provider && b.Pending })
+		bindings = append(bindings, c.Binding)
+	case "integration.result", "integration.disconnect":
+		if method == "integration.disconnect" {
+			if decode(raw, &key) != nil {
+				return Result{}, invalid
+			}
+			action.ID = key.ID
+		} else if decode(raw, &action) != nil {
+			return Result{}, invalid
+		}
+		idx := slices.IndexFunc(bindings, func(b Binding) bool { return b.ID == action.ID })
+		if idx < 0 {
+			return Result{}, denied
+		}
+		c.Binding = bindings[idx]
+		bindings = slices.Clone(bindings)
+		if method == "integration.disconnect" {
+			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.ID == action.ID || (!c.Pending && b.Provider == c.Provider) })
+		} else {
+			if c.Pending && (time.Since(c.Checked) > 5*time.Minute || time.Since(c.Checked) < 0) {
+				return Result{}, errors.New("EXPIRED")
+			}
+			if len(action.Scopes) == 0 {
+				return Result{}, invalid
+			}
+			for i, s := range action.Scopes {
+				if !slices.Contains(c.Scopes, s) || slices.Contains(action.Scopes[:i], s) {
+					return Result{}, denied
+				}
+			}
+			if err = c.verify(); err != nil {
+				return Result{}, err
+			}
+			c.collectNames, c.ScopeNames = true, map[string]string{}
+			for _, s := range action.Scopes {
+				if err = c.selectScope(s, false); err != nil {
+					return Result{}, err
+				}
+			}
+			for _, b := range bindings {
+				if b.Provider == c.Provider && !b.Pending {
+					if b.Principal != c.Principal || b.Host != c.Host {
+						return Result{}, denied
+					}
+					c.Account.ID = b.ID
+				}
+			}
+			c.Scopes = action.Scopes
+			c.Pending = false
+			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider })
+			bindings = append(bindings, c.Binding)
+		}
+	case "issue.list":
+		if decode(raw, &key) != nil {
+			return Result{}, invalid
+		}
+		if err = c.bind(key.ID, bindings); err != nil {
+			return Result{}, err
+		}
+		view, e := c.list()
+		return Result{bindings, view}, e
+	case "issue.create", "issue.fields":
+		if method == "issue.fields" {
+			var req struct{ ID, Scope string }
+			if decode(raw, &req) != nil {
+				return Result{}, invalid
+			}
+			cr.ID = req.ID
+			cr.Scope = req.Scope
+		} else if decode(raw, &cr) != nil {
+			return Result{}, invalid
+		}
+		if err = c.bind(cr.ID, bindings); err != nil {
+			return Result{}, err
+		}
+		if err = c.selectScope(cr.Scope, false); err != nil {
+			return Result{}, err
+		}
+		fields, e := c.fields()
+		if e != nil {
+			return Result{}, e
+		}
+		if method == "issue.fields" {
+			return Result{bindings, fields}, nil
+		}
+		if !c.validText(cr.Title, cr.Description) || !fields.valid(cr) {
+			return Result{}, invalid
+		}
+		view, e := c.create(cr)
+		return Result{bindings, view}, e
+	case "issue.get", "issue.edit", "issue.transition", "comment.create", "comment.edit":
+		if ch, err = decodeChange(method, raw); err != nil {
+			return Result{}, invalid
+		}
+		if err = c.resolve(ch.ID, bindings); err != nil {
+			return Result{}, err
+		}
+		issue, e := c.read(true)
+		if e != nil {
+			return Result{}, e
+		}
+		if method == "issue.get" {
+			return Result{bindings, issue}, nil
+		}
+		if issue.Revision != ch.Revision {
+			return Result{}, stale
+		}
+		if err = c.change(method, ch, issue); err != nil {
+			return Result{}, err
+		}
+		view, e := c.read(true)
+		if e != nil || !confirmed(method, ch, issue, view) {
+			return Result{}, unknown
+		}
+		return Result{bindings, view}, nil
+	default:
+		return Result{}, invalid
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	views := make([]Account, 0, len(bindings))
+	for _, b := range bindings {
+		if !b.Pending || time.Since(b.Checked) <= 5*time.Minute {
+			views = append(views, b.Account)
+		}
+	}
+	return Result{bindings, views}, nil
+}
+
+func validScope(provider, s string) bool {
+	return provider == "jira" && project.MatchString(s) || provider == "github" && repo.MatchString(s) && !strings.HasSuffix(s, "/.") && !strings.HasSuffix(s, "/..")
+}
+
+func (c *client) bind(id string, bindings []Binding) error {
+	for _, b := range bindings {
+		if b.ID == id && !b.Pending && b.Principal != "" {
+			c.Binding = b
+			return c.verify()
+		}
+	}
+	return denied
+}
+
+func (c *client) resolve(id string, bindings []Binding) error {
+	parts := strings.Split(id, ".")
+	if len(parts) != 4 || !number.MatchString(parts[1]) || !number.MatchString(parts[2]) || !number.MatchString(parts[3]) {
+		return invalid
+	}
+	if err := c.bind(parts[0], bindings); err != nil {
+		return err
+	}
+	c.issueID = parts[2]
+	c.issueNumber = parts[3]
+	for _, s := range c.Scopes {
+		if c.Containers[s] == parts[1] {
+			return c.selectScope(s, false)
+		}
+	}
+	return denied
+}
+
+func (c *client) call(method, path string, in, out any) error {
+	if c.ctx.Err() != nil {
+		return errors.New("CANCELLED")
+	}
+	var body io.Reader
+	if in != nil {
+		encoded, err := json.Marshal(in)
+		if err != nil {
+			return invalid
+		}
+		body = bytes.NewReader(encoded)
+	}
+	host := "api.github.com"
+	if c.Provider == "jira" {
+		host = c.Host
+	}
+	req, err := http.NewRequestWithContext(c.ctx, method, "https://"+host+path, body)
+	if err != nil {
+		return invalid
+	}
+	if c.Provider == "jira" {
+		req.SetBasicAuth(c.Email, c.Token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	h := http.Client{Transport: c.transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	failure := unavailable
+	if method != "GET" {
+		failure = unknown
+	}
+	res, err := h.Do(req)
+	if err != nil {
+		return failure
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 401:
+		return errors.New("AUTH_REQUIRED")
+	case 301, 302, 303, 307, 308, 403, 404, 410:
+		return denied
+	case 409, 412:
+		return stale
+	case 400, 422:
+		return invalid
+	case 429:
+		return errors.New("RATE_LIMITED")
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return failure
+	}
+	if out == nil {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if err != nil || len(data) == 8<<20 || json.Unmarshal(data, out) != nil {
+		return failure
+	}
+	return nil
+}
+
+func (c *client) verify() error {
+	if len(c.Token) == 0 || len(c.Token) > 8192 || strings.ContainsAny(c.Token, " \r\n\t") {
+		return invalid
+	}
+	var me person
+	path := "/user"
+	switch c.Provider {
+	case "github":
+		if c.Host != "github.com" || c.Email != "" {
+			return invalid
+		}
+	case "jira":
+		if !site.MatchString(c.Host) || strings.ContainsAny(c.Email, ": \r\n\t") || !strings.Contains(c.Email, "@") {
+			return invalid
+		}
+		path = "/rest/api/3/myself"
+	default:
+		return invalid
+	}
+	if err := c.call("GET", path, nil, &me); err != nil {
+		return err
+	}
+	id := me.identity()
+	if id == "" || (c.Principal != "" && c.Principal != id) {
+		return denied
+	}
+	c.Principal = id
+	c.Account.Account = me.name("")
+	c.Checked = time.Now().UTC()
+	return nil
+}
+
+func (c *client) selectScope(scope string, initial bool) error {
+	if !validScope(c.Provider, scope) || !slices.Contains(c.Scopes, scope) {
+		return denied
+	}
+	path := "/repos/" + scope
+	if c.Provider == "jira" {
+		path = "/rest/api/3/project/" + scope
+	}
+	var target struct {
+		ID        json.Number
+		FullName  string `json:"full_name"`
+		Key, Name string
+	}
+	if err := c.call("GET", path, nil, &target); err != nil {
+		return err
+	}
+	id := target.ID.String()
+	if !number.MatchString(id) || c.Provider == "jira" && target.Key != scope || c.Provider == "github" && !strings.EqualFold(target.FullName, scope) {
+		return denied
+	}
+	if initial {
+		c.Containers[scope] = id
+	} else if c.Containers[scope] != id {
+		return denied
+	}
+	if c.collectNames && c.Provider == "jira" && target.Name != "" && len(target.Name) <= 512 {
+		// A display label must never participate in authorization or request paths.
+		c.ScopeNames[scope] = target.Name
+	}
+	c.scope, c.container = scope, id
+	return nil
+}

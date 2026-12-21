@@ -1,0 +1,147 @@
+<ng-template #feedback>
+  @if(error()){<p class="gw-field__error" role="alert">{{error()}}</p>}
+  @if(error()===files){<button type="button" class="gw-btn" (click)="act('files')">Open Files &amp; Folders</button>}
+  @if(notice()){<p class="gw-text-small" role="status">{{notice()}}</p>}
+</ng-template>
+<ng-template #rules let-prefix>
+  <form [id]="prefix+'-exclude-form'" class="gw-stack gw-stack--sm" (submit)="$event.preventDefault();exclude(domain)">
+    <label class="gw-text-h3" [for]="prefix+'-domain'">Excluded domains</label>
+    <div class="studio-web-inline">
+      <input class="gw-input gw-input--mono" [id]="prefix+'-domain'" name="domain" placeholder="bank.example" maxlength="253" [(ngModel)]="domain" autocomplete="off" spellcheck="false" [attr.aria-describedby]="prefix+'-hint'">
+      <button class="gw-btn" type="submit" [disabled]="busy()"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add</button>
+    </div>
+    @if(state()?.excluded?.length){
+      <div class="gw-tag-list">
+        @for(d of state()?.excluded;track d){
+          <span class="gw-tag gw-tag--mono"><span class="gw-tag__label" [title]="d">{{d}}</span>
+            <button type="button" class="gw-tag__remove" [attr.aria-label]="'Remove exclusion for '+d" [disabled]="busy()" (click)="act('include',{domain:d})"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+          </span>
+        }
+      </div>
+    }
+    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply immediately to all profiles and include subdomains.</p>
+  </form>
+</ng-template>
+<div id="web-settings" class="gw-stack">
+  @if(!dialog().isOpen()){<ng-container [ngTemplateOutlet]="feedback"/>}
+  @if(state();as s) {
+    <section class="gw-card"><div class="gw-card__body">
+      <div class="studio-web-setting">
+        <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="globe" class="gw-icon"></svg></span>
+        <div class="gw-card__heading"><h3 class="gw-text-h3">Browser for task agents</h3><p class="gw-text-small gw-fg-muted">A separate browser for each run. Agents need permission for each site.</p></div>
+        <label class="gw-switch"><input id="web-enabled" type="checkbox" role="switch" aria-label="Browser for task agents" class="gw-switch__input" [checked]="s.enabled" [disabled]="busy()" (change)="$any($event.target).checked=s.enabled;act('toggle')"><span class="gw-switch__control" aria-hidden="true"></span></label>
+      </div>
+    </div></section>
+    <section class="gw-section">
+      <div class="gw-toolbar"><h2 class="gw-section__title">Browser sign-ins</h2>
+        <div class="gw-toolbar__end"><button class="gw-btn gw-btn--sm" type="button" data-web="import" [disabled]="busy() || !!s.unavailable" (click)="act('profiles')"><svg lucideIcon="import" class="gw-icon gw-icon--sm"></svg>Import cookies</button></div>
+      </div>
+      <p class="gw-text-small gw-fg-secondary">{{s.unavailable || 'Import every site in a browser profile except excluded domains. Agents still need permission to use each site.'}}</p>
+      <div class="gw-card"><div class="gw-card__body gw-stack">
+        @for(site of s.sites;track site.site){
+          <div class="studio-web-setting">
+            <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="globe" class="gw-icon"></svg></span>
+            <div class="gw-card__heading"><h3 class="gw-text-h3">{{site.site}}</h3><p class="gw-text-small gw-fg-muted">{{site.from}}</p></div>
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="forget" [attr.aria-label]="'Remove sign-in for '+site.site" [disabled]="busy()" (click)="act('remove',{domain:site.site})">Remove</button>
+          </div>
+        }@empty{
+          <div class="studio-web-setting">
+            <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
+            <div class="gw-card__heading"><h3 class="gw-text-h3">No imported sign-ins</h3><p class="gw-text-small gw-fg-muted">Choose a profile and review the sites before importing.</p></div>
+          </div>
+        }
+        <div class="gw-divider"></div>
+        <ng-container [ngTemplateOutlet]="rules" [ngTemplateOutletContext]="{$implicit:'web'}"/>
+      </div></div>
+    </section>
+    <section class="gw-section"><h2 class="gw-section__title">Computer access</h2>
+      <div class="gw-card"><div class="gw-card__body gw-stack">
+        <div class="studio-web-setting">
+          <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="panels-top-left" class="gw-icon"></svg></span>
+          <div class="gw-card__heading"><h3 class="gw-text-h3">Share one tab</h3>
+            <p class="gw-text-small gw-fg-muted">{{s.capabilities?.tabPairing?'In a chat, open Browser → Connect browser. Use the extension to share one tab for up to two minutes.':'Sharing a personal tab requires a paired extension. Pairing is unavailable in this version.'}}</p>
+          </div>
+        </div>
+        @if(s.computer;as permissions){
+          <div class="gw-divider"></div>
+          <div class="studio-web-setting">
+            <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="monitor" class="gw-icon"></svg></span>
+            <div class="gw-card__heading"><h3 class="gw-text-h3">Computer Use on Mac</h3>
+              <p class="gw-text-small gw-fg-muted">Window control {{permissions.control?'on':'off'}} · Screen Recording {{permissions.screen?'on':'off'}}</p>
+            </div>
+            <button type="button" class="gw-btn gw-btn--sm" data-web="permissions" [disabled]="busy()" (click)="act('computer')"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Review permissions</button>
+          </div>
+        }
+      </div></div>
+    </section>
+    <p class="studio-meta gw-text-caption gw-fg-muted"><svg lucideIcon="info" class="gw-icon gw-icon--sm"></svg>{{s.capabilities?.sampleData?'Local preview. Browser profiles, sign-ins and system permissions use sample data.':'Imported sign-ins and system permissions grant no agent access.'}}</p>
+  }
+</div>
+<dialog gwDialog gwDialogStatic [gwDialogGuard]="busy()" class="gw-dialog gw-dialog--md" [class.gw-dialog--warning]="review()" aria-labelledby="browser-title">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="browser-title">{{review()?'Review import':'Import cookies'}}</h2>
+    @if(review()){
+      <p class="gw-dialog__description">Import cookies and Local Storage from {{selected()?.browser}} · {{selected()?.profile}} for {{count()}}, excluding blocked domains and their subdomains.</p>
+    }@else{
+      <p class="gw-dialog__description">Import cookies and Local Storage for every site in this profile except the domains you exclude.</p>
+    }
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" [disabled]="busy()" aria-label="Close" (click)="dialog().close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body"><div class="studio-form">
+    <ng-container [ngTemplateOutlet]="feedback"/>
+    @if(review()) {
+      <ul id="signin-review" class="gw-card gw-card--flush">
+        @for(site of eligible();track site.site){
+          <li class="studio-signin-row"><div><p class="gw-mono">{{site.site}}</p>
+            <p class="gw-text-small gw-fg-muted">{{amounts(site)}}</p></div>
+            <span class="gw-badge gw-badge--sm">{{site.imported?'Replace':'New'}}</span>
+          </li>
+        }
+      </ul>
+      <div class="gw-alert gw-alert--warning">
+        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content"><p class="gw-alert__title">Save your work before importing</p>
+          <p class="gw-alert__body">Matching tabs in all open runs may reload. Agents can use these sign-ins only on sites they have permission to open.</p>
+        </div>
+      </div>
+    }@else{
+      <div class="gw-field"><label class="gw-field__label" for="signin-profile">Browser profile</label>
+        <select id="signin-profile" autofocus class="gw-select" [ngModel]="profile()" (ngModelChange)="profile.set($event);act('sites')" [disabled]="busy()">
+          <option disabled value="">Choose a profile</option>
+          @for(p of state()?.profiles;track p.id){<option [value]="p.id">{{p.browser}} · {{p.profile}}</option>}
+        </select>
+      </div>
+      @if(!state()?.profiles?.length){<p role="status">No browser profiles found. Check file permissions and retry.</p>}
+      <ng-container [ngTemplateOutlet]="rules" [ngTemplateOutletContext]="{$implicit:'signin'}"/>
+      @if(profile()){
+        <section class="gw-card gw-card--flush" [attr.aria-label]="'Sites in '+selected()?.profile">
+          <div class="studio-signin-row">
+            <h3 class="gw-text-ui">Sites to import <span class="gw-counter" aria-live="polite" id="signin-count">{{count()}}</span></h3>
+            <div class="gw-search">
+              <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+              <input #search type="search" class="gw-search__input" id="signin-search" placeholder="Find a site…" autocomplete="off" spellcheck="false" aria-label="Find a site to exclude" [ngModel]="query()" (ngModelChange)="query.set($event)">
+              <button class="gw-search__clear" type="button" aria-label="Clear site filter" (click)="query.set('');search.focus()"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+            </div>
+          </div>
+          <ul class="gw-card__body" id="signin-sites">
+            @for(site of visible();track site.site){
+              <li class="studio-signin-row"><div><div class="studio-meta"><span class="gw-mono">{{site.site}}</span>@if(current(site.site)){<span class="gw-badge gw-badge--brand gw-badge--sm">Current site</span>}</div>
+                <p class="gw-text-caption gw-fg-muted">{{amounts(site)}}{{site.imported?' · Imported':''}}</p></div>
+                <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.aria-label]="'Exclude '+site.site" [disabled]="busy()" (click)="exclude(site.site)"><svg lucideIcon="ban" class="gw-icon gw-icon--sm"></svg>Exclude</button>
+              </li>
+            }
+          </ul>
+          @if(!visible().length){<p class="studio-signin-row gw-text-small gw-fg-muted" id="signin-empty" role="status">{{busy()?'Reading sites…':eligible().length?'No matches. Search only filters this list.':'No eligible sites. Check exclusions and access.'}}</p>}
+        </section>
+      }
+    }
+    <p class="studio-meta gw-text-caption gw-fg-muted"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg>Copies stay encrypted on this computer.</p>
+  </div></div>
+  <footer class="gw-dialog__footer">
+    @if(review()){<div class="studio-ticket-extra"><button type="button" class="gw-btn gw-btn--ghost" id="signin-back" [disabled]="busy()" (click)="setReview(false)"><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>Back</button></div>}
+    @else if(error() && profile()){<button type="button" class="gw-btn gw-btn--ghost" [disabled]="busy()" (click)="act('sites')">Retry</button>}
+    <button type="button" class="gw-btn" id="signin-cancel" [disabled]="busy()" (click)="dialog().close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [disabled]="busy() || !eligible().length" (click)="review()?act('import'):setReview(true)">{{review()?'Import':'Review'}} {{count()}}</button>
+  </footer>
+</dialog>

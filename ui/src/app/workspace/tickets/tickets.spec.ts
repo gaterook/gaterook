@@ -1,0 +1,403 @@
+import { formatted } from './ticket-editor';
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { provideKitIcons } from '../../kit/icons';
+import { TaskView, empty, groupTasks, taskUsage, toggle } from './task-view';
+import { Binding, Issue, NewTicket, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
+
+const binding: Binding = {
+  id: 'b',
+  provider: 'github',
+  host: 'github.com',
+  account: 'demo',
+  scopes: ['example/api'],
+  checked: '2026-01-01T00:00:00Z',
+  pending: false,
+};
+const issue: Issue = {
+  id: 'b.2.3.4',
+  source: 'github',
+  key: 'api#4',
+  scope: 'example/api',
+  title: 'Auth checks',
+  status: 'Open',
+  type: 'Issue',
+  phase: 'todo',
+  revision: binding.checked,
+  labels: ['backend'],
+};
+const news: Issue = {
+  ...issue,
+  id: 'j.1.1.1',
+  scope: 'WEB',
+  key: 'WEB-1',
+  source: 'jira',
+  title: 'News',
+  sprints: [
+    { id: 6, name: 'Next', state: 'future', startDate: '2026-02-01', endDate: '2026-03-01' },
+    { id: 5, name: 'Current', state: 'active', startDate: '2026-01-01', endDate: '2026-02-01' },
+  ],
+};
+
+describe('Workspace task filters', () => {
+  it('separates token counts from reported context and provider costs', () => {
+    const run = { id: 'one', ticket: issue.id, agent: 'agent', status: 'Running', tokens: 83500 };
+    expect(taskUsage(run)).toMatchObject({ text: '83.5K tokens', percent: null });
+    expect(
+      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50, cents: -1 } }),
+    ).toMatchObject({ text: '83.5K tokens', percent: null });
+    expect(
+      taskUsage({
+        ...run,
+        usage: { contextLeft: 20000, contextSize: 200000, cents: 79, estimated: true },
+      }),
+    ).toMatchObject({ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' });
+    expect(taskUsage({ ...run, tokens: 0 })).toBeNull();
+  });
+  it('groups a ticket only once and separates unplanned projects from the backlog', () => {
+    const page = groupTasks([issue, news, { ...news, id: 'j.1.2.2', sprints: [] }], [], empty());
+    expect(page.total).toBe(3);
+    expect(page.groups.map((g) => g.title)).toEqual(['Current', 'Backlog', 'Without sprints']);
+  });
+  it('matches any value within a field and all fields together', () => {
+    const choices = toggle(
+      toggle(toggle({}, 'labels', 'frontend'), 'labels', 'backend'),
+      'status',
+      'Open',
+    );
+    expect(groupTasks([news, issue], [], { ...empty(), choices, query: 'API#4' }).total).toBe(1);
+    expect(
+      groupTasks([news, issue], [], { ...empty(), choices: { ...choices, status: ['Closed'] } })
+        .total,
+    ).toBe(0);
+  });
+  it('finds an earlier waiting run but counts each ticket once', () => {
+    const run = { id: 'one', status: 'Needs you', ticket: issue.id, agent: 'demo' };
+    const page = groupTasks([issue], [{ ...run, status: 'Running' }, run, { ...run, id: 'two' }], {
+      ...empty(),
+      tab: 'Needs you',
+    });
+    expect(page.needs).toBe(1);
+    expect(page.groups[0].rows[0].run).toBe(run);
+  });
+  it('stores a copy of the criteria and leaves the current view intact on delete', async () => {
+    let stored: unknown = null;
+    window.workspace = {
+      'preferences.get': async () => ({ value: stored }),
+      'preferences.save': async (input) => {
+        stored = (input as { value: unknown }).value;
+        return { value: stored };
+      },
+    };
+    const view = new TaskView();
+    await view.load();
+    view.update({ source: 'jira' });
+    expect(await view.save('  My view  ')).toBe(true);
+    expect(await view.save('my VIEW')).toBe(false);
+    view.update({ source: 'github' });
+    expect(view.saved()[0].view.source).toBe('jira');
+    const next = new TaskView();
+    await next.load();
+    expect(next.saved()[0].name).toBe('My view');
+    await view.remove('My view');
+    delete window.workspace;
+    expect(view.current().source).toBe('github');
+  });
+});
+
+describe('Direct tracker workflows', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    window.workspace = {
+      'preferences.get': async () => ({ value: null }),
+      'integration.status': async () => ({ value: [binding] }),
+      'issue.list': async () => ({ value: { issues: [issue], partial: false } }),
+      'issue.get': async () => ({ value: { ...issue, description: 'Original body' } }),
+      'issue.fields': async () => ({ value: {} }),
+    };
+  });
+  afterEach(() => {
+    delete window.workspace;
+  });
+  it('prefers explicit project assignment to suggested projects and names every match', async () => {
+    const f = TestBed.createComponent(Tasks);
+    const project = {
+      folders: [],
+      sources: ['github:example/api'],
+      keyword: '',
+      memory: '',
+      revision: 1,
+    };
+    f.componentRef.setInput('projects', [
+      { ...project, id: 'a', name: 'First' },
+      { ...project, id: 'b', name: 'Second' },
+    ]);
+    await f.componentInstance.store.refresh();
+    expect(f.componentInstance.locations().get(issue.id)).toEqual({
+      text: '2 matching projects',
+      title: 'First, Second',
+    });
+    f.componentRef.setInput('assignments', { [issue.id]: 'b' });
+    expect(f.componentInstance.locations().get(issue.id)?.text).toBe('Second');
+  });
+  it('dismisses staged filters without changing the list', async () => {
+    const f = TestBed.createComponent(Tasks);
+    await f.componentInstance.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    c.stage();
+    c.choose('labels', 'missing');
+    c.filters().close();
+    expect(c.results().total).toBe(1);
+    c.stage();
+    c.choose('labels', 'missing');
+    c.apply();
+    expect(c.results().total).toBe(0);
+  });
+  it('only opens browser sign-in after the native capability and an explicit action', async () => {
+    const pending = { ...binding, pending: true, method: 'signin' };
+    const begin = vi.fn(async () => ({ value: [pending] }));
+    window.workspace!['integration.begin'] = begin;
+    window.workspace!['integration.status'] = async () => ({ value: [] });
+    const f = TestBed.createComponent(TicketSettings);
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    const login = f.nativeElement.querySelector(
+      '[data-system="GitHub"] button',
+    ) as HTMLButtonElement;
+    expect(login.disabled).toBe(true);
+    expect(login.getAttribute('aria-description')).toContain('unavailable');
+    await c.signIn('github');
+    expect(begin).not.toHaveBeenCalled();
+    expect(f.nativeElement.textContent).not.toContain('Local preview');
+    f.componentRef.setInput('simulated', true);
+    f.componentRef.setInput('browserAuth', true);
+    f.detectChanges();
+    expect(login.disabled).toBe(false);
+    expect(f.nativeElement.textContent).toContain('Local preview');
+    expect(begin).not.toHaveBeenCalled();
+    login.click();
+    await vi.waitFor(() => expect(c.mode).toBe('review'));
+    expect(begin).toHaveBeenCalledExactlyOnceWith({ provider: 'github', method: 'signin' });
+    expect(c.store.bindings()).toEqual([]);
+    expect(c.selectedScopes).toEqual(pending.scopes);
+  });
+  it('keeps acceptance criteria as literal text and preserves the complete source for editing', async () => {
+    const description = 'Brief\nAcceptance criteria\n- <script>\n- Another item';
+    window.workspace!['issue.get'] = async () => ({ value: { ...issue, description } });
+    const f = TestBed.createComponent(Ticket);
+    f.componentRef.setInput('ticketId', issue.id);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    f.detectChanges();
+    await c.reload();
+    f.detectChanges();
+    expect(c.brief()).toEqual({ text: 'Brief', criteria: ['<script>', 'Another item'] });
+    expect(f.nativeElement.querySelector('.studio-bullets script')).toBeNull();
+    c.edit(c.issue()!);
+    expect(c.store.draft(issue.id).issue?.description).toBe(description);
+    expect(c.facts(news)).toContainEqual(['Sprint', 'Current']);
+  });
+  it('cancels a staged credential but never disconnects an accepted one', async () => {
+    const proposed = { ...binding, pending: true };
+    window.workspace!['integration.begin'] = async () => ({ value: [proposed] });
+    window.workspace!['integration.result'] = async () => ({ value: [binding] });
+    const disconnect = vi.fn(async () => ({ value: [] }));
+    window.workspace!['integration.disconnect'] = disconnect;
+    const f = TestBed.createComponent(TicketSettings);
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    c.open('github', 'connect');
+    c.scope = 'example/api';
+    await c.confirm();
+    expect(c.mode).toBe('review');
+    await c.confirm();
+    expect(disconnect).not.toHaveBeenCalled();
+    c.open('github', 'review', proposed);
+    c.dialog().close();
+    await f.whenStable();
+    expect(disconnect).toHaveBeenCalledWith({ id: 'b' });
+  });
+  it('rejects a late page after disconnect', async () => {
+    let resolve!: (r: { value: object }) => void;
+    const delayed = new Promise<{ value: object }>((done) => (resolve = done));
+    window.workspace!['issue.list'] = () => delayed;
+    window.workspace!['integration.disconnect'] = async () => ({ value: [] });
+    const store = TestBed.inject(TicketsStore);
+    const refresh = store.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    window.workspace!['integration.status'] = async () => ({ value: [] });
+    await store.configure('integration.disconnect', { id: 'b' });
+    resolve({ value: { issues: [issue], partial: false } });
+    await refresh;
+    expect(store.issues()).toEqual([]);
+  });
+  it('keeps summaries on a brief outage and clears them on revocation', async () => {
+    const store = TestBed.inject(TicketsStore);
+    await store.refresh();
+    expect(store.issues()).toEqual([issue]);
+    window.workspace!['issue.list'] = async () => ({ error: 'UNAVAILABLE' });
+    await store.refresh();
+    expect(store.issues()).toEqual([issue]);
+    expect(store.warnings().length).toBe(1);
+    window.workspace!['issue.list'] = async () => ({ error: 'DENIED' });
+    await store.refresh();
+    expect(store.issues()).toEqual([]);
+    expect(store.visible(issue)).toBe(false);
+  });
+  it('keeps preview-only sprint and image controls out of native Jira requests', async () => {
+    const account = {
+      ...binding,
+      id: 'j',
+      provider: 'jira',
+      host: 'example.atlassian.net',
+      scopes: ['WEB'],
+    };
+    window.workspace!['integration.status'] = async () => ({ value: [account] });
+    window.workspace!['issue.fields'] = async () => ({
+      value: { types: [{ id: '5', name: 'Task' }], sprints: [{ id: '6', name: 'Current' }] },
+    });
+    const create = vi.fn(async () => ({ error: 'DENIED' }));
+    window.workspace!['issue.create'] = create;
+    const f = TestBed.createComponent(NewTicket);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    await c.destination('WEB');
+    f.detectChanges();
+    const image = f.nativeElement.querySelector(
+      '[aria-label="Add screenshot"]',
+    ) as HTMLButtonElement;
+    expect(image.disabled).toBe(true);
+    c.previewImage();
+    expect(c.screenshots()).toBe(0);
+    expect(c.properties().some((p) => p.key === 'sprint')).toBe(false);
+    c.summary = 'Preview';
+    await c.create();
+    expect(create).toHaveBeenCalledWith({
+      id: 'j',
+      scope: 'WEB',
+      title: 'Preview',
+      description: '',
+      type: '5',
+      priority: '',
+      milestone: '',
+      assignees: [],
+      labels: [],
+      components: [],
+      versions: [],
+    });
+    f.componentRef.setInput('simulated', true);
+    f.detectChanges();
+    expect(image.disabled).toBe(false);
+    image.click();
+    expect(c.screenshots()).toBe(1);
+    const sprint = c.properties().find((p) => p.key === 'sprint')!;
+    c.pick(sprint, '6');
+    expect(c.label(sprint)).toBe('Current');
+    await c.create();
+    expect(create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ preview: { sprint: '6', screenshots: 1 } }),
+    );
+  });
+  it('blocks duplicate create requests after an unknown outcome', async () => {
+    const create = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
+    window.workspace!['issue.create'] = create;
+    const f = TestBed.createComponent(NewTicket);
+    await f.componentInstance.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    await c.destination('example/api');
+    c.summary = 'Test';
+    await c.create();
+    await c.create();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+  it('preserves title and description when create fails', async () => {
+    window.workspace!['issue.create'] = async () => ({ error: 'DENIED' });
+    const f = TestBed.createComponent(NewTicket);
+    await f.componentInstance.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    const c = f.componentInstance;
+    await c.destination('example/api');
+    c.summary = 'Test';
+    c.body = 'Body';
+    await c.create();
+    expect(c.error()).toContain('Access denied');
+    expect(c.summary).toBe('Test');
+    expect(c.body).toBe('Body');
+  });
+  it('omits unchanged provider text from edits and preserves conflicting drafts', async () => {
+    const edit = vi.fn(async () => ({ error: 'STALE' }));
+    window.workspace!['issue.edit'] = edit;
+    const f = TestBed.createComponent(Ticket);
+    f.componentRef.setInput('ticketId', issue.id);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    f.detectChanges();
+    await c.reload();
+    c.edit(c.issue()!);
+    const draft = c.store.draft(issue.id);
+    draft.issue!.title = 'Changed';
+    await c.save(issue);
+    expect(edit).toHaveBeenCalledWith({ id: issue.id, revision: issue.revision, title: 'Changed' });
+    expect(draft.issue?.title).toBe('Changed');
+  });
+});
+
+describe('Ticket writer', () => {
+  it('keeps formatting literal and rejects credentials, relative URLs and active schemes', () => {
+    expect(formatted('bold', 'important', '')).toBe('**important**');
+    expect(formatted('list-ordered', 'one\ntwo', '')).toBe('1. one\n2. two');
+    expect(formatted('link', 'docs', 'https://example.org/docs')).toBe(
+      '[docs](<https://example.org/docs>)',
+    );
+    for (const link of ['javascript:alert(1)', '/relative', 'https://name:password@example.org']) {
+      expect(formatted('link', 'docs', link)).toBe('');
+    }
+  });
+  it('uses single and multiple selection controls with provider choices', async () => {
+    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    window.workspace = {
+      'integration.status': async () => ({ value: [binding] }),
+      'issue.list': async () => ({ value: { issues: [], partial: false } }),
+      'issue.fields': async () => ({
+        value: {
+          labels: [
+            { id: 'one', name: 'One' },
+            { id: 'two', name: 'Two' },
+          ],
+          assignees: [{ id: 'demo', name: 'Demo' }],
+          milestones: [{ id: '1', name: 'Milestone 1' }],
+        },
+      }),
+    };
+    const f = TestBed.createComponent(NewTicket);
+    await f.componentInstance.store.refresh();
+    f.detectChanges();
+    await f.whenStable();
+    f.detectChanges();
+    const c = f.componentInstance;
+    await vi.waitFor(() => expect(c.properties()).toHaveLength(3));
+    f.detectChanges();
+    const labels = c.properties().find((p) => p.key === 'labels')!;
+    const milestone = c.properties().find((p) => p.key === 'milestone')!;
+    c.pick(labels, 'one');
+    c.pick(labels, 'two');
+    c.pick(labels, 'invalid');
+    expect(c.label(labels)).toBe('One, Two');
+    c.pick(labels, 'two');
+    expect(c.label(labels)).toBe('One');
+    c.pick(milestone, '1');
+    expect(c.label(milestone)).toBe('Milestone 1');
+    expect(f.nativeElement.querySelector('[aria-label="Format description"]')).toBeTruthy();
+    delete window.workspace;
+  });
+});

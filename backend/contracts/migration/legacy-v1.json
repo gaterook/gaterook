@@ -1,0 +1,430 @@
+{
+  "source": "3d6a977279990aa5f401f939322b47c1f5047a1d",
+  "scripts": [
+    {
+      "version": "1",
+      "script": "V1__init.sql",
+      "checksum": 1039130755,
+      "sha256": "47c1d39f08222394554943bfdbaffd7dfc1fd40a4faada67310225fc1b2d9f1f"
+    },
+    {
+      "version": "2",
+      "script": "V2__template_mac.sql",
+      "checksum": 309598844,
+      "sha256": "f0b5a8f8f4570d1bec3d0d4a2f6efec2f998c024f3b65a9ae469454e3da2edd4"
+    },
+    {
+      "version": "3",
+      "script": "V3__tool_call_approval.sql",
+      "checksum": -1578286382,
+      "sha256": "0619cf80032f836183517f288f37e41acacc2c23888a8e74230accc538da6a4f"
+    },
+    {
+      "version": "4",
+      "script": "V4__health_since_key_dates.sql",
+      "checksum": -1104850512,
+      "sha256": "352b4eef5a804925de00b65873edda4279b08b1140cc03549d186c604df1b349"
+    },
+    {
+      "version": "30",
+      "script": "V30__notify_mac.sql",
+      "checksum": 1327823904,
+      "sha256": "71b575cf9c74a66bbaf62855db3dee808e905b70a21f3fa44fae54be168c4fad"
+    },
+    {
+      "version": "50",
+      "script": "V50__plugin_previous_sha256.sql",
+      "checksum": 1475632153,
+      "sha256": "741786ff20208dc8510c955a34764eef3f7335ae35b25af983d1cde4555ba004"
+    },
+    {
+      "version": "80",
+      "script": "V80__audit_export_batch.sql",
+      "checksum": 1285692732,
+      "sha256": "b3f0ba343d8b933c7774c9358b34b328746f9e26d960dd277dfaf5d2499abd88"
+    },
+    {
+      "version": "81",
+      "script": "V81__tool_bypass.sql",
+      "checksum": -1080163482,
+      "sha256": "03be4feac2d88d5802ec02257e3087f0a8913186b60323f041f527a729883d67"
+    },
+    {
+      "version": "82",
+      "script": "V82__client_grant_confirmation.sql",
+      "checksum": 111999615,
+      "sha256": "d2d065df13d7bdc73fefcf58c0f0ad7f236b09e76195f4e323fa15548bd93222"
+    },
+    {
+      "version": "83",
+      "script": "V83__temporary_tool_bypass.sql",
+      "checksum": -1162727007,
+      "sha256": "6a5f5c23e66a7e8ef66225dcc6ea286b8b6fe98c98013ef4dce70d1288d69163"
+    },
+    {
+      "version": "84",
+      "script": "V84__client_grant_bridge_version.sql",
+      "checksum": 1485743253,
+      "sha256": "80f0e4047836849bef09e20a31467e380d4f108c8d2daf5a841e767ca767b848"
+    },
+    {
+      "version": "85",
+      "script": "V85__connection_enabled.sql",
+      "checksum": -1455792911,
+      "sha256": "50d3675df9877e1d46cc78ef3d5da08927886baa9aba657a284227b97e6ff051"
+    },
+    {
+      "version": "86",
+      "script": "V86__access_and_secret_row_macs.sql",
+      "checksum": -1301729463,
+      "sha256": "bcad8d1b0cc27606bd09108e1caeefbff3b61aab167e2230e1b2d9c311f2a076"
+    },
+    {
+      "version": "87",
+      "script": "V87__setting_row_macs.sql",
+      "checksum": 443613549,
+      "sha256": "e6a28f616f3111b20a2ee9e9318078a495e1c025d1349e2b967599febf1ac18b"
+    },
+    {
+      "version": "88",
+      "script": "V88__manual_clients.sql",
+      "checksum": -1825647318,
+      "sha256": "2087f028999ad0853702bc61fa4ccf77b01db81cf61e84b244caf20c126d1bae"
+    },
+    {
+      "version": "89",
+      "script": "V89__tool_reviewed_definition.sql",
+      "checksum": 371840363,
+      "sha256": "45065a09b0ed02cc485f3f3f5568230b95739ae0c6a8f98eb08f4a6caded8d27"
+    },
+    {
+      "version": "90",
+      "script": "V90__secret_version_unconfirmed.sql",
+      "checksum": -1465481553,
+      "sha256": "e7497a2da028589a91c31292aa6ca159fae4032b9f25ce7468c568ca7ee8d87b"
+    },
+    {
+      "version": "91",
+      "script": "V91__tool_call_request_bytes.sql",
+      "checksum": 1835177174,
+      "sha256": "941d35e245b815480753f70085d47e6be76bb1d442843ced70dc8b5ff611f0f8"
+    },
+    {
+      "version": "92",
+      "script": "V92__azure_key_vault_store.sql",
+      "checksum": 1687057952,
+      "sha256": "6811454c7407d365327b36961bd6f984fca80701cb4d896f80248ed770740837"
+    },
+    {
+      "version": "93",
+      "script": "V93__plugin_module.sql",
+      "checksum": -1167555593,
+      "sha256": "c4435a6a8b9dcb15a684c5cb333a75825b5ef243ef12853cba401e47a732e63e"
+    },
+    {
+      "version": "94",
+      "script": "V94__plugin_manifest_mac.sql",
+      "checksum": -1818713861,
+      "sha256": "bba63d83c40dc48d849a088c0e86924a941ffb5b6115aa0c5fd77f370d8adf50"
+    },
+    {
+      "version": "95",
+      "script": "V95__teams.sql",
+      "checksum": 1983002003,
+      "sha256": "3005f33e5327ba112148e59c53d7a06688995bb282ec21fa11a13390ff7bac0c"
+    },
+    {
+      "version": "96",
+      "script": "V96__team_peer_principal.sql",
+      "checksum": 1221681616,
+      "sha256": "982fd6246b04ac47974ca398fd9a6e1a82caac2748c5094b6b0595faaa05f9eb"
+    },
+    {
+      "version": "97",
+      "script": "V97__team_shares.sql",
+      "checksum": -1768371786,
+      "sha256": "1fe146f1cdd2f0cc927c82cf217af545ced5b3693e1493d5c73a42f69c32295c"
+    },
+    {
+      "version": "98",
+      "script": "V98__team_proxies.sql",
+      "checksum": -592447737,
+      "sha256": "57713633d06e8e9826819250725be02d754b5d83878ba4edc89841b29157d179"
+    },
+    {
+      "version": "99",
+      "script": "V99__team_share_approvals.sql",
+      "checksum": 483023830,
+      "sha256": "d29e297a99bce81998c13820f97164ae7e4d58d9941b1e3b464b4fb0f69e5527"
+    },
+    {
+      "version": "100",
+      "script": "V100__team_received_shares.sql",
+      "checksum": 1857511295,
+      "sha256": "1821043ffcddca9fcc5eeef1b0b8a758fc65c2cac2253507525f64271b256f52"
+    },
+    {
+      "version": "101",
+      "script": "V101__team_copies.sql",
+      "checksum": 1324235492,
+      "sha256": "06ef375c9bc9049d3bc97ecc5401a8bf330525f9e730a49c24bf90f0ca3c8811"
+    },
+    {
+      "version": "102",
+      "script": "V102__team_org_log.sql",
+      "checksum": 1994619311,
+      "sha256": "b6e5cc098a7830659b6fc6d6a7853f6b2cbc0816743d9fe276b4f6ed965fe65e"
+    },
+    {
+      "version": "103",
+      "script": "V103__peer_authorization.sql",
+      "checksum": 279406040,
+      "sha256": "c6f9f3a1aa43d1b30223b976c70728dd1bbb70df8a44ee8a2261e93bb8b811e2"
+    },
+    {
+      "version": "104",
+      "script": "V104__received_share_endpoint.sql",
+      "checksum": 657190907,
+      "sha256": "39484252fcc962f2b69600f10b31beb9c88830e9471bcb868f9cd7fc8b469b22"
+    },
+    {
+      "version": "105",
+      "script": "V105__team_request_distribution.sql",
+      "checksum": -1330702537,
+      "sha256": "4a939c109b6da34166c0b891bd86f0d63a30b64ecc9cafa54d2723212c399940"
+    },
+    {
+      "version": "106",
+      "script": "V106__team_share_promotions.sql",
+      "checksum": 504720764,
+      "sha256": "2009c78adee7b6267413f4786352e72cf282279ed96ab708bd09424cf54f0dc5"
+    },
+    {
+      "version": "107",
+      "script": "V107__team_host_archive.sql",
+      "checksum": 220552738,
+      "sha256": "0db140f2ca2f91dd5e15e1ee3c9f7600ec13a11d98da3b654aac37bc0e67a42c"
+    },
+    {
+      "version": "108",
+      "script": "V108__team_share_transfers.sql",
+      "checksum": 977065652,
+      "sha256": "bbc46f6ae8ed160ef0cc640bde946d26cd0a6a5f747d0ba6d37d0bed5d5eeab4"
+    },
+    {
+      "version": "109",
+      "script": "V109__approval_result_due.sql",
+      "checksum": 1168876206,
+      "sha256": "e965cfd2c48668981b8ab5b7eff8edb3f977275c46032e3867b4d78c0f06131b"
+    },
+    {
+      "version": "110",
+      "script": "V110__tracker_secret_owner.sql",
+      "checksum": 1146480323,
+      "sha256": "c41f3536b67c6f1438cdcccbaf30cd9db98afb4f16ff4c099b75b1773f541054"
+    },
+    {
+      "version": "111",
+      "script": "V111__tracker_connection.sql",
+      "checksum": -1982217485,
+      "sha256": "ed0aef89edf851a81950b52dc516826b9b2cd65782ed46584d64eba402d4a59e"
+    },
+    {
+      "version": "112",
+      "script": "V112__development_scope.sql",
+      "checksum": -1791575202,
+      "sha256": "b025d8e923c432aa52e233aee32288e202b73ee592c46f88d901d71607414d1c"
+    },
+    {
+      "version": "113",
+      "script": "V113__agent_account.sql",
+      "checksum": 102641901,
+      "sha256": "5b64863bb03895a3631e4a7448def3320f3177e654985bdba298510fbe7b7df8"
+    },
+    {
+      "version": "114",
+      "script": "V114__development_run.sql",
+      "checksum": 1398068158,
+      "sha256": "7ff86bbfbfd7599886ba91aec34a1880dd3c50d30b4496af219f37cca2c0a49d"
+    },
+    {
+      "version": "115",
+      "script": "V115__development_scope_folders.sql",
+      "checksum": -457010574,
+      "sha256": "7f980ac49f70d9a2a9994332856a9bf4b3a7272ebb682adebec9dc754d97ca8c"
+    },
+    {
+      "version": "116",
+      "script": "V116__development_run_repositories.sql",
+      "checksum": 1059768372,
+      "sha256": "3de8739912c1d28ade2cf16988254dc0d02bc60bc6504a7b255827717a7a680b"
+    },
+    {
+      "version": "117",
+      "script": "V117__agent_recent_models.sql",
+      "checksum": 1284027468,
+      "sha256": "1472f3c467ee92d72282c2b94bbb6aefe7a945d0f1226cb1b9bccc766929b43e"
+    },
+    {
+      "version": "118",
+      "script": "V118__development_agent_switch.sql",
+      "checksum": 85520229,
+      "sha256": "1bfbe1a3d03ccf4d58030b1d534d421bee2702c3471a7086719007945e09cac2"
+    },
+    {
+      "version": "119",
+      "script": "V119__development_run_switch_context.sql",
+      "checksum": 942474045,
+      "sha256": "885200564e818987830894ff667538f0078c78b1609d5cfe6ae078966e1453d8"
+    },
+    {
+      "version": "120",
+      "script": "V120__tracker_issue_cache.sql",
+      "checksum": 676022112,
+      "sha256": "5a638cb5cb65401c5aa8af7901c77924ea9d9c1e993bd835376cf6450d340c48"
+    },
+    {
+      "version": "121",
+      "script": "V121__development_run_stages.sql",
+      "checksum": -1441982453,
+      "sha256": "47a5439f6235fa56b2585c9c1b0c556f12d73972c52d93855f8f6e1ae7ce9dcf"
+    },
+    {
+      "version": "122",
+      "script": "V122__development_scope_rules.sql",
+      "checksum": -1101034271,
+      "sha256": "6add14482c257c17d2f0a8ec5fba48ff4d250887326fe22515e9c0cce1f04c32"
+    },
+    {
+      "version": "123",
+      "script": "V123__development_model_usage.sql",
+      "checksum": -1762790268,
+      "sha256": "db346b2413d3c3fa219f39a46d1585b50faabee2fcb4ed66fe6581412e37e9bb"
+    },
+    {
+      "version": "124",
+      "script": "V124__development_run_work_profile.sql",
+      "checksum": 1441772795,
+      "sha256": "6f59c233ce7e90848b95ac63e77c6ccf9a21539d35fe8f00bce464f10db59323"
+    },
+    {
+      "version": "125",
+      "script": "V125__development_verification.sql",
+      "checksum": -1129233257,
+      "sha256": "40772cefe08684b295be2ddb8a17982ae2226712da2c0e1913d126bd096cabd0"
+    },
+    {
+      "version": "126",
+      "script": "V126__github_issue_workflow.sql",
+      "checksum": -1296433386,
+      "sha256": "cda6afda872670fa77fb1b626a24c814b8b551afbcfe3543307db3a5a885cb03"
+    },
+    {
+      "version": "127",
+      "script": "V127__turbocode.sql",
+      "checksum": -82450387,
+      "sha256": "842f7b7f58cb2bb9d9aca45cbf68ee83a5832886213851bccaca94ed87360920"
+    },
+    {
+      "version": "128",
+      "script": "V128__agent_memory.sql",
+      "checksum": 307518780,
+      "sha256": "5e98a2be9d3662cc3a9377074c24f534b097d650f4d3d770990e47bc89d9a581"
+    },
+    {
+      "version": "129",
+      "script": "V129__development_run_ultra_mode.sql",
+      "checksum": -39717293,
+      "sha256": "947e6224176ef9d7bee798c58498ba96845e76baf5c633c142e765fdbe1dcd51"
+    },
+    {
+      "version": "130",
+      "script": "V130__development_scope_delivery_workflows.sql",
+      "checksum": 427534087,
+      "sha256": "a6b721822466720e7b549a6fc5f47227d00ddcf9348ae4339650a0379b5a804e"
+    },
+    {
+      "version": "131",
+      "script": "V131__agent_last_selection.sql",
+      "checksum": 1863755772,
+      "sha256": "31aaeb5fff97d308e3c7761f7fcc414166efcac8124611e3cd85031a7d32fb88"
+    },
+    {
+      "version": "132",
+      "script": "V132__repository_workflow.sql",
+      "checksum": 1686121436,
+      "sha256": "29d4589a52df6f27170a38128a03b9554eeffa65c07af7f2281c1166d4c967a2"
+    }
+  ],
+  "schemas": {
+    "109": "c860bf947d9e88df495fa815dde78fa412a235212be2153f046a9166f724297d",
+    "110": "8240991b61427f83195ede4f4190aa30b567a4ce302806a11730b2eccba7f216",
+    "120": "b2fd632282ef0e8f5d3c2198ee312e22f14937bffd9f71fb3a4190794eeb1994",
+    "126": "268bf97c48c1cdda8fe3e7f1e6e9cab374eda95e357a6a9806a9660a03182b2d",
+    "132": "667be5d45fbad017c9f6c7cb0b150c7009961f9816bddc1f37980f0c85c03e24"
+  },
+  "tables": {
+    "agent_account": "profile",
+    "agent_memory": "dormant",
+    "api_token": "dormant",
+    "approval": "dormant",
+    "approval_event": "dormant",
+    "audit_export": "dormant",
+    "client_grant": "dormant",
+    "client_link": "dormant",
+    "connection": "service",
+    "connector_type": "service",
+    "development_run": "history",
+    "development_run_item": "history",
+    "development_run_memory": "dormant",
+    "development_run_pipeline": "dormant",
+    "development_run_stage": "dormant",
+    "development_scope": "tracker",
+    "development_usage_counter": "dormant",
+    "development_usage_sample": "dormant",
+    "development_verification": "dormant",
+    "endpoint": "service",
+    "endpoint_connection": "service",
+    "endpoint_tool": "service",
+    "external_store": "credential",
+    "github_issue_workflow": "history",
+    "manual_client": "dormant",
+    "master_key_state": "credential",
+    "mcp_server": "service",
+    "notification_channel": "dormant",
+    "notify_delivery": "dormant",
+    "notify_link": "dormant",
+    "notify_pairing": "dormant",
+    "oauth_client": "dormant",
+    "oauth_grant": "dormant",
+    "oauth_token": "dormant",
+    "plugin": "service",
+    "policy": "service",
+    "repository_workflow": "dormant",
+    "secret": "credential",
+    "secret_lease": "credential",
+    "secret_version": "credential",
+    "setting": "history",
+    "setup_change": "dormant",
+    "team_account": "sharing",
+    "team_catalog": "sharing",
+    "team_copy": "sharing",
+    "team_device": "sharing",
+    "team_grant": "sharing",
+    "team_host_archive": "sharing",
+    "team_org": "sharing",
+    "team_org_entry": "sharing",
+    "team_peer_usage": "sharing",
+    "team_pending_statement": "sharing",
+    "team_pin": "sharing",
+    "team_request": "sharing",
+    "team_share": "sharing",
+    "template": "service",
+    "template_blob": "service",
+    "template_version": "service",
+    "tool_call": "dormant",
+    "trace": "dormant",
+    "tracker_connection": "tracker",
+    "tracker_issue_cache": "dormant"
+  }
+}

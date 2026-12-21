@@ -65,6 +65,7 @@
               ],
               "outputHashing": "all"
             },
+            "workspace": { "browser": "src/workspace.ts", "outputPath": "dist/workspace" },
             "development": {
               "optimization": false,
               "extractLicenses": false,

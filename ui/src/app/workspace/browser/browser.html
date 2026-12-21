@@ -1,0 +1,162 @@
+<div class="studio-web-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="web-pane"
+  aria-label="Resize browser" aria-valuemin="35" aria-valuemax="65" [attr.aria-valuenow]="split()" title="Drag to resize · Double-click to reset"
+  (pointerdown)="start($event)" (pointermove)="move($event)" (lostpointercapture)="stop()" (keydown)="key($event)" (dblclick)="resize(53)"></div>
+<div class="studio-web-tabs">
+  <div class="studio-web-pages" role="group" aria-label="Browser tabs">
+    @for(tab of state()?.tabs;track tab.id){
+      <div class="studio-web-tab">
+        <button type="button" data-web="tab" [attr.aria-current]="tab.id===state()?.current?'page':'false'" [title]="tab.title" (click)="action('tab',{tab:tab.id})">
+          <svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg><span class="gw-truncate">{{tab.title}}</span>
+        </button>
+        <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="close" [attr.aria-label]="'Close '+tab.title" [title]="'Close '+tab.title" (click)="action('close',{tab:tab.id})"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+      </div>
+    }
+  </div>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="new" aria-label="New tab" title="New tab" [disabled]="(state()?.tabs?.length??0)>=8" (click)="action('new')"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg></button>
+  <span class="studio-web-spacer"></span>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="size" [attr.aria-label]="phone()?'Desktop viewport':'Mobile viewport'" [title]="phone()?'Desktop viewport':'Mobile viewport'" [attr.aria-pressed]="phone()" (click)="phone.set(!phone())"><svg [lucideIcon]="phone()?'monitor':'smartphone'" class="gw-icon gw-icon--sm"></svg></button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="full" [attr.aria-label]="full()?'Return to split view':'Expand browser'" [title]="full()?'Return to split view':'Expand browser'" (click)="expand()"><svg [lucideIcon]="full()?'minimize-2':'maximize-2'" class="gw-icon gw-icon--sm"></svg></button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="collapse" aria-label="Collapse browser" title="Collapse browser" (click)="dismiss.emit()"><svg lucideIcon="panel-right-close" class="gw-icon gw-icon--sm"></svg></button>
+</div>
+<div class="studio-web-nav">
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="back" aria-label="Back" title="Back" [disabled]="!state()?.back" (click)="action('back')"><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg></button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="forward" aria-label="Forward" title="Forward" [disabled]="!state()?.forward" (click)="action('forward')"><svg lucideIcon="arrow-right" class="gw-icon gw-icon--sm"></svg></button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="reload" aria-label="Reload" title="Reload" [disabled]="!state()?.address" (click)="action('reload')"><svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm"></svg></button>
+  <form id="web-navigation" (submit)="$event.preventDefault();action('open',{url:address.value})">
+    <button type="button" data-web="site" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" [class.gw-fg-success]="state()?.imported" aria-label="Site access" title="Site access" (click)="showOptions()">
+      <svg [lucideIcon]="state()?.imported?'key-round':'sliders-horizontal'" class="gw-icon gw-icon--sm"></svg>
+    </button>
+    <input #address id="web-url" type="text" maxlength="4096" class="gw-input gw-input--sm" autocomplete="off" inputmode="url" spellcheck="false" aria-label="Browser address" placeholder="Enter an address">
+  </form>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="select" aria-label="Select element" title="Select element" [disabled]="!state()?.address || state()?.failed" [attr.aria-pressed]="!!state()?.selecting" (click)="action('select')">
+    <svg lucideIcon="mouse-pointer-square-dashed" class="gw-icon gw-icon--sm"></svg><span>Select</span>
+  </button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="more" title="Browser options" aria-label="Browser options" aria-haspopup="dialog" (click)="showOptions()"><svg lucideIcon="ellipsis" class="gw-icon gw-icon--sm"></svg></button>
+</div>
+<div class="studio-web-content" [attr.data-phone]="phone()?'':null" [attr.data-inspect]="state()?.selecting?'':null">
+  <gw-access-banner [runId]="runId()"/>
+  @if(error()){<p class="studio-web-notice" role="alert">{{error()}}</p>}
+  @if(state()?.selecting){
+    <div class="studio-web-notice" role="status"><svg lucideIcon="scan" class="gw-icon gw-icon--sm"></svg>Select an element to mention in chat
+      <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" aria-label="Cancel selection" (click)="action('select')"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+    </div>
+  }
+  <div #viewport id="web-page">
+    @if(state()?.failed){
+      <div class="studio-web-start">
+        <svg lucideIcon="cloud-off" class="gw-icon"></svg><h2 class="gw-text-h2" role="alert">The server didn’t respond</h2>
+        <p class="gw-text-small gw-fg-muted">The development server may still be starting.</p>
+        <button type="button" class="gw-btn gw-btn--sm" data-web="reload" (click)="action('reload')"><svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm"></svg><span>Try again</span></button>
+      </div>
+    }@else if(state()?.loading){<div class="studio-web-start" role="status">Loading…</div>}
+    @else if(!state()?.address){
+      <div class="studio-web-start">
+        <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="globe" class="gw-icon"></svg></span>
+        <h2 class="gw-text-h2">Open a page</h2>
+        <p class="gw-text-small gw-fg-muted">Use the address bar to open a development preview.</p>
+        <div class="gw-toolbar">
+          <button type="button" class="gw-btn gw-btn--sm" (click)="address.focus()"><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg><span>Enter address</span></button>
+          <button type="button" class="gw-btn gw-btn--sm" (click)="showOptions()"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg><span>Options</span></button>
+        </div>
+        <p class="gw-text-caption gw-fg-muted">Only you can interact with pages in this browser.</p>
+      </div>
+    }
+  </div>
+</div>
+<div class="studio-web-bottom">
+  <span class="studio-web-spacer"></span>
+  <button type="button" data-web="import" class="gw-btn gw-btn--sm gw-btn--ghost" title="Import cookies" aria-label="Import cookies" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg><span>Import cookies</span></button>
+  <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share()" (click)="connectBrowser()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
+</div>
+<dialog gwDialog #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="settings-2" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="browser-options-title">Browser options</h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="options.close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body"><div class="studio-form">
+    <h3 class="gw-text-h3">Allowed sites for this run</h3>
+    <p class="gw-text-small gw-fg-muted">No sites allowed. Agent access to the browser is unavailable.</p>
+    <div class="gw-divider"></div>
+    <p class="studio-meta gw-text-small"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>{{state()?.imported?'Imported sign-in for this page':'No imported sign-in for this page'}}</p>
+    <div class="gw-toolbar">
+      <button type="button" class="gw-btn gw-btn--sm" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg>Import cookies</button>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="settings.emit()"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Browser settings</button>
+    </div>
+    <div class="gw-divider"></div>
+    <div class="gw-toolbar"><button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" data-web="end" (click)="options.close();action('end')"><svg lucideIcon="power" class="gw-icon gw-icon--sm"></svg>Close browser</button></div>
+  </div></div>
+  <footer class="gw-dialog__footer"><button type="button" class="gw-btn" autofocus (click)="options.close()">Close</button></footer>
+</dialog>
+<dialog gwDialog gwDialogStatic #connect="gwDialog" [gwDialogGuard]="working()" class="gw-dialog gw-dialog--md" aria-labelledby="connection-title" (keydown.escape)="$event.stopPropagation()">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg [lucideIcon]="method()==='tab'?'panels-top-left':'monitor'" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="connection-title">Connect browser</h2>
+    @if(sharing();as r){<p class="gw-dialog__description">Choose what to share with {{r.agent}} for this run.</p>}
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" [disabled]="working()" (click)="connect.close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body"><div class="studio-form">
+    @if(sharing();as r){
+      <div class="gw-segmented gw-segmented--block studio-method" role="group" aria-label="Access method">
+        <label class="gw-segmented__option">
+          <input class="gw-segmented__input" type="radio" name="web-method" [disabled]="working()" [checked]="method()==='tab'" (change)="method.set('tab')">
+          <span class="gw-segmented__label"><svg lucideIcon="panels-top-left" class="gw-icon gw-icon--sm"></svg>Share a tab</span>
+        </label>
+        <label class="gw-segmented__option">
+          <input class="gw-segmented__input" type="radio" name="web-method" [disabled]="working()||!r.mac" [checked]="method()==='app'" (change)="method.set('app')">
+          <span class="gw-segmented__label"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg>Control an app</span>
+        </label>
+      </div>
+      @if(method()==='tab'){
+        <label class="gw-field"><span class="gw-field__label">Site to share</span>
+          <input class="gw-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://app.example" maxlength="2048" [disabled]="working()" [(ngModel)]="origin">
+        </label>
+        <section class="gw-card"><div class="gw-card__body gw-stack gw-stack--sm">
+          <div class="studio-meta gw-text-h3"><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="">GateRook Task Browser</div>
+          <p class="gw-text-small">{{r.agent}} can scroll and read visible link labels for up to two minutes. You approve each link before it opens.</p>
+          @if(r.tabPairing){
+            <div class="gw-toolbar"><button class="gw-btn gw-btn--sm" type="button" [disabled]="working()" (click)="requestAccess('extension')">Show extension folder</button></div>
+          }@else{<p class="gw-field__error">The browser extension is unavailable.</p>}
+        </div></section>
+        <details class="studio-disclosure"><summary>How to connect on desktop</summary>
+          <p class="gw-text-small gw-fg-secondary">Install GateRook Task Browser in your browser. Copy the one-time pairing link from GateRook and paste it into the extension on the tab you want to share. Choose Share tab and keep the popup open. Closing it ends sharing.</p>
+        </details>
+      }@else{
+        @if(choices().length){
+          <label class="gw-field"><span class="gw-field__label">Mac app</span>
+            <select id="web-profile" class="gw-select" [disabled]="working()" [ngModel]="selection()" (ngModelChange)="selection.set($event)">
+              @for(item of choices();track item.id){<option [value]="item.id">{{item.name}}</option>}
+            </select>
+          </label>
+        }
+        <div class="gw-card"><div class="gw-card__body gw-stack gw-stack--sm">
+          @if(app();as a){<span class="studio-meta gw-text-h3"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg>{{a.name}} <span class="gw-text-code-sm gw-fg-muted">{{a.bundleId}}</span></span>}
+          <p class="gw-text-small gw-fg-secondary">For a browser, use Share a tab. Only eligible Mac apps appear here.</p>
+          <p class="gw-text-small">{{r.agent}} can arrange windows and read button labels in this app. Labels may reach the model provider. Each button press needs separate approval. No screenshots are shared.</p>
+          <div class="studio-meta gw-text-small" [class.gw-fg-success]="r.permissions" [class.gw-fg-warning]="!r.permissions">
+            <svg [lucideIcon]="r.permissions?'check':'lock'" class="gw-icon gw-icon--sm"></svg>{{r.permissions?'Window control and Screen Recording are on.':'Review Mac permissions before allowing this app.'}}
+          </div>
+        </div></div>
+      }
+      <p class="gw-text-caption gw-fg-muted">Access ends when you leave the chat or the turn ends.</p>
+    }
+    @if(reason()){<p role="alert" class="gw-field__error">{{reason()}}</p>}
+    @if(working()){<p role="status" class="gw-text-small gw-fg-muted">Checking access…</p>}
+  </div></div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" [disabled]="working()" autofocus (click)="connect.close()">Cancel</button>
+    @if(sharing();as r){
+      @if(method()==='tab'){
+        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()||!origin.trim()||!r.tabPairing" (click)="requestAccess('pair')">Copy pairing link</button>
+      }@else if(!r.permissions){
+        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('permissions')">Review permissions</button>
+      }@else if(!app()){
+        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('apps')">Select an app</button>
+      }@else{
+        <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('allow')">Allow for run</button>
+      }
+    }@else{
+      <button type="button" class="gw-btn gw-btn--primary" [disabled]="working()" (click)="requestAccess('access')">Retry</button>
+    }
+  </footer>
+</dialog>

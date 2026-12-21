@@ -1,0 +1,128 @@
+id,primary_requirement,studio_suite,source_line,reference_scenario
+D001,UX-06,scripts/studio-editor.test.mjs,18,"The description renderer strips active content, remote pictures and unsafe links"
+D002,UX-06,scripts/studio-editor.test.mjs,29,A literal draft and formatted blocks round-trip with line breaks in the text fallback
+D003,UX-06,scripts/studio-editor.test.mjs,43,Switching to GitHub preserves local screenshots until they are explicitly removed
+D004,UX-03,scripts/studio.test.mjs,133,Home offers three launch choices before sending and asks only once per quick chat
+D005,UX-03,scripts/studio.test.mjs,178,New chat preserves the draft when dismissing the launch choices and opens a chat on explicit continue
+D006,UX-03,scripts/studio.test.mjs,198,Selecting a ticket before typing starts work on that issue with an empty prompt
+D007,UX-03,scripts/studio.test.mjs,221,Linking after a prompt keeps it editable and waits for an explicit task launch
+D008,UX-03,scripts/studio.test.mjs,249,"Create previews the prompt, preserves edits across trackers and starts one run after confirmation"
+D009,UX-03,scripts/studio.test.mjs,298,Pasting a plain issue URL selects the task without duplicating the URL as instructions
+D010,UX-07,scripts/studio.test.mjs,310,"The composer scopes models to the account, separates speed from effort and preserves Cursor variants"
+D095,UX-07,scripts/studio.test.mjs,348,Effort stays collapsed until a model is hovered and stays open across the panel edge
+D096,UX-07,scripts/studio.test.mjs,396,"The model picker previews without switching, commits both choices and remembers each model in the draft"
+D097,UX-07,scripts/studio.test.mjs,439,Confirmed effort follows the profile and model into fresh drafts without changing earlier runs
+D098,UX-07,scripts/studio.test.mjs,466,Invalid effort is ignored and blocked browser storage keeps confirmed choices in memory
+D099,UX-07,scripts/studio.test.mjs,478,Effort previews respect the current app and do not overwrite other task runs
+D011,UX-05,scripts/studio.test.mjs,504,Work lists show ticket owners and other participants while quick chats keep message counts
+D012,UX-05,scripts/studio.test.mjs,529,Saving a reassignment and commenting twice shows each person once in the task list
+D013,UX-05,scripts/studio.test.mjs,545,GitHub co-assignees stay separate from participants and tracker names render as text
+D014,UX-05,scripts/studio.test.mjs,561,"Task search combines tracker and agent filters, including GitHub issue numbers in deep links"
+D015,UX-04,scripts/studio.test.mjs,577,A GitHub issue suggests its primary project and stays selected when changing the work project
+D016,UX-01,scripts/studio.test.mjs,594,Keyboard search filters commands and opens a ticket without leaving the palette over the conversation
+D017,UX-07,scripts/studio.test.mjs,617,A task keeps independent drafts and agent settings when navigating runs and opening a quick chat
+D100,UX-06,scripts/studio.test.mjs,638,The status menu follows the tracker sequence and allows jumping to any step
+D018,UX-06,scripts/studio.test.mjs,655,"Changing a Jira status keeps the agent question until answered, and an additional run uses an isolated worktree"
+D019,UX-06,scripts/studio.test.mjs,684,The GitHub status dropdown preserves the issue editor and shares the selection with the run
+D020,UX-03,scripts/studio.test.mjs,711,A GitHub issue can be created from chat and linked back without publishing its conversation
+D021,UX-08,scripts/studio.test.mjs,731,Asking about an excerpt quotes the selected file and leaves the draft editable
+D022,UX-03,scripts/studio.test.mjs,743,Launching with a ticket keeps the original run and opens a new run with the selected account and base branch
+D023,UX-03,scripts/studio.test.mjs,766,"Searching by tracker, choosing with Enter and detaching keep the launch draft intact"
+D024,UX-06,scripts/studio.test.mjs,791,Creating a standalone Jira issue saves project fields without submitting a pending quick chat
+D025,UX-06,scripts/studio.test.mjs,824,A direct ticket request can clarify the acceptance criteria before the user decides whether to start
+D026,UX-06,scripts/studio.test.mjs,846,Only connected systems are available and a cancelled generation cannot overwrite another dialog
+D027,UX-04,scripts/studio.test.mjs,863,Each source keeps its own branch and worktree choice until cancelled or restored
+D028,UX-04,scripts/studio.test.mjs,906,Bulk branch changes require a common branch and worktree toggles leave bases intact
+D029,UX-04,scripts/studio.test.mjs,926,"Starting a task locks existing checkouts, allows a new folder and isolates the next draft"
+D030,UX-04,scripts/studio.test.mjs,967,Projects group repositories and new runs use project defaults independently of changes to running tasks
+D031,UX-04,scripts/studio.test.mjs,1010,Ticket review keeps repository overrides local to the run and preserves edits when returning from the picker
+D032,UX-04,scripts/studio.test.mjs,1040,Creating a workspace project from the picker keeps the prompt and the ticket destination separate
+D101,UX-04,scripts/studio.test.mjs,1065,New project accepts a name before folder selection and suggests a name only when blank
+D033,UX-04,scripts/studio.test.mjs,1091,"The project folder chooser requests read access, adds only the name and rejects duplicate folders"
+D034,UX-04,scripts/studio.test.mjs,1121,Cancelling or closing a project chooser discards pending folder selections
+D035,UX-04,scripts/studio.test.mjs,1144,The directory input fallback adds only the root folder to the nested ticket run
+D036,UX-04,scripts/studio.test.mjs,1162,Dropping folders builds a named project without typing and excludes files and duplicates
+D037,UX-07,scripts/studio.test.mjs,1184,Permissions default to Manual and stay with the selected run
+D038,UX-08,scripts/studio.test.mjs,1218,"Each changed repository has its own PR mode, pull request and diff"
+D039,UX-08,scripts/studio.test.mjs,1243,Manual PR creation requires review and never treats title markup as HTML
+D040,UX-08,scripts/studio.test.mjs,1259,Changing PR mode does not create a request and merging requires a separate confirmation
+D041,UX-08,scripts/studio.test.mjs,1276,A run awaiting an answer cannot create a pull request
+D042,UX-05,scripts/studio.test.mjs,1286,"Tasks separates current and upcoming sprints, the backlog and projects without sprints"
+D043,UX-05,scripts/studio.test.mjs,1305,A sprint disclosure toggles its own task list and keeps the accessible state in sync
+D044,UX-05,scripts/studio.test.mjs,1319,Project filters apply on confirmation and survive opening a task together with sprint and text search
+D045,UX-04,scripts/studio.test.mjs,1353,"Branch search keeps focus on the query, navigates matches and applies Enter to the branch only"
+D046,UX-04,scripts/studio.test.mjs,1394,Branch search matches GitHub keys only in the chosen repository and never submits an empty result
+D047,UX-05,scripts/studio.test.mjs,1424,"Saved task filters restore the search, source, agent tab, sprint and independent issue criteria"
+D048,UX-05,scripts/studio.test.mjs,1485,Manage sources opens Settings without replacing the selected tracker or revealing empty task facets
+D049,UX-02,scripts/studio.test.mjs,1502,Settings opens Ticket systems and links to the shared appearance controls and GRAI
+D050,UX-02,scripts/studio.test.mjs,1517,Settings disconnects only confirmed systems and restores tasks and search after sign-in
+D051,UX-02,scripts/studio.test.mjs,1550,Settings applies Jira project scopes only after confirmation and requires at least one project
+D052,UX-02,scripts/studio.test.mjs,1577,Settings simulates token replacement without collecting credentials or persisting them
+D053,UX-07,scripts/studio.test.mjs,1589,Enter operates the focused model switch without sending a filled prompt
+D054,UX-02,scripts/studio.test.mjs,1612,Settings rejects expired or unrelated token samples without replacing the active account
+D055,UX-02,scripts/studio.test.mjs,1630,Settings selects a default tracker and the Tasks source can override it
+D056,UX-08,scripts/studio.test.mjs,1642,Review becomes available after answering the agent without disturbing the next draft
+D057,UX-02,scripts/studio.test.mjs,1660,"First launch starts with no projects, recent chats or ticket access and lets the user skip sign-in"
+D058,UX-02,scripts/studio.test.mjs,1682,Welcome sign-in grants task access only for each confirmed ticket system
+D059,UX-02,scripts/studio.test.mjs,1725,Welcome keeps token verification open when the CLI finishes and rejects expired tokens
+D060,UX-02,scripts/studio.test.mjs,1752,Welcome retries failed CLI setup without granting tracker access or blocking quick chat
+D061,UX-03,scripts/studio.test.mjs,1764,No Project keeps the launch draft and starts an independent chat without a branch or repositories
+D062,UX-03,scripts/studio.test.mjs,1803,No Project keeps a selected ticket for analysis and allows a new folder without losing instructions
+D063,UX-06,scripts/studio.test.mjs,1833,The first task tab keeps its own discussion draft alongside two independent agent conversations
+D064,UX-06,scripts/studio.test.mjs,1857,A comment can be added and edited without overwriting another draft or editing a teammate’s comment
+D065,UX-06,scripts/studio.test.mjs,1898,"Inline Jira edits survive a tab change, validate before saving and update the run context"
+D066,UX-06,scripts/studio.test.mjs,1934,GitHub details preserve the assignee and allow starting a new run from the adjacent tab
+D067,UX-07,scripts/studio.test.mjs,1963,"Context files accumulate across picks and drops, stay pending until confirmed and render as text"
+D068,UX-07,scripts/studio.test.mjs,2001,Context files reject duplicates and over-limit batches across existing and pending names
+D069,UX-07,scripts/studio.test.mjs,2033,Question arrows only move focus and sending a suggestion keeps the next message and its files
+D070,UX-08,scripts/studio.test.mjs,2067,Local merge searches each repository separately and applies only confirmed targets
+D071,UX-08,scripts/studio.test.mjs,2092,Cancelling a local merge or changing a reviewed commit leaves both repositories untouched
+D072,UX-08,scripts/studio.test.mjs,2109,"Quick PR requires a selection, creates one draft and opens Changes for the remaining repository"
+D073,UX-08,scripts/studio.test.mjs,2132,Quick PR cancels safely and rejects the whole batch if the second commit changed
+D074,UX-08,scripts/studio.test.mjs,2152,Review checklists keep confirmed progress per environment and run
+D075,UX-08,scripts/studio.test.mjs,2185,Draft guide appends a read-only request with the reviewed revisions without sending it
+D076,UX-08,scripts/studio.test.mjs,2203,Answering the webhook quick chat opens review for payments without changing the Jira task
+D077,UX-08,scripts/studio.test.mjs,2232,A custom webhook answer goes directly to the chat and keeps the changes available on return
+D078,UX-02,scripts/studio.test.mjs,2249,"AI apps shows all five local marks, includes both Claude profiles and connects a detected app without a dialog"
+D079,UX-02,scripts/studio.test.mjs,2272,"Disconnect requires confirmation, keeps history and unsent replies, and a scan never reconnects the agent"
+D080,UX-02,scripts/studio.test.mjs,2302,Connecting another app mid-chat only changes the selected account after confirmation
+D081,UX-02,scripts/studio.test.mjs,2319,"With no AI apps, manual tickets remain available. Locating and scanning only change detection"
+D082,UX-02,scripts/studio.test.mjs,2341,Reconnect from an existing conversation restores the same work profile and effort without sending
+D083,UX-08,scripts/studio.test.mjs,2361,"Local merge uses each checkout base, excludes its own head and rejects a changed source"
+D084,UX-08,scripts/studio.test.mjs,2379,Quick PR pairs local and worktree heads with their remote bases and blocks stale or identical branches
+D085,UX-04,scripts/studio.test.mjs,2408,A quick chat keeps each base independent after adding a folder and returning to the same run
+D086,UX-04,scripts/studio.test.mjs,2436,"Project rules only suggest issues from connected, in-scope sources"
+D087,UX-04,scripts/studio.test.mjs,2461,"Project source previews combine Jira filters, discard cancelled edits and preserve ongoing work"
+D088,UX-04,scripts/studio.test.mjs,2506,Overlapping project sources share unstarted issues without duplicating tasks or moving active runs
+D089,UX-04,scripts/studio.test.mjs,2524,A shared Jira ticket waits for a work project and keeps earlier checkouts after a move
+D090,UX-04,scripts/studio.test.mjs,2554,A project provides a default for shared repositories and can keep a ticket outside its rules
+D091,UX-06,scripts/studio.test.mjs,2577,Ticket review keeps the Jira destination when the agent works in another project
+D092,UX-04,scripts/studio.test.mjs,2592,GitHub source selection previews individual repositories and saves only for the current project
+D093,UX-04,scripts/studio.test.mjs,2626,Removing a GitHub repository from suggestions keeps its linked tasks in the project
+D094,UX-04,scripts/studio.test.mjs,2635,A saved GitHub source only matches its authorized owner and repository
+S001,P01,scripts/studio.test.mjs,2655,Browser preview replaces details and preserves the split width and page when collapsed
+S002,P01,scripts/studio.test.mjs,2687,Browser links work on the first click without prompts and each tab keeps its history
+S003,P01,scripts/studio.test.mjs,2719,Allowing and revoking an agent never blocks the user or closes tabs on the same site
+S004,P01,scripts/studio.test.mjs,2746,Browser address rejects unsafe input and grants only a confirmed origin for this run
+S005,P01,scripts/studio.test.mjs,2782,Browser retry and keyboard selection append a reference to the unsent draft
+S006,P03,scripts/studio.test.mjs,2802,Browser tab sharing requires consent and can be stopped with the browser collapsed
+S007,P03,scripts/studio.test.mjs,2823,Browser pages stay with their own run and sharing ends on a run change
+S008,P04,scripts/studio.test.mjs,2840,Browser app control needs both Mac permissions and a separate named-app decision
+S009,P03,scripts/studio.test.mjs,2864,Browser tab sharing expires after two minutes or when the next turn begins
+S010,P01 P03 P04,scripts/studio.test.mjs,2887,Browser access ends on a confirmed account change or run stop
+S011,P01 P03 P04,scripts/studio.test.mjs,2904,Browser settings require confirmation to clear all sessions and never restore old site grants
+S012,P13,scripts/studio.test.mjs,2933,Usage drills into the selected account and period without counting cached input twice
+S013,P13,scripts/studio.test.mjs,2955,Usage opens the exact run of a multi-run task and reports each context window independently
+S014,P13,scripts/studio.test.mjs,2967,Usage keeps reported costs with the original account and clears stale context on a switch
+S015,P13,scripts/studio.test.mjs,2988,Usage distinguishes a missing price from a measured token count and unavailable quotas
+S016,P13,scripts/studio.test.mjs,3001,Usage on first launch has no sample reports and counts a new conversation only once
+S017,P01,scripts/studio.test.mjs,3018,Browser tabs expose one current page and keep the close action separate
+S018,P13,scripts/studio.test.mjs,3035,Task usage keeps context compact and drops it when the model changes
+S019,P02,scripts/studio-browser-access.test.mjs,51,All sites in a profile are included by default even when the filter hides some of them
+S020,P02,scripts/studio-browser-access.test.mjs,75,Shared exclusions survive switching profiles and prevent an empty import
+S021,P02,scripts/studio-browser-access.test.mjs,99,A manual exclusion validates the domain and covers its subdomains across profiles
+S022,P02,scripts/studio-browser-access.test.mjs,123,Excluding a parent domain confirms removal of imported subdomains and allowing it restores no sign-ins
+S023,P02,scripts/studio-browser-access.test.mjs,143,Cancelling a replacement or removal preserves the sign-in and invalid exclusions never change it
+S024,P04,scripts/studio-browser-access.test.mjs,171,A Mac permission needs the local app row and an explicit switch after the drop
+S025,P04,scripts/studio-browser-access.test.mjs,197,The non-drag Mac flow allows screenshots alone and Escape leaves the guide without granting control
+S026,P01 P03 P04,scripts/studio-browser-access.test.mjs,215,Disconnect invalidates browser grants across runs even after reconnect and blocks stale consent

@@ -1,0 +1,160 @@
+surface,id,identifier,original_status,original_references,original_owner,original_scope,approved,undecided
+HTTP,01,GET /trackers,Limited,"W77-89, P14",Go,"Jira Cloud and GitHub Issues, their token and browser methods, identity and scope. Additional deployments await approval.",,P14
+HTTP,02,GET /connections,V3,W77-89,Go,"Show provider, account, site or organization, scopes, method, status and last check. Return only authorized display fields.",,
+HTTP,03,POST /connections,Limited,"W58-61, W77-89, P14",Both,Connect a supported tracker through trusted entry. Verify identity and proposed scopes before confirmation. Exclude custom server setup.,,P14
+HTTP,04,PATCH /connections/{id},Limited,"W83-89, P14",Go,Change the verified sign-in method or access selection. A change cannot redirect an existing credential. Exclude arbitrary provider configuration.,,P14
+HTTP,05,PUT /connections/{id}/issue-filter,Deferred,P14,-,Arbitrary JQL editor. The designed project filters and saved Tasks filters have distinct state.,,P14
+HTTP,06,PUT /connections/{id}/credential,V3,W83-89,Both,Protect token entry and storage. Reject a different account or expired replacement and preserve the working connection.,,
+HTTP,07,GET /connections/{id}/settings,Deferred,"P14, P20",-,"Custom tracker prompt, selectable context fields and automatic start transition settings.",,P14 P20
+HTTP,08,PUT /connections/{id}/settings,Deferred,"P14, P20",-,Saving custom tracker launch settings. Starting work must leave the tracker status unchanged.,,P14 P20
+HTTP,09,DELETE /connections/{id},V3,W85-89,Go,"Confirm Disconnect, end local sync, invalidate access and remove inaccessible results. Keep remote authorization, issues, local folders, history and draft text intact.",,
+HTTP,10,GET /internal/development-connections/{id}/web-origin,Deferred,P21,-,General tracker web opener. Authorized URL recognition and in-app issue routing remain in scope.,,P21
+HTTP,11,POST /connections/sign-in,V3,"W58-61, W83-89",Go,"Initiate browser login for the requesting workspace. Bind the provider, flow, callback and expiry.",,
+HTTP,12,POST /connections/{id}/sign-in,V3,W83-89,Go,Reauthenticate the intended account and site. Preserve the current binding on mismatch.,,
+HTTP,13,GET /sign-ins/{flowId},V3,W83-89,Go,Present sanitized progress and current choices from the initiating flow.,,
+HTTP,14,POST /sign-ins/{flowId}/site,V3,W83-89,Go,Accept only an offered authorized site. Bind the confirmed identity and selected scopes.,,
+HTTP,15,DELETE /sign-ins/{flowId},V3,"W58-61, W83-89",Go,Cancel pending setup. Reject late callbacks and retain existing connections.,,
+HTTP,16,GET /internal/development-sign-ins/{flowId}/authorization,V3,W83-89,Both,"Open the verified provider authorization in the system browser. Validate the callback once. Exclude codes, verifiers and tokens from renderer, agents and GRAI.",,
+HTTP,17,GET /connections/{id}/scopes,V3,"W85-89, W200-232",Go,Resolve authorized remote scope IDs separately from local project sources and assignments.,,
+HTTP,18,PUT /connections/{id}/scopes,Limited,"W203-209, W223-275, P10, P15",Go,"Save ordered folders, primary folder and task sources. Store checkout changes per run. Exclude legacy instructions, workflow notes and release rules.",P10,P15
+HTTP,19,PUT /connections/{id}/scopes/workflow,Deferred,P15,-,Editing custom stage and production delivery workflows. The review cards record human observations.,,P15
+HTTP,20,POST /connections/{id}/scopes/branches,V3,W264-275,Go,Find available branches by name or issue key for a verified repository. Offer bulk selection only when valid for every editable row.,,
+HTTP,21,GET /issues,Limited,"W292-305, P14",Go,"Support designed search, filters, saved views, agent-state tabs, sprint grouping and one row per ticket. Exclude custom rank, sort and released views.",,P14
+HTTP,22,GET /issues/cached,V3,W461-467,Go,"Serve permitted cached rows with sync time. Distinguish absent, empty, stale, partial and denied data. Purge revoked access.",,
+HTTP,23,GET /issue,V3,"W346-356, W461",Go,"Resolve the issue by account, site and immutable ID. A pasted key or link alone grants no access.",,
+HTTP,24,GET /issue/details,V3,"W346-356, W400",Go,"Load description, criteria, comments, source-specific fields and counts within the current scope.",,
+HTTP,25,GET /connections/{connection}/avatars/{id:[a-f0-9]{64}},V3,"W185, W294",Go,"Resolve permitted participant avatars with bounded, verified image data. Never expose an arbitrary fetch or credentials.",,
+HTTP,26,GET /issue/transitions,Limited,"W350-354, P14",Go,Fetch permitted Jira transitions and GitHub Open or Closed states. Keep agent state distinct. Exclude synthetic GitHub workflow overlays.,,P14
+HTTP,27,POST /issue/transitions,V3,"W350-356, W466",Go,"Change status on explicit action. Revalidate the revision and transition, preserve unanswered requests and restore the last confirmed state on failure.",,
+HTTP,28,GET /issue/fields,Limited,"W323-354, P14",Go,Read metadata and choices for designed issue fields. Exclude generic provider-specific field editors.,,P14
+HTTP,29,POST /issue/fields,Limited,"W336-356, W466, P14",Go,"Save reviewed changes to supported fields. Preserve rich content, inline drafts and conflict recovery. Exclude bulk or generic field automation.",,P14
+HTTP,30,GET /issue/users,V3,W325-332,Go,Offer eligible assignees for the current destination. Ignore stale responses after scope changes.,,
+HTTP,31,GET /create-meta,V3,"W323-334, W354",Go,Fetch required destination fields and allowed values for the supported ticket form. Changing destination retains title and description.,,
+HTTP,32,GET /create-meta/sprints,V3,W330-332,Go,List current and upcoming Jira sprints. Keep Backlog usable when no sprint is eligible.,,
+HTTP,33,POST /issues,V3,W307-356,Go,Create the reviewed issue once. Save the returned identity before launching. Enforce Jira image limits and keep private chat context out of public fields.,,
+HTTP,34,POST /issues/draft,Limited,"W315-319, W355-356, P12, P20",Go,Draft via the chosen account with the intended request and at most one clarification. Support skip and manual entry. Exclude multi-question flows and implicit file transfer.,P12,P20
+HTTP,35,GET /agents,Limited,"W91-103, P16",Go,"Show verified app and account availability for Claude Desktop, Codex, Antigravity, Cursor and GitHub Copilot. Exclude extra adapters.",,P16
+HTTP,36,POST /agents/scan,V3,W97-103,Both,"Scan again or locate an application via trusted selection. Detection alone cannot sign in, attach services or launch work.",,
+HTTP,37,POST /agents/{agent}/accounts,Deferred,P16,-,Creating custom managed provider account folders. Existing verified profiles remain selectable.,,P16
+HTTP,38,PATCH /agents/accounts/{id},Deferred,P16,-,Renaming provider profiles.,,P16
+HTTP,39,DELETE /agents/accounts/{id},Deferred,P16,-,Deleting provider profiles. The designed Disconnect preserves the provider's own sign-in.,,P16
+HTTP,40,GET /agents/accounts/{id}/models,V3,W160-179,Go,"Resolve account-specific model IDs, effort, Fast and Ultra support. Preserve confirmed selections and use a supported fallback when an option disappears.",,
+HTTP,41,POST /agents/accounts/{id}/default,Deferred,P16,-,Dedicated provider default-account control. Preserve active selections and last confirmed preferences in the designed composer.,,P16
+HTTP,42,POST /agents/accounts/{id}/sign-in,V3,W97-103,Go,Support direct provider sign-in where needed during Connect or recovery. Keep provider identity isolated and restore the draft.,,
+HTTP,43,GET /agents/{agent}/install/plan,Deferred,P16,-,AI application installer and updater planning. The GRAI CLI installation is a separate designed flow.,,P16
+HTTP,44,POST /agents/{agent}/install,Deferred,P16,-,Installing or updating coding applications from GateRook.,,P16
+HTTP,45,GET /jobs/{id},Limited,"W97-103, P16",Go,Return only bounded status for discovery and connection recovery. Exclude installer jobs and a general job manager.,,P16
+HTTP,46,POST /jobs/{id}/cancel,Limited,"W97-103, W462-464, P16",Go,Invalidate a cancelled or superseded setup attempt and reject late results. Exclude user-facing installer job controls.,,P16
+HTTP,47,GET /skill-sets,Deferred,P09,-,Bundled and custom skill catalog browsing.,,P09
+HTTP,48,POST /skill-sets,Deferred,P09,-,Import of local skill sets.,,P09
+HTTP,49,POST /skill-sets/github,Deferred,P09,-,Skill import from GitHub.,,P09
+HTTP,50,DELETE /skill-sets/{id},Deferred,P09,-,Skill set removal and catalog management.,,P09
+HTTP,51,GET /task-costs,Deferred,P13,-,Usage and cost dashboards.,P13,
+HTTP,52,POST /runs/preview,Limited,"W126-154, W236-275, W377, P08, P09, P20",Go,"Preview the issue brief, instructions, project or No Project, account, model, permissions and checkouts. Exclude custom work profiles, skills and extra context controls.",,P08 P09 P20
+HTTP,53,POST /runs,Limited,"W126-152, W249-252, W273-275, W463, P07, P08",Go,Recheck launch input and start once in the selected checkouts. Retain work and issue identity on failure. Exclude worker batches and custom pipelines.,,P07 P08
+HTTP,54,POST /runs/preview/{previewId}/skills,Deferred,P09,-,Per-run skill recommendations and selection.,,P09
+HTTP,55,PUT /runs/mode,V3,W179,Go,"Start fresh in Manual. Bind Manual, Auto or confirmed Bypass to the intended run. Keep file restrictions and independent service approvals.",,
+HTTP,56,GET /runs,V3,W366-379,Go,List quick chats and distinct ticket runs. Preserve selected tabs and return to the matching run when filtering.,,
+HTTP,57,GET /runs/{id},Limited,"W375-400, W462-464, P07, P11",Go,"Report run state, recipient, selected checkouts, pending request and supplied plan progress. Exclude worker and queue controls.",P11,P07
+HTTP,58,GET /runs/{id}/items,V3,"W370-379, W464",Go,Reconcile ordered transcript and activity updates by stable ID and revision. Preserve drafts and background state across gaps and reconnects.,,
+HTTP,59,GET /runs/{id}/items/{itemId}/attachments/{index}/image,Deferred,P20,-,Standalone transcript image endpoint. The composer supports scoped file selection and names. Jira screenshot editing has its own limits.,,P20
+HTTP,60,POST /runs/{id}/reply-suggestion,Deferred,P12,-,AI-generated inline replies and Tab completion. The designed clarification suggestion and editable prompt starters remain distinct.,P12,
+HTTP,61,POST /runs/{id}/messages,Limited,"W126-153, W370-388, W462-464, P11",Go,"Send once to the selected recipient. Preserve file grants, independent drafts and follow-ups. Exclude steering and queued delivery.",P11,
+HTTP,62,POST /runs/{id}/queue/{messageId}/send,Deferred,P11,-,Prioritizing a queued message.,P11,
+HTTP,63,DELETE /runs/{id}/queue/{messageId},Deferred,P11,-,Removing queued messages.,P11,
+HTTP,64,POST /runs/{id}/subagents/{itemId}/stop,Deferred,P07,-,Individual subagent stop and worker supervision.,,P07
+HTTP,65,POST /runs/{id}/answers,Limited,"W390-394, W425, P12",Go,Answer a single live structured question once or write a custom reply. Keep unrelated draft text and files. Exclude multi-question forms.,P12,
+HTTP,66,POST /runs/{id}/permissions/{itemId},V3,"W179, W385-394, W425",Go,"Resolve one approved workspace action for the right user, payload and live grant. A chat answer cannot grant permission.",,
+HTTP,67,PATCH /runs/{id},V3,"W160-179, W379",Go,"Apply supported per-run account settings, mode, model, effort, Fast and Ultra. Reject stale escalations.",,
+HTTP,68,POST /runs/{id}/interrupt,Deferred,P11,-,"Separate interrupt, steer and restart actions. Keep the confirmed Stop control in row 70.",P11,
+HTTP,69,POST /runs/{id}/mode/apply,Limited,"W179, W425, P11",Go,Revalidate mode changes and revoke old authority. Exclude dedicated interrupt-and-restart controls.,P11,
+HTTP,70,POST /runs/{id}/stop,V3,"W384-386, W464",Go,"Confirm stopping this run, stop its session, revoke run access and preserve transcript and changes. Ignore late completion.",,
+HTTP,71,POST /runs/{id}/resume,Limited,"W386-388, W464-467, P11",Go,Resume on the developer's next message after checking access and checkouts. Exclude separate session recovery controls outside the design.,P11,
+HTTP,72,GET /runs/{id}/switch-context,Limited,"W160-163, W371, P10",Go,Explain the history and file context proposed for sharing. Require confirmation before a switch. Exclude automated context compression.,P10,
+HTTP,73,POST /runs/{id}/switch-agent,V3,"W101-103, W371, W474",Go,"Confirm the recipient change, revoke the former session and attribute earlier messages correctly. Do not share context before the next send.",,
+HTTP,74,POST /runs/{id}/catch-up,Deferred,P11,-,Importing external IDE turns or reconciling separate conversations outside GateRook.,P11,
+HTTP,75,POST /runs/{id}/discard,Deferred,"P11, P19",-,Run discard and destructive branch or worktree cleanup.,P11 P19,
+HTTP,76,GET /runs/{id}/diff,V3,"W400-403, W426",Go,"Group changes by repository with counts and actual revisions. Support all-repository, one-repository and file review.",,
+HTTP,77,GET /runs/{id}/diff/file,V3,W401-403,Go,"Read a bounded diff tied to the current file and revision. Ask quotes only a selection wholly inside that diff, otherwise the updated excerpt.",,
+HTTP,78,GET /runs/{id}/document,Deferred,P20,-,General document viewer and arbitrary task-root reads. Diff excerpts remain covered by rows 76 and 77.,,P20
+HTTP,79,GET /runs/{id}/image,Deferred,"P06, P20",-,Arbitrary run artifact image viewer. Jira screenshots remain in the ticket editor.,,P06 P20
+HTTP,80,POST /runs/{id}/agent-publication,Limited,"W414-427, P15, P19",Go,"Review local merge targets or create regular, draft or manual PRs per selected repository. Exclude custom merge queues and standalone push controls.",P19,P15
+HTTP,81,GET /runs/{id}/repositories/{repository}/pull-request,V3,W419-427,Go,"Resolve the actual PR, head, target, link and state for this repository. Support local dismissal and restoration of its card.",,
+HTTP,82,POST /runs/{id}/repositories/{repository}/pull-request/merge,V3,W421-427,Go,"Require a separate Merge PR decision. Verify the open PR, protections and current head before submitting. Reconcile the outcome.",,
+HTTP,83,POST /runs/{id}/repositories/{repository}/pull-request/draft,V3,W421-427,Go,Require a separate Convert to draft decision. Verify eligibility and returned state. Marking a draft ready belongs on GitHub.,,
+HTTP,84,GET /runs/{id}/actions,Limited,"W414-427, P19",Go,"Prepare per-repository source, target, branch and revision choices. Exclude extra Git branch operations.",P19,
+HTTP,85,GET /runs/{id}/approvals,Limited,"W385-394, W425, P18",Go and GRAI,Show live requests for the correct run and route decisions to the issuing authority. Exclude the old general approvals administration.,,P18
+HTTP,86,GET /runs/{id}/delivery,Deferred,P15,-,Custom release requests and delivery orchestration. The Dev and Production cards save checklist progress without deploying.,,P15
+HTTP,87,GET /summary,V3,"W24-29, W294-299, W375",Go,"Count accessible waiting tickets once across all runs, link to the waiting run and keep chat counts separate.",,
+HTTP,88,GET /internal/development-runs/{runId}/worktree,Deferred,P21,-,Open a worktree in an external application.,,P21
+HTTP,89,GET /runs/{id}/browser,Deferred,P01,-,Inspecting an embedded browser and its development servers.,P01,
+HTTP,90,POST /runs/{id}/browser/revoke,Deferred,P01,-,Revoking an embedded browser origin.,P01,
+HTTP,91,POST /runs/{id}/browser/servers/stop,Deferred,P01,-,Stopping development servers through the workspace.,P01,
+HTTP,92,POST /runs/{id}/browser/close,Deferred,P01,-,Closing or clearing a run browser.,P01,
+HTTP,93,GET /internal/development/browser/commands,Deferred,P01,-,Desktop stream of run browser commands.,P01,
+HTTP,94,POST /internal/development/browser/answers,Deferred,P01,-,Desktop stream of run browser answers.,P01,
+Task MCP,01,list_tickets,Deferred,P14,-,Agent-driven project search. Keep the developer's authorized picker.,,P14
+Task MCP,02,get_ticket,Limited,"W377-379, P14",Go,Only the confirmed ticket brief for this run. No arbitrary key lookup or additional context discovery.,,P14
+Task MCP,03,add_comment,Deferred,P14,-,Agent-driven posting. Human discussion remains in the Issue tab.,,P14
+Task MCP,04,list_skills,Deferred,P09,-,Catalog and skill reference tools.,,P09
+Task MCP,05,get_skill,Deferred,P09,-,Catalog and skill reference tools.,,P09
+Task MCP,06,update_plan,Limited,"W379, W400, P08",Go,"Reflect supplied plan progress for this run. No phase engine, plan gate or automated advancement.",,P08
+Task MCP,07,suggest_next_steps,Deferred,P12,-,Generated actions beyond the designed editable prompts.,P12,
+Task MCP,08,store_memory,Deferred,P10,-,Cross-run memory tools.,P10,
+Task MCP,09,search_memories,Deferred,P10,-,Cross-run memory tools.,P10,
+Task MCP,10,get_workflow_notes,Deferred,P10,-,Persistent repository workflow guidance.,P10,
+Task MCP,11,save_workflow_note,Deferred,P10,-,Persistent repository workflow guidance.,P10,
+Task MCP,12,read_conversation,Deferred,P10,-,Agent history search. The confirmed recipient handoff has its own approved context.,P10,
+Task MCP,13,microagent_delegate,Deferred,P07,-,Worker delegation and integration.,,P07
+Task MCP,14,microagent_results,Deferred,P07,-,Worker delegation and integration.,,P07
+Task MCP,15,microagent_processed,Deferred,P07,-,Worker delegation and integration.,,P07
+Task MCP,16,merge_branch,Deferred,P19,-,Agent Git shortcuts. Reviewed human actions use rows 80–84.,P19,
+Task MCP,17,update_from_branch,Deferred,P19,-,Agent Git shortcuts. Reviewed human actions use rows 80–84.,P19,
+Browser MCP,01,browser_request_access,Deferred,P01,-,,P01,
+Browser MCP,02,browser_request_takeover,Deferred,P01,-,,P01,
+Browser MCP,03,browser_tabs,Deferred,P01,-,,P01,
+Browser MCP,04,browser_navigate,Deferred,P01,-,,P01,
+Browser MCP,05,browser_resize,Deferred,P01,-,,P01,
+Browser MCP,06,browser_snapshot,Deferred,P01,-,,P01,
+Browser MCP,07,browser_find,Deferred,P01,-,,P01,
+Browser MCP,08,browser_get_text,Deferred,P01,-,,P01,
+Browser MCP,09,browser_take_screenshot,Deferred,"P01, P06",-,,P01,P06
+Browser MCP,10,browser_click,Deferred,P01,-,,P01,
+Browser MCP,11,browser_hover,Deferred,P01,-,,P01,
+Browser MCP,12,browser_type,Deferred,P01,-,,P01,
+Browser MCP,13,browser_fill_form,Deferred,P01,-,,P01,
+Browser MCP,14,browser_press_key,Deferred,P01,-,,P01,
+Browser MCP,15,browser_scroll,Deferred,P01,-,,P01,
+Browser MCP,16,browser_drag,Deferred,P01,-,,P01,
+Browser MCP,17,browser_wait_for,Deferred,P01,-,,P01,
+Browser MCP,18,browser_handle_dialog,Deferred,P01,-,,P01,
+Browser MCP,19,browser_file_upload,Deferred,P01,-,,P01,
+Browser MCP,20,browser_evaluate,Deferred,P01,-,,P01,
+Browser MCP,21,browser_console_messages,Deferred,P01,-,,P01,
+Browser MCP,22,browser_network_requests,Deferred,P01,-,,P01,
+Browser MCP,23,browser_server_start,Deferred,P01,-,,P01,
+Browser MCP,24,browser_server_stop,Deferred,P01,-,,P01,
+Browser MCP,25,browser_server_list,Deferred,P01,-,,P01,
+Browser MCP,26,browser_server_logs,Deferred,P01,-,,P01,
+Browser MCP,27,browser_user_tab,Deferred,P03,-,,P03,
+Browser MCP,28,desktop_window,Deferred,P04,-,,P04,
+Browser MCP,29,browser_batch,Deferred,P01,-,,P01,
+Desktop IPC,01,chooseProjectFolder,V3,W258-275,Desktop,Select and verify repository folders for projects and runs.,,
+Desktop IPC,02,chooseAgentFiles,V3,W181-183,Desktop,"Accept scoped file selections, enforce ten per message and recheck readability and identity at send.",,
+Desktop IPC,03,chooseAgentFolder,Deferred,P20,-,Arbitrary folder attachments. Repository selection stays separate.,,P20
+Desktop IPC,04,pasteAgentFiles,Deferred,P20,-,Pasting arbitrary files into agent context. Jira screenshot paste in W342 belongs to the ticket editor.,,P20
+Desktop IPC,05,openDevelopmentSignIn,V3,W83-89,Desktop,Open only the provider flow bound to the initiating GateRook session.,,
+Desktop IPC,06,listOpenInApps,Deferred,P21,-,"Extra openers for editors, file managers and external tracker pages.",,P21
+Desktop IPC,07,openWorktree,Deferred,P21,-,"Extra openers for editors, file managers and external tracker pages.",,P21
+Desktop IPC,08,openTrackerLink,Deferred,P21,-,"Extra openers for editors, file managers and external tracker pages.",,P21
+Desktop IPC,09,openChatLink,Limited,"W340, W421, P21",Desktop,Restrict opening to designed rich-text links and verified PR destinations on explicit action. No general agent-supplied URL opener.,,P21
+Desktop IPC,10,showRunBrowser,Deferred,P01,-,"Browser host, preview and element picker.",P01,
+Desktop IPC,11,runBrowserPreview,Deferred,P01,-,"Browser host, preview and element picker.",P01,
+Desktop IPC,12,runBrowserAction,Deferred,P01,-,"Browser host, preview and element picker.",P01,
+Desktop IPC,13,runBrowserStatePush,Deferred,P01,-,"Browser host, preview and element picker.",P01,
+Desktop IPC,14,runBrowserPickPush,Deferred,P01,-,"Browser host, preview and element picker.",P01,
+Desktop IPC,15,browserSignIns,Deferred,P02,-,"Personal profile import, exclusions and session seeding.",P02,
+Desktop IPC,16,runStorageSeed,Deferred,P02,-,"Personal profile import, exclusions and session seeding.",P02,
+Desktop IPC,17,computerUse,Deferred,P04,-,"Computer control, persistent app grants and control events.",P04,
+Desktop IPC,18,computerApps,Deferred,P04,-,"Computer control, persistent app grants and control events.",P04,
+Desktop IPC,19,computerUseAccessChanged,Deferred,P04,-,"Computer control, persistent app grants and control events.",P04,

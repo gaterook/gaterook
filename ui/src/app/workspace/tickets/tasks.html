@@ -1,0 +1,494 @@
+<div class="gw-page gw-page--narrow studio-catalog">
+  @if (!store.bindings().length) {
+    <h1 class="gw-page-header__title">Tasks</h1>
+  } @else {
+    <header class="gw-page-header">
+      <div class="gw-toolbar">
+        <h1 class="gw-page-header__title">
+          Tasks
+          <span class="gw-counter gw-tabular" role="status">{{ results().total }}</span>
+        </h1>
+        @if (store.bindings().length) {
+          <div class="gw-toolbar__end">
+            <button
+              class="gw-btn gw-btn--ghost"
+              id="task-saved"
+              [class.gw-fg-brand]="matching()"
+              type="button"
+              aria-haspopup="dialog"
+              (click)="name.set(''); saved.open()"
+            >
+              <svg lucideIcon="bookmark" class="gw-icon gw-icon--sm"></svg
+              ><span id="task-applied" class="gw-truncate">{{
+                matching() || 'Saved filters'
+              }}</span>
+              @if (view.saved().length) {
+                <span class="gw-counter">{{ view.saved().length }}</span>
+              }
+            </button>
+            <button class="gw-btn gw-btn--primary" type="button" (click)="newTicket.emit()">
+              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>New issue
+            </button>
+          </div>
+        }
+      </div>
+      @if (store.bindings().length) {
+        <div class="studio-task-controls">
+          <div class="gw-toolbar studio-task-query" role="group" aria-label="Find tasks">
+            <div class="gw-search">
+              <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+              <input
+                #query
+                class="gw-search__input"
+                type="search"
+                aria-label="Search tasks"
+                placeholder="Search tasks…"
+                aria-keyshortcuts="/"
+                [ngModel]="filter().query"
+                (ngModelChange)="view.update({ query: $event })"
+              />
+              <button
+                type="button"
+                class="gw-search__clear"
+                aria-label="Clear search"
+                (click)="view.update({ query: '' }); query.focus()"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
+              ><kbd class="gw-search__kbd">/</kbd>
+            </div>
+            @if (allGroups().length > 1 || filter().sprint) {
+              <select
+                class="gw-select"
+                id="task-sprint"
+                aria-label="Sprint"
+                [ngModel]="filter().sprint"
+                (ngModelChange)="view.update({ sprint: $event })"
+              >
+                <option value="">All sprints</option>
+                @for (group of sprintOptions(); track group.label) {
+                  <optgroup [label]="group.label">
+                    @for (g of group.options; track g.id) {
+                      <option [value]="g.id">{{ g.title }}</option>
+                    }
+                  </optgroup>
+                }
+              </select>
+            }
+            <select
+              #source
+              class="gw-select"
+              id="source"
+              aria-label="Ticket system"
+              [value]="filter().source"
+              (change)="selectSource(source)"
+            >
+              <option value="">All sources</option>
+              @for (p of providers; track p.id) {
+                @if (available(p.id)) {
+                  <option [value]="p.id">{{ p.name }}</option>
+                }
+              }
+              <hr />
+              <option value="settings">Manage sources…</option>
+            </select>
+            <button
+              class="gw-btn"
+              type="button"
+              aria-haspopup="dialog"
+              id="task-filters"
+              (click)="stage()"
+            >
+              <svg lucideIcon="list-filter" class="gw-icon gw-icon--sm"></svg>Filters
+              @if (chips().length) {
+                <span class="gw-counter">{{ chips().length }}</span>
+              }
+            </button>
+            @if (filtered()) {
+              <button
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                type="button"
+                id="task-clear"
+                (click)="clear()"
+              >
+                Clear all
+              </button>
+            }
+          </div>
+          @if (chips().length) {
+            <div class="gw-tag-list" role="group" aria-label="Applied filters">
+              @for (c of chips(); track c.key + c.value) {
+                <span class="gw-tag gw-tag--brand"
+                  ><span class="gw-tag__label">{{ c.name }} · {{ c.value }}</span>
+                  <button
+                    type="button"
+                    class="gw-tag__remove"
+                    [attr.aria-label]="'Remove ' + c.name + ' ' + c.value"
+                    (click)="remove(c.key, c.value)"
+                  >
+                    <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
+                  </button>
+                </span>
+              }
+            </div>
+          }
+        </div>
+      }
+    </header>
+  }
+  @if (store.error()) {
+    <div class="gw-field__error" role="alert">
+      {{ store.error() }}
+      <button type="button" class="gw-btn" (click)="store.refresh()">Retry</button>
+    </div>
+  } @else if (!store.ready()) {
+    <p role="status">Loading ticket systems…</p>
+  } @else if (!store.bindings().length) {
+    <div class="gw-empty">
+      <span class="gw-empty__icon gw-icon-tile--brand"
+        ><svg lucideIcon="blocks" class="gw-icon"></svg
+      ></span>
+      <h2 class="gw-empty__title">Bring your tickets into GateRook</h2>
+      <p>Connect Jira or GitHub to browse tasks, link a chat or start an agent.</p>
+      <button class="gw-btn gw-btn--sm" type="button" (click)="settings.emit()">
+        Connect a ticket system
+      </button>
+    </div>
+  } @else {
+    @for (w of store.warnings(); track w.binding.id) {
+      <div class="gw-toolbar" role="status">
+        {{ w.binding.host }} · {{ w.error || 'Some results are missing.' }}
+        @if (w.checked) {
+          Last sync {{ w.checked | date: 'short' }}
+        }
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          [disabled]="store.busy()"
+          (click)="store.refresh(w.binding.id)"
+        >
+          Retry
+        </button>
+      </div>
+    }
+    <section aria-label="Work">
+      <div class="studio-filters studio-task-status">
+        <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
+          @for (tab of tabs; track tab; let i = $index) {
+            <button
+              type="button"
+              class="gw-tabs__tab"
+              role="tab"
+              [attr.tabindex]="filter().tab === tab ? 0 : -1"
+              aria-controls="work-list"
+              [attr.aria-selected]="filter().tab === tab"
+              (keydown)="navigate($event, i)"
+              (click)="view.update({ tab })"
+            >
+              {{ tab }}
+              @if (tab === 'Needs you' && results().needs) {
+                <span class="gw-counter">{{ results().needs }}</span>
+              }
+            </button>
+          }
+        </div>
+        @if (groups().length > 1) {
+          <button
+            id="task-fold-all"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            type="button"
+            (click)="foldAll()"
+          >
+            <svg
+              class="gw-icon gw-icon--sm"
+              [lucideIcon]="
+                collapsed().size === groups().length ? 'chevrons-up-down' : 'chevrons-down-up'
+              "
+            ></svg>
+            <span>{{ collapsed().size === groups().length ? 'Expand all' : 'Collapse all' }}</span>
+          </button>
+        }
+      </div>
+      <div id="work-list" role="tabpanel" aria-label="Work items" [attr.aria-busy]="store.busy()">
+        @for (g of groups(); track g.id; let n = $index) {
+          <section class="studio-sprint">
+            <h2 class="studio-sprint-heading">
+              <button
+                class="gw-btn gw-btn--ghost gw-btn--block"
+                type="button"
+                [attr.aria-expanded]="!collapsed().has(g.id)"
+                [attr.aria-controls]="'group-' + n"
+                (click)="fold(g.id)"
+              >
+                <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
+                <span class="gw-text-h3">{{ g.title }}</span
+                ><span class="gw-counter">{{ g.rows.length }}</span>
+                @if (g.sprint; as sprint) {
+                  <span
+                    class="gw-badge gw-badge--sm"
+                    [class.gw-badge--neutral]="sprint.state !== 'active'"
+                    [class.gw-badge--info]="sprint.state === 'active'"
+                    >{{ sprint.state === 'active' ? 'Active' : 'Upcoming' }}</span
+                  >
+                  <span class="studio-meta gw-text-caption gw-fg-muted"
+                    ><svg lucideIcon="calendar-days" class="gw-icon gw-icon--sm"></svg
+                    >{{ dateRange(sprint.startDate, sprint.endDate) }}</span
+                  >
+                }
+                <span class="studio-sprint-summary gw-text-caption gw-tabular gw-fg-muted">
+                  {{ summary(g.active, g.done, g.rows.length) }}
+                  <span
+                    class="gw-progress gw-progress--sm"
+                    [class.gw-progress--success]="g.done === g.rows.length"
+                    aria-hidden="true"
+                    [style.--gw-progress]="(g.active + g.done) / g.rows.length"
+                    ><span class="gw-progress__bar"></span
+                  ></span>
+                </span>
+              </button>
+            </h2>
+            <div [id]="'group-' + n" [hidden]="collapsed().has(g.id)">
+              @for (row of g.rows; track row.issue.id) {
+                @let issue = row.issue;
+                <a
+                  class="studio-row"
+                  [attr.href]="'#task/' + issue.id"
+                  [attr.aria-describedby]="'people-' + issue.id"
+                  (click)="
+                    $event.preventDefault();
+                    row.run ? openRun.emit(row.run.id) : openTicket.emit(issue.id)
+                  "
+                  [attr.data-hide-people]="hiddenTooltip() === issue.id ? '' : null"
+                  (keydown.escape)="hiddenTooltip.set(issue.id)"
+                  (blur)="hiddenTooltip.set('')"
+                  (mouseleave)="hiddenTooltip.set('')"
+                >
+                  <span
+                    class="studio-meta"
+                    [title]="issue.source === 'jira' ? 'Jira' : 'GitHub'"
+                    [class.gw-fg-primary]="issue.source === 'github'"
+                    [class.gw-fg-info]="issue.source === 'jira'"
+                    ><svg
+                      [lucideIcon]="issue.source === 'jira' ? 'layers' : 'circle-dot'"
+                      class="gw-icon"
+                    ></svg
+                    ><span class="gw-sr-only">{{
+                      issue.source === 'jira' ? 'Jira' : 'GitHub'
+                    }}</span></span
+                  >
+                  <span class="studio-subject">
+                    <span class="gw-text-h3 gw-truncate">{{ issue.title }}</span>
+                    <span class="studio-meta gw-text-caption gw-fg-muted">
+                      {{ issue.source === 'jira' ? 'Jira' : 'GitHub' }} ·
+                      <span class="gw-mono">{{ issue.key }}</span> · {{ issue.status }} ·
+                      @if (locations().get(issue.id); as location) {
+                        <span class="gw-truncate" [title]="location.title">{{
+                          location.text
+                        }}</span>
+                      }
+                      @if (row.usage; as usage) {
+                        <span
+                          class="studio-task-usage gw-text-caption gw-tabular gw-fg-muted"
+                          [title]="usage.label"
+                          [attr.aria-label]="usage.label"
+                          role="img"
+                        >
+                          @if (usage.percent !== null) {
+                            <span
+                              class="gw-progress"
+                              [class]="'gw-progress--' + usage.tone"
+                              aria-hidden="true"
+                              [style.--gw-progress]="usage.percent / 100"
+                              ><span class="gw-progress__bar"></span
+                            ></span>
+                          }
+                          {{ usage.text }}
+                        </span>
+                      }
+                    </span>
+                  </span>
+                  <span class="studio-activity">
+                    <span class="studio-people gw-tooltip">
+                      <span
+                        class="studio-owner studio-meta gw-text-small"
+                        [class.gw-fg-muted]="!issue.assignees?.length"
+                        [class.gw-fg-secondary]="issue.assignees?.length"
+                      >
+                        <span
+                          class="gw-avatar"
+                          [class]="issue.assignees?.length ? personTone(issue.assignees![0]) : ''"
+                          aria-hidden="true"
+                        >
+                          @if (issue.assignees?.length) {
+                            {{ initials(store.person(issue, issue.assignees![0])) }}
+                          } @else {
+                            <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
+                          }
+                        </span>
+                        <span class="gw-truncate">{{ issue.assignees?.[0] || 'Unassigned' }}</span>
+                        @if ((issue.assignees?.length || 0) > 1) {
+                          <span class="gw-counter">+{{ issue.assignees!.length - 1 }}</span>
+                        }
+                      </span>
+                      @if (row.others.length) {
+                        <span class="studio-participants" aria-hidden="true"
+                          ><svg
+                            class="gw-icon gw-icon--sm"
+                            [lucideIcon]="row.reported ? 'users-round' : 'message-square'"
+                          ></svg>
+                          @for (name of row.others.slice(0, 2); track name) {
+                            <span class="gw-avatar gw-avatar--sm" [class]="personTone(name)">{{
+                              initials(store.person(issue, name))
+                            }}</span>
+                          }
+                          @if (row.others.length > 2) {
+                            <span class="gw-text-caption gw-tabular"
+                              >+{{ row.others.length - 2 }}</span
+                            >
+                          }
+                        </span>
+                      }
+                      <span
+                        class="gw-tooltip__bubble"
+                        [id]="'people-' + issue.id"
+                        role="tooltip"
+                        [hidden]="hiddenTooltip() === issue.id"
+                      >
+                        <span>{{
+                          (issue.assignees?.length ?? 0) > 1 ? 'Assignees' : 'Assignee'
+                        }}</span
+                        ><strong>{{ row.owners }}</strong>
+                        @if (row.commented) {
+                          <span>Commented</span><strong>{{ row.commented }}</strong>
+                        }
+                        @if (row.reported) {
+                          <span>Reported</span><strong>{{ row.reported }}</strong>
+                        }
+                      </span>
+                    </span>
+                    @let state = states[row.status] || states['Stopped'];
+                    <span class="studio-meta gw-text-small" [class]="'gw-fg-' + state[1]"
+                      ><svg class="gw-icon gw-icon--sm" [lucideIcon]="state[0]"></svg
+                      >{{ row.status }}</span
+                    >
+                  </span>
+                  <span class="gw-text-caption gw-tabular gw-fg-muted studio-time">{{
+                    age(issue.revision)
+                  }}</span>
+                </a>
+              }
+            </div>
+          </section>
+        } @empty {
+          <div class="gw-empty gw-empty--compact">
+            <p class="gw-empty__title" role="status">
+              {{
+                store.busy()
+                  ? 'Loading tasks…'
+                  : filtered()
+                    ? 'No matching work'
+                    : store.warnings().length
+                      ? 'Tasks unavailable'
+                      : 'No tickets yet'
+              }}
+            </p>
+            @if (filtered()) {
+              <button type="button" class="gw-btn gw-btn--sm" (click)="clear()">
+                Clear filters
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </section>
+  }
+</div>
+<dialog gwDialog #filters="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="filter-title">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="filter-title">Filter tasks</h2>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @for (f of allChoices(); track f.key) {
+        @if (f.options.length) {
+          <section class="studio-task-options">
+            <h3 class="gw-text-h3">{{ f.name }}</h3>
+            <div class="gw-toolbar">
+              @for (option of f.options; track option) {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--sm"
+                  [attr.aria-pressed]="selected()[f.key]?.includes(option) || false"
+                  (click)="choose(f.key, option)"
+                >
+                  {{ option }}
+                </button>
+              }
+            </div>
+          </section>
+        }
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button class="gw-btn gw-btn--ghost" type="button" (click)="selected.set({})">
+      Clear selection
+    </button>
+    <button class="gw-btn" type="button" (click)="filters.close()">Cancel</button>
+    <button class="gw-btn gw-btn--primary" type="button" (click)="apply()">Apply filters</button>
+  </footer>
+</dialog>
+<dialog gwDialog #saved="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="saved-title">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="saved-title">Saved filters</h2>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @for (s of view.saved(); track s.name) {
+        <div class="gw-toolbar">
+          <button
+            type="button"
+            class="gw-btn"
+            [disabled]="!available(s.view.source)"
+            (click)="view.current.set(s.view); saved.close()"
+          >
+            {{ s.name }}
+          </button>
+          <button
+            type="button"
+            class="gw-btn gw-btn--danger-ghost"
+            [attr.aria-label]="'Delete ' + s.name"
+            (click)="view.remove(s.name)"
+            [disabled]="view.writing()"
+          >
+            Delete
+          </button>
+        </div>
+      }
+      <label
+        >Filter name<input
+          class="gw-input"
+          maxlength="60"
+          [(ngModel)]="name"
+          autofocus
+          (keydown.enter)="save()"
+      /></label>
+      @if (view.error()) {
+        <p class="gw-field__error" role="alert">{{ view.error() }}</p>
+        @if (!view.ready()) {
+          <button type="button" class="gw-btn" (click)="view.load()">Retry</button>
+        }
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" (click)="saved.close()">Cancel</button>
+    <button
+      class="gw-btn gw-btn--primary"
+      type="button"
+      (click)="save()"
+      [disabled]="!view.ready() || view.writing()"
+    >
+      Save current filter
+    </button>
+  </footer>
+</dialog>

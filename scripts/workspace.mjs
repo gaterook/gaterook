@@ -1,0 +1,42 @@
+// Build a private pilot without replacing legacy runtime or installer inputs.
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const out = join(root, 'desktop/dist/workspace');
+mkdirSync(out, { recursive: true });
+const exe = join(out, process.platform === 'win32' ? 'gaterook-core.exe' : 'gaterook-core');
+execFileSync('go', ['build', '-trimpath', '-o', exe, './cmd/gaterook-core'], {
+  cwd: join(root, 'backend'),
+  stdio: 'inherit',
+});
+writeFileSync(join(out, 'core.sha256'), createHash('sha256').update(readFileSync(exe)).digest('hex'));
+for (const entry of ['main', 'preload']) {
+  await build({
+    entryPoints: [join(root, 'desktop/src/workspace', entry + '.ts')],
+    bundle: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'cjs',
+    external: ['electron'],
+    outfile: join(out, entry + '.cjs'),
+  });
+}
+for (const subdir of ['ui', 'browser-extension']) rmSync(join(out, subdir), { recursive: true, force: true });
+cpSync(join(root, 'desktop/browser-extension'), join(out, 'browser-extension'), { recursive: true });
+cpSync(join(root, 'ui/dist/workspace/browser'), join(out, 'ui'), { recursive: true });
+import { buildNativeWindow, buildNativeBrowserKey } from '../desktop/scripts/build-native-window.mjs';
+await build({
+  entryPoints: [join(root, 'desktop/src/preload/run-storage.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node24',
+  format: 'cjs',
+  external: ['electron'],
+  outfile: join(out, 'run-storage-preload.cjs'),
+});
+buildNativeWindow({ root: join(root, 'desktop'), dist: join(root, 'desktop/dist'), release: false });
+buildNativeBrowserKey({ root: join(root, 'desktop'), dist: join(root, 'desktop/dist') });

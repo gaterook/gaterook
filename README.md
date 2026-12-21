@@ -1,6 +1,12 @@
 # GateRook
 
-**The MCP Firewall for AI access to production.**
+**Agentic Workspace for Developers**
+
+[Run the v3 workspace](docs/workspace.md) to work with projects, coding agents, tasks and code reviews. GRAI manages the service connections available to agents. The v3 preview uses its own local profile.
+
+## GateRook 2
+
+The default build remains the MCP Firewall for AI access to production during the transition.
 
 Let AI investigate incidents, query databases, search logs, and work with your services while you control what it can access and execute. GateRook is a desktop app that puts **scoped permissions, encrypted credentials, action approvals, and audit history** between your AI apps and connected infrastructure through MCP (Model Context Protocol).
 

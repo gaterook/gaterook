@@ -21,7 +21,11 @@
     "prebuild": "npm run version:sync",
     "build": "npm run build:java && npm run build -w ui && npm run build -w desktop",
     "start": "node desktop/scripts/dev.mjs",
-    "dev:ui": "npm run dev -w ui --"
+    "dev:ui": "npm run dev -w ui --",
+    "build:v3": "npm run sync-assets -w ui && npm run build:v3 -w ui && node scripts/workspace.mjs",
+    "start:v3": "node scripts/start-workspace.mjs",
+    "test:v3": "cd backend && go test ./...",
+    "inspect:v3": "cd backend && go run ./cmd/gaterook-inspect"
   },
   "overrides": {
     "vite": "^8.3.5",
