@@ -35,23 +35,6 @@
         (click)="open('Search workspace')"
         ><svg lucideIcon="search" class="gw-icon"></svg><span>Search</span><kbd class="gw-btn__kbd">⌘K</kbd></button
       >
-      <button class="gw-btn gw-btn--ghost gw-btn--sm" id="grai" (click)="openIndex(primary)"
-        ><span
-          class="gw-status"
-          [class.gw-status--success]="hub.state === 'ready'"
-          [class.gw-status--checking]="connecting"
-          [class.gw-status--danger]="hub.state !== 'ready' && !connecting"
-        >
-          @if (connecting) {
-            <span class="gw-spinner gw-spinner--sm"></span>
-          } @else {
-            <span class="gw-status__dot"></span>
-          }
-          <span class="gw-status__label">{{
-            hub.state === 'ready' ? 'GRAI' : connecting ? 'Checking GRAI…' : hub.state === 'authorization' ? 'GRAI access' : 'GRAI offline'
-          }}</span></span
-        ></button
-      >
       <span class="gw-divider gw-divider--vertical"></span>
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
@@ -175,6 +158,32 @@
       }
       <div class="gw-nav__group gw-nav__group--end"
         ><ul class="gw-nav__list">
+          <li>
+            <a
+              class="gw-nav__item"
+              id="grai"
+              href="#grai"
+              [attr.aria-current]="page === 'grai' ? 'page' : null"
+              [attr.aria-label]="graiLabel"
+              [title]="hub.message"
+            >
+              <svg lucideIcon="database" class="gw-icon gw-nav__icon"></svg>
+              <span class="gw-nav__label">{{ graiLabel }}</span>
+              <span
+                class="gw-status gw-nav__chevron"
+                [class.gw-status--success]="hub.state === 'ready'"
+                [class.gw-status--checking]="connecting"
+                [class.gw-status--danger]="hub.state !== 'ready' && !connecting"
+                aria-hidden="true"
+              >
+                @if (connecting) {
+                  <span class="gw-spinner gw-spinner--sm"></span>
+                } @else {
+                  <span class="gw-status__dot"></span>
+                }
+              </span>
+            </a>
+          </li>
           @for (
             item of [
               ['usage', 'Usage & limits', 'chart-no-axes-column'],
@@ -450,6 +459,8 @@
             }
             <section aria-label="Work"><ng-container *ngTemplateOutlet="runs"></ng-container></section
           ></div>
+        } @else if (page === 'grai') {
+          <gw-grai-console [status]="hub" [checking]="connecting" (retry)="probe()" />
         } @else if (page === 'settings') {
           <div class="gw-page gw-page--narrow studio-catalog studio-settings">
             <header class="gw-page-header"
@@ -655,7 +666,7 @@
                       ><h2 class="gw-section__title">GRAI CLI</h2>
                       <div class="gw-toolbar__end">
                         @if (hub.state === 'ready' || hub.state === 'authorization') {
-                          <button class="gw-btn gw-btn--sm" (click)="manage()">Open GRAI</button>
+                          <a class="gw-btn gw-btn--sm" href="#grai">Open GRAI</a>
                         } @else {
                           <button class="gw-btn gw-btn--sm" (click)="probe()" [disabled]="connecting">{{
                             connecting ? 'Checking…' : 'Retry installation'
@@ -1139,26 +1150,6 @@
               }
             } @else {
               @switch (dialog) {
-                @case ('GRAI CLI') {
-                  <p class="gw-text-small gw-fg-muted">{{
-                    state?.capabilities?.simulated
-                      ? 'Workspace preview · No software or files on this device will change.'
-                      : 'GRAI manages service connections and permissions on this computer.'
-                  }}</p>
-                  @if (connecting) {
-                    <p role="status">Checking the local installation. You can keep chatting.</p>
-                  } @else if (hub.state === 'missing' || hub.state === 'offline') {
-                    <p role="alert">{{
-                      state?.capabilities?.simulated
-                        ? 'GRAI could not be installed. Check your connection or continue without a code index.'
-                        : hub.message
-                    }}</p>
-                    <button class="gw-btn gw-btn--sm" (click)="probe()">Retry installation</button>
-                  } @else {
-                    <ng-container *ngTemplateOutlet="grai"></ng-container
-                    ><a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
-                  }
-                }
                 @case ('Repository indexing') {
                   <ng-container *ngTemplateOutlet="grai"></ng-container>
                   <h3 class="gw-text-h3">{{ state?.folders?.[indexFolder] }}</h3>
@@ -1396,7 +1387,7 @@
               }
             }</div
         ></div>
-        @if (['Account', 'Notifications', 'GRAI CLI'].includes(dialog)) {
+        @if (['Account', 'Notifications'].includes(dialog)) {
           <footer class="gw-dialog__footer"
             ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
           >
@@ -1450,7 +1441,7 @@
             : hub.state === 'authorization' ? 'Access required' : 'GRAI offline'
       }}</span>
       @if (hub.state === 'authorization') {
-        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="manage()">Open GRAI</button>
+        <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="go('grai')">Open GRAI</button>
       } @else {
         <button class="gw-btn gw-btn--sm" [disabled]="connecting" (click)="probe()">{{
           hub.state === 'ready' ? 'Refresh' : 'Retry'

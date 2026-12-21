@@ -287,13 +287,17 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return true, s.DB.Put("filters", n, p.Value)
-	case "services.open", "services.status", "services.refresh", "private.services.start", "migration.inspect", "agent.list":
+	case "private.services.console":
+		var p map[string]*string
+		if ipc.Decode(b, &p) != nil || len(p) != 1 || p["pairing"] == nil {
+			return nil, invalid
+		}
+		return grai.Console(ctx, s.Root, *p["pairing"])
+	case "services.status", "services.refresh", "private.services.start", "migration.inspect", "agent.list":
 		if ipc.Decode(b, &struct{}{}) != nil {
 			return nil, invalid
 		}
 		switch m {
-		case "services.open":
-			return true, grai.Open(ctx, s.Root)
 		case "private.services.start":
 			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
 				return grai.Probe(ctx, s.Root)

@@ -165,7 +165,7 @@ func TestFreshAutomaticInstallation(t *testing.T) {
 			}
 		}
 	}()
-	_, _, state := running(home, profile, true, func(s *localStatus) bool {
+	_, _, state := running(home, profile, version, true, func(s *localStatus) bool {
 		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
 	}, func() bool {
 		if run("daemon") != nil {

@@ -52,21 +52,6 @@ func location(selected []string) string {
 	return ""
 }
 
-// Open delegates the browser sign-in to GRAI. CLI output (which may carry
-// a one-time link) is intentionally discarded even on failure.
-func Open(ctx context.Context, profile ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	exe, home, _, _, state := installation(ctx, location(profile), false)
-	if state.State != "" {
-		return errors.New(state.Message)
-	}
-	if err := cli(ctx, exe, home, "open", "console").Run(); err != nil {
-		return unavailable
-	}
-	return nil
-}
-
 func status(ctx context.Context, connect bool, profile string) Status {
 	if profile != "" {
 		if err := ensure(ctx, profile); err != nil {
@@ -82,9 +67,9 @@ func status(ctx context.Context, connect bool, profile string) Status {
 	defer p.close()
 	list, err := inventory(p.call)
 	if err != nil {
-		return Status{State: "unavailable", Version: version, Message: unavailable.Error()}
+		return Status{State: "unavailable", Version: p.version, Message: unavailable.Error()}
 	}
-	return Status{State: "ready", Version: version, Count: len(list), Message: "Enabled services are available through GRAI on default."}
+	return Status{State: "ready", Version: p.version, Count: len(list), Message: "Enabled services are available through GRAI on default."}
 }
 
 func cli(ctx context.Context, exe, home string, args ...string) *exec.Cmd {
@@ -121,47 +106,48 @@ func authorized(grants []grant) bool {
 	return active
 }
 
-func installation(ctx context.Context, profile string, connect bool) (string, string, string, string, Status) {
+func installation(ctx context.Context, profile string, connect bool) (string, string, daemonInfo, string, Status) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
-		return "", "", "", "", Status{State: "unavailable", Message: unavailable.Error()}
+		return "", "", daemonInfo{}, "", Status{State: "unavailable", Message: unavailable.Error()}
 	}
 	exe := filepath.Join(home, ".local", "bin", "grai")
 	if _, err := os.Lstat(exe); os.IsNotExist(err) {
 		exe = privateCLI(profile)
 		if exe == "" || !matches(exe, pins[runtime.GOARCH]) {
-			return "", "", "", "", Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
+			return "", "", daemonInfo{}, "", Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
 		}
 	}
 	if !verified(ctx, exe) {
-		return "", "", "", "", Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
+		return "", "", daemonInfo{}, "", Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
 	}
 	var info struct {
 		Version         string
 		ProtocolVersion int
 		ExtraUpdateKeys bool
+		GateRookConsole int
 	}
-	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || info.Version != version || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
-		return "", "", "", "", Status{State: "incompatible", Message: "Use the supported GRAI release " + version + "."}
+	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || !supportedBuild(info.Version, info.GateRookConsole) || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
+		return "", "", daemonInfo{}, "", Status{State: "incompatible", Message: "Install a signed GRAI " + version + " build with embedded console support and restart GRAI."}
 	}
-	instance, vaultID, state := localDaemon(ctx, exe, home, profile, connect)
-	return exe, home, instance, vaultID, state
+	meta, vaultID, state := localDaemon(ctx, exe, home, profile, info.Version, connect)
+	return exe, home, meta, vaultID, state
 }
 
 func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
-	exe, home, instance, vaultID, state := installation(ctx, profile, connect)
+	exe, home, meta, vaultID, state := installation(ctx, profile, connect)
 	if state.State != "" {
 		return nil, state
 	}
-	offline := Status{State: "offline", Version: version, Message: "Start the matching GRAI daemon and retry."}
-	authorization := Status{State: "authorization", Version: version, Message: "Check GateRook access and the default endpoint in GRAI. Restore revoked access there."}
+	offline := Status{State: "offline", Version: meta.Version, Message: "Start the matching GRAI daemon and retry."}
+	authorization := Status{State: "authorization", Version: meta.Version, Message: "Check GateRook access and the default endpoint in GRAI. Restore revoked access there."}
 	check := func(first bool) bool {
 		var grants []grant
 		if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) {
 			return false
 		}
-		meta, ok := validMetadata(filepath.Join(home, ".grai", "run"))
-		return ok && meta.Instance == instance && registrationAllowed(profile, filepath.Join(home, ".grai"), vaultID, grants, first)
+		live, ok := validMetadata(filepath.Join(home, ".grai", "run"))
+		return ok && live == meta && registrationAllowed(profile, filepath.Join(home, ".grai"), vaultID, grants, first)
 	}
 	// On first contact check the endpoint before reserving registration.
 	// This local catalog lookup verifies enablement without calling a service
@@ -182,13 +168,13 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 		in.Close()
 		return nil, offline
 	}
-	p := &peer{cmd: cmd, in: in, out: bufio.NewScanner(out), instance: instance}
+	p := &peer{cmd: cmd, in: in, out: bufio.NewScanner(out), instance: meta.Instance, version: meta.Version}
 	p.out.Buffer(make([]byte, 4096), 8<<20)
 	var result struct {
 		ProtocolVersion string
 		ServerInfo      struct{ Name, Version string }
 	}
-	if err := p.rpc("initialize", dict{"protocolVersion": protocol, "clientInfo": dict{"name": "gaterook", "version": "3"}, "capabilities": dict{}}, &result); err != nil || result.ProtocolVersion != protocol || result.ServerInfo.Name != "grai" || result.ServerInfo.Version != version || p.rpc("notifications/initialized", dict{}, nil) != nil {
+	if err := p.rpc("initialize", dict{"protocolVersion": protocol, "clientInfo": dict{"name": "gaterook", "version": "3"}, "capabilities": dict{}}, &result); err != nil || result.ProtocolVersion != protocol || result.ServerInfo.Name != "grai" || result.ServerInfo.Version != meta.Version || p.rpc("notifications/initialized", dict{}, nil) != nil {
 		p.close()
 		return nil, offline
 	}
@@ -224,6 +210,7 @@ type peer struct {
 	out      *bufio.Scanner
 	id       int
 	instance string
+	version  string
 }
 
 func (p *peer) close() {

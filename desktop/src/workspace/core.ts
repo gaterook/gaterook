@@ -125,17 +125,20 @@ export class Core {
     this.seq++;
     this.child!.stdin!.write(packet);
   }
-  call(method: keyof typeof methods, input: object) {
+  call(method: keyof typeof methods, input: object, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('CANCELLED');
     if (this.closed || this.pending.size >= 32) throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
     const ms =
       method === 'private.migration.transfer'
         ? 235000
-        : method === 'agent.connect'
-          ? 200000
-          : method === 'private.agent.install'
-            ? 120000
-            : 45000;
+        : method === 'private.services.console'
+          ? 90000
+          : method === 'agent.connect'
+            ? 200000
+            : method === 'private.agent.install'
+              ? 120000
+              : 45000;
     this.write({
       id,
       method,
@@ -143,7 +146,18 @@ export class Core {
       deadline: Date.now() + ms,
       operation: methods[method] === 'write' ? randomUUID() : undefined,
     });
-    return this.awaitReply(id, ms);
+    const reply = this.awaitReply(id, ms);
+    if (!signal) return reply;
+    const cancel = () => {
+      const pending = this.pending.get(id);
+      if (!pending || this.closed) return;
+      clearTimeout(pending.timeout);
+      this.pending.delete(id);
+      this.write({ id: randomUUID(), method: 'cancel', input: { id }, deadline: Date.now() + 1000 });
+      pending.reject(new Error('CANCELLED'));
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    return reply.finally(() => signal.removeEventListener('abort', cancel));
   }
   stop() {
     if (this.closed) return this.stopped;

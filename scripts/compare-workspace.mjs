@@ -170,7 +170,7 @@ try {
           [a, b].map(async (p) => {
             await p.waitForSelector('h1.gw-text-stat');
             await p.locator(triggers[route]).click({ timeout: 4000 });
-            await p.waitForSelector('dialog[open]');
+            await p.waitForSelector(route === 'grai' && p === b ? 'gw-grai-console' : 'dialog[open]');
           }),
         );
     }

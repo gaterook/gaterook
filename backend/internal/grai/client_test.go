@@ -161,8 +161,9 @@ func TestSignedHubLifecycle(t *testing.T) {
 	if s := Probe(ctx); s.State != "authorization" {
 		t.Fatal(s)
 	}
-	if s := Probe(ctx, home); s.State != "ready" || s.Count != 0 {
-		t.Fatal(s)
+	initial := Probe(ctx, home)
+	if initial.State != "ready" || initial.Count != 0 {
+		t.Fatal(initial)
 	}
 	grants = nil
 	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || !authorized(grants) {
@@ -173,7 +174,7 @@ func TestSignedHubLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := false
-	_, _, state := running(home, home, true, func(s *localStatus) bool {
+	_, _, state := running(home, home, initial.Version, true, func(s *localStatus) bool {
 		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
 	}, func() bool {
 		restarted = true

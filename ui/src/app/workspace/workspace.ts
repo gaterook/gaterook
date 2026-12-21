@@ -8,6 +8,7 @@ import { ThemeService, GwThemeControl } from '../kit/theme';
 import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
+import { GraiConsole } from './grai-console';
 import { WorkspaceUpgrade } from './upgrade';
 import {
   blank,
@@ -50,6 +51,7 @@ interface Pull {
     AccessBanner,
     GwMenu,
     GwMenuTrigger,
+    GraiConsole,
     WorkspaceBrowser,
     WorkspaceUpgrade,
     BrowserSettings,
@@ -214,19 +216,20 @@ export class Workspace {
   indexMatches: string[] = [];
   indexResults = false;
   private searchGeneration = 0;
-  get primary() {
-    return this.run?.checkouts?.[0]?.id || this.project?.folders[0] || this.selected?.folders[0];
+  get graiLabel() {
+    if (this.connecting || this.hub.state === 'checking') return 'Checking GRAI…';
+    if (this.hub.state === 'ready') return 'GRAI';
+    return this.hub.state === 'authorization' ? 'GRAI access' : 'GRAI offline';
   }
   get folders() {
     return Object.keys(this.state?.folders ?? {});
   }
-  openIndex(id?: string) {
-    this.indexFolder = id || '';
+  openIndex(id: string) {
+    this.indexFolder = id;
     this.indexMatches = [];
     this.indexResults = false;
     this.searchGeneration++;
-    if (id) this.open('Repository indexing');
-    else this.open('GRAI CLI');
+    this.open('Repository indexing');
   }
   toggleIndex(enable: boolean) {
     const id = this.indexFolder;
@@ -250,11 +253,6 @@ export class Workspace {
         this.indexResults = true;
         this.indexMatches = names;
       }
-    });
-  }
-  manage() {
-    void this.attempt(async () => {
-      await request('services.open');
     });
   }
   afterTransfer() {
@@ -548,6 +546,7 @@ export class Workspace {
     }
   }
   title() {
+    if (this.page === 'grai') return 'GRAI';
     return (
       this.run?.title ||
       this.project?.name ||
@@ -581,6 +580,7 @@ export class Workspace {
       ['settings', 'Ticket systems', 'blocks', 'Jira · GitHub'],
       ['settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'],
       ['settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'],
+      ['grai', 'GRAI', 'database', 'Connections · Permissions'],
       ['usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'],
       ...(!this.tickets.bindings().length ? [['welcome', 'Workspace setup', 'list-checks']] : []),
       ...(this.state?.projects.map((p) => [
@@ -603,7 +603,7 @@ export class Workspace {
       rows.push(
         ['add', 'New project', 'folder-plus'],
         ['create', 'New ticket', 'square-pen'],
-        ['settings/grai', 'GRAI', 'database'],
+        ['settings/grai', 'GRAI settings', 'database', 'Status · Repository indexing'],
       );
     return rows.filter((r) => this.matches(r.join(' '), this.query));
   }

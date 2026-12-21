@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
+import { installGrai } from './grai.ts';
 import { Core } from './core.ts';
 import { selectProfile } from './profile.ts';
 import { runnerAction, selectedApp } from './runner.ts';
@@ -161,6 +162,7 @@ async function launch() {
       }
     | undefined;
   const controls = installBrowser(win, home, (id) => ids.has(id), core);
+  installGrai(win, core);
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());

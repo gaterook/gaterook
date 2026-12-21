@@ -9,8 +9,25 @@ import (
 	"testing/synctest"
 	"time"
 
+	v1 "github.com/gaterook/gaterook/backend/contracts/desktop/v1"
 	"github.com/gaterook/gaterook/backend/internal/grai"
 )
+
+func TestConsolePrivateInput(t *testing.T) {
+	const method = "private.services.console"
+	if v1.Methods[method] != "write" || v1.Methods["services.open"] != "" || v1.Methods["services.console"] != "" {
+		t.Fatal("unexpected console method exposure")
+	}
+	s := runWorkspace(t)
+	for _, input := range []string{
+		`{}`, `{"pairing":null}`, `{"pairing":12}`, `{"pairing":"12345"}`, `{"pairing":"12x456"}`,
+		`{"pairing":"1234567"}`, `{"Pairing":"123456"}`, `{"pairing":"","Pairing":"123456"}`, `{"pairing":"","url":"http://example.invalid"}`,
+	} {
+		if _, err := s.Handle(t.Context(), method, []byte(input)); !errors.Is(err, invalid) {
+			t.Fatal("accepted invalid console request")
+		}
+	}
+}
 
 func TestHubOnlyStartsFromDesktop(t *testing.T) {
 	s := runWorkspace(t)

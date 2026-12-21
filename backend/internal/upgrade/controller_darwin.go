@@ -9,7 +9,7 @@ package upgrade
 #include <stdlib.h>
 #include <string.h>
 
-#define WORKSPACE_SIGNING " and certificate leaf[subject.OU] = \"3TQQT549QW\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and not entitlement[\"com.apple.security.get-task-allow\"] exists"
+#define WORKSPACE_SIGNING " and certificate leaf[subject.OU] = \"3TQQT549QW\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and !(entitlement[\"com.apple.security.get-task-allow\"] exists)"
 
 // SecCodeCheckValidity examines the live guest identified by the OS. Also
 // compare its main executable and code identity to the approved disk image.
@@ -21,6 +21,7 @@ static int approved_guest(pid_t pid, int kind, const char *expected) {
  case 1: requirement=CFSTR("anchor apple generic and identifier \"com.gaterook.workspace.core\"" WORKSPACE_SIGNING);break;
  case 2: requirement=CFSTR("anchor apple generic and identifier \"com.gaterook.workspace.export\"" WORKSPACE_SIGNING);break;
  case 3: requirement=CFSTR("anchor apple generic and identifier \"com.gaterook.grai\"" WORKSPACE_SIGNING);break;
+ case 4: requirement=CFSTR("anchor apple generic and identifier \"ai.msrv.gaterook.desktop\"" WORKSPACE_SIGNING);break;
  default: return 0;
  }
  int ok=0;
@@ -75,6 +76,13 @@ import (
 )
 
 func trustedController() bool { return C.controller() == 1 }
+
+// TrustedDesktopParent verifies the live desktop that launched this core.
+// A standalone invocation of a signed core must not confer desktop access.
+func TrustedDesktopParent() bool {
+	parent := os.Getppid()
+	return C.approved_guest(C.pid_t(parent), 4, nil) == 1 && os.Getppid() == parent
+}
 
 func TrustedExecution(pid int, path, role, purpose string) bool {
 	if pid <= 1 || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
