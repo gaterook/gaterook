@@ -37,7 +37,6 @@ func acpReply(id int, result string) string {
 func TestCursorCatalogBeforeFirstPrompt(t *testing.T) {
 	s, sent := acpTranscript("cursor", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000}}`, acpReply(2, "{}"), acpReply(3, cursorListing))
 	app := App{ID: "cursor", Ready: true, Binding: t.Name()}
-	defer acpOptions.Delete(app.Binding)
 	s.req.current = func() bool { return true }
 	s.refreshModels(t.Context(), "/isolated", &app)
 	if !app.Ready || !slices.Equal(app.Models, []string{"default[]", standard, fast, "model-1[fast=false]"}) ||
@@ -49,7 +48,7 @@ func TestCursorCatalogBeforeFirstPrompt(t *testing.T) {
 	if strings.Count(wire, "cursor/list_available_models") != 2 || strings.Count(wire, "authenticate") != 1 || strings.Contains(wire, "session/") || strings.Contains(wire, "mcpServers") {
 		t.Fatal("unexpected discovery side effect", wire)
 	}
-	if cached, ok := acpOptions.Load(app.Binding); !ok || !slices.Contains(cached.(modelCatalog).Models, fast) {
+	if !app.CachedModels().Valid(app.ID, app.Binding, time.Now()) {
 		t.Fatal("run validation did not receive the account's options")
 	}
 }
@@ -64,9 +63,8 @@ func TestCursorDiscoveryRequiresCurrentIdentity(t *testing.T) {
 		s.req.current = func() bool { return false }
 		app := App{ID: "cursor", Binding: t.Name(), Ready: true}
 		app.addModel("saved[]", "Saved")
-		acpOptions.Store(app.Binding, app.modelCatalog)
 		s.refreshModels(t.Context(), "/isolated", &app)
-		if _, ok := acpOptions.Load(app.Binding); ok || app.Ready || len(app.Models) > 0 || strings.Contains(sent.String(), "authenticate") {
+		if app.Ready || len(app.Models) > 0 || strings.Contains(sent.String(), "authenticate") {
 			t.Fatal("exposed choices after revocation")
 		}
 	}
@@ -162,18 +160,18 @@ func TestCursorRollsBackRejectedVariant(t *testing.T) {
 func TestModelCacheExpiresWithItsSettingsAndNeverCrossesAccounts(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	account := t.Name()
-	defer acpOptions.Delete(account)
 	catalog := modelCatalog{ModelsCheckedAt: now.UnixMilli(), Models: []string{fast}, ModelLabels: map[string]string{fast: "Grok"}, ModelEfforts: map[string][]string{fast: {"high"}}}
-	acpOptions.Store(account, catalog)
-	app := App{ID: "cursor", Binding: account, Ready: true, modelCatalog: cachedModels(account, now.Add(55*time.Minute))}
+	app := App{ID: "cursor", Binding: account, Ready: true, modelCatalog: catalog}
+	cache := app.CachedModels()
+	if !cache.Valid(app.ID, account, now.Add(55*time.Minute)) {
+		t.Fatal("early expiry")
+	}
 	s, _ := acpTranscript("cursor", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}`)
 	s.refreshModels(t.Context(), "/isolated", &app)
 	if app.ModelsCheckedAt != now.UnixMilli() || app.ModelLabels[fast] != "Grok" || !slices.Equal(app.ModelEfforts[fast], []string{"high"}) {
 		t.Fatal("transient failure lost or extended existing options")
 	}
-	for _, got := range []modelCatalog{cachedModels(account, now.Add(time.Hour)), cachedModels(account, now.Add(-time.Second)), cachedModels(account+"-other", now)} {
-		if len(got.Models)+len(got.ModelLabels)+len(got.ModelEfforts) != 0 {
-			t.Fatal("expired or foreign model options")
-		}
+	if cache.Valid(app.ID, account, now.Add(time.Hour)) || cache.Valid(app.ID, account, now.Add(-time.Second)) || cache.Valid(app.ID, account+"-other", now) {
+		t.Fatal("expired or foreign model options")
 	}
 }

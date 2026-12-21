@@ -128,6 +128,10 @@ export class Workspace {
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
   apps: Agent[] = [];
+  // A startup catalog can populate the composer but never establishes a verified app or account.
+  private readonly startupModels = new Map<string, Agent>();
+  private openedPreview = '';
+  private restoredPicker = '';
   private readonly catalogs = new WeakMap<Agent, AgentModelOption[]>();
   private readonly refreshingModels = new WeakSet<Agent>();
   private readonly prefetchedModels = new WeakSet<Agent>();
@@ -190,7 +194,7 @@ export class Workspace {
   }
   private async boot() {
     await this.attempt(async () => {
-      await this.reload();
+      await this.reload(true);
       for (const id of appCatalog) void this.discoverApp(id);
       void this.probe('initial');
       void this.tickets.refresh();
@@ -217,8 +221,24 @@ export class Workspace {
       this.change.markForCheck();
     }
   }
-  async reload() {
-    this.state = await request<Snapshot>('workspace.snapshot');
+  async reload(includeModels = false) {
+    this.state = await request<Snapshot>('workspace.snapshot', includeModels ? { includeModels: true } : {});
+    if (includeModels && this.state.cachedModels) {
+      const { cachedModels, ...workspace } = this.state;
+      this.state = workspace;
+      for (const row of cachedModels) {
+        if (!appCatalog.includes(row.id) || !row.models?.length || !Number.isSafeInteger(row.modelsCheckedAt) ||
+            modelAge(row) >= MODEL_TTL_MS) continue;
+        const { id, name, models, modelLabels, modelEfforts, efforts, modelsCheckedAt } = row;
+        this.startupModels.set(id, {
+          id, name, models, modelLabels, modelEfforts, efforts, modelsCheckedAt,
+          installed: false, ready: false, canSignIn: false,
+        });
+      }
+    }
+    for (const id of this.startupModels.keys()) {
+      if (!this.state.connected[id]) this.startupModels.delete(id);
+    }
     this.change.markForCheck();
   }
   private scanAgain = false;
@@ -241,7 +261,21 @@ export class Workspace {
         this.scanFailed = true;
       }
     } finally {
-      if (this.checkingApps.get(id) === check) this.checkingApps.delete(id);
+      if (this.checkingApps.get(id) === check) {
+        this.checkingApps.delete(id);
+        const preview = this.startupModels.get(id);
+        this.startupModels.delete(id);
+        if (this.openedPreview === id) {
+          this.openedPreview = '';
+          const live = this.app;
+          if (preview && live?.id === id && live.models?.length && live.modelsCheckedAt === preview.modelsCheckedAt &&
+              modelAge(preview) < MODEL_TTL_MS) {
+            // Preserve the open search only when discovery verified the same catalog.
+            this.restoredPicker = this.modelAccount(live);
+            void this.refreshModels();
+          }
+        }
+      }
       this.prefetchModels();
       this.change.markForCheck();
     }
@@ -255,6 +289,14 @@ export class Workspace {
   }
   modelAccount(app: Agent) {
     return [app.id, app.local ? 'local' : app.extra ? 'extra' : 'managed', app.account || ''].join('/');
+  }
+  pickerAccount(app: Agent) {
+    const account = this.modelAccount(app);
+    return this.startupModels.get(app.id) === app || this.restoredPicker === account ? app.id + '/startup' : account;
+  }
+  openModels(app: Agent) {
+    if (this.startupModels.get(app.id) === app) this.openedPreview = app.id;
+    else if (this.app === app) void this.refreshModels();
   }
   private checkingAccount(app: Agent) {
     return !!this.discovery || this.checkingApps.has(app.id) || this.appActions.has(app.id);
@@ -307,6 +349,8 @@ export class Workspace {
   }
   private async scanApps() {
     this.checkingApps.clear();
+    this.startupModels.clear();
+    this.openedPreview = '';
     do {
       this.scanAgain = false;
       this.scanFailed = false;
@@ -620,18 +664,20 @@ export class Workspace {
     return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
   }
   chooseModel(app: Agent, model: string, effort: string) {
-    if (this.run || app !== this.app || this.busy) return;
+    if (this.run || app !== this.pickerApp || this.busy) return;
     if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
     // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
-    this.chooseApp(app.id);
+    this.selection++;
+    this.pickerTarget = '';
+    this.draft.agent = app.id;
     this.draft.model = id;
     this.draft.effort = this.efforts.includes(effort) ? effort : '';
     this.edited();
   }
   get efforts() {
-    const a = this.app;
+    const a = this.pickerApp;
     if (!a || modelAge(a) >= MODEL_TTL_MS) return NO_EFFORTS;
     const id = this.offeredModel(a, this.draft.model);
     if (a.modelEfforts && Object.hasOwn(a.modelEfforts, id)) {
@@ -670,6 +716,14 @@ export class Workspace {
       }
     }
     return first;
+  }
+  get pickerApp() {
+    const verified = this.app;
+    if (verified || this.run) return verified;
+    const pending = (id: string) => this.checkingApps.has(id) && this.state?.connected[id];
+    const id = this.draft.agent || appCatalog.find(pending);
+    const preview = id && pending(id) ? this.startupModels.get(id) : undefined;
+    return preview && modelAge(preview) < MODEL_TTL_MS ? preview : undefined;
   }
   get project() {
     return this.state?.projects.find((p) => p.id === this.id);

@@ -206,6 +206,11 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		return nil, denied
 	}
 	app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding))
+	// ACP inspection verifies the account but only the model probe has its
+	// catalog. The runner validates the selection again in the live session.
+	if start && app.Binding == binding {
+		s.modelSnapshot()[app.ID].AttachACP(&app)
+	}
 	efforts := app.Efforts
 	if perModel, ok := app.ModelEfforts[p.Model]; ok {
 		efforts = perModel

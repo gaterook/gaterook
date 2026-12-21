@@ -1530,6 +1530,7 @@
   </span>
 </ng-template>
 <ng-template #composer>
+  @let provider = pickerApp;
   @if (run; as conversation) {
     @for (item of conversation.queued; track item.id) {
       <div class="gw-toolbar"
@@ -1575,6 +1576,11 @@
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
           <span>Switch back to the original account to continue this conversation.</span>
           <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
+        </div>
+      } @else if (!app && provider) {
+        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
+          <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+          Checking your {{ provider.name }} account before sending…
         </div>
       } @else if (!app) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
@@ -1645,9 +1651,9 @@
             <div class="gw-menu-host">
               <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
                 [gwMenuTrigger]="agentMenu"
-                [attr.aria-label]="'Agent and account: ' + (app ? accountLabel(app) : 'Choose an app')"
-                [title]="app ? accountLabel(app) : 'Choose app'">
-                @if (app; as selectedApp) {
+                [attr.aria-label]="'Agent and account: ' + (provider ? accountLabel(provider) : 'Choose an app')"
+                [title]="provider ? accountLabel(provider) : 'Choose app'">
+                @if (provider; as selectedApp) {
                   <ng-container *ngTemplateOutlet="agentMark; context: { $implicit: selectedApp.id }"></ng-container>
                   {{ selectedApp.name }}
                 } @else if (scanning) {
@@ -1698,14 +1704,14 @@
                 </a>
               </div>
             </div>
-            @if (app; as selectedApp) {
+            @if (provider; as selectedApp) {
               @let models = modelOptions(selectedApp);
               <gw-model-picker
                 controlId="studio-model-picker"
                 [compact]="true"
                 defaultLabel="Default model"
                 [agent]="selectedApp.id === 'claude-desktop' ? 'claude-code' : selectedApp.id"
-                [accountId]="modelAccount(selectedApp)"
+                [accountId]="pickerAccount(selectedApp)"
                 [contextId]="draftID"
                 [options]="models"
                 [strictCatalog]="true"
@@ -1715,7 +1721,7 @@
                 [disabled]="busy"
                 [loading]="!models.length && modelsLoading(selectedApp)"
                 [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
-                (opened)="refreshModels()"
+                (opened)="openModels(selectedApp)"
                 (picked)="chooseModel(selectedApp, $event, draft.effort)"
                 (effortPicked)="chooseModel(selectedApp, draft.model, $event)"
               />

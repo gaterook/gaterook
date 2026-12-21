@@ -182,19 +182,23 @@ func Supported(id string) bool {
 	return acp || id == "codex" || id == claudeID
 }
 
-func Discover(ctx context.Context, bindings map[string]string, selected ...string) []App {
+func Discover(ctx context.Context, bindings map[string]string, cache map[string]CachedModels, selected ...string) []App {
 	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
 	apps := make([]App, len(ids))
 	var work sync.WaitGroup
 	for i, id := range ids {
-		work.Go(func() { apps[i] = DiscoverApp(ctx, id, bindings[id], selected...) })
+		work.Go(func() { apps[i] = DiscoverApp(ctx, id, bindings[id], cache[id], selected...) })
 	}
 	work.Wait()
 	return apps
 }
 
 func InspectApp(ctx context.Context, id string, selected ...string) App {
-	app := inspectApp(ctx, id, selected...)
+	return inspectWithModels(ctx, id, CachedModels{}, selected...)
+}
+
+func inspectWithModels(ctx context.Context, id string, cache CachedModels, selected ...string) App {
+	app := inspectApp(ctx, id, cache, selected...)
 	if app.Ready && len(app.Models) > 0 && app.ModelsCheckedAt == 0 {
 		app.ModelsCheckedAt = time.Now().UnixMilli()
 	}
@@ -210,7 +214,7 @@ func (app App) withProfile(dir string) App {
 	return app
 }
 
-func inspectApp(ctx context.Context, id string, selected ...string) App {
+func inspectApp(ctx context.Context, id string, cache CachedModels, selected ...string) App {
 	if p, ok := providers[id]; ok {
 		app, _ := p.discover(ctx, privateProfile(id, selected...))
 		return app
@@ -218,7 +222,7 @@ func inspectApp(ctx context.Context, id string, selected ...string) App {
 	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
 	if id == "claude-desktop" {
-		return claudeDiscover(ctx, privateProfile(id, selected...))
+		return claudeDiscover(ctx, privateProfile(id, selected...), cache)
 	}
 	if id != "codex" {
 		return App{Reason: unavailable.Error()}
@@ -233,10 +237,10 @@ func inspectApp(ctx context.Context, id string, selected ...string) App {
 		return app
 	}
 	app.Installed = true
-	return inspectCodexProfile(ctx, app, exe, profile)
+	return inspectCodexProfile(ctx, app, exe, profile, cache)
 }
 
-func inspectCodexProfile(ctx context.Context, app App, exe, profile string) App {
+func inspectCodexProfile(ctx context.Context, app App, exe, profile string, cache CachedModels) App {
 	// CanSignIn authorizes a browser login, so a failed probe must not set it.
 	app.Reason = unavailable.Error()
 	if !filepath.IsAbs(profile) || ctx.Err() != nil {
@@ -257,10 +261,10 @@ func inspectCodexProfile(ctx context.Context, app App, exe, profile string) App 
 		return app
 	}
 	defer p.close()
-	return inspectCodexSession(app, profile, p)
+	return inspectCodexSession(app, profile, p, cache)
 }
 
-func inspectCodexSession(app App, profile string, p *session) App {
+func inspectCodexSession(app App, profile string, p *session, cache CachedModels) App {
 	app.Version = p.version
 	account, err := p.account()
 	if err != nil {
@@ -268,18 +272,20 @@ func inspectCodexSession(app App, profile string, p *session) App {
 		app.Reason = err.Error()
 		return app
 	}
-	err = p.models(&app)
-	if err != nil {
-		app.Reason = "The model list could not be refreshed. Check the connection and try again."
-		return app
-	}
 	app.Binding = sessionKey(Request{Agent: "codex", Profile: profile}, account)
+	if !cache.attach(&app) {
+		if err = p.models(&app); err != nil {
+			app.Binding = ""
+			app.Reason = "The model list could not be refreshed. Check the connection and try again."
+			return app
+		}
+		app.Efforts = []string{"low", "medium", "high", "xhigh"}
+	}
 	app.Account = strings.Split(account, "\x00")[1]
 	if !providerAddress.MatchString(app.Account) {
 		digest := strings.TrimPrefix(strings.TrimPrefix(app.Binding, localBinding), extraBinding)
 		app.Account = "member-" + digest[:12]
 	}
-	app.Efforts = []string{"low", "medium", "high", "xhigh"}
 	app.Ready = true
 	app.CanSignIn = false
 	app.Reason = ""

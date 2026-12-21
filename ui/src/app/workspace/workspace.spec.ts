@@ -383,6 +383,137 @@ describe('Workspace', () => {
   const pickerCursor: Agent = {
     ...claude, id: 'cursor', name: 'Cursor', runner: 'Cursor Agent CLI', models: [], efforts: [], modelEfforts: {},
   };
+  function cachedCursor(modelsCheckedAt = Date.now()): Agent {
+    return {
+      id: 'cursor', name: 'Cursor', installed: false, ready: false, canSignIn: false, modelsCheckedAt,
+      models: ['composer-2[]', 'composer-3[]'], modelEfforts: { 'composer-2[]': ['high'] },
+    };
+  }
+  it('searches and saves a cached model before verification, and only sends once the live account is ready', async () => {
+    history.replaceState(null, '', '#new');
+    const cached = cachedCursor();
+    snapshot.connected = { cursor: true };
+    snapshot.cachedModels = [cached];
+    const read = vi.fn(async () => ({ value: snapshot }));
+    window.workspace!['workspace.snapshot'] = read;
+    const refresh = vi.fn();
+    window.workspace!['agent.models'] = refresh;
+    const { fixture, root, host, pending } = await startDiscovery();
+    expect(read).toHaveBeenCalledExactlyOnceWith({ includeModels: true });
+    expect(root.apps).toEqual([]);
+    expect(root.available).toEqual([]);
+    expect(root.app).toBeUndefined();
+    expect(host.querySelector('#studio-agent [role="menuitemradio"]')).toBeNull();
+    expect(host.querySelector('#app-needed')?.textContent).toContain('Checking your Cursor account');
+    const submit = host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
+    expect(submit.disabled).toBe(true);
+    root.draft.text = 'Read the parser';
+    const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
+    click('#studio-model-picker');
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    field.value = 'composer 2';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    click('[data-value="composer-2[]"]');
+    click('#studio-model-picker');
+    click('.effort-entry');
+    click('#studio-model-picker-effort [data-value="high"]');
+    expect(root.draft).toMatchObject({ agent: 'cursor', model: 'composer-2[]', effort: 'high' });
+    await root.send();
+    expect(send).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    pending.get('cursor')!({ value: [{ ...cached, ...pickerCursor, connected: true,
+      models: cached.models, modelEfforts: cached.modelEfforts }] });
+    await vi.waitFor(() => expect(root.app?.account).toBe(pickerCursor.account));
+    fixture.detectChanges();
+    expect(submit.disabled).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+    await root.send();
+    expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: 'composer-2[]', effort: 'high' });
+    expect(read).toHaveBeenLastCalledWith({});
+  });
+  it('refreshes a nearly expired preview only after verification and keeps search until a profile change', async () => {
+    const cached = cachedCursor(Date.now() - 56 * 60_000);
+    snapshot.connected = { cursor: true, 'claude-desktop': true };
+    snapshot.drafts['launch'] = { ...blank(), agent: 'cursor' };
+    snapshot.cachedModels = [cached];
+    const refresh = vi.fn(async () => ({ error: 'BUSY' }));
+    window.workspace!['agent.models'] = refresh;
+    const { fixture, root, host, pending } = await startDiscovery();
+    const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
+    trigger.click();
+    fixture.detectChanges();
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    field.value = 'composer';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+    expect(refresh).not.toHaveBeenCalled();
+    const live = { ...pickerCursor, connected: true, models: cached.models, modelsCheckedAt: cached.modelsCheckedAt };
+    pending.get('cursor')!({ value: [live] });
+    await vi.waitFor(() => expect(root.app?.account).toBe(live.account));
+    fixture.detectChanges();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(field.value).toBe('composer');
+    window.workspace!['agent.list'] = async () => ({ value: [{ ...live, extra: true }] });
+    await root.scan();
+    fixture.detectChanges();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+  it('previews in provider order, discards failed checks and never reuses a disconnected catalog', async () => {
+    const cached = cachedCursor();
+    snapshot.connected = { cursor: true, 'claude-desktop': true };
+    snapshot.cachedModels = [cached, { ...cached, id: claude.id, name: claude.name, models: ['opus'] }];
+    const { root, pending } = await startDiscovery();
+    const former = root.pickerApp!;
+    expect(former.id).toBe(claude.id);
+    pending.get(claude.id)!({ error: 'STALE' });
+    await vi.waitFor(() => expect(root.pickerApp?.id).toBe('cursor'));
+    root.chooseModel(former, 'opus', '');
+    expect(root.draft.model).toBe('');
+    snapshot.connected['cursor'] = false;
+    await root.reload();
+    expect(root.pickerApp).toBeUndefined();
+    snapshot.connected['cursor'] = true;
+    await root.reload();
+    expect(root.pickerApp).toBeUndefined();
+  });
+  it('rejects expired previews and replaces a restored choice list with the verified one', async () => {
+    const cached = cachedCursor();
+    snapshot.connected = { cursor: true, 'claude-desktop': true };
+    snapshot.cachedModels = [cached, { ...cached, id: claude.id, modelsCheckedAt: Date.now() - 60 * 60_000 }];
+    const { root, pending } = await startDiscovery();
+    expect(root.pickerApp).toBeUndefined();
+    pending.get(claude.id)!({ error: 'DENIED' });
+    await vi.waitFor(() => expect(root.pickerApp?.id).toBe('cursor'));
+    root.chooseModel(root.pickerApp!, 'composer-2[]', '');
+    root.draft.text = 'Read the parser';
+    pending.get('cursor')!({ value: [{ ...pickerCursor, connected: true, models: ['composer-4[]'] }] });
+    await vi.waitFor(() => expect(root.app?.account).toBe(pickerCursor.account));
+    expect(root.pickerApp?.models).toEqual(['composer-4[]']);
+    await root.send();
+    expect(send).not.toHaveBeenCalled();
+    expect(root.error).toContain('no longer offers');
+  });
+  it('cannot trust account fields or apply a choice that expires while discovery is pending', async () => {
+    const now = Date.now();
+    snapshot.connected = { cursor: true };
+    snapshot.cachedModels = [{ ...cachedCursor(now), installed: true, ready: true, connected: true, account: 'stale' }];
+    const { root } = await startDiscovery();
+    const preview = root.pickerApp!;
+    expect(preview.ready).toBe(false);
+    expect(preview.account).toBeUndefined();
+    expect(root.app).toBeUndefined();
+    expect(root.state?.cachedModels).toBeUndefined();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000);
+    try {
+      expect(root.pickerApp).toBeUndefined();
+      root.chooseModel(preview, 'composer-2[]', '');
+      expect(root.draft.model).toBe('');
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('filters the quick chat catalog by family, searches all Cursor variants and sends the exact Fast choice', async () => {
     history.replaceState(null, '', '#new');
     snapshot.connected = { cursor: true };

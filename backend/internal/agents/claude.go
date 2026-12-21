@@ -172,7 +172,7 @@ func claudeStatus(ctx context.Context, exe, dir string) (claudeIdentity, error) 
 	return account, nil
 }
 
-func claudeDiscover(ctx context.Context, dir string) App {
+func claudeDiscover(ctx context.Context, dir string, cache CachedModels) App {
 	app := App{ID: claudeID, Name: "Claude Desktop", Runner: "Claude Code", Installed: existing(claudePath()), Reason: "Install the signed Claude Desktop application and scan again."}
 	if !app.Installed {
 		return app
@@ -198,6 +198,16 @@ func claudeDiscover(ctx context.Context, dir string) App {
 	if err != nil {
 		return app
 	}
+	binding := sessionKey(Request{Agent: claudeID, Profile: dir}, account.key())
+	if cache.matches(binding, time.Now()) {
+		app.modelCatalog = cache.modelCatalog
+		if claudeVersion.MatchString(cache.ClaudeVersion) {
+			app.Version = cache.ClaudeVersion
+		}
+		app.Binding, app.Account = binding, account.Email
+		app.Ready, app.Reason = true, ""
+		return app
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	scratch, err := os.MkdirTemp(dir, "inspect-")
@@ -221,7 +231,7 @@ func claudeDiscover(ctx context.Context, dir string) App {
 		return app
 	}
 	app.Account = account.Email
-	app.Binding = sessionKey(Request{Agent: claudeID, Profile: dir}, account.key())
+	app.Binding = binding
 	app.Ready = true
 	app.Version = info.Version
 	app.Reason = ""
