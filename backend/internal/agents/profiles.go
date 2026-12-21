@@ -39,17 +39,20 @@ func ProfileForBinding(base, binding string) string {
 
 // DiscoverApp is for the account chooser. Connection and execution use
 // InspectApp on just the requested profile, with no fallback to another user.
-func DiscoverApp(ctx context.Context, id, binding string, selected ...string) App {
+func DiscoverApp(ctx context.Context, id, binding string, cache CachedModels, selected ...string) App {
 	base := profilePath(selected...)
 	if ctx.Err() != nil || !filepath.IsAbs(base) || !Supported(id) {
 		return InspectApp(ctx, id, selected...)
 	}
 	if p, ok := providers[id]; ok {
 		app, _ := p.scan(ctx, privateProfile(id, base), &binding)
+		if app.Binding == binding {
+			cache.AttachACP(&app)
+		}
 		return app
 	}
 	return discoverProfiles(id, base, binding, func(dir string) App {
-		return InspectApp(ctx, id, dir)
+		return inspectWithModels(ctx, id, cache, dir)
 	})
 }
 

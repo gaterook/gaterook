@@ -20,7 +20,7 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	profile := temp(t)
-	app := claudeDiscover(ctx, profile)
+	app := claudeDiscover(ctx, profile, CachedModels{})
 	if !app.Installed || !app.Desktop || !app.CanSignIn || app.Ready || app.Runner != "Claude Code" || app.Binding != "" {
 		t.Fatalf("fresh profile must require sign-in: %+v", app)
 	}

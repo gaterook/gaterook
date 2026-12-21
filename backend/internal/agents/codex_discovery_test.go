@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodexDiscoveryProfile(t *testing.T) {
@@ -15,16 +16,16 @@ func TestCodexDiscoveryProfile(t *testing.T) {
 	dir := temp(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := inspectCodexProfile(ctx, app, "", dir); got.CanSignIn || got.Ready {
+	if got := inspectCodexProfile(ctx, app, "", dir, CachedModels{}); got.CanSignIn || got.Ready {
 		t.Fatal("cancelled probe offered sign-in")
 	}
-	if got := inspectCodexProfile(t.Context(), app, "", dir); !got.CanSignIn || got.Ready || got.Reason != signInRequired.Error() {
+	if got := inspectCodexProfile(t.Context(), app, "", dir, CachedModels{}); !got.CanSignIn || got.Ready || got.Reason != signInRequired.Error() {
 		t.Fatal("clean private profile must offer sign-in", got)
 	}
 	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
-	if got := inspectCodexProfile(t.Context(), app, "", dir); got.CanSignIn || got.Ready {
+	if got := inspectCodexProfile(t.Context(), app, "", dir, CachedModels{}); got.CanSignIn || got.Ready {
 		t.Fatal("a broken credential link is not a signed-out profile")
 	}
 }
@@ -46,7 +47,7 @@ func TestCodexDiscoverySession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &session{in: new(output), out: bufio.NewScanner(strings.NewReader(tc.frames)), cancel: func() {}}
-			got := inspectCodexSession(App{ID: "codex", Installed: true}, temp(t), p)
+			got := inspectCodexSession(App{ID: "codex", Installed: true}, temp(t), p, CachedModels{})
 			if got.CanSignIn != tc.login || got.Ready != tc.ready || (got.Reason == "") != tc.ready {
 				t.Fatal("incorrect discovery state", got)
 			}
@@ -69,7 +70,7 @@ func TestCodexModelCatalog(t *testing.T) {
 	}, "\n")
 	out := new(output)
 	p := &session{in: out, out: bufio.NewScanner(strings.NewReader(frames)), cancel: func() {}}
-	app := inspectCodexSession(App{ID: "codex", Installed: true}, temp(t), p)
+	app := inspectCodexSession(App{ID: "codex", Installed: true}, temp(t), p, CachedModels{})
 	if !app.Ready || strings.Join(app.Models, ",") != "one,two,three" || app.ModelLabels["one"] != "Model One" {
 		t.Fatal("unexpected models", app)
 	}
@@ -82,5 +83,36 @@ func TestCodexModelCatalog(t *testing.T) {
 	wire, err := json.Marshal(app)
 	if err != nil || strings.Contains(string(wire), "private detail") || !strings.Contains(out.String(), `"cursor":"second"`) {
 		t.Fatal("incorrect catalog projection or pagination")
+	}
+}
+
+func TestCachedCodexDiscoveryChecksIdentityButSkipsModelList(t *testing.T) {
+	const signedIn = `{"id":1,"result":{"account":{"type":"chatgpt","email":"dev@example.com"},"userId":"member"}}` + "\n"
+	dir := temp(t)
+	probe := func(profile, frames string, cache CachedModels) (App, string) {
+		out := new(output)
+		p := &session{in: out, out: bufio.NewScanner(strings.NewReader(frames)), cancel: func() {}}
+		return inspectCodexSession(App{ID: "codex", Installed: true}, profile, p, cache), out.String()
+	}
+	first, _ := probe(dir, signedIn+`{"id":2,"result":{"data":[{"model":"test","displayName":"Test","supportedReasoningEfforts":[{"reasoningEffort":"low"}]}]}}`, CachedModels{})
+	first.ModelsCheckedAt = time.Now().Add(-56 * time.Minute).UnixMilli()
+	cache := first.CachedModels()
+	got, sent := probe(dir, signedIn, cache)
+	if !got.Ready || got.ModelsCheckedAt != first.ModelsCheckedAt || got.ModelLabels["test"] != "Test" ||
+		strings.Join(got.ModelEfforts["test"], ",") != "low" || !strings.Contains(sent, "account/read") || strings.Contains(sent, "model/list") {
+		t.Fatal("did not reuse the verified catalog")
+	}
+	for _, tc := range []struct{ profile, frames string }{
+		{dir, strings.Replace(signedIn, "member", "other", 1)},
+		{CLIProfile(dir), signedIn},
+		{dir, `{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}`},
+	} {
+		if got, _ := probe(tc.profile, tc.frames, cache); got.Ready || len(got.Models) > 0 {
+			t.Fatal("used another account or profile's cached models")
+		}
+	}
+	cache.ModelsCheckedAt = time.Now().Add(-time.Hour).UnixMilli()
+	if got, sent := probe(dir, signedIn, cache); got.Ready || !strings.Contains(sent, "model/list") {
+		t.Fatal("reused expired models")
 	}
 }

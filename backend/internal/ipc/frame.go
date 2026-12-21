@@ -15,6 +15,7 @@ import (
 )
 
 const Limit = 1 << 20
+const MaxReplyBytes = 780000
 
 var Invalid = errors.New("INVALID_INPUT")
 
@@ -139,7 +140,7 @@ func (c *Channel) Send(id string, result any, code string) error {
 	if e != nil {
 		return e
 	}
-	if len(data) > 780000 {
+	if len(data) > MaxReplyBytes {
 		data, _ = json.Marshal(map[string]string{"id": id, "error": "LIMIT"})
 	}
 	c.tx++

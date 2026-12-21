@@ -30,16 +30,17 @@ func (s *Service) listAgents(ctx context.Context, raw json.RawMessage, startup b
 	if err != nil {
 		return nil, err
 	}
+	cache := s.modelSnapshot()
 	var apps []agents.App
 	if id == "" {
-		apps = agents.Discover(ctx, before.Bindings, s.agentProfile())
+		apps = agents.Discover(ctx, before.Bindings, cache, s.agentProfile())
 	} else {
-		apps = []agents.App{agents.DiscoverApp(ctx, id, before.Bindings[id], s.agentProfile())}
+		apps = []agents.App{agents.DiscoverApp(ctx, id, before.Bindings[id], cache[id], s.agentProfile())}
 	}
-	return s.applyDiscovery(ctx, apps, startup)
+	return s.applyDiscovery(ctx, apps, startup, before.Bindings)
 }
 
-func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup bool) ([]agents.App, error) {
+func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup bool, checked map[string]string) ([]agents.App, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, err := s.read()
@@ -67,6 +68,17 @@ func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup
 			apps[i].Reconnect = true
 			apps[i].Reason = "Account changed. Reconnect to confirm this account."
 		}
+		if !apps[i].Connected {
+			continue
+		}
+		if apps[i].Reconnect || app.CanSignIn {
+			// An older scan cannot evict another account's newer choices.
+			if checked[app.ID] == st.Bindings[app.ID] {
+				s.forgetModels(app.ID)
+			}
+		} else if app.Ready && app.Binding == st.Bindings[app.ID] {
+			s.rememberModels(app)
+		}
 	}
 	return apps, nil
 }
@@ -93,18 +105,24 @@ func (s *Service) agentModels(ctx context.Context, id string, discover func(cont
 	if ctx.Err() != nil {
 		return agents.App{}, ctx.Err()
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	st, _, err = s.read()
 	if err != nil {
 		return agents.App{}, err
 	}
-	if !st.Connected[id] || st.Bindings[id] != binding || app.ID != id || app.CanSignIn || app.Reconnect ||
-		app.Binding != "" && (!app.Ready || app.Binding != binding) {
+	if !st.Connected[id] || st.Bindings[id] != binding || app.ID != id {
+		return agents.App{}, stale
+	}
+	if app.CanSignIn || app.Reconnect || app.Binding != "" && (!app.Ready || app.Binding != binding) {
+		s.forgetModels(id)
 		return agents.App{}, stale
 	}
 	if !app.Ready || app.Binding == "" || len(app.Models) == 0 {
 		return agents.App{}, errors.New("UNAVAILABLE")
 	}
 	app.Connected = true
+	s.rememberModels(app)
 	return app, nil
 }
 

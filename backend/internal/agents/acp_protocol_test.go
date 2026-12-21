@@ -59,7 +59,6 @@ func TestACPResumeAndNoReplay(t *testing.T) {
 		s.hello.AgentCapabilities.LoadSession = true
 		s.hello.AgentCapabilities.SessionCapabilities.Resume = json.RawMessage("{}")
 		s.req.Binding = id
-		defer acpOptions.Delete(id)
 		s.req.Model = "beta"
 		text := ""
 		s.emit = func(ev Event) { text += ev.Text }

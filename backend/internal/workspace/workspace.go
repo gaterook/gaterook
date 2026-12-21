@@ -38,6 +38,7 @@ type Service struct {
 	indexMu      sync.Mutex
 	indexing     map[string]*indexJob
 	modelProbes  sync.Map
+	models       modelCache
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
@@ -97,6 +98,7 @@ func (s *Service) Recover() error {
 	if e != nil {
 		return e
 	}
+	s.restoreModels(st)
 	dirty := false
 	for i := range st.Runs {
 		r := &st.Runs[i]
@@ -480,20 +482,26 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	}
 	var result any = true
 	switch m {
-	case "workspace.snapshot", "workspace.welcome":
-		if ipc.Decode(b, &struct{}{}) != nil {
+	case "workspace.snapshot":
+		var req struct{ IncludeModels bool }
+		if ipc.Decode(b, &req) != nil {
 			return nil, invalid
 		}
-		if m == "workspace.snapshot" {
-			snap := st.snapshot(s.Legacy, s.turns)
-			snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
-			result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
-			if err != nil {
-				return nil, err
-			}
-			snap["migration"] = result
-			snap["indexed"] = s.indexStatus(st)
-			return snap, nil
+		snap := st.snapshot(s.Legacy, s.turns)
+		snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
+		result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
+		if err != nil {
+			return nil, err
+		}
+		snap["migration"] = result
+		snap["indexed"] = s.indexStatus(st)
+		if req.IncludeModels {
+			s.addModelPreviews(snap, st)
+		}
+		return snap, nil
+	case "workspace.welcome":
+		if ipc.Decode(b, &struct{}{}) != nil {
+			return nil, invalid
 		}
 		st.Started = true
 	case "agent.connect", "agent.disconnect":
@@ -580,7 +588,18 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	default:
 		return nil, invalid
 	}
-	return result, s.DB.Put("state", n, st)
+	if err := s.DB.Put("state", n, st); err != nil {
+		return nil, err
+	}
+	if app != "" {
+		if cached := s.models.catalogs[app]; cached.Binding != target.Binding {
+			s.forgetModels(app)
+		}
+		if target.Connected {
+			s.rememberModels(target)
+		}
+	}
+	return result, nil
 }
 
 type attachment struct {

@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -28,7 +27,6 @@ var (
 	providerAddress = regexp.MustCompile(`^[a-zA-Z0-9._%+~-]{1,128}@[a-zA-Z0-9.-]{1,128}$`)
 	cursorUserID    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:|-]{0,255}$`)
 	githubLogin     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
-	acpOptions      sync.Map
 )
 
 func (p providerSpec) prepare(exe, dir string, args []string) ([]string, []string) {
@@ -251,7 +249,6 @@ func (p providerSpec) inspectAccount(ctx context.Context, exe, dir string, app A
 	app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
 	app.Reason = ""
 	app.Ready = true
-	app.modelCatalog = cachedModels(app.Binding, time.Now())
 	return app
 }
 

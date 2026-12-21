@@ -104,7 +104,7 @@ func TestStartupConnections(t *testing.T) {
 			review := ready
 			request := func(row agents.App, startup bool) agents.App {
 				t.Helper()
-				rows, err := s.applyDiscovery(ctx, []agents.App{row}, startup)
+				rows, err := s.applyDiscovery(ctx, []agents.App{row}, startup, nil)
 				if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 					return agents.App{}
 				}

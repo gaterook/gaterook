@@ -211,23 +211,11 @@ func RefreshModels(ctx context.Context, id, binding string, selected ...string) 
 	return app.withProfile(dir)
 }
 
-func cachedModels(binding string, now time.Time) modelCatalog {
-	if settings, ok := acpOptions.Load(binding); ok {
-		catalog := settings.(modelCatalog)
-		age := now.Sub(time.UnixMilli(catalog.ModelsCheckedAt))
-		if age >= 0 && age < time.Hour {
-			return catalog
-		}
-	}
-	return modelCatalog{}
-}
-
 // Discovery has neither a project nor a service channel. Cache only the
 // displayable choices for this verified profile, never session IDs or frames.
 func (s *acpSession) refreshModels(ctx context.Context, scratch string, app *App) {
 	catalog, err := s.catalog(ctx, scratch)
 	if errors.Is(err, accountChanged) || errors.Is(err, acpLogin) || err == nil && (s.req.current == nil || !s.req.current()) {
-		acpOptions.Delete(app.Binding)
 		app.modelCatalog = modelCatalog{}
 		app.Ready = false
 		app.Reason = identityUnavailable.Error()
@@ -238,6 +226,5 @@ func (s *acpSession) refreshModels(ctx context.Context, scratch string, app *App
 			catalog.ModelsCheckedAt = time.Now().UnixMilli()
 		}
 		app.modelCatalog = catalog
-		acpOptions.Store(app.Binding, catalog)
 	}
 }

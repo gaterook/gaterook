@@ -32,7 +32,9 @@ Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GP
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
-GateRook keeps the available models and their settings in memory for up to one hour per account. Opening the list in the last five minutes displays the cached choices immediately and starts a background refresh. If the catalog expires before a refresh succeeds, reopen the picker to retry. The runner checks the selection again before starting a conversation.
+GateRook saves model choices and settings in the encrypted workspace database for up to one hour per connected account. After a restart you can search and choose a model while GateRook checks the account. Sending a message requires a successful account check. Switching accounts or disconnecting clears the previous catalog.
+
+The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
 
 ## Local accounts on macOS
 

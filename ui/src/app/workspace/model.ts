@@ -77,6 +77,7 @@ export interface Migration {
 }
 export interface Snapshot {
   appVersion?: string;
+  cachedModels?: Agent[];
   indexed?: Record<string, boolean>;
   capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
   identity?: { name: string; initials: string; workspace: string; account?: string };
