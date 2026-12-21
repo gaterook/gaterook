@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from './icons';
-import { blank, createIntent, nextMatch, relevant, type Snapshot } from './model';
+import { type Agent, blank, createIntent, nextMatch, relevant, type Snapshot } from './model';
 import { Workspace } from './workspace';
 
 describe('Workspace', () => {
@@ -52,6 +52,76 @@ describe('Workspace', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+  const claude: Agent = {
+    id: 'claude-desktop',
+    name: 'Claude Desktop',
+    account: 'developer@example.org',
+    runner: 'Claude Code',
+    desktop: true,
+    installed: true,
+    ready: true,
+    canSignIn: false,
+    models: ['model-one', 'model-two'],
+    modelEfforts: { 'model-one': ['high'], 'model-two': [] },
+    efforts: ['medium'],
+  };
+  it('requires a verified desktop and a current runner account before a conversation', async () => {
+    const root = await setup();
+    snapshot.connected[claude.id] = true;
+    for (const change of [
+      { desktop: false },
+      { ready: false },
+      { reconnect: true },
+      { account: '' },
+      { runner: '' },
+    ]) {
+      const app = { ...claude, ...change };
+      root.apps = [app];
+      expect(root.app).toBeUndefined();
+      expect(root.linked(app)).toBe(false);
+    }
+    expect(root.primaryAction({ ...claude, reconnect: true })).toBe('connect');
+    expect(root.actionLabel({ ...claude, reconnect: true })).toBe('Reconnect');
+    expect(root.actionLabel(claude)).toBe('Disconnect');
+  });
+  it('keeps the approved runner identity, resets old options and honors the model effort list', async () => {
+    const root = await setup();
+    root.apps.push(claude);
+    snapshot.connected[claude.id] = true;
+    root.draft.model = 'previous';
+    root.draft.effort = 'high';
+    root.chooseApp(claude.id);
+    expect(root.draft.model).toBe('');
+    expect(root.draft.effort).toBe('');
+    expect(root.appLabel(claude.id)).toBe('Claude Desktop · Claude Code');
+    expect(root.efforts).toEqual(['medium']);
+    root.draft.model = 'model-one';
+    expect(root.efforts).toEqual(['high']);
+    root.draft.model = 'model-two';
+    expect(root.efforts).toEqual([]);
+    root.draft.effort = 'high';
+    root.append('Inspect');
+    await root.send();
+    expect(send).not.toHaveBeenCalled();
+    root.draft.effort = '';
+    await root.send();
+    expect(send.mock.calls[0][0]).toMatchObject({ agent: claude.id, model: 'model-two', effort: '' });
+  });
+  it('opens a desktop app and installs a runner only by provider ID, without connecting', async () => {
+    const root = await setup();
+    const app = { ...claude, id: 'copilot', ready: false, canInstall: true };
+    const open = vi.fn(async (_input: object) => ({ value: true }));
+    const install = vi.fn(async (_input: object) => ({ value: true }));
+    window.workspace!['agent.open'] = open;
+    window.workspace!['agent.install'] = install;
+    await root.manageApp(app, 'open');
+    await root.manageApp(app, 'install');
+    expect(open).toHaveBeenCalledWith({ id: 'copilot' });
+    expect(install).toHaveBeenCalledWith({ id: 'copilot' });
+    expect(root.app?.id).toBe('codex');
+    expect(snapshot.connected['copilot']).toBeFalsy();
+    expect(send).not.toHaveBeenCalled();
+  });
   it('keeps a single unsent draft across Home and New chat', async () => {
     const root = await setup();
     root.append('Check this change');

@@ -4,8 +4,6 @@ package agents
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -20,14 +18,22 @@ import (
 )
 
 type App struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Installed bool     `json:"installed"`
-	Ready     bool     `json:"ready"`
-	Version   string   `json:"version,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
-	CanSignIn bool     `json:"canSignIn"`
-	Models    []string `json:"models,omitempty"`
+	ModelEfforts map[string][]string `json:"modelEfforts,omitempty"`
+	CanInstall   bool                `json:"canInstall,omitempty"`
+	Reconnect    bool                `json:"reconnect,omitempty"`
+	Binding      string              `json:"-"`
+	Account      string              `json:"account,omitempty"`
+	Desktop      bool                `json:"desktop,omitempty"`
+	Runner       string              `json:"runner,omitempty"`
+	Efforts      []string            `json:"efforts,omitempty"`
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Installed    bool                `json:"installed"`
+	Ready        bool                `json:"ready"`
+	Version      string              `json:"version,omitempty"`
+	Reason       string              `json:"reason,omitempty"`
+	CanSignIn    bool                `json:"canSignIn"`
+	Models       []string            `json:"models,omitempty"`
 }
 
 type Question struct {
@@ -45,6 +51,7 @@ type Services interface {
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
 type Request struct {
+	Binding                                                         string
 	Browser                                                         func(context.Context, string, []byte) (string, error)
 	current                                                         func() bool
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
@@ -89,18 +96,20 @@ func Locate(ctx context.Context, id, path string) error {
 	if e != nil {
 		return unavailable
 	}
-	names := map[string]string{"codex": "Codex.app", "cursor": "Cursor.app", "antigravity": "Antigravity.app", "claude-desktop": "Claude.app", "copilot": "copilot"}
-	expected, ok := names[id]
-	if !ok || filepath.Base(path) != expected && !(id == "codex" && filepath.Base(path) == "codex") {
+	if id == "claude-desktop" {
+		return claudeLocate(ctx, path)
+	}
+	if p, ok := providers[id]; ok {
+		return p.locate(ctx, path)
+	}
+	if id != "codex" {
 		return invalid
 	}
-	if id == "codex" {
-		if filepath.Base(path) == expected {
-			path = filepath.Join(path, "Contents", "Resources", "codex")
-		}
-		if _, e = verifyBinary(ctx, []string{path}); e != nil {
-			return unavailable
-		}
+	if filepath.Base(path) == "Codex.app" {
+		path = filepath.Join(path, "Contents", "Resources", "codex")
+	}
+	if _, e := verifyBinary(ctx, []string{path}); e != nil {
+		return unavailable
 	}
 	locations.Store(id, path)
 	return nil
@@ -138,59 +147,83 @@ func verifyBinary(ctx context.Context, paths []string) (string, error) {
 	return "", unavailable
 }
 
+func privateProfile(id string, selected ...string) string {
+	path := profilePath(selected...)
+	if id == "codex" || path == "" {
+		return path
+	}
+	if filepath.Base(path) == "codex" {
+		return filepath.Join(filepath.Dir(path), id)
+	}
+	return filepath.Join(path, id)
+}
+
 func Discover(ctx context.Context, selected ...string) []App {
-	home, _ := os.UserHomeDir()
-	bin := filepath.Join(home, ".local", "bin")
-	blocked := "This app does not have a verified isolated execution channel on this system."
-	apps := []App{
-		{ID: "codex", Name: "Codex", Installed: existing(filepath.Join(bin, "codex")) || existing("/Applications/Codex.app"), Reason: blocked},
-		{ID: "claude-desktop", Name: "Claude Desktop", Installed: existing("/Applications/Claude.app"), Reason: "Claude Desktop requires its own managed session. Claude Code is a different product."},
-		{ID: "cursor", Name: "Cursor", Installed: existing("/Applications/Cursor.app"), Reason: blocked},
-		{ID: "copilot", Name: "GitHub Copilot", Installed: existing(filepath.Join(bin, "copilot")), Reason: blocked},
-		{ID: "antigravity", Name: "Antigravity", Installed: existing("/Applications/Antigravity.app") || existing(filepath.Join(bin, "agy")), Reason: blocked},
+	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
+	apps := make([]App, len(ids))
+	var work sync.WaitGroup
+	for i, id := range ids {
+		work.Go(func() { apps[i] = InspectApp(ctx, id, selected...) })
 	}
-	for i := range apps {
-		if path, ok := locations.Load(apps[i].ID); ok {
-			apps[i].Installed = existing(path.(string))
-		}
-		if !apps[i].Installed {
-			apps[i].Reason = "Install this AI app and search again."
-		}
+	work.Wait()
+	return apps
+}
+
+func InspectApp(ctx context.Context, id string, selected ...string) App {
+	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
+	defer cancel()
+	if p, ok := providers[id]; ok {
+		return p.discover(ctx, privateProfile(id, selected...))
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	if id == "claude-desktop" {
+		return claudeDiscover(ctx, privateProfile(id, selected...))
+	}
+	if id != "codex" {
+		return App{Reason: unavailable.Error()}
+	}
+	profile := profilePath(selected...)
+	app := App{ID: "codex", Name: "Codex", Runner: "Codex app-server", Reason: "Install a signed Codex CLI or application and search again."}
+	ctx, cancel = context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	exe, err := verifiedCodex(ctx)
 	if err != nil {
-		return apps
+		return app
 	}
-	app := &apps[0]
+
 	app.Installed = true
-	profile := profilePath(selected...)
+
 	app.Reason = signInRequired.Error()
 	app.CanSignIn = true
 	if profile == "" || !existing(filepath.Join(profile, "auth.json")) {
-		return apps
+		return app
 	}
 	p, err := start(ctx, exe, profile)
 	if err != nil {
 		app.Reason = err.Error()
-		return apps
+		return app
 	}
 	defer p.close()
 	app.Version = p.version
-	if _, err = p.account(); err != nil {
+	account, err := p.account()
+	if err != nil {
 		app.Reason = err.Error()
-		return apps
+		return app
 	}
 	app.Models, err = p.models()
 	if err != nil {
 		app.Reason = "The model list could not be refreshed. Check the connection and try again."
-		return apps
+		return app
 	}
+	app.Binding = sessionKey(Request{Agent: "codex", Profile: profile}, account)
+	app.Account = strings.Split(account, "\x00")[1]
+	if !providerAddress.MatchString(app.Account) {
+		app.Account = "member-" + app.Binding[:12]
+	}
+	app.Efforts = []string{"low", "medium", "high", "xhigh"}
 	app.Ready = true
 	app.CanSignIn = false
 	app.Reason = ""
-	return apps
+	return app
 }
 
 func checkProfile(dir string) error {
@@ -219,6 +252,12 @@ func checkProfile(dir string) error {
 // SignIn is an explicit native action. The signed CLI owns the browser flow
 // and credential file. Neither stdout nor login tokens reach the renderer.
 func SignIn(ctx context.Context, id string, selected ...string) error {
+	if p, ok := providers[id]; ok {
+		return p.signIn(ctx, privateProfile(id, selected...))
+	}
+	if id == "claude-desktop" {
+		return claudeSignIn(ctx, privateProfile(id, selected...))
+	}
 	if id != "codex" {
 		return unavailable
 	}
@@ -243,7 +282,7 @@ func SignIn(ctx context.Context, id string, selected ...string) error {
 }
 
 func Run(ctx context.Context, req Request, emit func(Event)) error {
-	if req.Agent != "codex" {
+	if _, ok := providers[req.Agent]; !ok && req.Agent != "claude-desktop" && req.Agent != "codex" || req.Agent != "codex" && req.Binding == "" {
 		return unavailable
 	}
 	if len(req.Prompt) > 1<<20 || !utf8.ValidString(req.Prompt) || strings.TrimSpace(req.Prompt) == "" || emit == nil {
@@ -261,15 +300,24 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	switch req.Effort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 	default:
 		return invalid
 	}
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}
+	if req.Profile == "" || filepath.Base(req.Profile) == "codex" {
+		req.Profile = privateProfile(req.Agent, req.Profile)
+	}
 	if req.Profile == "" {
-		req.Profile = profilePath()
+		req.Profile = privateProfile(req.Agent)
+	}
+	if req.Agent == "claude-desktop" {
+		return claudeRun(ctx, req, emit)
+	}
+	if p, ok := providers[req.Agent]; ok {
+		return p.run(ctx, req, emit)
 	}
 	files, err := openRoots(req)
 	if err != nil {
@@ -300,8 +348,10 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	}
 	// Resume handles are internal to the encrypted store. Bind them to the
 	// provider's actual user identifier, profile and ordered filesystem grants.
-	scope := sha256.Sum256([]byte(strings.Join(append([]string{req.Agent, account, req.Profile}, req.Directories...), "\x00")))
-	key := hex.EncodeToString(scope[:]) + ":"
+	if req.Binding == "" || req.Binding != sessionKey(Request{Agent: req.Agent, Profile: req.Profile}, account) {
+		return accountChanged
+	}
+	key := sessionKey(req, account)
 	if req.Session != "" {
 		id, ok := strings.CutPrefix(req.Session, key)
 		if !ok || !uuid.MatchString(id) {

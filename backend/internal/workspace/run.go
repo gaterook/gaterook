@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -60,7 +61,8 @@ type message struct {
 	Text string `json:"text"`
 }
 type run struct {
-	Grants []grant
+	Binding string
+	Grants  []grant
 	summary
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
@@ -199,7 +201,16 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		p.Project = r.Project
 		p.Ticket = r.Ticket
 	}
-	if !st.Connected[p.Agent] || !slices.ContainsFunc(agents.Discover(ctx, filepath.Join(s.Root, "profiles", "codex")), func(a agents.App) bool { return a.ID == p.Agent && a.Ready }) {
+	binding := st.Bindings[p.Agent]
+	if !st.Connected[p.Agent] || binding == "" {
+		return nil, denied
+	}
+	app := agents.InspectApp(ctx, p.Agent, filepath.Join(s.Root, "profiles", "codex"))
+	efforts := app.Efforts
+	if perModel, ok := app.ModelEfforts[p.Model]; ok {
+		efforts = perModel
+	}
+	if !app.Ready || app.Binding != binding || (start && p.Model != "" && !slices.Contains(app.Models, p.Model)) || (start && p.Effort != "" && !slices.Contains(efforts, p.Effort)) {
 		return nil, denied
 	}
 	prompt := strings.TrimSpace(p.Text)
@@ -226,7 +237,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if e != nil {
 		return nil, e
 	}
-	if !st.Connected[p.Agent] || !validDraft(st, p, start) {
+	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || !validDraft(st, p, start) {
 		return nil, stale
 	}
 	contextText, e := s.contextFiles(p.Files)
@@ -238,7 +249,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		if p.ID != "" || p.Queue || p.Action != "" || p.Mode != "manual" && p.Mode != "auto" || len(p.Model) > 128 || len(p.Effort) > 24 {
 			return nil, invalid
 		}
-		r = &run{summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort}, Checks: map[string]checklist{}}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort}, Checks: map[string]checklist{}}
 		if e := s.prepare(ctx, st, r, p); e != nil {
 			return nil, e
 		}
@@ -246,9 +257,10 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			st.Assignments[r.Ticket] = r.Project
 		}
 	} else {
-		if r == nil || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] || r.Status == "Merged" {
+		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] || r.Status == "Merged" {
 			return nil, stale
 		}
+		r.Binding = binding
 		if err := s.resume(ctx, st, r); err != nil {
 			return nil, err
 		}
@@ -308,9 +320,16 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		}
 		return true
 	}
-	req := agents.Request{Directories: r.directories(), Profile: filepath.Join(s.Root, "profiles", "codex"), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Mode: r.Mode, Prompt: prompt, Services: &grai.Client{Profile: s.Root}}
-	req.Browser = s.browser(ctx, r.ID, t)
+	req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: filepath.Join(s.Root, "profiles", "codex"), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Mode: r.Mode, Prompt: prompt, Services: &grai.Client{Profile: s.Root}}
+	if r.Agent == "codex" {
+		req.Browser = s.browser(ctx, r.ID, t)
+	}
+	var asking sync.Mutex
 	ask := func(ctx context.Context, provided []agents.Question, consent bool) (map[string]string, error) {
+		if !asking.TryLock() {
+			return nil, busy
+		}
+		defer asking.Unlock()
 		questions := slices.Clone(provided)
 		for i := range questions {
 			questions[i].ID = "ask-" + rand.Text()
@@ -359,34 +378,40 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		return e == nil && answer[id] == "Approve" && ctx.Err() == nil
 	}
 	for {
-		err := agents.Run(ctx, req, func(ev agents.Event) {
-			if ctx.Err() != nil {
-				return
-			}
-			edit(func(entry *run) {
-				switch ev.Kind {
-				case "session":
-					t.personal.bind(ctx, ev.Recipient)
-					entry.Session = ev.Session
-				case "usage":
-					entry.Tokens = ev.TotalTokens
-				case "message", "status", "delta":
-					if ev.Text == "" {
-						return
-					}
-					role := entry.Agent
-					if ev.Kind == "status" {
-						role = "Status"
-					}
-					last := len(entry.Messages) - 1
-					if ev.Kind == "delta" && last >= 0 && entry.Messages[last].Role == role {
-						entry.Messages[last].Text += ev.Text
-					} else {
-						entry.Messages = append(entry.Messages, message{role, ev.Text})
-					}
+		var err error
+		if req.Session == "" && r.Agent != "codex" {
+			err = agents.LaunchDesktop(ctx, r.Agent)
+		}
+		if err == nil {
+			err = agents.Run(ctx, req, func(ev agents.Event) {
+				if ctx.Err() != nil {
+					return
 				}
+				edit(func(entry *run) {
+					switch ev.Kind {
+					case "session":
+						t.personal.bind(ctx, ev.Recipient)
+						entry.Session = ev.Session
+					case "usage":
+						entry.Tokens = ev.TotalTokens
+					case "message", "status", "delta":
+						if ev.Text == "" {
+							return
+						}
+						role := entry.Agent
+						if ev.Kind == "status" {
+							role = "Status"
+						}
+						last := len(entry.Messages) - 1
+						if ev.Kind == "delta" && last >= 0 && entry.Messages[last].Role == role {
+							entry.Messages[last].Text += ev.Text
+						} else {
+							entry.Messages = append(entry.Messages, message{role, ev.Text})
+						}
+					}
+				})
 			})
-		})
+		}
 		s.mu.Lock()
 		t.personal.bind(nil, "")
 		t.finishing = true
@@ -573,7 +598,7 @@ func (s *Service) queue(p command) (any, error) {
 		if !validDraft(st, p, false) {
 			return nil, stale
 		}
-		if p.Action != "" || text == "" || len(r.Queued) >= 12 || s.turns[p.ID] == nil || s.turns[p.ID].finishing || !st.Connected[r.Agent] || r.Status != "Running" {
+		if p.Action != "" || text == "" || len(r.Queued) >= 12 || s.turns[p.ID] == nil || s.turns[p.ID].finishing || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || r.Status != "Running" {
 			return nil, invalid
 		}
 		r.Queued = append(r.Queued, queued{rand.Text(), text})
@@ -638,7 +663,7 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (string, stri
 		return "", "", false
 	}
 	r := st.find(id)
-	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || !st.Connected[r.Agent] || s.resume(ctx, st, r) != nil || ctx.Err() != nil {
+	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil || ctx.Err() != nil {
 		return "", "", false
 	}
 	text := r.Queued[0].Text

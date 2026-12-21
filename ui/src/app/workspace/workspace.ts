@@ -8,6 +8,7 @@ import { ThemeService, GwThemeControl } from '../kit/theme';
 import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
+import { WorkspaceUpgrade } from './upgrade';
 import {
   blank,
   createIntent,
@@ -21,7 +22,6 @@ import {
   type Attachment,
   type Branches,
   type Draft,
-  type Migration,
   type Project,
   type Review,
   type Selection,
@@ -51,6 +51,7 @@ interface Pull {
     GwMenu,
     GwMenuTrigger,
     WorkspaceBrowser,
+    WorkspaceUpgrade,
     BrowserSettings,
     FormsModule,
     DatePipe,
@@ -88,7 +89,6 @@ export class Workspace {
   scanning = false;
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
-  migration?: Migration;
   apps: Agent[] = [];
   draft = blank();
   draftID = 'launch';
@@ -240,26 +240,61 @@ export class Workspace {
       await request('services.open');
     });
   }
-  inspect() {
-    void this.attempt(async () => {
-      this.migration = await request<Migration>('migration.inspect');
-    });
+  afterTransfer() {
+    void this.attempt(() => this.reload());
   }
-  async connect(app: Agent) {
-    if (this.busy) return;
+  appAction = '';
+  async manageApp(
+    app: Agent,
+    action: 'connect' | 'disconnect' | 'open' | 'install' | 'locate',
+  ) {
+    if (this.busy || this.scanning) return;
     this.busy = true;
+    this.appAction = action + '/' + app.id;
     await this.attempt(async () => {
-      await request(this.state?.connected[app.id] ? 'agent.disconnect' : 'agent.connect', { id: app.id });
+      await request('agent.' + action, { id: app.id });
+      if (action === 'open') return;
       await this.reload();
       await this.scan();
-      if (this.state?.connected[app.id] && !this.run) {
-        this.draft.agent = app.id;
-        this.draft.model = '';
-        this.edited();
+      if (action === 'connect' && !this.run && this.available.some((a) => a.id === app.id)) {
+        this.chooseApp(app.id);
       }
     });
     this.busy = false;
+    this.appAction = '';
     this.change.markForCheck();
+  }
+  primaryAction(a: Agent) {
+    if (this.state?.connected[a.id] && !a.reconnect) return 'disconnect';
+    return a.installed && (a.ready || a.canSignIn) ? 'connect' : 'locate';
+  }
+  actionLabel(a: Agent) {
+    switch (this.primaryAction(a)) {
+      case 'disconnect':
+        return 'Disconnect';
+      case 'locate':
+        return 'Locate…';
+      case 'connect':
+        return a.canSignIn ? 'Sign in' : a.reconnect ? 'Reconnect' : 'Connect';
+    }
+  }
+  appLabel(id: string) {
+    const a = this.apps.find((app) => app.id === id);
+    return a?.runner && a.id !== 'codex' ? a.name + ' · ' + a.runner : a?.name || id;
+  }
+  chooseApp(id: string) {
+    if (this.run || !this.available.some((a) => a.id === id)) return;
+    this.draft.agent = id;
+    this.draft.model = '';
+    this.draft.effort = '';
+    this.edited();
+  }
+  get efforts() {
+    const a = this.app;
+    if (a?.modelEfforts && Object.hasOwn(a.modelEfforts, this.draft.model)) {
+      return a.modelEfforts[this.draft.model] ?? [];
+    }
+    return a?.efforts ?? [];
   }
   total(agent: string) {
     return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
@@ -267,20 +302,21 @@ export class Workspace {
   get found() {
     return this.apps.filter((a) => a.installed).length;
   }
-  locate(a: Agent) {
-    void this.attempt(async () => {
-      await request('agent.locate', { id: a.id });
-      await this.scan();
-    });
+  linked(a: Agent) {
+    return !!(
+      this.state?.connected[a.id] &&
+      a.installed &&
+      a.ready &&
+      !a.reconnect &&
+      (a.id === 'codex' || (a.desktop && a.runner && a.account))
+    );
   }
   get available() {
-    return this.apps.filter((a) => this.state?.connected[a.id] && a.ready);
+    return this.apps.filter((a) => this.linked(a));
   }
   get app() {
-    return (
-      this.available.find((a) => a.id === this.draft.agent) ||
-      (!this.draft.agent ? this.available[0] : undefined)
-    );
+    const id = this.run?.agent || this.draft.agent;
+    return id ? this.available.find((a) => a.id === id) : this.available[0];
   }
   get project() {
     return this.state?.projects.find((p) => p.id === this.id);
@@ -888,6 +924,10 @@ export class Workspace {
     }
     if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
       this.error = 'Check the repository and selected branch.';
+      return;
+    }
+    if (!r && ((d.model && !this.app.models?.includes(d.model)) || (d.effort && !this.efforts.includes(d.effort)))) {
+      this.error = 'This app no longer offers the selected model or effort. Review your selection.';
       return;
     }
     const app = this.app.id;

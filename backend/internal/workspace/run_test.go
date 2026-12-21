@@ -220,9 +220,10 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Revision: 1, Status: "Running"}, Session: "opaque"}}
+	st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Revision: 1, Status: "Running"}, Session: "opaque", Binding: "profile"}}
 	st.Drafts["run"] = draft{Revision: 2, Text: "one"}
 	st.Connected["codex"] = true
+	st.Bindings["codex"] = "profile"
 	if err := s.DB.Put("state", n, st); err != nil {
 		t.Fatal(err)
 	}

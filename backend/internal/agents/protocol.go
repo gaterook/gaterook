@@ -367,31 +367,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 		}
 		response["result"] = fields{"answers": answers}
 	case "item/tool/call":
-		var text string
-		var err error
-		if n.Tool == "workspace_user_tab" || n.Tool == "workspace_app_window" {
-			if req.Browser == nil || !validBrowser(n.Tool, n.Arguments) {
-				err = refused
-			} else {
-				text, err = req.Browser(ctx, n.Tool, n.Arguments)
-				if err != nil {
-					err = refused
-				}
-			}
-		} else if strings.HasPrefix(n.Tool, "workspace_") {
-			text, err = files.invoke(ctx, req, n.Tool, n.Arguments)
-		} else if req.Services != nil {
-			text, err = req.Services.Call(ctx, n.Tool, n.Arguments)
-		} else {
-			err = unavailable
-		}
-		if err != nil {
-			text = err.Error()
-		}
-		if len(text) > 1<<20 {
-			text = "Result exceeds the safe output limit. Do not replay the operation."
-			err = invalid
-		}
+		text, err := invokeTool(ctx, req, files, n.Tool, n.Arguments)
 		response["result"] = fields{"success": err == nil, "contentItems": []fields{{"type": "inputText", "text": text}}}
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		response["result"] = fields{"decision": "decline"}
@@ -464,4 +440,36 @@ func tools(count int, browser ...bool) []fields {
 		add("workspace_write", "Save text using the exact revision just read or new for a new file. Manual mode requires user approval.", fields{"root": root, "path": text, "text": text, "revision": text}, "root", "path", "text", "revision")
 	}
 	return result
+}
+
+func invokeTool(ctx context.Context, req Request, files roots, tool string, args json.RawMessage) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var text string
+	var err error
+	if tool == "workspace_user_tab" || tool == "workspace_app_window" {
+		if req.Browser == nil || !validBrowser(tool, args) {
+			err = refused
+		} else {
+			text, err = req.Browser(ctx, tool, args)
+			if err != nil {
+				err = refused
+			}
+		}
+	} else if strings.HasPrefix(tool, "workspace_") {
+		text, err = files.invoke(ctx, req, tool, args)
+	} else if req.Services != nil {
+		text, err = req.Services.Call(ctx, tool, args)
+	} else {
+		err = unavailable
+	}
+	if err != nil {
+		text = err.Error()
+	}
+	if len(text) > 1<<20 {
+		text = "Result exceeds the safe output limit. Do not replay the operation."
+		err = invalid
+	}
+	return text, err
 }

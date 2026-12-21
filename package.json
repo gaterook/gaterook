@@ -23,6 +23,7 @@
     "start": "node desktop/scripts/dev.mjs",
     "dev:ui": "npm run dev -w ui --",
     "build:v3": "npm run sync-assets -w ui && npm run build:v3 -w ui && node scripts/workspace.mjs",
+    "run:v3": "npm run build:v3 && npm run start:v3",
     "start:v3": "node scripts/start-workspace.mjs",
     "test:v3": "cd backend && go test ./...",
     "inspect:v3": "cd backend && go run ./cmd/gaterook-inspect"

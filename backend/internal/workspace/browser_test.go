@@ -28,7 +28,7 @@ func syntheticAccess(t *testing.T) (*Service, *turn, context.Context) {
 	t.Cleanup(cancel)
 	live := &turn{cancel: cancel}
 	s := &Service{DB: db, turns: map[string]*turn{"run": live}}
-	st := state{Connected: map[string]bool{"codex": true}, Runs: []run{{summary: summary{ID: "run", Agent: "codex", Status: "Running"}, Session: "verified"}}}
+	st := state{Bindings: map[string]string{"codex": "fixture-account"}, Connected: map[string]bool{"codex": true}, Runs: []run{{summary: summary{ID: "run", Agent: "codex", Status: "Running"}, Session: "verified"}}}
 	if err := db.Put("state", 0, st); err != nil {
 		t.Fatal(err)
 	}

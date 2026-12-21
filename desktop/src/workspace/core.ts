@@ -128,7 +128,14 @@ export class Core {
   call(method: keyof typeof methods, input: object) {
     if (this.closed || this.pending.size >= 32) throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
-    const ms = method === 'agent.connect' ? 200000 : 45000;
+    const ms =
+      method === 'private.migration.transfer'
+        ? 235000
+        : method === 'agent.connect'
+          ? 200000
+          : method === 'private.agent.install'
+            ? 120000
+            : 45000;
     this.write({
       id,
       method,
