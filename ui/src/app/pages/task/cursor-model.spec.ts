@@ -8,6 +8,8 @@ describe('Cursor model display', () => {
     expect(cursorModelLabel(id)).toBe('Gemini 4 Neon');
     expect(cursorModelLabel(id, id)).toBe('Gemini 4 Neon');
     expect(cursorModelLabel(id, 'gemini-4-neon (300k, high)')).toBe('Gemini 4 Neon');
+    expect(cursorModelLabel(id, 'Gemini Neon')).toBe('Gemini 4 Neon');
+    expect(cursorModelLabel('gemini-7.12-carbon[]', 'Gemini Carbon')).toBe('Gemini 7.12 Carbon');
     expect(cursorModelLabel('default[]')).toBe('Auto');
   });
 

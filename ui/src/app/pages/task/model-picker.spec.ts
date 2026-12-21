@@ -224,6 +224,29 @@ describe('Account model picker', () => {
     expect(rows().slice(5)).toEqual(['claude-opus-6-9-20261001', 'sonnet', 'unrelated']);
   });
 
+  it('orders the newest Cursor releases by family and keeps all other models in search and Other models', () => {
+    const expected = [
+      'grok-5.10', 'claude-fable-7-1', 'claude-opus-8', 'gpt-7.10-astra', 'gpt-7-sol',
+      'gemini-5-neon', 'gemini-5.1-carbon', 'composer-4', 'deepseek-v5-flash',
+    ];
+    const more = [
+      'gemini-5-hydrogen', 'gpt-7.9-astra', 'grok-5.9', 'gemini-5-carbon', 'gpt-6.9-sol',
+      'claude-fable-6-12', 'claude-opus-7-9', 'gemini-4-neon', 'kimi-k4', 'grok-5.10[fast=true]',
+    ];
+    const { trigger, fixture, update, rows, others, click, type } = render(
+      more.concat([...expected].reverse()).map(id => ({ id, label: id })),
+    );
+    update('agent', 'cursor');
+    fixture.detectChanges();
+    click(trigger);
+    expect(rows()).toEqual(['', ...expected]);
+    type('hydrogen');
+    expect(rows()).toEqual(['gemini-5-hydrogen']);
+    type('');
+    click(others()!);
+    expect(rows()).toEqual(['', ...expected, ...more]);
+  });
+
   it('offers one Cursor variant per family and uses preferences within the newest version', () => {
     const { trigger, fixture, update, rows, others, click } = render([
       { id: 'auto', label: 'Auto', favorite: true },

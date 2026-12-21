@@ -28,7 +28,7 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 
 In a new chat or task, open **Default model** next to the connected app. Search by name or ID, or open **Other models** to see the full catalog. Use the arrow keys and Enter to select a match. Choose **Default** to let the runner decide.
 
-Cursor shows the newest available version of each model family first. The list includes settings that distinguish variants. **Fast mode** switches between available speeds while keeping the other settings. **Effort** lists the levels the runner offers for the selected model.
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** and search include older releases and all other variants. **Fast mode** switches between available speeds while keeping the other settings. **Effort** lists the levels the runner offers for the selected model.
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
