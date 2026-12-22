@@ -7,7 +7,7 @@ GateRook lives in a single application source tree: a Go core, an Electron app a
 | `package.json`, `package-lock.json`, `.nvmrc` | Application version, Node toolchain, workspace dependencies, and local commands |
 | `.gitattributes` | Portable source line endings and exact-byte preservation of the GateRook 2 database schema |
 | `backend/cmd/` | The core that the app starts, and the tools that inspect, export, import and rehearse a migration |
-| `backend/internal/` | Agents and their protocols, Git checkouts, the GRAI client, trackers, the encrypted store, the private desktop transport, migration, and the workspace that orchestrates them |
+| `backend/internal/` | Agents and their protocols, Git checkouts, the programs that they need, GitHub through its command line tool, the GRAI client, trackers, the encrypted store, the private desktop transport, migration, and the workspace that orchestrates them |
 | `backend/contracts/` | Acceptance inputs and the migration contracts, checked by tests |
 | `desktop/src/workspace/` | Electron main and preload: windows, reviews, the run browser, sign-in and the core's process |
 | `desktop/src/main/`, `desktop/src/preload/`, `desktop/src/shared/` | Modules that they use: the app protocol, browser profiles and cookies, run windows and computer use |

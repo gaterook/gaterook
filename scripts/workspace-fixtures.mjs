@@ -869,7 +869,7 @@ function install({
     },
     "repository.origins": async ({ ids }) => ({
       value: Object.fromEntries(
-        ids.map((id) => [id, "acme/" + state.folders[id]]),
+        ids.map((id) => [id, "acme/" + id.slice("folder-".length)]),
       ),
     }),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),

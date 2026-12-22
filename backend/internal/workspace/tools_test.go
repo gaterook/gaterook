@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,7 +73,11 @@ func TestSignInToGitHubOutlivesARequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat("/proc/" + strings.TrimSpace(string(id))); err == nil {
+		pid, err := strconv.Atoi(strings.TrimSpace(string(id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if syscall.Kill(pid, 0) == nil {
 			t.Fatal("the program goes on")
 		}
 		if _, err := call(t.Context(), "private.github.finish"); !errors.Is(err, stale) {
