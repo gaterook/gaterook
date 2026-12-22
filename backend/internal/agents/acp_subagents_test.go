@@ -106,18 +106,18 @@ func TestCursorSubagents(t *testing.T) {
 	call := func(id, tool string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"title":"gaterook: call_tool","kind":"other","status":"pending","rawInput":{"providerIdentifier":"gaterook","toolName":"call_tool","args":{"tool":%q}}}`, id, tool)
 	}
-	const spawned = `{"sessionUpdate":"subagent_spawned","subagentSessionId":%q,"name":"explore","task":%q,"capabilities":{},"_meta":{"cursor":{"toolCallId":"task","agentId":%q}}}`
+	const spawned = `{"sessionUpdate":"subagent_spawned","subagentSessionId":%q,"name":"explore","task":%q,"capabilities":{},"_meta":{"cursor":{"toolCallId":%q,"agentId":%q}}}`
 	const ended = `{"sessionUpdate":"subagent_state_update","subagentSessionId":%q,"state":%q,"_meta":{"cursor":{"toolCallId":"task","agentId":%q}}}`
 
 	w.says(
 		acpUpdates("main",
-			`{"sessionUpdate":"tool_call","toolCallId":"task","title":"Task: Read the tests","kind":"other","status":"pending","rawInput":{"_toolName":"task","prompt":"Read","description":"Read the tests"}}`,
-			fmt.Sprintf(spawned, "a", "Read the tests", "a"),
-			fmt.Sprintf(spawned, "b", "", "b"),
+			`{"sessionUpdate":"tool_call","toolCallId":"task","title":"Task: Read the tests","kind":"other","status":"pending","rawInput":{"_toolName":"task","prompt":"Read them all","description":"Read the tests"}}`,
+			fmt.Sprintf(spawned, "a", "Read them all", "task", "a"),
+			fmt.Sprintf(spawned, "b", "", "untold", "b"),
 			call("m1", "main_query")),
 		acpUpdates("a", acpText("I look "), acpText("around."), call("a1", "sql_query"),
 			`{"sessionUpdate":"usage_update","used":7,"size":10}`,
-			fmt.Sprintf(spawned, "c", "Read the inner ones", "c")),
+			fmt.Sprintf(spawned, "c", "Read the inner ones", "untold", "c")),
 		acpUpdates("b", call("b1", "sql_query"), call("b2", "")),
 		// A subagent's tool call is confirmed in the session of the main agent.
 		acpAsks(1, "main", "a1", "gaterook: call_tool"),
@@ -168,7 +168,7 @@ func TestCursorSubagents(t *testing.T) {
 		acpUpdates("a", fmt.Sprintf(ended, "c", "failed", "c")),
 		acpUpdates("main", fmt.Sprintf(ended, "a", "completed", "a"), fmt.Sprintf(ended, "b", "disconnected", "b"), acpText("Started again."),
 			// The same subagent gets more to do.
-			fmt.Sprintf(spawned, "a.2", "Read once more", "a")),
+			fmt.Sprintf(spawned, "a.2", "Read once more", "again", "a")),
 		acpUpdates("a.2", acpText("Still two.")),
 		acpUpdates("main", fmt.Sprintf(ended, "a.2", "completed", "a"), acpText(" Done.")),
 		acpEnd)

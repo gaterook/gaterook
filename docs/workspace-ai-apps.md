@@ -64,7 +64,7 @@ An agent can give parts of its work to subagents. They appear in **Details** bes
 | --- | --- | --- |
 | Codex | Name, steps, answer and result | Yes |
 | Claude Desktop | Description, steps, answer and result. A workflow of Ultracode is one entry with the steps of all its helpers | Yes |
-| Cursor | Task, steps, answer and result | No |
+| Cursor | Description, steps, answer and result | No |
 | Antigravity | Role, steps, answer and result | No |
 | GitHub Copilot | Description, steps, answer and result | No |
 
