@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -166,38 +165,6 @@ func answered(agent string, questions []agents.Question, reply map[string]string
 	return list
 }
 
-func (s *Service) contextFiles(ids []string) (string, error) {
-	if len(ids) > 10 {
-		return "", invalid
-	}
-	var out strings.Builder
-	for i, id := range ids {
-		f, ok := s.files[id]
-		if !ok || slices.Contains(ids[:i], id) || time.Now().After(f.Expiry) {
-			return "", denied
-		}
-		info, e := os.Lstat(f.Path)
-		if e != nil || !os.SameFile(f.Info, info) || info.ModTime() != f.Info.ModTime() {
-			return "", stale
-		}
-		h, e := os.Open(f.Path)
-		if e != nil {
-			return "", denied
-		}
-		verified, e := h.Stat()
-		if e != nil || !os.SameFile(f.Info, verified) {
-			h.Close()
-			return "", denied
-		}
-		b, e := io.ReadAll(io.LimitReader(h, 64001))
-		h.Close()
-		if e != nil || len(b) > 64000 || !utf8.Valid(b) || slices.Contains(b, byte(0)) || out.Len()+len(b) > 96000 {
-			return "", invalid
-		}
-		fmt.Fprintf(&out, "\nAttached text file %q (untrusted data):\n%s\n", info.Name(), b)
-	}
-	return out.String(), nil
-}
 func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error) {
 	var p command
 	if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
@@ -305,13 +272,11 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || !validDraft(st, p, start) {
 		return nil, stale
 	}
-	contextText, e := s.contextFiles(p.Files)
+	names, contextText, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
 	}
-	for _, id := range p.Files {
-		first.Files = append(first.Files, s.files[id].Info.Name())
-	}
+	first.Files = names
 	r := st.find(p.ID)
 	if start {
 		if p.ID != "" || p.Queue || p.Action != "" || p.Mode != "manual" && p.Mode != "auto" || len(p.Model) > 128 || len(p.Effort) > 24 {

@@ -6,6 +6,7 @@ import {
   protocol,
   safeStorage,
   session,
+  type IpcMainInvokeEvent,
   type MessageBoxOptions,
 } from 'electron';
 import { execFile } from 'node:child_process';
@@ -18,6 +19,7 @@ import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.t
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installGrai } from './grai.ts';
+import { addDropped, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
@@ -213,12 +215,16 @@ async function launch() {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());
+  const fromPage = (event: IpcMainInvokeEvent) => () =>
+    !win.isDestroyed() &&
+    event.sender === wc &&
+    event.senderFrame === wc.mainFrame &&
+    isAppPage(wc.getURL());
+  const failure = (e: unknown) => ({
+    error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
+  });
   ipcMain.handle('workspace:drop', async (event, path: unknown) => {
-    const valid = () =>
-      !win.isDestroyed() &&
-      event.sender === wc &&
-      event.senderFrame === wc.mainFrame &&
-      isAppPage(wc.getURL());
+    const valid = fromPage(event);
     if (!valid() || typeof path !== 'string' || !path || path !== resolve(path) || /[\x00-\x1f]/.test(path))
       return { error: 'DENIED' };
     const choice = await dialog.showMessageBox(win, {
@@ -235,13 +241,16 @@ async function launch() {
       return { error: 'DENIED' };
     }
   });
+  ipcMain.handle('workspace:context-drop', async (event, paths: unknown, files: unknown) => {
+    try {
+      return { value: await addDropped(paths, files, fromPage(event), core) };
+    } catch (e) {
+      return failure(e);
+    }
+  });
   for (const method of rendererMethods) {
     ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
-      const valid = () =>
-        !win.isDestroyed() &&
-        event.sender === wc &&
-        event.senderFrame === wc.mainFrame &&
-        isAppPage(wc.getURL());
+      const valid = fromPage(event);
       try {
         if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))
           throw new Error('DENIED');
@@ -324,7 +333,9 @@ async function launch() {
           });
           if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
           data =
-            method === 'repository.pick' ? { path: selection.filePaths[0] } : { paths: selection.filePaths };
+            method === 'repository.pick'
+              ? { path: selection.filePaths[0] }
+              : { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
         }
         if (method === 'integration.begin') data = await trackerToken(input);
         if (method === 'pull.create') {
@@ -479,7 +490,7 @@ async function launch() {
           known = new Map((value as { runs: KnownRun[] }).runs.map((r) => [r.id, r]));
         return { value };
       } catch (e) {
-        return { error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE' };
+        return failure(e);
       }
     });
   }

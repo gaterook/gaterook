@@ -239,6 +239,17 @@
       >
     }
     <!-- The form of an open ticket uses the same ids. The dialog comes first, so its labels find its own fields. -->
+    @defer (when attaching; prefetch on idle) {
+      @if (attaching) {
+        <gw-add-context
+          [attached]="files"
+          [link]="contextLink"
+          (added)="attach($event)"
+          (linked)="open('Select a task')"
+          (dismiss)="attaching = false"
+        />
+      }
+    }
     @defer (when creating; prefetch on idle) {
       @if (creating; as origin) {
         <gw-new-ticket
@@ -1552,7 +1563,7 @@
         <ul class="gw-tag-list gw-composer__added" aria-label="Context">
           @for (f of files; track f.id) {
             <li class="gw-tag"
-              ><svg lucideIcon="file-text" class="gw-icon gw-icon--sm"></svg
+              ><svg [lucideIcon]="fileIcon(f.name)" class="gw-icon gw-icon--sm"></svg
               ><bdi class="gw-tag__label" [title]="f.name">{{ f.name }}</bdi
               ><button
                 type="button"
@@ -1586,9 +1597,10 @@
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
             aria-label="Add context"
-            title="Add text files"
-            [disabled]="busy || files.length >= 10"
-            (click)="attach()"
+            aria-haspopup="dialog"
+            title="Add context"
+            [disabled]="busy"
+            (click)="attaching = true"
             ><svg lucideIcon="plus" class="gw-icon"></svg
           ></button>
           <span class="gw-divider gw-divider--vertical"></span>

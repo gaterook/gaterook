@@ -19,6 +19,7 @@ const errors: Record<string, string> = {
   INVALID_INPUT: 'Check the selected values and try again.',
   AUTH_REQUIRED: 'Reconnect this account in Settings.',
   LIMIT: 'The response is too large. Narrow the selection.',
+  FILE_CHANGED: 'An attached file changed or its access expired. Remove it from the message, then add it again.',
   SOURCE_BUSY: 'Close GateRook 2 and inspect the source again.',
   LEGACY_UNLOCK_REQUIRED: 'Unlock the GateRook 2 profile in the system keychain and try again.',
   GRAI_UPGRADE_REQUIRED:

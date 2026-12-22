@@ -1,9 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { FileDrop } from './context.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { isRunnerButton, RunnerClick } from './runner-click.ts';
 
 const clicks = new RunnerClick();
 window.addEventListener('click', (event) => clicks.capture(event), true);
+const drops = new FileDrop();
+window.addEventListener('drop', (event) => drops.capture(event), true);
 
 contextBridge.exposeInMainWorld('workspaceTitlebar', true);
 if (process.platform !== 'darwin') {
@@ -18,6 +21,13 @@ contextBridge.exposeInMainWorld(
     [
       'repository.drop',
       ({ file }: { file: File }) => ipcRenderer.invoke('workspace:drop', webUtils.getPathForFile(file)),
+    ],
+    [
+      'context.drop',
+      ({ files }: { files: readonly string[] }) => {
+        const paths = drops.take().map((file) => webUtils.getPathForFile(file));
+        return ipcRenderer.invoke('workspace:context-drop', paths, files);
+      },
     ],
     ...rendererMethods.map((method) => [
       method,

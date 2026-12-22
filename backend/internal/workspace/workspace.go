@@ -7,13 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -670,43 +668,4 @@ func (s *Service) admitTaskDraft(st *state, ticket string, size int) error {
 		return errors.New("LIMIT")
 	}
 	return nil
-}
-
-type attachment struct {
-	Path   string
-	Info   os.FileInfo
-	Expiry time.Time
-}
-
-func (s *Service) pick(raw json.RawMessage) (any, error) {
-	var p struct{ Paths []string }
-	if ipc.Decode(raw, &p) != nil || len(p.Paths) > 10 {
-		return nil, invalid
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, f := range s.files {
-		if time.Now().After(f.Expiry) {
-			delete(s.files, id)
-		}
-	}
-	if len(s.files) > 100 {
-		return nil, busy
-	}
-	list := []any{}
-	for _, path := range p.Paths {
-		info, e := os.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 64000 {
-			return nil, invalid
-		}
-		id := rand.Text()
-		for key, f := range s.files {
-			if os.SameFile(f.Info, info) {
-				id = key
-			}
-		}
-		s.files[id] = attachment{path, info, time.Now().Add(30 * time.Minute)}
-		list = append(list, map[string]any{"id": id, "name": info.Name(), "size": info.Size()})
-	}
-	return list, nil
 }

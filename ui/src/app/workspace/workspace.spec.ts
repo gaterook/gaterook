@@ -1403,6 +1403,44 @@ describe('Workspace', () => {
     expect(root.draft.text).toBe('Keep my text');
     expect(root.error).toContain('Draft not saved');
   });
+  it('adds files in a window, returns to the message and says when one of them changed', async () => {
+    const file = { id: 'f1', name: 'notes.md', size: 10 };
+    window.workspace!['context.pick'] = async () => ({ value: { files: [file], refused: [] } });
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host = fixture.nativeElement as HTMLElement;
+    document.body.append(host);
+    await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+    const press = (selector: string) =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        const button = host.querySelector<HTMLButtonElement>(selector + ':enabled');
+        expect(button).not.toBeNull();
+        button!.click();
+      });
+    root.append('Read the notes');
+    await press('[aria-label="Add context"]');
+    await press('dialog[open] #files');
+    expect(root.files).toEqual([]);
+    await press('dialog[open] #context-add');
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-composer__added')?.textContent).toContain('notes.md');
+    expect(host.querySelector('dialog[open]')).toBeNull();
+
+    send.mockImplementationOnce(async () => ({ error: 'FILE_CHANGED' }) as never);
+    await root.send();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ files: ['f1'] }));
+    expect(root.error).toContain('An attached file changed');
+    expect(root.files).toEqual([file]);
+
+    // The window belongs to this page's message.
+    await press('[aria-label="Add context"]');
+    history.replaceState(null, '', '#tasks');
+    root.route();
+    expect(root.attaching).toBe(false);
+    host.remove();
+  });
   it('never sends an attachment-only draft, an unresolved task or a repeated Enter', async () => {
     const root = await setup();
     root.files = [{ id: 'f', name: 'file', size: 10 }];

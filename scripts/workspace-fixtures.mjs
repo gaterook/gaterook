@@ -58,6 +58,13 @@ const views = {
     ready: ".studio-brief .studio-loading",
   },
   "new-run-populated": { task: "ORD-485", query: "", ready: "#prompt" },
+  "add-context-populated": {
+    task: "ORD-485",
+    query: "",
+    ready: "#prompt",
+    press: "Add context",
+    opens: "dialog[open] #files",
+  },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
   // The desktop draws the page itself, so the app leaves its place empty here.
   "browser-populated": {

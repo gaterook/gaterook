@@ -24,6 +24,8 @@ import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { AddContext } from './add-context';
+import { fileIcon } from './file-view';
 import { request } from './client';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
@@ -113,6 +115,7 @@ const permissions = [
   templateUrl: './workspace.html',
   imports: [
     AccessBanner,
+    AddContext,
     AgentMark,
     DiffStats,
     GwMenu,
@@ -167,6 +170,7 @@ export class Workspace {
   readonly agentName = agentName;
   readonly runPath = runPath;
   readonly plural = plural;
+  readonly fileIcon = fileIcon;
   readonly encode = encodeURIComponent;
   readonly filters = ['All', 'Needs you', 'Running', 'In review'];
   readonly reviews = inject(RunReviews);
@@ -202,6 +206,8 @@ export class Workspace {
   choosing = false;
   history: string[] = [];
   panel = false;
+  /** The window that adds files to the message is open. */
+  attaching = false;
   /** The window for a new ticket, while it is open. */
   creating?: TicketOrigin;
   /** A message such as "create a ticket" opened that window. */
@@ -1039,6 +1045,7 @@ export class Workspace {
   route() {
     if (!this.state) return;
     this.close();
+    this.attaching = false;
     this.creating = undefined;
     this.panel = false;
     this.browserAsked = false;
@@ -1682,14 +1689,16 @@ export class Workspace {
       this.selectIssue(matches[0]);
     }
   }
-  attach() {
-    const files = this.files;
-    void this.attempt(async () => {
-      const batch = await request<Attachment[]>('context.pick');
-      const merged = [...new Map([...files, ...batch].map((f) => [f.id, f])).values()];
-      if (merged.length > 10) throw Error('Select up to ten files.');
-      files.splice(0, files.length, ...merged);
-    });
+  /** The window for files can also open the one for a task, where a message can still get one. */
+  get contextLink() {
+    if (this.run || this.page === 'task' || this.choosing || !this.tickets.bindings().length) return '';
+    if (this.draft.ticket) return 'Change linked task';
+    const systems = this.tickets.bindings().map((b) => (b.provider === 'jira' ? 'Jira' : 'GitHub'));
+    return `Link a ${systems.join(' or ')} issue`;
+  }
+  attach(files: readonly Attachment[]) {
+    this.files.splice(0, this.files.length, ...files);
+    this.focus();
   }
   enter(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {

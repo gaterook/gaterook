@@ -1,0 +1,104 @@
+<dialog
+  class="gw-dialog gw-dialog--md"
+  gwDialog
+  [gwDialogStatic]="!!pending().length"
+  aria-labelledby="context-title"
+  (closed)="dismiss.emit()"
+>
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="context-title">Add context</h2>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="studio-context gw-stack gw-stack--sm">
+        <div
+          class="gw-file-drop"
+          [attr.data-state]="over() ? 'dragover' : error() ? 'error' : 'idle'"
+          (dragenter)="drag($event)"
+          (dragover)="drag($event)"
+          (dragleave)="leave($event)"
+          (drop)="drop($event)"
+        >
+          <button
+            type="button"
+            class="gw-file-drop__input"
+            id="files"
+            autofocus
+            aria-label="Choose files"
+            aria-describedby="context-hint context-error"
+            [disabled]="!room()"
+            (click)="choose()"
+          ></button>
+          <span class="gw-file-drop__icon"
+            ><svg class="gw-icon gw-icon--lg" lucideIcon="paperclip"></svg
+          ></span>
+          <span class="gw-file-drop__title"
+            >Drop files here or <span class="gw-fg-link">browse files</span></span
+          >
+          <span class="gw-file-drop__hint" id="context-hint" role="status">{{ hint() }}</span>
+        </div>
+        <p class="gw-text-small gw-fg-danger" role="alert" id="context-error" [hidden]="!error()">
+          {{ error() }}
+        </p>
+        @if (pending(); as list) {
+          @if (list.length) {
+            <ul id="context-files" aria-label="Selected files">
+              @for (file of list; track file.id) {
+                <li>
+                  <svg class="gw-icon gw-fg-secondary" [lucideIcon]="fileIcon(file.name)"></svg>
+                  <bdi class="gw-text-small gw-truncate" [title]="file.name">{{ file.name }}</bdi>
+                  <span class="gw-text-caption gw-tabular gw-fg-muted">{{
+                    fileSize(file.size)
+                  }}</span>
+                  <button
+                    type="button"
+                    class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                    [attr.aria-label]="'Remove ' + file.name"
+                    (click)="remove(file.id)"
+                  >
+                    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+                  </button>
+                </li>
+              }
+            </ul>
+          } @else if (link()) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--ghost"
+              id="context-link"
+              aria-haspopup="dialog"
+              (click)="openLink()"
+            >
+              <svg class="gw-icon" lucideIcon="link-2"></svg>{{ link()
+              }}<svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="chevron-right"></svg>
+            </button>
+          }
+        }
+      </div>
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <span class="studio-ticket-extra gw-text-caption gw-fg-muted"
+      ><svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>Files stay on this computer until
+      you send</span
+    >
+    <button type="button" class="gw-btn" (click)="close()">Cancel</button>
+    <button
+      type="button"
+      class="gw-btn gw-btn--primary"
+      id="context-add"
+      [disabled]="!pending().length"
+      (click)="add()"
+    >
+      {{ action() }}
+    </button>
+  </footer>
+</dialog>
