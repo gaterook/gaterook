@@ -16,6 +16,8 @@ func TestAccountProfiles(t *testing.T) {
 	extra := App{ID: "cursor", Extra: true, Ready: true, Account: "second@example.org", Binding: extraBinding + "second"}
 	same := managed
 	same.Account = local.Account
+	unconfirmed, signedOut := App{ID: "cursor", Local: true, Installed: true}, App{ID: "cursor", Local: true, Installed: true, signedOut: true}
+	offline := App{ID: "cursor", Installed: true}
 	for _, tc := range []struct {
 		name, binding         string
 		managed, local, extra App
@@ -30,10 +32,15 @@ func TestAccountProfiles(t *testing.T) {
 		{"offer second workspace", "", managed, App{}, separate, managed, separate},
 		{"restore workspace while CLI missing", extra.Binding, managed, App{}, extra, extra, managed},
 		{"avoid signed-out CLI", "", empty, App{Local: true}, App{}, empty, App{}},
+		{"keep an unconfirmed CLI account", local.Binding, empty, unconfirmed, App{}, unconfirmed, empty},
+		{"keep it without a network", local.Binding, offline, unconfirmed, App{}, unconfirmed, App{}},
+		{"sign in after the CLI signed out", local.Binding, empty, signedOut, App{}, empty, App{}},
+		{"no CLI account before the first connection", "", empty, unconfirmed, App{}, empty, App{}},
+		{"no CLI account for a workspace connection", managed.Binding, empty, unconfirmed, App{}, empty, App{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := chooseProfiles(tc.binding, tc.managed, tc.local, tc.extra)
-			if result.Binding != tc.primary.Binding || result.CanSignIn != tc.primary.CanSignIn ||
+			if result.Binding != tc.primary.Binding || result.CanSignIn != tc.primary.CanSignIn || result.Local != tc.primary.Local ||
 				(result.Alternate == nil) != (tc.other.ID == "") || result.Alternate != nil && (result.Alternate.Binding != tc.other.Binding || result.Alternate.Extra != tc.other.Extra || result.Alternate.Local != tc.other.Local || result.Alternate.CanSignIn != tc.other.CanSignIn || result.Alternate.Alternate != nil) {
 				t.Fatal("unexpected primary or alternate account")
 			}

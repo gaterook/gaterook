@@ -4,7 +4,7 @@ When the [v3 workspace](workspace.md) starts, each verified runner becomes avail
 
 In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. To continue an existing conversation, return to its original account or [let another one take over](#change-the-agent-of-a-conversation). Cancelling sign-in keeps the current account.
 
-If a runner needs a browser login, **Sign in** starts it explicitly. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
+If a runner needs a browser login, **Sign in** starts it explicitly. It also comes first for a connected app that lost its login, with **Disconnect** beside it. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
 
 GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
 
@@ -18,7 +18,7 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 | Antigravity | Antigravity CLI 1.5.25 | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
 | GitHub Copilot | GitHub Copilot CLI 1.0.129 | GitHub Copilot app, signed CLI, signed-in GitHub.com account reported by the runner |
 
-**CLI not found** means the desktop application is present but its command line runner could not be located. **Check CLI** means the runner or its protocol could not be verified. **Sign in** indicates that the runner needs an account. **Connected** requires a matching verified account.
+**CLI not found** means the desktop application is present but its command line runner could not be located. **Check CLI** means the runner or its protocol could not be verified. **Sign in** indicates that the runner needs an account. **Check account** means that the runner did not confirm its account, for example without a network. The app stays connected to that account. Choose **Scan again** to repeat the check. **Connected** requires a matching verified account.
 
 Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
 

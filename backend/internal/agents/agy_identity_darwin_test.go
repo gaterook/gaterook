@@ -8,7 +8,10 @@ import (
 	"testing"
 )
 
+// The report before the account used anything, and one afterwards: the CLI adds a table and descriptions.
 const agyUsage = `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Example","description":"Quota","buckets":[]}]}},"duration_seconds":0.5,"response":"","conversation_id":"","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0}}`
+
+const agyUsed = `{"status":"SUCCESS","command":{"name":"usage","data":{"description":"Models share a weekly limit.","groups":[{"name":"First","description":"Models in this group: One, Two","buckets":[{"id":"first-weekly","name":"Weekly Limit Remaining","remaining_fraction":0.75,"reset_time":"2026-12-28T00:00:00Z","window":"weekly"}]},{"name":"Second","description":"","buckets":[]}]}},"duration_seconds":0.5,"response":"First\tWeekly Limit Remaining\t75%\t2026-12-28T00:00:00Z\n","conversation_id":"","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0}}`
 
 func TestAgyIdentityRequiresCompleteUsage(t *testing.T) {
 	root, source, _ := localAuthFixture(t, "antigravity")
@@ -25,13 +28,31 @@ func TestAgyIdentityRequiresCompleteUsage(t *testing.T) {
 	if id, err := agyIdentity(dir, gen, []byte(valid)); err != nil || id != "dev@example.com" {
 		t.Fatal("consistent provider email was lost")
 	}
+	// What the account used and how the CLI words it never change who is signed in.
+	before, err := agyIdentity(dir, gen, []byte(agyUsage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		agyUsed, strings.Replace(agyUsed, `"response":"First`, `"response":"Please sign in to another plan. First`, 1),
+		strings.Replace(agyUsed, `"response"`, `"later_field":{"list":[1]},"response"`, 1),
+	} {
+		if id, err := agyIdentity(dir, gen, []byte(raw)); err != nil || id != before {
+			t.Fatal("a report about used limits ended the sign-in", err)
+		}
+	}
+	if id, err := agyIdentity(dir, gen, []byte(withIdentity(`"account":{"email":"dev@example.com","plan":"Example"}`))); err != nil || id != "dev@example.com" {
+		t.Fatal("the plan of an account hid its email")
+	}
 	for _, raw := range []string{
 		`{}`, `{"status":"SUCCESS"}`, agyUsage + agyUsage,
 		strings.Replace(agyUsage, "SUCCESS", "FAILED", 1),
 		strings.Replace(agyUsage, `"name":"usage"`, `"name":"login"`, 1),
 		strings.Replace(agyUsage, `"input_tokens":0`, `"input_tokens":null`, 1),
 		strings.Replace(agyUsage, `"buckets":[]`, `"buckets":null`, 1),
-		strings.Replace(agyUsage, `"Quota"`, `""`, 1),
+		strings.Replace(agyUsage, `"Example"`, `" "`, 1),
+		strings.Replace(agyUsage, `"conversation_id":""`, `"conversation_id":"started"`, 1),
+		strings.Replace(agyUsed, `"remaining_fraction"`, `"id":"second","remaining_fraction"`, 1),
 		withIdentity(`"email":"one@example.com","account":{"email":"two@example.com"}`),
 		withIdentity(`"email":"one@example.com","Email":"two@example.com"`),
 		withIdentity(`"account":null`), withIdentity(`"user":{}`), withIdentity(`"email":""`),

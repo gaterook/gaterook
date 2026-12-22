@@ -309,6 +309,11 @@ func (p providerSpec) current(ctx context.Context, dir, known string, ask func()
 
 func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (string, error) {
 	if safeACPProfile(dir) != nil {
+		if usesCLIAccount(dir) {
+			if _, err := localAuth(dir, p.id); errors.Is(err, os.ErrNotExist) {
+				return "", acpLogin
+			}
+		}
 		return "", identityUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -895,8 +895,12 @@ export class Workspace {
     if (!a.ready && a.runner) return a.desktop || a.id === 'codex' ? 'Check account' : 'Check app';
     return 'Detected';
   }
+  /** A connected app that needs its account again. That comes first, and Disconnect stays beside it. */
+  lapsed(a: Agent) {
+    return !!this.state?.connected[a.id] && (!!a.reconnect || a.canSignIn);
+  }
   primaryAction(a: Agent) {
-    if (this.state?.connected[a.id] && !a.reconnect) return 'disconnect';
+    if (this.state?.connected[a.id] && !this.lapsed(a)) return 'disconnect';
     return a.installed && (a.ready || a.canSignIn) ? 'connect' : 'locate';
   }
   actionLabel(a: Agent) {

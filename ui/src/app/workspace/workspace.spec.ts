@@ -1081,6 +1081,40 @@ describe('Workspace', () => {
     expect(details({ local: true, reconnect: true, reason })).toEqual(['Signed in locally as dev@acme.example', reason]);
     expect(details({ ready: false, runnerIssue: 'unverified', reason: 'Locate a signed copy.' })).toEqual(['Locate a signed copy.']);
   });
+  it('offers the sign-in first when a connected app is signed out, and names an account it could not check', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { cursor: true };
+    const lost = { ...separate, connected: true };
+    const { root, fixture, host } = await composerWith([lost]);
+    const row = () => host.querySelector<HTMLElement>('[data-ai-app="cursor"]')!;
+    const shown = () => [row().querySelector('.gw-status')!.textContent!.trim(),
+      row().querySelector('.gw-card__description')!.textContent,
+      ...Array.from(row().querySelectorAll('button'), (b) => [b.textContent!.trim(), b.dataset['agentAction']])];
+    const signIn = vi.fn(async () => {
+      window.workspace!['agent.list'] = async () => ({ value: [{ ...cursor, connected: true }] });
+      return { value: { ...cursor, connected: true } };
+    });
+    window.workspace!['agent.connect'] = signIn;
+    expect(shown()).toEqual(['Sign in', 'Sign in to start using this app.', ['Disconnect', undefined], ['Sign in', 'connect']]);
+    const [leave, main] = Array.from(row().querySelectorAll('button'));
+    leave.click();
+    fixture.detectChanges();
+    expect(host.querySelector('dialog[open]')?.getAttribute('aria-label')).toBe('Disconnect Cursor?');
+    root.close();
+    main.click();
+    await vi.waitFor(() => expect(root.appActions.size).toBe(0));
+    fixture.detectChanges();
+    expect(signIn).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+    expect(shown()).toEqual(['Connected', cursor.account + ' account', ['Disconnect', undefined]]);
+
+    // The account of the CLI is signed in, but nobody could ask it. A second sign-in is only the other way.
+    const reason = 'The runner did not confirm the current account. Check its sign-in and scan again.';
+    const unconfirmed = { ...localCursor, account: '', ready: false, connected: true, reason, alternate: separate };
+    window.workspace!['agent.list'] = async () => ({ value: [unconfirmed] });
+    await root.rescan();
+    fixture.detectChanges();
+    expect(shown()).toEqual(['Check account', reason, ['Sign in with another account', 'switch'], ['Disconnect', undefined]]);
+  });
   it('tells what a scan has brought until something else changes, and keeps the focus on its button', async () => {
     history.replaceState(null, '', '#settings/apps');
     snapshot.connected = { cursor: true };
