@@ -33,6 +33,8 @@ export interface RepoChanges {
   readonly head: string;
   readonly direct: boolean;
   readonly merged: boolean;
+  /** The branch that received the work. */
+  readonly into?: string;
   readonly dirty: boolean;
   readonly digest: string;
   readonly truncated: boolean;
@@ -228,6 +230,7 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       head: row.head,
       direct: row.direct,
       merged: row.merged,
+      into: row.into,
       dirty: row.dirty,
       digest: review.diff.digest,
       truncated: review.diff.truncated,

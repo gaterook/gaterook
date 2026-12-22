@@ -88,7 +88,7 @@
       }
     </div>
     @if (repo.merged) {
-      <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.base }}.</p>
+      <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.into ?? repo.base }}.</p>
     }
     @if (why) {
       <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">

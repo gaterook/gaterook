@@ -120,7 +120,7 @@ async function trackerToken(args: Record<string, unknown>) {
 interface KnownRun {
   id: string;
   title: string;
-  checkouts: { name: string; base: string; direct: boolean }[] | null;
+  checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
 }
 async function launch() {
   const credentials = await key();
@@ -465,10 +465,19 @@ async function launch() {
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
         if (method === 'review.execute') {
+          const run = known.get(String(input['id']));
+          const checkout = run?.checkouts?.find((c) => c.id === input['folder']);
+          const target = input['target'];
+          if (!run || !checkout || typeof target !== 'string' || !target || target.length > 250)
+            throw new Error('INVALID_INPUT');
           const answer = await dialog.showMessageBox(win, {
-            message: 'Fast-forward the original checkout to the reviewed commit?',
-            detail: String(input['id'] ?? '').slice(0, 80),
-            buttons: ['Cancel', 'Continue'],
+            message: 'Merge the reviewed commits into ' + JSON.stringify(target) + '?',
+            detail: [
+              run.title,
+              JSON.stringify(checkout.name) + ' · ' + JSON.stringify(checkout.branch),
+              'A branch with newer work gets a merge commit. Nothing is pushed.',
+            ].join('\n'),
+            buttons: ['Cancel', 'Merge'],
             defaultId: 0,
             cancelId: 0,
           });

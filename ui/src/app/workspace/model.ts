@@ -24,6 +24,8 @@ export interface Checkout {
   branch: string;
   direct: boolean;
   merged: boolean;
+  /** The branch that received the work. */
+  into?: string;
 }
 export interface Selection {
   id: string;

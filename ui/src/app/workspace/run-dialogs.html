@@ -93,7 +93,7 @@
             </p>
           }
           <div id="merge-targets" class="gw-stack">
-            @for (repo of targets(); track repo.id) {
+            @for (repo of destinations(); track repo.id) {
               <div class="studio-merge-row">
                 <div class="gw-card__heading">
                   <span class="studio-meta gw-text-h3"
@@ -107,19 +107,24 @@
                     >
                   }
                   <span class="gw-mono gw-text-caption gw-fg-muted">{{
-                    repo.head.slice(0, 7)
+                    repo.head.slice(0, 12)
                   }}</span>
                 </div>
-                <span class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
-                  ><svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
-                  >{{ repo.base }}</span
-                >
+                <gw-branch-menu
+                  kind="merge"
+                  [index]="$index"
+                  [repository]="repo.name"
+                  [branches]="repo.options"
+                  [value]="repo.target"
+                  [disabled]="busy()"
+                  (picked)="send(repo.id, $event)"
+                />
               </div>
             }
           </div>
           <ng-container *ngTemplateOutlet="commit" />
           <p class="gw-text-small gw-fg-muted" id="merge-note">
-            Your local branches move to the new commit. Nothing is pushed.
+            Local merge only. No push or pull request.
           </p>
         }
         @case ('pull') {
@@ -305,7 +310,7 @@
 </dialog>
 <ng-template #revision let-repo>
   <span class="gw-mono gw-wrap-anywhere"
-    >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 7) }}</span
+    >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 12) }}</span
   >
 </ng-template>
 <ng-template #commit>

@@ -531,13 +531,19 @@ function install({
         },
       };
     },
-    "repository.branches": ok({
-      branch: "main",
-      head,
-      branches: ["main", "develop"],
-      heads: { main: head, develop: head },
-      dirty: false,
-    }),
+    "repository.branches": async ({ id }) => {
+      const used = state.runs.flatMap((r) => r.checkouts ?? []);
+      const base = used.find((c) => c.id === id)?.base ?? "main";
+      return {
+        value: {
+          branch: base,
+          head,
+          branches: [base, "develop"],
+          heads: { [base]: head, develop: head },
+          dirty: false,
+        },
+      };
+    },
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
       if (project) state.assignments[ticket] = project;

@@ -27,6 +27,7 @@ const errors: Record<string, string> = {
   RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
   INCOMPATIBLE: 'This action is unavailable on this system.',
   OUTCOME_UNKNOWN: 'The result is unknown. Check the destination before trying again.',
+  AUTHOR_REQUIRED: 'Git needs your name and email for a commit. Set user.name and user.email, then try again.',
 };
 export async function request<T>(method: string, input: object = {}): Promise<T> {
   const api = window.workspace;

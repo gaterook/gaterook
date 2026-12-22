@@ -4,8 +4,10 @@ import { GwCopy } from '../kit/copy';
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { BranchMenu } from './branch-menu';
+import { request } from './client';
 import { DiffLines } from './diff-lines';
-import { guides, steps, type Run } from './model';
+import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, agentName } from './parts';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
 import { plural, totals, type ChangedFile, type RepoChanges } from './run-view';
@@ -159,7 +161,7 @@ export class ReviewActions {
   protected readonly merged = computed(() =>
     this.repos()
       .filter((r) => r.merged)
-      .map((r) => r.name + ' → ' + r.base)
+      .map((r) => r.name + ' → ' + (r.into ?? r.base))
       .join(' · '),
   );
   private readonly existing = computed(() =>
@@ -260,7 +262,7 @@ function problem(e: unknown) {
 /** The windows of a run: the full diff, merging, pull requests and test checklists. */
 @Component({
   selector: 'gw-run-dialogs',
-  imports: [AgentMark, DiffLines, DiffStats, GwDialog, GwIcon, NgTemplateOutlet],
+  imports: [AgentMark, BranchMenu, DiffLines, DiffStats, GwDialog, GwIcon, NgTemplateOutlet],
   templateUrl: './run-dialogs.html',
 })
 export class RunDialogs {
@@ -283,6 +285,9 @@ export class RunDialogs {
   protected readonly text = signal('');
   protected readonly excluded = signal<ReadonlySet<string>>(new Set());
   protected readonly draft = signal(false);
+  /** The branches that were chosen for a merge, by repository. The others go where they started. */
+  protected readonly into = signal<Readonly<Record<string, string>>>({});
+  private readonly branches = signal<Readonly<Record<string, readonly string[]>>>({});
   protected readonly checked = signal<readonly string[]>([]);
   protected readonly limit = signal(FILES);
   protected readonly agentName = agentName;
@@ -308,6 +313,13 @@ export class RunDialogs {
     this.targets().filter((r) => !this.excluded().has(r.id)),
   );
   protected readonly uncommitted = computed(() => this.chosen().filter((r) => r.dirty));
+  protected readonly destinations = computed(() =>
+    this.targets().map((repo) => ({
+      ...repo,
+      target: this.into()[repo.id] ?? repo.base,
+      options: this.branches()[repo.id] ?? [repo.base],
+    })),
+  );
   protected readonly commonHead = computed(() => {
     const [first, ...rest] = this.targets();
     return first && rest.every((r) => r.branch === first.branch) ? first.branch : '';
@@ -337,8 +349,8 @@ export class RunDialogs {
         return {
           title: 'Merge to local branches',
           agent: this.run().agent,
-          subtitle: `Merge the work of ${agentName(this.run().agent)} into the branch each repository started from.`,
-          confirm: 'Merge to ' + joined(this.targets().map((r) => r.base)),
+          subtitle: `Choose where to merge the changes of ${agentName(this.run().agent)} in each repository.`,
+          confirm: 'Merge to ' + joined(this.destinations().map((r) => r.target)),
         };
       case 'pull': {
         const kind = this.draft() ? 'draft PR' : 'PR';
@@ -389,11 +401,27 @@ export class RunDialogs {
     this.error.set('');
     this.draft.set(false);
     this.excluded.set(new Set());
+    this.into.set({});
     this.limit.set(FILES);
     this.message.set(this.run().title.replaceAll(/\s+/g, ' ').slice(0, 256));
     this.text.set(step.kind === 'manual' ? this.body()() : '');
     this.checked.set(step.kind === 'check' ? this.reviews.done(this.run(), step.env) : []);
     this.dialog().openAfterRender(opener);
+    if (step.kind === 'merge') this.loadBranches();
+  }
+  private loadBranches() {
+    this.branches.set({});
+    for (const { id, branch } of this.targets()) {
+      void request<Branches>('repository.branches', { id }).then(
+        ({ branches }) =>
+          this.branches.update((all) => ({ ...all, [id]: branches.filter((b) => b !== branch) })),
+        // The branch that the run started from stays available.
+        () => undefined,
+      );
+    }
+  }
+  protected send(id: string, branch: string) {
+    this.into.update((all) => ({ ...all, [id]: branch }));
   }
   close() {
     this.dialog().close();
@@ -417,7 +445,8 @@ export class RunDialogs {
     this.error.set('');
     try {
       let finished = true;
-      if (step.kind === 'merge') await this.reviews.merge(run, this.chosen(), this.message());
+      if (step.kind === 'merge')
+        await this.reviews.merge(run, this.chosen(), this.message(), this.into());
       else if (step.kind === 'check') await this.reviews.check(run, step.env, this.checked());
       else if (step.kind === 'pull' && this.uncommitted().length) {
         // The branch has to reach GitHub before a pull request can point at it.
@@ -458,5 +487,5 @@ export class RunDialogs {
 
 /** Names the exact revision of every changed repository. */
 export function revisionsOf(repos: readonly RepoChanges[]) {
-  return repos.map((r) => `${r.name} @ ${r.head.slice(0, 7)} (${r.branch})`).join(' · ');
+  return repos.map((r) => `${r.name} @ ${r.head.slice(0, 12)} (${r.branch})`).join(' · ');
 }

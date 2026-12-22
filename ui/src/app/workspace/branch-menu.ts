@@ -25,6 +25,8 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 export class BranchMenu {
   /** Tells the menus of one dialog apart. */
   readonly index = input.required<number>();
+  /** Where a run starts, or where its work goes. */
+  readonly kind = input<'source' | 'merge'>('source');
   readonly repository = input.required<string>();
   readonly branches = input.required<readonly string[]>();
   readonly value = input.required<string>();
@@ -38,8 +40,11 @@ export class BranchMenu {
   private readonly menu = viewChild.required(GwMenu);
   protected readonly query = signal('');
   private readonly row = signal(0);
-  protected readonly label = computed(() => 'Base branch for ' + this.repository());
-  protected readonly id = computed(() => 'source-' + this.index());
+  protected readonly purpose = computed(() =>
+    this.kind() === 'source' ? 'Base branch' : 'Merge target',
+  );
+  protected readonly label = computed(() => this.purpose() + ' for ' + this.repository());
+  protected readonly id = computed(() => this.kind() + '-' + this.index());
   protected readonly visible = computed(() => {
     const words = this.query().toLowerCase().split(/\s+/).filter(Boolean);
     return this.branches().filter((b) => words.every((word) => b.toLowerCase().includes(word)));

@@ -134,12 +134,17 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			}
 			head, e = git.Commit(ctx, g.Directory, g.BaseSHA, set.localDigest, p.Title)
 		} else {
-			if row.Dirty || p.Target != row.Base || s.reserved(st, r.ID, g.Root) {
+			if row.Dirty {
 				return nil, stale
 			}
-			head, e = git.Merge(ctx, g.Root, g.Directory, g.BaseSHA, g.BaseSHA, set.localDigest, p.Target)
+			// Another agent may be editing the original folder.
+			if s.reserved(st, r.ID, g.Root) {
+				return nil, busy
+			}
+			head, e = git.Merge(ctx, g.Root, g.Directory, g.BaseSHA, set.localDigest, p.Target)
 			if e == nil {
 				r.Checkouts[set.selected].Merged = true
+				r.Checkouts[set.selected].Into = p.Target
 				set.rows[set.selected].Merged = true
 				if !slices.ContainsFunc(set.rows, func(v reviewed) bool { return v.Changed && !v.Merged }) {
 					r.Status = "Merged"

@@ -38,6 +38,18 @@ const outdated = () =>
     },
   );
 
+/** Why a branch did not take the work. The backend changed nothing then. */
+const refusals: Readonly<Record<string, (branch: string) => string>> = {
+  CONFLICT: (branch) =>
+    `The changes conflict with ${branch}. Ask the agent to merge ${branch} into its branch, then review the result.`,
+  TARGET_BEHIND: (branch) =>
+    `${branch} does not have the commit that this run started from. Update it first, or choose another branch.`,
+  TARGET_DIRTY: (branch) =>
+    `The project folder has ${branch} open with uncommitted changes. Commit them first, or choose another branch.`,
+  TARGET_OPEN: (branch) =>
+    `Another folder has ${branch} open. Switch it to another branch, or choose another one here.`,
+};
+
 /**
  * What each run changed, and the actions on it. The backend accepts an action only for the exact
  * content it read last, so every action first checks that the person saw that content.
@@ -108,8 +120,16 @@ export class RunReviews {
       await this.reread(run, writes);
     }
   }
-  /** Commits what is not committed yet and moves each base branch to the result. Pushes nothing. */
-  async merge(run: Run, repos: readonly RepoChanges[], title: string) {
+  /**
+   * Commits what is not committed yet and merges it into the chosen branch of each repository,
+   * which is the one it started from by default. Pushes nothing.
+   */
+  async merge(
+    run: Run,
+    repos: readonly RepoChanges[],
+    title: string,
+    into: Readonly<Record<string, string>> = {},
+  ) {
     let writes = 0;
     const merged: string[] = [];
     try {
@@ -119,10 +139,15 @@ export class RunReviews {
           digest = await this.record(run, repo, digest, title);
           writes++;
         }
-        const target = repo.base;
-        await request('review.execute', { id: run.id, folder: repo.id, digest, target });
+        const target = into[repo.id] ?? repo.base;
+        try {
+          await request('review.execute', { id: run.id, folder: repo.id, digest, target });
+        } catch (e) {
+          const reason = refusals[String(codeOf(e))]?.(target);
+          throw reason ? Object.assign(new Error(reason), { code: codeOf(e) }) : e;
+        }
         writes++;
-        merged.push(repo.name + ' → ' + repo.base);
+        merged.push(repo.name + ' → ' + target);
       }
     } catch (e) {
       if (!merged.length || !(e instanceof Error)) throw e;

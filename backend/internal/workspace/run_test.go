@@ -212,6 +212,90 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	}
 }
 
+func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, head := setupRepository(t)
+	repo, err := git.Inspect(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", "branch", "develop")
+	cmd.Dir = root
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	st.Roots["one"] = folder{Path: root, Name: "One", Identity: repo.Identity()}
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one"}}}
+	r := &run{summary: summary{ID: "safe123", Project: "project", Revision: 1, Status: "In review"}}
+	if err := s.prepare(ctx, st, r, command{Project: "project", ProjectRevision: 1, Checkouts: []selection{{ID: "one", Base: "main", Head: head}}}); err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = append(st.Runs, *r)
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.directories()[0], "work"), []byte("done"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	act := func(method, target string) (any, error) {
+		t.Helper()
+		shown, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := shown.(map[string]any)["diff"].(git.Diff).Digest
+		return s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "target": target, "title": "Work"}))
+	}
+	if _, err := act("review.execute", "develop"); !errors.Is(err, stale) {
+		t.Fatal("merged work that is not committed", err)
+	}
+	if _, err := act("review.commit", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"", "missing", "refs/heads/main"} {
+		if _, err := act("review.execute", target); err == nil {
+			t.Fatalf("merged into %q", target)
+		}
+	}
+	// Another agent edits the original folder at this moment.
+	st, n, err = s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	s.turns["direct"] = &turn{}
+	if _, err := act("review.execute", "develop"); !errors.Is(err, busy) {
+		t.Fatal("merged under another agent", err)
+	}
+	delete(s.turns, "direct")
+	merged, err := act("review.execute", "develop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, err = s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := st.find(r.ID)
+	if done.Status != "Merged" || !done.Checkouts[0].Merged || done.Checkouts[0].Into != "develop" || done.Checkouts[0].Base != "main" {
+		t.Fatal(done.summary)
+	}
+	if repo, err = git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
+		t.Fatal(repo, err)
+	}
+	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
+		t.Fatal("merged twice", err)
+	}
+}
+
 // A run can take a folder that its project does not have. The developer must
 // have given that folder to the application, and it must still be the same one.
 func TestRunTakesFoldersOutsideItsProject(t *testing.T) {

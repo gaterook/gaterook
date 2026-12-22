@@ -78,6 +78,7 @@ describe('Finished run', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     document.body.replaceChildren();
+    delete window.workspace;
   });
   const buttons = (host: HTMLElement) =>
     Array.from(host.querySelectorAll('button'), (b) => b.textContent!.trim().replace(/\s+/g, ' '));
@@ -102,7 +103,7 @@ describe('Finished run', () => {
       const { fixture, host } = show(true);
       // Direct edits are on the branch already.
       expect(buttons(host).slice(0, 2)).toEqual(['Review changes +2−1', 'Code review']);
-      reviews.rows.set([repo('api', { merged: true }), repo('web')]);
+      reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
       fixture.detectChanges();
       expect(buttons(host).slice(0, 4)).toEqual([
         'Review changes +4−2',
@@ -110,7 +111,9 @@ describe('Finished run', () => {
         'Create PR',
         'Code review',
       ]);
-      expect(host.querySelector('[role="status"]')?.textContent).toContain('Merged · api → main');
+      expect(host.querySelector('[role="status"]')?.textContent).toContain(
+        'Merged · api → develop',
+      );
       fixture.componentRef.setInput('github', false);
       fixture.detectChanges();
       expect(buttons(host)).not.toContain('Create PR');
@@ -284,19 +287,53 @@ describe('Finished run', () => {
       const clean = await show({ kind: 'merge' });
       expect(clean.confirm().textContent?.trim()).toBe('Merge to main and master');
       expect(clean.dialog.querySelectorAll('.studio-merge-row')).toHaveLength(2);
-      expect(clean.dialog.querySelector('input')).toBeNull();
+      expect(clean.dialog.querySelector('input[required]')).toBeNull();
       await clean.send();
       expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(
         run,
         reviews.rows().slice(0, 2),
         run.title,
+        {},
       );
       expect(clean.dialog.open).toBe(false);
       reviews.rows.set([repo('api', { dirty: true })]);
       const open = await show({ kind: 'merge' });
-      type(open.dialog.querySelector('input')!, '  ');
+      type(open.dialog.querySelector('input[required]')!, '  ');
       open.fixture.detectChanges();
       expect(open.confirm().disabled).toBe(true);
+    });
+
+    it('merges a repository into another branch that the person chose', async () => {
+      const branches = vi.fn(async (input: object) =>
+        'id' in input && input.id === 'web'
+          ? { value: { branches: ['develop', 'main', 'update/r1'] } }
+          : { error: 'DENIED' },
+      );
+      window.workspace = { 'repository.branches': branches };
+      reviews.rows.set([repo('api'), repo('web')]);
+      const { fixture, dialog, confirm, send } = await show({ kind: 'merge' });
+      const menus = () => Array.from(dialog.querySelectorAll('gw-branch-menu'));
+      const offered = (menu: Element) =>
+        Array.from(menu.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim());
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(offered(menus()[1])).toEqual(['develop', 'main']);
+      });
+      // The branches of the first one could not be read, so it goes where it started.
+      expect(offered(menus()[0])).toEqual(['main']);
+      const trigger = menus()[1].querySelector('button')!;
+      expect(trigger.getAttribute('aria-label')).toBe('Merge target for web: main');
+      trigger.click();
+      menus()[1].querySelector<HTMLButtonElement>('[data-value="develop"]')!.click();
+      fixture.detectChanges();
+      expect(trigger.getAttribute('aria-label')).toBe('Merge target for web: develop');
+      expect(confirm().textContent?.trim()).toBe('Merge to main and develop');
+      await send();
+      expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(run, reviews.rows(), run.title, {
+        web: 'develop',
+      });
+      // The next window starts from the usual branches again.
+      expect((await show({ kind: 'merge' })).confirm().textContent?.trim()).toBe('Merge to main');
     });
 
     it('stays open with the reason when an action stops, and quietly when it was cancelled', async () => {
@@ -349,7 +386,7 @@ describe('Finished run', () => {
         env: 'Production',
       });
       expect(dialog.querySelector('h2')?.textContent).toBe('Verify on Production');
-      expect(dialog.textContent).toContain('api @ 0f3c9d2 (update/r1)');
+      expect(dialog.textContent).toContain('api @ 0f3c9d2b7a6e (update/r1)');
       expect(confirm().textContent?.trim()).toBe('Save progress');
       const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('#test-steps input'));
       for (const box of boxes) box.click();

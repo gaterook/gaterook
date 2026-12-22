@@ -28,6 +28,8 @@ type checkout struct {
 	Branch string `json:"branch"`
 	Direct bool   `json:"direct"`
 	Merged bool   `json:"merged"`
+	// The branch that received the work.
+	Into string `json:"into,omitempty"`
 }
 type grant struct{ Folder, Directory, Root, BaseSHA, Identity string }
 type selection struct {

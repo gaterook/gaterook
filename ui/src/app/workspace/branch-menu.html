@@ -50,7 +50,7 @@
       <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
     </button>
   </div>
-  <div role="listbox" [id]="id() + '-options'" aria-label="Base branch">
+  <div role="listbox" [id]="id() + '-options'" [attr.aria-label]="purpose()">
     @for (branch of visible(); track branch) {
       <button
         type="button"

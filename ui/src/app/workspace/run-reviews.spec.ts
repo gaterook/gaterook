@@ -212,6 +212,25 @@ describe('RunReviews', () => {
     ]);
   });
 
+  it('merges into the branches that the person chose and explains why one refuses', async () => {
+    await reviews.load(run());
+    const [api, web] = reviews.repos(run());
+    await reviews.merge(run(), [web], 'Retry refunds', { web: 'develop' });
+    expect(actions()).toEqual(['merge web into develop']);
+    for (const [code, reason] of [
+      ['CONFLICT', 'conflict with develop'],
+      ['TARGET_BEHIND', 'develop does not have the commit'],
+      ['TARGET_DIRTY', 'has develop open with uncommitted changes'],
+      ['TARGET_OPEN', 'Another folder has develop open'],
+      ['BUSY', 'This operation is busy'],
+    ]) {
+      failing = { 'merge api': code };
+      const merge = reviews.merge(run(), [reviews.repos(run())[0]], 'Retry', { api: 'develop' });
+      await expect(merge).rejects.toMatchObject({ code, message: expect.stringContaining(reason) });
+    }
+    expect(api.merged).toBe(false);
+  });
+
   it('acts only on the content that was reviewed', async () => {
     await reviews.load(run());
     const reviewed = reviews.repos(run());
