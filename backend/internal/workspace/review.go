@@ -110,7 +110,9 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return nil, e
 	}
 	r := st.find(p.ID)
-	if s.publishing[p.ID] || s.turns[p.ID] != nil {
+	// The work so far can be read while the agent waits for an answer. Acting on it cannot.
+	reading := m == "review.diff" && r != nil && r.Status == "Needs you"
+	if s.publishing[p.ID] || s.turns[p.ID] != nil && !reading {
 		return nil, busy
 	}
 	if r == nil {

@@ -185,6 +185,27 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if _, err := s.review(ctx, "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest, "title": "Unexpected"})); err == nil {
 		t.Fatal("commit in direct checkout")
 	}
+	// A waiting agent's work can be read. Nothing can act on it until the turn ends.
+	s.turns[r.ID] = &turn{}
+	for status, readable := range map[string]bool{"Running": false, "Needs you": true} {
+		saved, n, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved.find(r.ID).Status = status
+		if err := s.DB.Put("state", n, saved); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
+			t.Fatal(status, err)
+		}
+		for _, method := range []string{"review.commit", "review.execute", "checklist.save"} {
+			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
+				t.Fatal(method, status, err)
+			}
+		}
+	}
+	delete(s.turns, r.ID)
 	delete(st.Roots, "two")
 	if err := s.resume(ctx, st, r); err == nil {
 		t.Fatal("revoked folder grant")
