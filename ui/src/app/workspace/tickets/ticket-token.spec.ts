@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
+import { SourceNotes } from './source-notes';
 import { TicketSettings } from './ticket-settings';
 import type { Binding } from './tickets-store';
 
@@ -135,6 +136,31 @@ describe('Jira with an API token', () => {
     expect(jira.textContent).not.toContain('Atlassian sign-in');
     expect(jira.querySelector('.gw-btn--primary')).toBeNull();
     expect(button(jira, 'Replace token')).toBeTruthy();
+  });
+
+  it('says that a token is no longer accepted and leads to a new one', async () => {
+    bindings = [{ ...signedIn, method: 'token' }];
+    window.workspace!['issue.list'] = async () => ({ error: 'AUTH_REQUIRED' });
+    const { fixture, component, card, button } = await setup();
+    const jira = card('Jira');
+    const state = () => jira.querySelector('.gw-status')!.textContent!.trim();
+    expect(state()).toBe('Token refused');
+    expect(plain(jira)).toContain('It may have expired or been revoked.');
+    expect(jira.querySelector('.gw-btn--primary')).toBe(button(jira, 'Replace token'));
+    const notes = TestBed.createComponent(SourceNotes);
+    notes.detectChanges();
+    const note: HTMLElement = notes.nativeElement;
+    expect(plain(note)).toContain('Jira no longer accepts your API token.');
+    expect(note.querySelector('a')!.getAttribute('href')).toBe('#settings');
+    // Another try with the same token helps nobody, and a link would lead away from a window.
+    expect(note.querySelector('button')).toBeNull();
+    notes.componentRef.setInput('short', true);
+    notes.detectChanges();
+    expect(note.querySelector('a, button')).toBeNull();
+    window.workspace!['issue.list'] = async () => ({ value: { issues: [], partial: false } });
+    await component.store.refresh();
+    fixture.detectChanges();
+    expect(state()).toBe('Connected');
   });
 
   it.each([

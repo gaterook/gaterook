@@ -422,6 +422,28 @@ describe('Task page', () => {
     },
   );
 
+  it('asks for a new token when the tracker accepts the old one no longer', async () => {
+    snapshot.runs = [started('r1')];
+    issue.mockResolvedValue({ error: 'AUTH_REQUIRED' });
+    const lists = window.workspace!['issue.list'];
+    // The answer about the ticket concerns the whole account, so the list goes too.
+    const { root, get, settled } = await open('#task/b.10001/issue', 0);
+    const alert = '#issue-panel [role="alert"]';
+    window.workspace!['issue.list'] = async () => ({ error: 'AUTH_REQUIRED' });
+    await settled(() =>
+      expect(get(alert)?.textContent).toContain('Jira no longer accepts your API token.'),
+    );
+    expect(get(alert).textContent).toContain('Runs and their messages are still here.');
+    expect(get(alert + ' a').getAttribute('href')).toBe('#settings');
+    expect(get(alert + ' button')).toBeNull();
+    // The task comes back with the new token, without another click.
+    window.workspace!['issue.list'] = lists;
+    issue.mockResolvedValue({ value: full });
+    await root.tickets.refresh();
+    await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+    expect(get(alert)).toBeNull();
+  });
+
   it('removes the text and the unsent comment as soon as the task is out of reach', async () => {
     snapshot.runs = [started('r1')];
     const { root, get, go, settled } = await open('#task/b.10001/issue');

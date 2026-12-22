@@ -106,6 +106,8 @@ interface SourceState {
   lost?: boolean;
   error?: string;
   denied?: boolean;
+  /** The ticket system does not accept the token any more. */
+  refused?: boolean;
 }
 /** What a read asks for: only what has changed, the loaded part again, or one batch more. */
 type Extent = 'changes' | 'loaded' | 'more';
@@ -168,6 +170,12 @@ export function limitText({ provider, limited }: Binding) {
   const system = provider === 'jira' ? 'Jira' : 'GitHub';
   return `${system} limits requests until ${formatDate(end, 'shortTime', 'en-US')}.`;
 }
+/** A token ends some day. Jira lets one live for a year at most. */
+export const refusedText = ({ provider }: Pick<Binding, 'provider'>) =>
+  (provider === 'jira'
+    ? 'Jira no longer accepts your API token.'
+    : 'GitHub no longer accepts your personal access token.') +
+  ' It may have expired or been revoked. Replace it in Settings.';
 /** Everybody who signs in to Jira through GateRook uses up the same hourly limit. A token has none. */
 export const sharesLimit = ({ provider, method }: Pick<Binding, 'provider' | 'method'>) =>
   provider === 'jira' && method === 'signin';
@@ -241,6 +249,14 @@ export class TicketsStore {
     () =>
       this.sources()
         .filter((s) => s.denied)
+        .map((s) => s.binding.id),
+    { equal: same },
+  );
+  /** The accounts that need a new token. */
+  readonly refused = computed(
+    () =>
+      this.sources()
+        .filter((s) => s.refused)
         .map((s) => s.binding.id),
     { equal: same },
   );
@@ -481,9 +497,11 @@ export class TicketsStore {
       if (epoch !== this.epoch || this.bindings().some((b) => b.id === id && b.limited)) return;
     }
     const denied = lostAccess(e);
+    const refused = hasError(e, 'AUTH_REQUIRED');
+    const error = refused ? refusedText(source.binding) : failure(e);
     if (denied) this.forget((ticket) => ticket.startsWith(id + '.'));
     this.publish(id, (now) => {
-      const state = { ...(denied ? { binding: now.binding } : now), error: failure(e), denied };
+      const state = { ...(denied ? { binding: now.binding } : now), error, denied, refused };
       if (!denied && extent !== 'loaded') return state;
       return { ...state, asked: Date.now(), failures: (now.failures ?? 0) + 1 };
     });
@@ -529,6 +547,9 @@ export class TicketsStore {
       issue = await request<Issue>('issue.get', { id });
     } catch (e) {
       if (hasError(e, 'RATE_LIMITED')) await this.check();
+      // A refused token concerns every ticket of the account.
+      const source = this.sources().find((s) => s.binding.id === this.binding(id)?.id);
+      if (source && hasError(e, 'AUTH_REQUIRED')) await this.fail(source, 'changes', e, this.epoch);
       throw e;
     }
     if (!this.visible(issue))

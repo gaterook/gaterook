@@ -300,6 +300,8 @@ describe('A task list that stays open', () => {
     await wait(2);
     expect(store.issues()).toEqual([]);
     expect(store.denied()).toEqual(['j']);
+    expect(store.refused()).toEqual(['j']);
+    expect(store.warnings()[0].error).toContain('Jira no longer accepts your API token.');
     await wait(30);
     site.error = '';
     const again = { ...jira, checked: '2026-01-05T09:32:00Z' };
@@ -309,6 +311,21 @@ describe('A task list that stays open', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(store.issues()).toHaveLength(3);
     expect(store.denied()).toEqual([]);
+    expect(store.refused()).toEqual([]);
+  });
+
+  it('learns from a single ticket that a token is no longer accepted, but not that access is lost', async () => {
+    await open(3);
+    const answer = vi.fn(async (_input: object) => ({ error: 'DENIED' }));
+    window.workspace!['issue.get'] = answer;
+    await expect(store.load('j.1.1.1')).rejects.toThrow('Access denied');
+    expect([store.refused(), store.issues().length]).toEqual([[], 3]);
+    answer.mockResolvedValue({ error: 'AUTH_REQUIRED' });
+    await expect(store.load('j.1.1.1')).rejects.toThrow();
+    expect([store.refused(), store.issues()]).toEqual([['j'], []]);
+    // It comes back by itself if the tracker accepts the token after all.
+    await wait(2);
+    expect([store.refused(), store.issues().length]).toEqual([[], 3]);
   });
 
   it('keeps the list when its sign-in is renewed and drops it when the account changes', async () => {

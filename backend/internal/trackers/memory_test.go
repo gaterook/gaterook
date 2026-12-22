@@ -367,6 +367,75 @@ func TestReadsRelyOnARecentCheck(t *testing.T) {
 	})
 }
 
+// Jira answers a token that it does not accept any more as it answers a
+// stranger, so an empty list with a success says nothing about the tickets.
+func TestARefusedTokenIsNotAnEmptyList(t *testing.T) {
+	for _, reason := range []string{"AUTHENTICATED_FAILED", "AUTHENTICATION_DENIED"} {
+		synctest.Test(t, func(t *testing.T) {
+			site := &jiraMeter{t: t, project: appProject, rows: []time.Time{time.Now().Add(-time.Hour)}}
+			call := running(t, site, &memory{})
+			account := []Binding{jiraAccount()}
+			listed := func() bool {
+				result, err := call(account, "issue.list", args{"id": "j"})
+				return err == nil && len(result.View.(Page).Issues) == 1
+			}
+			if !listed() {
+				t.Fatal("list not read")
+			}
+			stranger := func(r *http.Request) *http.Response {
+				if r.URL.Path == "/rest/api/3/myself" {
+					return refuse(http.StatusUnauthorized, "X-Seraph-LoginReason", reason)
+				}
+				if r.URL.Path != "/rest/api/3/search/jql" {
+					return refuse(http.StatusNotFound, "X-Seraph-LoginReason", reason)
+				}
+				res, _ := ok(`{"issues":[]}`)
+				res.Header = http.Header{"X-Seraph-Loginreason": {reason}}
+				return res
+			}
+			for method, in := range map[string]args{
+				"the whole list": {"id": "j"},
+				"the changes":    {"id": "j", "since": time.Now().Format(time.RFC3339)},
+				"a ticket":       {"id": "j.12.1.1"},
+			} {
+				// The token expires a moment after the account was checked.
+				site.answer = nil
+				if !listed() {
+					t.Fatal("list not read")
+				}
+				site.answer, site.requests = stranger, nil
+				name := "issue.list"
+				if method == "a ticket" {
+					name = "issue.get"
+				}
+				if _, err := call(account, name, in); err == nil || err.Error() != "AUTH_REQUIRED" {
+					t.Fatal(reason, "was not noticed while reading", method, err)
+				}
+				if slices.Contains(site.requests, "GET /rest/api/3/myself") {
+					t.Fatal("the recent check was not in use")
+				}
+				// From now on nothing relies on the check before.
+				site.requests = nil
+				if _, err := call(account, name, in); err == nil || !slices.Equal(site.requests, []string{"GET /rest/api/3/myself"}) {
+					t.Fatal("the account was not checked again", site.requests, err)
+				}
+			}
+			// An answer to somebody who is signed in names a reason too.
+			site.answer = func(r *http.Request) *http.Response {
+				if r.URL.Path != "/rest/api/3/myself" {
+					return nil
+				}
+				res, _ := ok(`{"accountId":"self","displayName":"Demo"}`)
+				res.Header = http.Header{"X-Seraph-Loginreason": {"OK"}}
+				return res
+			}
+			if !listed() {
+				t.Fatal("an accepted token was refused")
+			}
+		})
+	}
+}
+
 func TestAReaderCannotChangeAnything(t *testing.T) {
 	never := transport(func(*http.Request) (*http.Response, error) {
 		t.Fatal("a reader sent a change")

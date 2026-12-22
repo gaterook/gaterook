@@ -39,6 +39,7 @@ import {
   hasError,
   limitText,
   lostAccess,
+  refusedText,
   sharesLimit,
 } from './tickets-store';
 
@@ -131,6 +132,8 @@ export class Ticket {
     const binding = this.binding();
     return binding && sharesLimit(binding) ? SHARED : '';
   });
+  /** The account of this ticket needs a new token. */
+  readonly refused = computed(() => this.store.refused().includes(this.binding()?.id ?? ''));
   readonly loading = computed(
     () => !this.fresh() && !this.failed() && !this.gone() && !this.limit(),
   );
@@ -178,6 +181,7 @@ export class Ticket {
       const id = this.ticketId();
       const binding = this.binding();
       const lost = binding ? this.store.denied().includes(binding.id) : this.store.ready();
+      const refused = this.refused();
       untracked(() => {
         if (id !== this.current || lost) {
           this.leave();
@@ -186,7 +190,7 @@ export class Ticket {
           this.reads++;
           this.reset();
         }
-        if (lost) this.gone.set(unavailable);
+        if (lost) this.gone.set(refused && binding ? refusedText(binding) : unavailable);
         // The ticket comes as soon as the limit ends.
         else if (binding && !binding.limited) void this.read();
       });

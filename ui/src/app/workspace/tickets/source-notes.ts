@@ -18,7 +18,11 @@ export const SHARED =
           Last sync {{ source.checked | date: 'short' }}
         }
       </span>
-      @if (!source.binding.limited) {
+      @if (source.refused) {
+        @if (!short()) {
+          <a class="gw-btn gw-btn--sm" href="#settings">Replace token</a>
+        }
+      } @else if (!source.binding.limited) {
         <button
           type="button"
           class="gw-btn gw-btn--sm"

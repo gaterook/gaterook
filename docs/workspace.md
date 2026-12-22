@@ -25,7 +25,9 @@ The first window opens maximized within the available work area. This developmen
 
    A Jira account that you connected with **Sign in with Atlassian** keeps working. Atlassian counts its requests together with those of everybody who signs in to GateRook this way, so Jira can refuse them although you have made only a few. An API token has no such limit. **Use API token** replaces the sign-in, and your tasks and chats stay linked.
 
-   If you close the browser tab, choose **Cancel sign-in** and start again. Browser sign-in times out after three minutes. An existing connection stays active until you confirm its replacement. The core validates the callback and exchanges the authorization code. The workspace UI receives account and project information without access or refresh tokens.
+   An Atlassian API token lasts for a year at most. When Jira or GitHub no longer accepts a token, GateRook says so in the task list and in Settings and removes the tasks from view. Choose **Replace token** and enter a new one. The tasks come back, and your chats stay linked.
+
+   If you close the browser tab during a GitHub sign-in, choose **Cancel sign-in** and start again. Browser sign-in times out after three minutes. An existing connection stays active until you confirm its replacement. The core validates the callback and exchanges the authorization code. The workspace UI receives account and project information without access or refresh tokens.
 
    The name at the bottom of the sidebar comes from this account. For Jira it is your name, with your site and the email address that Jira shows there. For GitHub it is your login and the owner of the selected repositories. An account that you have not confirmed gives no name, and disconnecting removes it.
 4. Add a project with one or more Git repositories. The first folder is primary. Each selected repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.

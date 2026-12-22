@@ -51,6 +51,7 @@
     @let signin = active?.method === 'signin';
     @let brand = p.id === 'jira' ? 'Atlassian' : 'GitHub';
     @let browser = signIns.includes(p.id);
+    @let refused = !!active && store.refused().includes(active.id);
     <section class="gw-card" [attr.data-system]="p.name" [attr.aria-label]="p.label">
       <header class="gw-card__header">
         <div class="studio-account">
@@ -66,10 +67,13 @@
               <span
                 class="gw-status"
                 [class.gw-status--neutral]="!active"
-                [class.gw-status--success]="active"
+                [class.gw-status--success]="active && !refused"
+                [class.gw-status--danger]="refused"
               >
                 <span class="gw-status__dot"></span
-                ><span class="gw-status__label">{{ active ? 'Connected' : 'Disconnected' }}</span>
+                ><span class="gw-status__label">{{
+                  refused ? 'Token refused' : active ? 'Connected' : 'Disconnected'
+                }}</span>
               </span>
             </div>
             <p class="gw-card__description">
@@ -103,7 +107,7 @@
             <button
               type="button"
               class="gw-btn gw-btn--sm"
-              [class.gw-btn--primary]="!browser && (!active || signin)"
+              [class.gw-btn--primary]="refused || (!browser && (!active || signin))"
               aria-haspopup="dialog"
               [disabled]="busy()"
               (click)="open(p.id, 'connect', active)"
@@ -125,7 +129,14 @@
           }
         </div>
       </header>
-      @if (signin && !browser) {
+      @if (refused) {
+        <div class="gw-card__body">
+          <p class="gw-text-small" role="status">
+            {{ p.name }} no longer accepts this token. It may have expired or been revoked. Create a
+            new one and replace it here. Your tasks and chats stay linked.
+          </p>
+        </div>
+      } @else if (signin && !browser) {
         <div class="gw-card__body">
           <p class="gw-text-small" id="shared-limit">
             Everybody who signs in with Atlassian shares one hourly limit, so Jira can refuse your

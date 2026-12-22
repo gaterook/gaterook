@@ -613,13 +613,15 @@ func (c *client) call(method, path string, in, out any) error {
 		}
 		return rateLimited
 	}
-	switch res.StatusCode {
-	case 401:
+	// A change is read back, so what became of it does not depend on this.
+	if res.StatusCode == http.StatusUnauthorized || method == http.MethodGet && stranger(res) {
 		c.memory.distrust(c.grant)
 		if c.Method == "signin" {
 			return denied
 		}
 		return errors.New("AUTH_REQUIRED")
+	}
+	switch res.StatusCode {
 	case 301, 302, 303, 307, 308, 403, 404, 410:
 		c.memory.distrust(c.grant)
 		return denied
@@ -641,6 +643,15 @@ func (c *client) call(method, path string, in, out any) error {
 		return failure
 	}
 	return nil
+}
+
+// stranger reports whether Jira answered as to somebody who is not signed in.
+// It does that when it does not accept a token any more: a search succeeds and
+// finds nothing, and a ticket does not exist. Only this header tells the truth.
+func stranger(res *http.Response) bool {
+	return slices.ContainsFunc(res.Header.Values("X-Seraph-LoginReason"), func(reason string) bool {
+		return strings.Contains(reason, "AUTHENTICATED_FAILED") || strings.Contains(reason, "AUTHENTICATION_DENIED")
+	})
 }
 
 func (c *client) verify() error {
