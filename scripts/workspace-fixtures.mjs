@@ -12,7 +12,19 @@ const views = {
     tab: "issue",
     ready: "#comments-heading",
   },
-  "new-ticket-populated": { route: "tasks", ready: "#work-list .studio-row" },
+  "new-ticket-populated": {
+    route: "tasks",
+    ready: "#work-list .studio-row",
+    press: "New issue",
+    opens: "dialog[open] #ticket-properties .studio-property :enabled",
+  },
+  "edit-ticket-populated": {
+    task: "PAY-311",
+    tab: "issue",
+    ready: "#comments-heading",
+    press: "Edit ticket",
+    opens: "#issue-panel #ticket-properties .studio-property :enabled",
+  },
   // The remaining views need connected AI apps. In the first, the tracker never answers.
   "ticket-loading-populated": {
     task: "PAY-311",
@@ -148,6 +160,9 @@ function snapshot({ usage: reports, answers }) {
       points: i.points,
       reporter: i.reporter,
       labels: i.labels,
+      components: i.components,
+      fixVersions: i.fixVersions,
+      milestone: i.milestone,
       assignees: assignees(i)
         .filter((name) => name !== "Unassigned")
         .map((name) => (member(name).me ? "You" : name)),
@@ -336,7 +351,7 @@ function install({
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
   function fields(id, scope) {
-    const assignees = options([
+    const people = options([
       state.identity.name,
       ...new Set(
         rows.flatMap((row) => row.assignees).filter((v) => v !== "You"),
@@ -344,24 +359,61 @@ function install({
     ]);
     if (id === "github")
       return {
-        assignees,
-        labels: options(["bug", "enhancement"]),
-        milestones: options(["Next release"]),
+        me: "1",
+        assignees: people,
+        labels: options(["bug", "enhancement", "mobile", "documentation"]),
+        milestones: options(["October release", "November release"]),
+        sprints: null,
       };
     const destination = systems
       .find((system) => system.name === "Jira")
       .scopes.find((d) => d.key === scope);
     return {
-      assignees,
+      me: "1",
+      assignees: [
+        people[0],
+        { id: "unassigned", name: "Unassigned" },
+        ...people.slice(1),
+      ],
       types: options(["Task", "Bug", "Story"]),
       priorities: options(["Highest", "High", "Medium", "Low", "Lowest"]),
-      sprints: options(
-        Object.keys(sprints).filter(
-          (key) => sprints[key].project === destination.name,
+      sprints: Object.entries(sprints)
+        .map(([name, sprint], index) => ({ id: index + 1, name, ...sprint }))
+        .filter(
+          (s) =>
+            s.project === destination.name &&
+            ["active", "future"].includes(s.state),
         ),
-      ),
       components: options(destination.components),
       versions: options(["2.5.0", "2.6.0"]),
+    };
+  }
+  /** The options of a ticket together with the ones it has now. */
+  function chosen(issue) {
+    const offered = fields(issue.source, issue.scope);
+    const ids = (list, names) =>
+      (list ?? []).filter((o) => names?.includes(o.name)).map((o) => o.id);
+    const [first] = issue.sprints ?? [];
+    const owners = issue.assignees.map((name) =>
+      name === "You" ? state.identity.name : name,
+    );
+    return {
+      ...offered,
+      revision: issue.revision,
+      current: {
+        type: ids(offered.types, [issue.type])[0] ?? "",
+        priority: ids(offered.priorities, [issue.priority])[0] ?? "",
+        milestone: ids(offered.milestones, [issue.milestone])[0] ?? "",
+        sprint: first ? String(first.id) : "",
+        labels: ids(offered.labels, issue.labels),
+        assignees: owners.length
+          ? ids(offered.assignees, owners)
+          : issue.source === "jira"
+            ? ["unassigned"]
+            : [],
+        components: ids(offered.components, issue.components),
+        versions: ids(offered.versions, issue.fixVersions),
+      },
     };
   }
   const ok = (value) => async () => ({ value });
@@ -470,15 +522,18 @@ function install({
       waiting
         ? new Promise(() => {})
         : Promise.resolve({ value: rows.find((i) => i.id === id) }),
-    "issue.fields": async ({ id, scope }) => ({ value: fields(id, scope) }),
-    "issue.create": async ({ id, scope, title, description, preview }) => {
+    "issue.fields": async ({ id, scope }) => {
+      const issue = rows.find((i) => i.id === id);
+      return { value: issue ? chosen(issue) : fields(id, scope) };
+    },
+    "issue.create": async ({ id, scope, title, description, sprint }) => {
       if (!bindings.some((b) => b.id === id && b.scopes.includes(scope)))
         return { error: "DENIED" };
       const key =
         (id === "jira" ? scope + "-" : scope.split("/").at(-1) + "#") +
         (rows.length + 1);
-      const sprint = fields(id, scope).sprints?.find(
-        (s) => s.id === preview?.sprint,
+      const planned = fields(id, scope).sprints?.find(
+        (s) => String(s.id) === sprint,
       );
       const value = {
         id: id + "." + key,
@@ -491,15 +546,8 @@ function install({
         phase: "todo",
         status: "To do",
         type: "Task",
-        sprints: sprint
-          ? [
-              {
-                id: Object.keys(sprints).indexOf(sprint.name) + 1,
-                name: sprint.name,
-                ...sprints[sprint.name],
-              },
-            ]
-          : [],
+        assignees: [],
+        sprints: planned ? [planned] : [],
       };
       rows.unshift(value);
       return { value };
@@ -562,7 +610,6 @@ export async function openPopulated(
 ) {
   if (!populatedRoutes.includes(route))
     throw new Error("Unknown populated workspace view");
-  const create = route === "new-ticket-populated";
   const view = views[route];
   const connected = view.query !== undefined;
   const path = (key) =>
@@ -587,16 +634,13 @@ export async function openPopulated(
     await app.locator("#browser-toggle").click({ timeout: 5000 });
     await app.waitForSelector("#web-pane .studio-web-tab", { timeout: 5000 });
   }
-  if (create) {
+  if (view.press) {
     await Promise.all(
       [reference, app].map(async (page) => {
         await page
-          .getByRole("button", { name: "New issue", exact: true })
+          .getByRole("button", { name: view.press, exact: true })
           .click({ timeout: 5000 });
-        await page.waitForSelector(
-          "dialog[open] #ticket-properties .studio-property",
-          { timeout: 5000 },
-        );
+        await page.waitForSelector(view.opens, { timeout: 5000 });
       }),
     );
   }

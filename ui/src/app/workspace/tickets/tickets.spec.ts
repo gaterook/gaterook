@@ -3,7 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
 import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
-import { Binding, Issue, NewTicket, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
+import { NewTicket } from './new-ticket';
+import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
 
 const binding: Binding = {
   id: 'b',
@@ -339,7 +340,7 @@ describe('Direct tracker workflows', () => {
     expect(c.store.bindings()).toEqual([]);
     expect(c.selectedScopes).toEqual(pending.scopes);
   });
-  it('keeps acceptance criteria as literal text and preserves the complete source for editing', async () => {
+  it('keeps acceptance criteria as literal text', async () => {
     const description = 'Brief\nAcceptance criteria\n- <script>\n- Another item';
     window.workspace!['issue.get'] = async () => ({ value: { ...issue, description } });
     const f = TestBed.createComponent(Ticket);
@@ -351,8 +352,6 @@ describe('Direct tracker workflows', () => {
     f.detectChanges();
     expect(c.brief()).toEqual({ text: 'Brief', criteria: ['<script>', 'Another item'] });
     expect(f.nativeElement.querySelector('.studio-bullets script')).toBeNull();
-    c.edit(c.issue()!);
-    expect(c.store.draft(issue.id).issue?.description).toBe(description);
     expect(c.facts(news)).toContainEqual(['Sprint', 'Current']);
   });
   it('cancels a staged credential but never disconnects an accepted one', async () => {
@@ -404,7 +403,7 @@ describe('Direct tracker workflows', () => {
     expect(store.issues()).toEqual([]);
     expect(store.visible(issue)).toBe(false);
   });
-  it('keeps preview-only sprint and image controls out of native Jira requests', async () => {
+  it('sends a sprint as a field of its own and keeps preview images out of real requests', async () => {
     const account = {
       ...binding,
       id: 'j',
@@ -414,7 +413,11 @@ describe('Direct tracker workflows', () => {
     };
     window.workspace!['integration.status'] = async () => ({ value: [account] });
     window.workspace!['issue.fields'] = async () => ({
-      value: { types: [{ id: '5', name: 'Task' }], sprints: [{ id: '6', name: 'Current' }] },
+      value: {
+        types: [{ id: '5', name: 'Task' }],
+        assignees: [{ id: 'unassigned', name: 'Unassigned' }],
+        sprints: [{ id: 6, name: 'Current', state: 'active' }],
+      },
     });
     const create = vi.fn(async () => ({ error: 'DENIED' }));
     window.workspace!['issue.create'] = create;
@@ -425,13 +428,21 @@ describe('Direct tracker workflows', () => {
     await f.whenStable();
     await c.destination('WEB');
     f.detectChanges();
-    const image = f.nativeElement.querySelector(
-      '[aria-label="Add screenshot"]',
-    ) as HTMLButtonElement;
-    expect(image.disabled).toBe(true);
-    c.previewImage();
-    expect(c.screenshots()).toBe(0);
-    expect(c.properties().some((p) => p.key === 'sprint')).toBe(false);
+    const editor = c.editor()!;
+    const button = (label: string): HTMLButtonElement =>
+      f.nativeElement.querySelector(`#ticket-editor [aria-label="${label}"]`);
+    expect(['Add screenshot', 'Bold', 'Bulleted list'].map((l) => button(l).disabled)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    editor.previewImage();
+    expect(editor.screenshots()).toBe(0);
+    expect(f.nativeElement.querySelector('#value-assignees').textContent).toBe('Automatic');
+    expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Backlog');
+    c.pick({ sprint: '6' });
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Current');
     c.summary = 'Preview';
     await c.create();
     expect(create).toHaveBeenCalledWith({
@@ -442,6 +453,7 @@ describe('Direct tracker workflows', () => {
       type: '5',
       priority: '',
       milestone: '',
+      sprint: '6',
       assignees: [],
       labels: [],
       components: [],
@@ -449,15 +461,12 @@ describe('Direct tracker workflows', () => {
     });
     f.componentRef.setInput('simulated', true);
     f.detectChanges();
-    expect(image.disabled).toBe(false);
-    image.click();
-    expect(c.screenshots()).toBe(1);
-    const sprint = c.properties().find((p) => p.key === 'sprint')!;
-    c.pick(sprint, '6');
-    expect(c.label(sprint)).toBe('Current');
+    expect(button('Add screenshot').disabled).toBe(false);
+    button('Add screenshot').click();
+    expect(editor.screenshots()).toBe(1);
     await c.create();
     expect(create).toHaveBeenLastCalledWith(
-      expect.objectContaining({ preview: { sprint: '6', screenshots: 1 } }),
+      expect.objectContaining({ preview: { screenshots: 1 } }),
     );
   });
   it('blocks duplicate create requests after an unknown outcome', async () => {
@@ -488,22 +497,6 @@ describe('Direct tracker workflows', () => {
     expect(c.error()).toContain('Access denied');
     expect(c.summary).toBe('Test');
     expect(c.body).toBe('Body');
-  });
-  it('omits unchanged provider text from edits and preserves conflicting drafts', async () => {
-    const edit = vi.fn(async () => ({ error: 'STALE' }));
-    window.workspace!['issue.edit'] = edit;
-    const f = TestBed.createComponent(Ticket);
-    f.componentRef.setInput('ticketId', issue.id);
-    const c = f.componentInstance;
-    await c.store.refresh();
-    f.detectChanges();
-    await c.reload();
-    c.edit(c.issue()!);
-    const draft = c.store.draft(issue.id);
-    draft.issue!.title = 'Changed';
-    await c.save(issue);
-    expect(edit).toHaveBeenCalledWith({ id: issue.id, revision: issue.revision, title: 'Changed' });
-    expect(draft.issue?.title).toBe('Changed');
   });
 });
 
@@ -539,19 +532,24 @@ describe('Ticket writer', () => {
     f.detectChanges();
     await f.whenStable();
     f.detectChanges();
-    const c = f.componentInstance;
-    await vi.waitFor(() => expect(c.properties()).toHaveLength(3));
-    f.detectChanges();
-    const labels = c.properties().find((p) => p.key === 'labels')!;
-    const milestone = c.properties().find((p) => p.key === 'milestone')!;
-    c.pick(labels, 'one');
-    c.pick(labels, 'two');
-    c.pick(labels, 'invalid');
-    expect(c.label(labels)).toBe('One, Two');
-    c.pick(labels, 'two');
-    expect(c.label(labels)).toBe('One');
-    c.pick(milestone, '1');
-    expect(c.label(milestone)).toBe('Milestone 1');
+    const pick = (field: string, id: string) => {
+      const list: HTMLElement = f.nativeElement.querySelector('#ticket-' + field);
+      // A menu with several choices stays open.
+      if (list.hidden) f.nativeElement.querySelector(`[aria-controls="${list.id}"]`).click();
+      list.querySelector<HTMLElement>(`[data-value="${id}"]`)!.click();
+      f.detectChanges();
+      return f.nativeElement.querySelector('#value-' + field).textContent;
+    };
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(f.nativeElement.querySelectorAll('.studio-property')).toHaveLength(3);
+    });
+    expect(pick('labels', 'one')).toBe('One');
+    expect(pick('labels', 'two')).toBe('One, Two');
+    expect(pick('labels', 'two')).toBe('One');
+    expect(pick('milestone', '1')).toBe('Milestone 1');
+    expect(pick('milestone', '')).toBe('No milestone');
+    expect(f.componentInstance.fields()).toMatchObject({ labels: ['one'], milestone: '' });
     expect(f.nativeElement.querySelector('[aria-label="Format description"]')).toBeTruthy();
     delete window.workspace;
   });

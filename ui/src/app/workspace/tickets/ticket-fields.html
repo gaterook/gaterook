@@ -1,0 +1,62 @@
+@for (p of properties(); track p.key) {
+  @let value = label(p);
+  <div class="gw-field studio-property">
+    <span class="gw-field__label" [id]="'prop-' + p.key">{{ p.label }}</span>
+    <div class="gw-menu-host">
+      <button
+        class="gw-btn"
+        type="button"
+        [attr.aria-haspopup]="p.multi ? 'menu' : 'listbox'"
+        [gwMenuTrigger]="panel"
+        [disabled]="disabled()"
+        [attr.aria-labelledby]="'prop-' + p.key + ' value-' + p.key"
+      >
+        <span class="studio-meta" [attr.data-marker]="value"
+          ><svg class="gw-icon gw-icon--sm" [lucideIcon]="glyph(p)"></svg
+        ></span>
+        <span [id]="'value-' + p.key" class="gw-truncate" [title]="value">{{ value }}</span>
+        <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+      </button>
+      <div
+        hidden
+        class="gw-menu"
+        [id]="'ticket-' + p.key"
+        [attr.role]="p.multi ? 'menu' : 'listbox'"
+        [attr.aria-label]="p.label"
+        gwMenu
+        #panel="gwMenu"
+        (picked)="pick(p, $event.value)"
+      >
+        @if (p.key === 'sprint' && p.options.length === 1) {
+          <p class="gw-menu__note">No active or upcoming sprints in this project.</p>
+        }
+        @for (o of p.options; track o.id) {
+          <button
+            class="gw-menu__item"
+            type="button"
+            tabindex="-1"
+            [attr.data-value]="o.id"
+            [attr.role]="p.multi ? 'menuitemcheckbox' : 'option'"
+            [attr.aria-selected]="p.multi ? null : chosen(p, o.id)"
+            [attr.aria-checked]="p.multi ? chosen(p, o.id) : null"
+          >
+            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
+            @if (p.icons) {
+              <svg class="gw-icon gw-icon--sm" [lucideIcon]="glyph(p, o.name)"></svg>
+            }
+            <span class="gw-menu__label">{{ o.name }}</span>
+            @if (o.hint) {
+              <span class="gw-menu__hint">{{ o.hint }}</span>
+            }
+          </button>
+        }
+      </div>
+    </div>
+    @if (theirs()[p.key] !== undefined) {
+      <p class="gw-field__hint">
+        In {{ source() === 'jira' ? 'Jira' : 'GitHub' }}: {{ label(p, theirs()) }}
+      </p>
+    }
+  </div>
+}
+<ng-content />

@@ -126,20 +126,20 @@
           }
           <div class="gw-toolbar__end">
             @if (reading) {
-              @if (draft.issue; as change) {
+              @if (draft.issue) {
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm"
                   [disabled]="busy()"
-                  (click)="cancel(change.original)"
+                  (click)="cancel()"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm gw-btn--primary"
-                  [disabled]="disabled || !change.title.trim()"
-                  (click)="save(change.original)"
+                  [disabled]="disabled"
+                  (click)="save()"
                 >
                   Save changes
                 </button>
@@ -283,43 +283,23 @@
               </div>
             </div>
           }
-          <div class="studio-issue-content">
-            <div class="studio-brief gw-stack gw-stack--sm">
-              @if (draft.issue; as change) {
-                <label class="gw-field"
-                  >Title<input
-                    class="gw-input"
-                    id="issue-title"
-                    [(ngModel)]="change.title"
-                    [maxLength]="change.original.source === 'jira' ? 255 : 256"
-                    required
-                    [disabled]="busy()"
-                /></label>
-                <label class="gw-field"
-                  >Description<textarea
-                    class="gw-textarea gw-textarea--wrap"
-                    rows="10"
-                    maxlength="32000"
-                    [(ngModel)]="change.description"
-                    [disabled]="busy()"
-                  ></textarea>
-                </label>
-                @if (change.original.source === 'jira') {
-                  <p class="gw-field__hint">
-                    Editing the description replaces its formatting with plain text.
-                  </p>
-                }
-                @if (issue(); as full) {
-                  @if (full.revision !== change.original.revision) {
-                    <p role="alert">
-                      The original ticket changed. Compare your draft with the latest version before
-                      editing again.
-                    </p>
-                    <p class="gw-text-h3">{{ full.title }}</p>
-                    <p class="studio-copy">{{ full.description }}</p>
-                  }
-                }
-              } @else {
+          @if (draft.issue; as edit) {
+            @if (failed()) {
+              <ng-container *ngTemplateOutlet="retry" />
+            }
+            @defer (on immediate) {
+              <div
+                gwTicketForm
+                #form="gwTicketForm"
+                [edit]="edit"
+                [simulated]="simulated()"
+                [disabled]="busy()"
+                (ready)="settle()"
+              ></div>
+            }
+          } @else {
+            <div class="studio-issue-content">
+              <div class="studio-brief gw-stack gw-stack--sm">
                 <h2 class="gw-text-h2">Description</h2>
                 @if (failed()) {
                   <ng-container *ngTemplateOutlet="retry" />
@@ -333,125 +313,127 @@
                 } @else if (loading()) {
                   <gw-loading [lines]="3" /><gw-loading [lines]="2" />
                 }
-              }
-            </div>
-            <aside class="studio-facts gw-stack gw-stack--sm" aria-labelledby="ticket-facts">
-              <h2 class="gw-text-h2" id="ticket-facts">Details</h2>
-              <dl class="gw-kv">
-                @if (i) {
-                  @for (pair of facts(i); track pair[0]) {
-                    <div class="gw-kv__row">
-                      <dt class="gw-kv__key">{{ pair[0] }}</dt>
-                      <dd class="gw-kv__value">{{ pair[1] }}</dd>
-                    </div>
+              </div>
+              <aside class="studio-facts gw-stack gw-stack--sm" aria-labelledby="ticket-facts">
+                <h2 class="gw-text-h2" id="ticket-facts">Details</h2>
+                <dl class="gw-kv">
+                  @if (i) {
+                    @for (pair of facts(i); track pair[0]) {
+                      <div class="gw-kv__row">
+                        <dt class="gw-kv__key">{{ pair[0] }}</dt>
+                        <dd class="gw-kv__value">{{ pair[1] }}</dd>
+                      </div>
+                    }
+                  } @else {
+                    @for (name of names(); track name) {
+                      <div class="gw-kv__row">
+                        <dt class="gw-kv__key">{{ name }}</dt>
+                        <dd class="gw-kv__value">
+                          @if (loading()) {
+                            <gw-loading width="100%" />
+                          } @else {
+                            —
+                          }
+                        </dd>
+                      </div>
+                    }
                   }
-                } @else {
-                  @for (name of names(); track name) {
-                    <div class="gw-kv__row">
-                      <dt class="gw-kv__key">{{ name }}</dt>
-                      <dd class="gw-kv__value">
-                        @if (loading()) {
-                          <gw-loading width="100%" />
-                        } @else {
-                          —
-                        }
-                      </dd>
-                    </div>
+                </dl>
+              </aside>
+              @if (issue(); as full) {
+                <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
+                  <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">
+                    Comments <span class="gw-counter">{{ full.comments?.length || 0 }}</span>
+                  </h2>
+                  @if (full.incomplete) {
+                    <p role="status">
+                      Some comments are missing. View the full discussion in the tracker.
+                    </p>
                   }
-                }
-              </dl>
-            </aside>
-            @if (issue(); as full) {
-              <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
-                <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">
-                  Comments <span class="gw-counter">{{ full.comments?.length || 0 }}</span>
-                </h2>
-                @if (full.incomplete) {
-                  <p role="status">
-                    Some comments are missing. View the full discussion in the tracker.
-                  </p>
-                }
-                @if (full.comments?.length) {
-                  <ol class="gw-stack">
-                    @for (c of full.comments; track c.id) {
-                      <li class="studio-comment">
-                        <span
-                          class="gw-avatar"
-                          [class]="personTone(c.own ? 'You' : c.author)"
-                          aria-hidden="true"
-                          >{{ initials(store.person(full, c.author)) }}</span
-                        >
-                        <div class="gw-stack gw-stack--sm">
-                          <div class="gw-toolbar">
-                            <span class="gw-text-h3">{{ c.own ? 'You' : c.author }}</span>
-                            <span class="gw-text-caption gw-fg-muted"
-                              >{{
-                                today(c.revision)
-                                  ? 'Today, ' + (c.revision | date: 'HH:mm')
-                                  : (c.revision | date: 'medium')
-                              }}{{ c.edited ? ' · Edited' : '' }}</span
-                            >
-                            @if (c.own && !draft.editing) {
-                              <span class="gw-toolbar__end"
-                                ><button
-                                  [attr.aria-label]="'Edit comment ' + ($index + 1)"
-                                  [attr.data-edit-comment]="$index"
-                                  class="gw-btn gw-btn--ghost gw-btn--sm"
-                                  type="button"
-                                  (click)="editComment(full, c)"
-                                  [disabled]="disabled"
-                                >
-                                  <svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Edit
-                                </button></span
+                  @if (full.comments?.length) {
+                    <ol class="gw-stack">
+                      @for (c of full.comments; track c.id) {
+                        <li class="studio-comment">
+                          <span
+                            class="gw-avatar"
+                            [class]="personTone(c.own ? 'You' : c.author)"
+                            aria-hidden="true"
+                            >{{ initials(store.person(full, c.author)) }}</span
+                          >
+                          <div class="gw-stack gw-stack--sm">
+                            <div class="gw-toolbar">
+                              <span class="gw-text-h3">{{ c.own ? 'You' : c.author }}</span>
+                              <span class="gw-text-caption gw-fg-muted"
+                                >{{
+                                  today(c.revision)
+                                    ? 'Today, ' + (c.revision | date: 'HH:mm')
+                                    : (c.revision | date: 'medium')
+                                }}{{ c.edited ? ' · Edited' : '' }}</span
                               >
+                              @if (c.own && !draft.editing) {
+                                <span class="gw-toolbar__end"
+                                  ><button
+                                    [attr.aria-label]="'Edit comment ' + ($index + 1)"
+                                    [attr.data-edit-comment]="$index"
+                                    class="gw-btn gw-btn--ghost gw-btn--sm"
+                                    type="button"
+                                    (click)="editComment(full, c)"
+                                    [disabled]="disabled"
+                                  >
+                                    <svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Edit
+                                  </button></span
+                                >
+                              }
+                            </div>
+                            @if (draft.editing?.comment?.id === c.id) {
+                              <ng-container
+                                *ngTemplateOutlet="commentBox; context: { $implicit: full }"
+                              />
+                            } @else {
+                              <p class="studio-copy gw-text-body-read">{{ c.body }}</p>
                             }
                           </div>
-                          @if (draft.editing?.comment?.id === c.id) {
-                            <ng-container
-                              *ngTemplateOutlet="commentBox; context: { $implicit: full }"
-                            />
-                          } @else {
-                            <p class="studio-copy gw-text-body-read">{{ c.body }}</p>
-                          }
-                        </div>
-                      </li>
-                    }
-                  </ol>
-                } @else {
-                  <p class="gw-text-small gw-fg-muted">No comments yet.</p>
-                }
-                @if (!draft.editing) {
-                  <ng-container *ngTemplateOutlet="commentBox; context: { $implicit: full }" />
-                }
-              </section>
-            } @else if (loading()) {
-              <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
-                <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">Comments</h2>
-                <div class="studio-loading" aria-hidden="true">
-                  <ol class="gw-stack">
-                    @for (n of [1, 2]; track n) {
-                      <li class="studio-comment">
-                        <span
-                          class="gw-skeleton gw-skeleton--circle"
-                          [style.width]="'var(--gw-size-control-sm)'"
-                          [style.height]="'var(--gw-size-control-sm)'"
-                        ></span>
-                        <div class="gw-stack gw-stack--sm">
-                          <div class="gw-toolbar">
-                            <span
-                              class="gw-skeleton gw-skeleton--text"
-                              [style.width]="'calc(2 * var(--gw-space-12))'"
-                            ></span>
+                        </li>
+                      }
+                    </ol>
+                  } @else {
+                    <p class="gw-text-small gw-fg-muted">No comments yet.</p>
+                  }
+                  @if (!draft.editing) {
+                    <ng-container *ngTemplateOutlet="commentBox; context: { $implicit: full }" />
+                  }
+                </section>
+              } @else if (loading()) {
+                <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
+                  <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">
+                    Comments
+                  </h2>
+                  <div class="studio-loading" aria-hidden="true">
+                    <ol class="gw-stack">
+                      @for (n of [1, 2]; track n) {
+                        <li class="studio-comment">
+                          <span
+                            class="gw-skeleton gw-skeleton--circle"
+                            [style.width]="'var(--gw-size-control-sm)'"
+                            [style.height]="'var(--gw-size-control-sm)'"
+                          ></span>
+                          <div class="gw-stack gw-stack--sm">
+                            <div class="gw-toolbar">
+                              <span
+                                class="gw-skeleton gw-skeleton--text"
+                                [style.width]="'calc(2 * var(--gw-space-12))'"
+                              ></span>
+                            </div>
+                            <gw-loading [lines]="2" />
                           </div>
-                          <gw-loading [lines]="2" />
-                        </div>
-                      </li>
-                    }
-                  </ol>
-                </div>
-              </section>
-            }
-          </div>
+                        </li>
+                      }
+                    </ol>
+                  </div>
+                </section>
+              }
+            </div>
+          }
         }
       }
     </div>

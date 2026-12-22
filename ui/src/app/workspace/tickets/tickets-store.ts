@@ -1,5 +1,6 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { request } from '../client';
+import type { TicketEdit } from './ticket-edit';
 
 export type Provider = 'jira' | 'github';
 export const providers = [
@@ -93,7 +94,7 @@ interface SourceState {
 interface Draft {
   comment: string;
   editing?: { comment: Comment; text: string };
-  issue?: { original: Issue; title: string; description: string };
+  issue?: TicketEdit;
 }
 
 export function hasError(e: unknown, ...codes: string[]) {

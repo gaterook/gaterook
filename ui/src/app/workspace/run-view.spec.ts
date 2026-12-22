@@ -129,6 +129,10 @@ describe('briefOf', () => {
       },
     );
     expect(briefOf('Why\r\n## Acceptance Criteria:\r\n\r\n• One\r\n').criteria).toEqual(['One']);
+    expect(briefOf('Acceptance criteria\n1. First\n2) 2 retries').criteria).toEqual([
+      'First',
+      '2 retries',
+    ]);
   });
   it('leaves everything else as it was written', () => {
     for (const text of [

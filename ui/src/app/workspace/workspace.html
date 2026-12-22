@@ -238,6 +238,18 @@
         ><button class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
       >
     }
+    <!-- The form of an open ticket uses the same ids. The dialog comes first, so its labels find its own fields. -->
+    @defer (when editor; prefetch on idle) {
+      @if (editor) {
+        <gw-new-ticket
+          [simulated]="!!state?.capabilities?.simulated"
+          [description]="choosing ? draft.text : ''"
+          (dismiss)="editor = false"
+          (settings)="editor = false; go('settings')"
+          (openTicket)="created($event)"
+        />
+      }
+    }
     <div id="screen">
       @if (state; as s) {
         @if (page === 'welcome') {
@@ -886,15 +898,6 @@
         <div class="gw-empty" role="status">Opening workspace…</div>
       }
     </div>
-    @if (editor) {
-      <gw-new-ticket
-        [simulated]="!!state?.capabilities?.simulated"
-        [description]="choosing ? draft.text : ''"
-        (dismiss)="editor = false"
-        (settings)="editor = false; go('settings')"
-        (openTicket)="created($event)"
-      />
-    }
     @if (run; as r) {
       <gw-run-dialogs
         [run]="r"
