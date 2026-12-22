@@ -139,7 +139,8 @@
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm gw-btn--primary"
-                  [disabled]="disabled"
+                  [gwBusy]="state.part === 'fields'"
+                  [disabled]="disabled && state.part !== 'fields'"
                   (click)="save()"
                 >
                   Save changes
@@ -635,7 +636,10 @@
           title="Submit (⌘/Ctrl+Enter)"
           class="gw-btn gw-btn--sm gw-btn--primary"
           aria-keyshortcuts="Control+Enter Meta+Enter"
-          [disabled]="disabled || !(draft.editing?.text ?? draft.comment).trim()"
+          [gwBusy]="state.part === 'comment'"
+          [disabled]="
+            state.part !== 'comment' && (disabled || !(draft.editing?.text ?? draft.comment).trim())
+          "
         >
           {{ draft.editing ? 'Save comment' : 'Add comment' }}
         </button>

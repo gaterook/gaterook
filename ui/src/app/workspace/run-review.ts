@@ -21,7 +21,7 @@ import { request } from './client';
 import { DiffLines } from './diff-lines';
 import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
-import { AgentMark, agentName } from './parts';
+import { AgentMark, BusyButton, agentName } from './parts';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
 import { plural, splitTitle, totals, type ChangedFile, type RepoChanges } from './run-view';
 
@@ -209,7 +209,7 @@ export class ReviewActions {
 /** The Changes section of Details: every changed file, with a pull request for each repository. */
 @Component({
   selector: 'section[gwRunChanges]',
-  imports: [DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger],
+  imports: [BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger],
   templateUrl: './run-changes.html',
   host: { class: 'gw-section', id: 'studio-changes' },
 })
@@ -351,6 +351,7 @@ function problem(e: unknown) {
   imports: [
     AgentMark,
     BranchMenu,
+    BusyButton,
     DiffLines,
     DiffStats,
     Formatted,

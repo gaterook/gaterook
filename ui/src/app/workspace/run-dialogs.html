@@ -298,8 +298,14 @@
       {{ frame.confirm ? 'Cancel' : 'Close' }}
     </button>
     @if (frame.confirm; as label) {
-      <button type="button" class="gw-btn gw-btn--primary" [disabled]="blocked()" (click)="apply()">
-        {{ busy() ? 'Working…' : label }}
+      <button
+        type="button"
+        class="gw-btn gw-btn--primary"
+        [gwBusy]="busy()"
+        [disabled]="!busy() && blocked()"
+        (click)="apply()"
+      >
+        {{ label }}
       </button>
     }
   </footer>

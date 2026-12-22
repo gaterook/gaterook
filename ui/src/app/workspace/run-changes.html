@@ -40,11 +40,12 @@
                 type="button"
                 class="gw-btn gw-btn--sm"
                 data-pr="create"
-                [attr.aria-disabled]="why || busy() ? 'true' : null"
+                [gwBusy]="busy() === key"
+                [attr.aria-disabled]="why || (busy() && busy() !== key) ? 'true' : null"
                 [attr.aria-describedby]="why ? id + '-reason' : null"
                 (click)="create(repo)"
               >
-                {{ busy() === key ? 'Creating…' : label(key) }}</button
+                {{ label(key) }}</button
               ><button
                 type="button"
                 class="gw-btn gw-btn--sm gw-btn--icon"

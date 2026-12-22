@@ -482,15 +482,12 @@
           <button
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
-            [disabled]="store.busy()"
+            [gwBusy]="loadingMore() === binding.id"
+            [disabled]="store.busy() && loadingMore() !== binding.id"
             [title]="binding.host"
             (click)="loadMore(binding.id)"
           >
-            @if (loadingMore() === binding.id) {
-              Loading…
-            } @else {
-              Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
-            }
+            Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
           </button>
         }
       </div>

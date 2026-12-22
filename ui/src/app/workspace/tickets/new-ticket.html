@@ -299,21 +299,16 @@
           class="gw-btn gw-btn--primary"
           type="button"
           (click)="create()"
+          [gwBusy]="saving()"
           [disabled]="
-            !binding() ||
-            !metadata() ||
-            saving() ||
-            uncertain() ||
-            summary.length > (selected() === 'jira' ? 255 : 256)
+            !saving() &&
+            (!binding() ||
+              !metadata() ||
+              uncertain() ||
+              summary.length > (selected() === 'jira' ? 255 : 256))
           "
         >
-          {{
-            saving()
-              ? 'Creating…'
-              : origin().purpose === 'start'
-                ? 'Create and start'
-                : 'Create ticket'
-          }}
+          {{ origin().purpose === 'start' ? 'Create and start' : 'Create ticket' }}
         </button>
       }
     }

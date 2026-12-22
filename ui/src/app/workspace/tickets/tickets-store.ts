@@ -101,14 +101,18 @@ interface Draft {
   editing?: { comment: Comment; text: string; theirs?: string };
   issue?: TicketEdit;
 }
-/** The last change of a ticket. The status that it will have is `pending`. */
+/**
+ * The last change of a ticket. While it is on its way, `part` says what it is about and `pending`
+ * which status the ticket will have.
+ */
 interface Change {
   busy: boolean;
+  part: '' | 'fields' | 'comment' | 'status';
   pending: string;
   error: string;
   unknown: boolean;
 }
-const settled: Change = { busy: false, pending: '', error: '', unknown: false };
+const settled: Change = { busy: false, part: '', pending: '', error: '', unknown: false };
 
 export function hasError(e: unknown, ...codes: string[]) {
   return e instanceof Error && 'code' in e && typeof e.code === 'string' && codes.includes(e.code);

@@ -348,7 +348,9 @@ describe('Finished run', () => {
       choose(host, 'draft');
       create(host).click();
       fixture.detectChanges();
-      expect(label()).toBe('Creating…');
+      expect(label()).toBe('Create draft PR');
+      expect(create(host).getAttribute('aria-busy')).toBe('true');
+      expect(create(host).firstElementChild?.className).toContain('gw-spinner');
       open('r2');
       expect(label()).toBe('Create PR');
       const focused = document.body.appendChild(document.createElement('input'));
@@ -573,7 +575,12 @@ describe('Finished run', () => {
       const { fixture, dialog, confirm, changed, failed } = await show({ kind: 'merge' });
       confirm().click();
       fixture.detectChanges();
-      expect(confirm().textContent?.trim()).toBe('Working…');
+      // The button keeps its label and the focus. Another press does nothing.
+      expect(confirm().textContent?.trim()).toBe('Merge to main');
+      expect(confirm().getAttribute('aria-busy')).toBe('true');
+      expect(confirm().disabled).toBe(false);
+      confirm().click();
+      expect(reviews.merge).toHaveBeenCalledOnce();
       named(dialog, 'Cancel').click();
       await vi.waitFor(() => expect(dialog.open).toBe(false));
       fixture.componentRef.setInput('run', { ...run, id: 'r2', title: 'Another run' });

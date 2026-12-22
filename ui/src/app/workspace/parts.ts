@@ -1,4 +1,5 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, effect, inject, input } from '@angular/core';
+import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 
 /** The icon and tone of every run and task state. */
@@ -80,6 +81,29 @@ export class SourceMark {
 export class RunState {
   readonly status = input.required<string>();
   protected readonly look = computed(() => runStates[this.status()] ?? runStates['To do']);
+}
+
+/**
+ * A button that shows its work beside its label. It keeps the focus, so its action has to ignore
+ * another press in the meantime.
+ */
+@Component({
+  selector: 'button[gwBusy]',
+  preserveWhitespaces: false,
+  template: `@if (gwBusy()) {
+      <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+    }
+    <ng-content />`,
+  host: { '[attr.aria-busy]': "gwBusy() ? 'true' : null" },
+})
+export class BusyButton {
+  readonly gwBusy = input.required<boolean>();
+  constructor() {
+    const announcer = inject(Announcer);
+    effect(() => {
+      if (this.gwBusy()) announcer.announce('Working…');
+    });
+  }
 }
 
 /**
