@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 // token is a part of a text with its formatting. The page shows it with the templates that it has for
@@ -25,10 +27,12 @@ type token struct {
 
 const (
 	// Deeper blocks show as lines. The page stops at 24 levels, and a block takes no more than one of them.
-	richDepth = 12
-	richCells = 64
-	// All formatted texts of one answer.
-	richRoom = 200 << 10
+	richDepth   = 12
+	richColumns = 64
+	richCells   = 2000
+	// The texts of one answer, and its remaining parts besides their formatting.
+	textRoom  = 600000
+	otherRoom = 20000
 )
 
 // rich returns a text with its formatting, or nothing when its lines already show all of it.
@@ -126,11 +130,13 @@ func (a adf) list(depth int) token {
 // table keeps every cell in its column. One with cells across several rows shows as lines instead.
 func (a adf) table() (token, bool) {
 	table := token{Type: "table"}
+	total := 0
 	for i, row := range a.Content {
 		var cells []token
 		titles := 0
 		for _, cell := range row.Content {
-			if cell.number("rowspan") > 1 || len(cells)+max(cell.number("colspan"), 1) > richCells {
+			width := max(cell.number("colspan"), 1)
+			if total += width; cell.number("rowspan") > 1 || len(cells)+width > richColumns || total > richCells {
 				return token{}, false
 			}
 			text := cell.cell()
@@ -141,7 +147,7 @@ func (a adf) table() (token, bool) {
 				}
 			}
 			cells = append(cells, token{Tokens: text})
-			cells = append(cells, make([]token, max(cell.number("colspan"), 1)-1)...)
+			cells = append(cells, make([]token, width-1)...)
 		}
 		if i == 0 && titles == len(row.Content) {
 			table.Header = cells
@@ -246,18 +252,22 @@ func (a adf) number(key string) int {
 
 // fit keeps an answer within its limit. A text that has no room left shows without its formatting.
 func (i *Issue) fit() {
-	room := richRoom
-	keep := func(text *[]token) {
-		if len(*text) == 0 {
-			return
-		}
-		data, err := json.Marshal(*text)
-		if room -= len(data); err != nil || room < 0 {
-			*text = nil
-		}
-	}
-	keep(&i.Rich)
+	texts := []*[]token{&i.Rich}
 	for n := range i.Comments {
-		keep(&i.Comments[n].Rich)
+		texts = append(texts, &i.Comments[n].Rich)
+	}
+	formatted := make([][]token, len(texts))
+	for n, text := range texts {
+		formatted[n], *text = *text, nil
+	}
+	room := ipc.MaxReplyBytes - otherRoom - ipc.Size(i)
+	for n, text := range formatted {
+		if len(text) == 0 {
+			continue
+		}
+		if size := ipc.Size(text) + len(`,"rich":`); size <= room {
+			room -= size
+			*texts[n] = text
+		}
 	}
 }

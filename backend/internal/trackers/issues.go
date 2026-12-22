@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 type person struct {
@@ -381,7 +383,7 @@ func (c *client) comments(i *Issue) error {
 		}
 		i.Incomplete = len(rows) == 100
 	}
-	size := len(i.Description)
+	size := ipc.Size(i.Description)
 	for _, row := range rows {
 		var body string
 		var doc adf
@@ -398,8 +400,8 @@ func (c *client) comments(i *Issue) error {
 			row.Updated = row.UpdatedAt
 			row.Created = row.CreatedAt
 		}
-		size += len(body)
-		if size > 400<<10 {
+		size += ipc.Size(body)
+		if size > textRoom {
 			i.Incomplete = true
 			break
 		}

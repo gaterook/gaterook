@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 func TestDescriptionKeepsLists(t *testing.T) {
@@ -115,12 +117,72 @@ func TestDescriptionShowsItsFormatting(t *testing.T) {
 	if got, _ := json.Marshal(doc.rich()); strings.Count(string(got), "blockquote") != richDepth || !strings.Contains(string(got), "Plain") {
 		t.Fatal("a deep text is lost", string(got))
 	}
-	// An answer has a limit. The text always gets there, with or without its formatting.
-	large := []token{{Type: "code", Text: strings.Repeat("a", richRoom/2)}}
-	issue := Issue{Rich: large, Comments: []Comment{{Rich: large[:1:1]}, {Rich: large}, {}}}
+	// Empty cells take room too, so a table with too many of them shows as lines.
+	wide := node("tableRow", with(`{"colspan":64}`, node("tableCell", line(text))))
+	if err := json.Unmarshal([]byte(node("doc", node("table", slices.Repeat([]string{wide}, richCells/richColumns+1)...))), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.rich(); got != nil {
+		t.Fatal("a table without a limit", len(got))
+	}
+}
+
+// The text of a ticket always arrives, with or without its formatting.
+func TestFormattedTextsFitIntoAnAnswer(t *testing.T) {
+	log := strings.Repeat("<a>\n", 800)
+	small := []token{{Type: "code", Text: "one"}}
+	issue := Issue{Rich: small, Comments: []Comment{{Rich: []token{{Type: "code", Text: strings.Repeat(log, 30)}}}}}
+	for range 40 {
+		issue.Comments = append(issue.Comments, Comment{Body: log, Rich: []token{{Type: "code", Text: log}}})
+	}
+	issue.Comments = append(issue.Comments, Comment{Rich: small})
+	bare := issue
+	bare.Rich, bare.Comments = nil, slices.Clone(issue.Comments)
+	for i := range bare.Comments {
+		bare.Comments[i].Rich = nil
+	}
+	if size := ipc.Size(bare); size > ipc.MaxReplyBytes-otherRoom {
+		t.Fatal("the text alone has no room", size)
+	}
+	if size := ipc.Size(issue); size <= ipc.MaxReplyBytes {
+		t.Fatal("nothing to leave out", size)
+	}
 	issue.fit()
-	if issue.Rich == nil || issue.Comments[0].Rich != nil || issue.Comments[1].Rich != nil {
-		t.Fatal("formatted texts have no limit")
+	if size := ipc.Size(issue); size > ipc.MaxReplyBytes-otherRoom {
+		t.Fatal("an answer above its limit", size)
+	}
+	last := len(issue.Comments) - 1
+	if issue.Rich == nil || issue.Comments[0].Rich != nil || issue.Comments[1].Rich == nil || issue.Comments[last-1].Rich != nil || issue.Comments[last].Rich == nil {
+		t.Fatal("a large text takes the formatting of the others")
+	}
+}
+
+func TestCommentsFitIntoAnAnswer(t *testing.T) {
+	rows := make([]map[string]any, 60)
+	for i := range rows {
+		rows[i] = map[string]any{"id": i + 1, "body": strings.Repeat("<", 20000), "user": map[string]any{"id": 7, "login": "other"}, "created_at": "c", "updated_at": "c"}
+	}
+	answers := map[string]any{
+		"/user":                                map[string]any{"id": 42, "login": "demo"},
+		"/repos/example/app":                   map[string]any{"id": 3, "full_name": "example/app"},
+		"/repos/example/app/issues/7":          map[string]any{"id": 45, "number": 7, "updated_at": "r", "title": "Issue", "state": "open"},
+		"/repos/example/app/issues/7/comments": rows,
+	}
+	rt := func(r *http.Request) (*http.Response, error) {
+		data, err := json.Marshal(answers[r.URL.Path])
+		if answers[r.URL.Path] == nil || err != nil {
+			return nil, fmt.Errorf("unexpected call")
+		}
+		return ok(string(data))
+	}
+	bindings := []Binding{{Account: Account{ID: "b", Host: "github.com", Provider: "github", Scopes: []string{"example/app"}}, Principal: "42", Token: "sandbox", Containers: map[string]string{"example/app": "3"}}}
+	res, err := execute(t, rt, bindings, "issue.get", args{"id": "b.3.45.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := res.View.(Issue)
+	if size := ipc.Size(issue); !issue.Incomplete || len(issue.Comments) == 0 || size > ipc.MaxReplyBytes-otherRoom {
+		t.Fatal("an answer above its limit", len(issue.Comments), size)
 	}
 }
 

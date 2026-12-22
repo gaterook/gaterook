@@ -17,6 +17,12 @@ import (
 const Limit = 1 << 20
 const MaxReplyBytes = 780000
 
+// Size is what a value takes of a reply. Markup grows several times there.
+func Size(value any) int {
+	data, _ := json.Marshal(value)
+	return len(data)
+}
+
 var Invalid = errors.New("INVALID_INPUT")
 
 // Decode refuses duplicate and case-aliased object keys before typed decoding.
