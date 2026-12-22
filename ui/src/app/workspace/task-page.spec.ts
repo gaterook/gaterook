@@ -1,0 +1,643 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceIcons } from './icons';
+import type { Run, Snapshot } from './model';
+import { TaskView, empty } from './tickets/task-view';
+import type { Issue } from './tickets/tickets-store';
+import { Workspace } from './workspace';
+
+type Reply = { value: unknown } | { error: string };
+
+const row: Issue = {
+  id: 'b.10001',
+  source: 'jira',
+  scope: 'PAY',
+  key: 'PAY-318',
+  title: 'Show the refund reason',
+  status: 'To do',
+  type: 'Story',
+  phase: 'todo',
+  revision: '1',
+};
+const full: Issue = {
+  ...row,
+  description:
+    'Support cannot see why a refund was made.\n\nAcceptance criteria\n- Show the reason.',
+  comments: [
+    {
+      id: 'c1',
+      revision: '2026-01-01',
+      author: 'Sam',
+      body: 'Seen again.',
+      own: false,
+      edited: false,
+    },
+  ],
+  transitions: [{ id: '11', name: 'In progress' }],
+};
+const started = (id: string, over: Partial<Run> = {}): Run => ({
+  id,
+  title: 'PAY-318 · Show the refund reason',
+  ticket: row.id,
+  linked: '',
+  project: 'p',
+  agent: 'codex',
+  model: '',
+  effort: '',
+  mode: 'manual',
+  status: 'In review',
+  revision: 1,
+  branch: '',
+  base: '',
+  repository: '',
+  tokens: 0,
+  updated: '2026-01-01T00:00:00Z',
+  ...over,
+});
+
+describe('Task page', () => {
+  const previous = location.href;
+  let snapshot: Snapshot;
+  let issue: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+  let saved: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+
+  beforeEach(() => {
+    snapshot = {
+      started: true,
+      connected: { codex: true },
+      folders: { api: 'API' },
+      runs: [],
+      projects: [
+        {
+          id: 'p',
+          name: 'Payments',
+          folders: ['api'],
+          sources: ['jira:PAY'],
+          keyword: '',
+          memory: '',
+          revision: 1,
+        },
+      ],
+      assignments: {},
+      drafts: {},
+      migration: {
+        present: false,
+        code: 'NONE',
+        schema: 0,
+        services: 0,
+        disabled: 0,
+        trackers: 0,
+        accounts: 0,
+        runs: 0,
+      },
+    };
+    issue = vi.fn(async () => ({ value: full }));
+    saved = vi.fn(async () => ({ value: 1 }));
+    const ok = (value: unknown) => async () => ({ value });
+    window.workspace = {
+      'workspace.snapshot': async () => ({ value: snapshot }),
+      'agent.list': ok([
+        { id: 'codex', name: 'Codex', ready: true, installed: true, connected: true },
+      ]),
+      'preferences.get': ok(null),
+      'services.status': ok({ state: 'offline', count: 0, message: 'Offline' }),
+      'integration.status': ok([
+        {
+          id: 'b',
+          provider: 'jira',
+          host: 'example.atlassian.net',
+          account: 'demo',
+          scopes: ['PAY'],
+          checked: '2026-01-01T00:00:00Z',
+          pending: false,
+        },
+      ]),
+      'issue.list': ok({ issues: [row], partial: false }),
+      'issue.get': issue,
+      'draft.save': saved,
+      'repository.branches': ok({
+        branch: 'main',
+        head: 'aaa',
+        branches: ['main'],
+        heads: { main: 'aaa' },
+        dirty: false,
+      }),
+      'run.items': async (input) => ({
+        value: {
+          run: snapshot.runs.find((r) => 'id' in input && r.id === input.id),
+          messages: [],
+          questions: null,
+          plan: null,
+        },
+      }),
+    };
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    TestBed.configureTestingModule({ imports: [Workspace], providers: [workspaceIcons()] });
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete window.workspace;
+    history.replaceState(null, '', previous);
+  });
+
+  async function open(hash: string, rows = 1) {
+    history.replaceState(null, '', hash);
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host: HTMLElement = fixture.nativeElement;
+    const settled = (check: () => void) =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        check();
+      });
+    const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) =>
+      host.querySelector<T>(selector)!;
+    const go = async (path: string) => {
+      root.go(path);
+      await vi.waitFor(() => expect('#' + root.path).toBe(location.hash));
+      fixture.detectChanges();
+    };
+    await settled(() => {
+      expect(root.tickets.issues()).toHaveLength(rows);
+      expect(root.app?.id).toBe('codex');
+      expect(root.page).toBe('task');
+    });
+    return { fixture, root, host, settled, get, go };
+  }
+  const prompt = '#prompt';
+  const selected = '.studio-runs [aria-selected="true"]';
+
+  it('opens from the list row at once and fills in the rest without moving the person', async () => {
+    let answer!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { host, get, settled } = await open('#task/b.10001/issue');
+    expect(get('h1').textContent?.trim()).toBe(row.title);
+    expect(host.textContent).not.toContain('Loading ticket');
+    const panel = get('#issue-panel');
+    expect(panel.getAttribute('aria-busy')).toBe('true');
+    expect(Array.from(panel.querySelectorAll('[role="status"]'), (el) => el.textContent)).toEqual([
+      'Loading PAY-318 from Jira',
+    ]);
+    expect(panel.querySelector('.studio-facts')?.textContent).toContain('Story');
+    expect(get('#edit-issue').disabled).toBe(true);
+    // Everything that is on this computer works in the meantime.
+    get('#run-tab-new').click();
+    await settled(() => expect(get(selected).id).toBe('run-tab-new'));
+    const box = get<HTMLTextAreaElement>(prompt);
+    box.focus();
+    box.value = 'Keep it short';
+    box.dispatchEvent(new Event('input'));
+    answer({ value: full });
+    await settled(() =>
+      expect(get('#thread').textContent).toContain('Support cannot see why a refund was made.'),
+    );
+    expect(get('#thread [aria-busy]').getAttribute('aria-busy')).toBe('false');
+    expect(get(prompt)).toBe(box);
+    expect(box.value).toBe('Keep it short');
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('takes a work project before the tracker answers and shows it at once', async () => {
+    snapshot.projects.push({ ...snapshot.projects[0], id: 'q', name: 'Orders' });
+    snapshot.runs = [started('r1')];
+    snapshot.assignments = { [row.id]: 'p' };
+    const silence = () => new Promise<Reply>(() => {});
+    issue.mockImplementation(silence);
+    let answer!: (reply: Reply) => void;
+    const set = vi.fn((_input: object) => new Promise<Reply>((resolve) => (answer = resolve)));
+    Object.assign(window.workspace!, { 'issue.list': silence, 'issue.workProject.set': set });
+    const { root, get, settled } = await open('#task/b.10001/issue', 0);
+    // The run on this computer names the ticket, here and in the list of recent work.
+    expect(get('h1').textContent?.trim()).toBe(row.title);
+    expect(root.recent[0].title).toBe(row.title);
+    const picker = () => get('[aria-label^="Work project"]');
+    const pick = (name: string) => {
+      picker().click();
+      Array.from(document.querySelectorAll<HTMLElement>('#pick-workspace [role^="menuitem"]'))
+        .find((item) => item.textContent?.includes(name))!
+        .click();
+    };
+    expect(picker().textContent).toContain('Payments');
+    pick('Orders');
+    await settled(() => expect(picker().textContent).toContain('Orders'));
+    expect(set).toHaveBeenCalledExactlyOnceWith({ ticket: row.id, project: 'q' });
+    answer({ error: 'DENIED' });
+    await settled(() => expect(picker().textContent).toContain('Payments'));
+    expect(root.error).not.toBe('');
+    pick('Orders');
+    snapshot = { ...snapshot, assignments: { [row.id]: 'q' } };
+    answer({ value: true });
+    await settled(() => expect(root.state?.assignments[row.id]).toBe('q'));
+    expect(picker().textContent).toContain('Orders');
+  });
+
+  it('asks for the project of a run only once the ticket is known', async () => {
+    snapshot.projects[0].sources = ['jira:OTHER'];
+    let rows!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise(() => {}));
+    window.workspace!['issue.list'] = () => new Promise<Reply>((resolve) => (rows = resolve));
+    const { root, host, get, settled } = await open('#task/b.10001', 0);
+    const card = () => get('#thread .gw-card');
+    expect(card().textContent).not.toContain('Where should the agent work?');
+    expect(card().querySelector('.gw-skeleton')).toBeTruthy();
+    expect(host.textContent).not.toContain('No matching project');
+    rows({ value: { issues: [row], partial: false } });
+    await settled(() => expect(card().textContent).toContain('Where should the agent work?'));
+    expect(root.projectHint).toContain('No matching project');
+  });
+
+  it('picks the only matching project of a ticket that is not in the list', async () => {
+    let answer!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    window.workspace!['issue.list'] = async () => ({ value: { issues: [], partial: false } });
+    const { root, get, settled } = await open('#task/b.10001/new', 0);
+    expect(root.draft.project).not.toBe('p');
+    answer({ value: full });
+    await settled(() => expect(root.draft.project).toBe('p'));
+    await settled(() => expect(get('#thread').textContent).toContain('API · main'));
+  });
+
+  it('shows the settings that a run has, also when it was being read during the change', async () => {
+    snapshot.runs = [started('r1')];
+    const { root, settled } = await open('#task/b.10001/r1');
+    await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
+    const configure = vi.fn(async (input: object) => {
+      const [run] = snapshot.runs;
+      const { mode } = input as Run;
+      snapshot = { ...snapshot, runs: [{ ...run, mode, revision: run.revision + 1 }] };
+      return { value: snapshot.runs[0] };
+    });
+    // The answer from before the change arrives after it.
+    const old = snapshot;
+    const held: ((reply: Reply) => void)[] = [];
+    let hold = true;
+    Object.assign(window.workspace!, {
+      'run.configure': configure,
+      'workspace.snapshot': () =>
+        hold
+          ? new Promise<Reply>((resolve) => held.push(resolve))
+          : Promise.resolve({ value: snapshot }),
+    });
+    const reading = root.poll();
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    root.chooseMode('auto');
+    await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+    hold = false;
+    held[0]({ value: old });
+    await reading;
+    await settled(() => expect(root.busy).toBe(false));
+    expect(root.draft.mode).toBe('auto');
+    root.chooseMode('manual');
+    await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+    expect(configure).toHaveBeenLastCalledWith({ id: 'r1', revision: 2, mode: 'manual' });
+    await settled(() => expect(root.draft.mode).toBe('manual'));
+    // A change from elsewhere shows up as well, and an answer that was overtaken does not undo it.
+    hold = true;
+    const late = root.reload();
+    hold = false;
+    const [run] = snapshot.runs;
+    const before = snapshot;
+    snapshot = { ...snapshot, runs: [{ ...run, mode: 'auto', revision: 4 }] };
+    await root.poll();
+    expect(root.draft.mode).toBe('auto');
+    held[1]({ value: before });
+    await late;
+    expect(root.draft.mode).toBe('auto');
+    expect(root.run?.revision).toBe(4);
+  });
+
+  it('shows the last text at once on a return visit and replaces it in place', async () => {
+    const { get, go, settled } = await open('#task/b.10001/issue');
+    await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+    expect(get('#edit-issue').disabled).toBe(false);
+    let answer!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await go('home');
+    await go('task/b.10001/issue');
+    const panel = get('#issue-panel');
+    expect(panel.textContent).toContain('Seen again.');
+    expect(panel.getAttribute('aria-busy')).toBe('false');
+    expect(panel.querySelector('.gw-skeleton')).toBeNull();
+    // An edit needs the current text.
+    expect(get('#edit-issue').disabled).toBe(true);
+    answer({ value: { ...full, description: 'A clearer text.' } });
+    await settled(() => expect(get('#issue-panel').textContent).toContain('A clearer text.'));
+    expect(get('#edit-issue').disabled).toBe(false);
+  });
+
+  it('keeps the runs usable when the tracker does not answer, and tries again on request', async () => {
+    snapshot.runs = [started('r1')];
+    issue.mockResolvedValue({ error: 'UNAVAILABLE' });
+    const { get, settled } = await open('#task/b.10001/issue');
+    await settled(() =>
+      expect(get('#issue-panel [role="alert"]').textContent).toContain(
+        'PAY-318 did not load from Jira',
+      ),
+    );
+    get('#run-tab-0').click();
+    await settled(() => expect(get(selected).id).toBe('run-tab-0'));
+    expect(get(prompt)).toBeTruthy();
+    get('#issue-tab').click();
+    await settled(() => expect(get(selected).id).toBe('issue-tab'));
+    issue.mockResolvedValue({ value: full });
+    get('#issue-panel [role="alert"] button').click();
+    await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+    expect(get('#issue-panel [role="alert"]')).toBeNull();
+  });
+
+  it('removes the text and the unsent comment as soon as the task is out of reach', async () => {
+    snapshot.runs = [started('r1')];
+    const { root, get, go, settled } = await open('#task/b.10001/issue');
+    await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+    root.tickets.draft(row.id).comment = 'Private note';
+    issue.mockResolvedValue({ error: 'DENIED' });
+    await go('home');
+    await go('task/b.10001/issue');
+    await settled(() => expect(get('#issue-panel [role="alert"]')).toBeTruthy());
+    expect(get('#issue-panel').textContent).not.toContain('Seen again.');
+    expect(root.tickets.detail(row.id)).toBeUndefined();
+    expect(root.tickets.drafts.get(row.id)?.comment || '').toBe('');
+    // A run belongs to this computer, so its key and messages stay.
+    get('#run-tab-0').click();
+    await settled(() => expect(get(selected).id).toBe('run-tab-0'));
+    expect(get('h1').textContent?.trim()).toBe(row.title);
+  });
+
+  it('prepares another run on the task itself, with its own draft and settings', async () => {
+    snapshot.runs = [started('r1', { mode: 'auto' })];
+    snapshot.drafts = {
+      launch: {
+        text: 'Something else',
+        project: '',
+        agent: 'codex',
+        model: '',
+        effort: '',
+        mode: 'manual',
+        ticket: '',
+        revision: 3,
+      },
+    };
+    const start = vi.fn(async (_input: object) => {
+      snapshot.runs = [...snapshot.runs, started('r2', { status: 'Running' })];
+      return { value: snapshot.runs[1] };
+    });
+    window.workspace!['run.start'] = start;
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const { root, host, get, settled } = await open('#task/b.10001');
+    // The address names the run, and the last one opens first.
+    expect(location.hash).toBe('#task/b.10001/r1');
+    expect(get('#run-tab-0').getAttribute('aria-selected')).toBe('true');
+    expect(root.panel).toBe(true);
+    get('[aria-label="New run"]').click();
+    await settled(() => expect(get(selected).id).toBe('run-tab-new'));
+    expect(location.hash).toBe('#task/b.10001/new');
+    expect(root.page).toBe('task');
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
+    expect(host.querySelectorAll('.studio-runs [role="tab"]')).toHaveLength(3);
+    expect(root.panel).toBe(false);
+    expect(root.draft).toMatchObject({
+      ticket: row.id,
+      project: 'p',
+      agent: 'codex',
+      mode: 'auto',
+    });
+    const box = get<HTMLTextAreaElement>(prompt);
+    box.value = 'Start with the tests';
+    box.dispatchEvent(new Event('input'));
+    // The unsent run waits in its tab while the person looks at another one.
+    get('#run-tab-0').click();
+    await settled(() => expect(get<HTMLTextAreaElement>(prompt).value).toBe(''));
+    get('#run-tab-new').click();
+    await settled(() =>
+      expect(get<HTMLTextAreaElement>(prompt).value).toBe('Start with the tests'),
+    );
+    await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
+    await root.send();
+    expect(start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        draftID: 'task/b.10001',
+        ticket: row.id,
+        project: 'p',
+        mode: 'auto',
+        text: 'Start with the tests',
+        checkouts: [{ id: 'api', base: 'main', direct: false, head: 'aaa' }],
+      }),
+    );
+    expect(saved).toHaveBeenCalled();
+    for (const [input] of saved.mock.calls) expect(input).toMatchObject({ id: 'task/b.10001' });
+    await settled(() => expect(get(selected).id).toBe('run-tab-1'));
+    expect(location.hash).toBe('#task/b.10001/r2');
+    expect(host.querySelector('#run-tab-new')).toBeNull();
+    expect(root.panel).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
+    expect(snapshot.drafts['launch'].text).toBe('Something else');
+  });
+
+  it('names the branch before the start and keeps the repositories of an unsent run', async () => {
+    snapshot.projects = [
+      snapshot.projects[0],
+      { ...snapshot.projects[0], id: 'q', name: 'Tools', folders: ['tools'], sources: [] },
+    ];
+    snapshot.folders = { api: 'API', tools: 'Tools' };
+    const heads: Record<string, string> = { main: 'aaa', develop: 'ddd' };
+    let gone = false;
+    window.workspace!['repository.branches'] = async (input) =>
+      gone && 'id' in input && input.id === 'tools'
+        ? { error: 'DENIED' }
+        : {
+            value: {
+              branch: 'main',
+              head: 'aaa',
+              branches: Object.keys(heads),
+              heads: { ...heads },
+              dirty: false,
+            },
+          };
+    let moved = true;
+    const start = vi.fn(async (_input: object) => {
+      if (moved) return { error: 'STALE' };
+      snapshot.runs = [started('r1', { status: 'Running' })];
+      return { value: snapshot.runs[0] };
+    });
+    window.workspace!['run.start'] = start;
+    const { root, get, settled } = await open('#task/b.10001/new');
+    const card = () => get('.studio-messages, #thread').textContent!.replace(/\s+/g, ' ');
+    await settled(() =>
+      expect(card()).toContain('New branch · update/pay-318-show-the-refund-reason'),
+    );
+    get('.studio-run-picker').click();
+    await settled(() => expect(get('[data-add-repo="tools"]')).toBeTruthy());
+    get('[data-add-repo="tools"]').click();
+    await settled(() => expect(get('[data-remove-repo="tools"]')).toBeTruthy());
+    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(card()).toContain('Tools · main · Worktree'));
+    get('#issue-tab').click();
+    await settled(() => expect(get('#issue-tab').getAttribute('aria-selected')).toBe('true'));
+    get('#run-tab-new').click();
+    await settled(() => expect(card()).toContain('Tools · main · Worktree'));
+    // Another program committed to main and took the name while the form was open.
+    Object.assign(heads, { main: 'bbb', 'update/pay-318-show-the-refund-reason': 'ccc' });
+    await root.send();
+    expect(root.error).toContain('The project or its repositories changed.');
+    await settled(() => expect(card()).toContain('update/pay-318-show-the-refund-reason-2'));
+    expect(card()).toContain('Tools · main · Worktree');
+    moved = false;
+    await root.send();
+    const checkouts = ['api', 'tools'].map((id) => ({ id, base: 'main', direct: false }));
+    expect(start.mock.calls.map(([input]) => input)).toMatchObject([
+      {
+        branch: 'update/pay-318-show-the-refund-reason',
+        checkouts: checkouts.map((c) => ({ ...c, head: 'aaa' })),
+      },
+      {
+        branch: 'update/pay-318-show-the-refund-reason-2',
+        checkouts: checkouts.map((c) => ({ ...c, head: 'bbb' })),
+      },
+    ]);
+    // The next run starts from the project again.
+    await settled(() => expect(get('[aria-label="New run"]')).toBeTruthy());
+    get('[aria-label="New run"]').click();
+    await settled(() => expect(card()).toContain('API · main · Worktree'));
+    expect(card()).not.toContain('Tools');
+    // A folder that cannot be read any more leaves the run instead of blocking it.
+    root.setRepos([
+      ...root.selections,
+      { ...root.selections[0], id: 'tools', name: 'Tools', extra: true },
+    ]);
+    gone = true;
+    await root.loadBranches();
+    expect(root.error).toBe('Tools could not be opened. This run goes on without it.');
+    expect(root.selectedRows.map((r) => r.id)).toEqual(['api']);
+  });
+
+  it('keeps a browser open for each run and gives way to Details', async () => {
+    snapshot.runs = [started('r1'), started('r2')];
+    const page = {
+      current: 't',
+      tabs: [{ id: 't', title: 'Orders' }],
+      address: 'https://example.org/',
+    };
+    const call = vi.fn(async (name: string, _input: { runId: string }) => ({
+      value: name === 'show' || name === 'status' ? page : null,
+    }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    get('#browser-toggle').click();
+    await settled(() => expect(document.activeElement?.id).toBe('web-pane'));
+    get('#run-tab-1').click();
+    await settled(() => expect(root.run?.id).toBe('r2'));
+    expect(get('#web-pane')).toBeNull();
+    get('#run-tab-0').focus();
+    get('#run-tab-0').click();
+    await settled(() => expect(get('#web-pane')).toBeTruthy());
+    expect(document.activeElement?.id).toBe('run-tab-0');
+    // A mention stays beside the conversation and leaves room for the person's own words.
+    root.append('[button Pay] ');
+    expect(root.draft.text).toBe('[button Pay] ');
+    expect(root.browser).toBe(true);
+    get('#details-toggle').click();
+    await settled(() => expect(get('#web-pane')).toBeNull());
+    expect(host.querySelector('#details')).toBeTruthy();
+    expect(root.browser).toBe(false);
+  });
+
+  it('leads from the list to the run opened last, and names it in its usage', async () => {
+    const run = (id: string, status: string): Run => ({
+      ...started(id),
+      title: 'PAY-1 · Costs $& more · again',
+      status,
+    });
+    snapshot.runs = [run('r1', 'In review'), run('r2', 'Stopped')];
+    const { root, get, go, settled } = await open('#task/b.10001/r1');
+    TestBed.inject(TaskView).current.set(empty());
+    get('#run-usage').click();
+    const subtitle = () => get('dialog[open] .gw-dialog__description').textContent;
+    await settled(() => expect(subtitle()).toBe('PAY-1 · Run 1 · Costs $& more · again'));
+    await go('tasks');
+    await settled(() => expect(get('.studio-row')?.textContent).toContain('In review'));
+    get<HTMLAnchorElement>('.studio-row').click();
+    await settled(() => expect(root.run?.id).toBe('r1'));
+    await go('task/b.10001/r2');
+    await go('tasks');
+    await settled(() => expect(get('.studio-row')?.textContent).toContain('Stopped'));
+  });
+  it('says that task browsers are off only to a person who opens one', async () => {
+    snapshot.runs = [started('r1')];
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 10,
+      y: 60,
+      width: 300,
+      height: 300,
+    } as DOMRect);
+    let off = false;
+    const page = {
+      current: 't',
+      tabs: [{ id: 't', title: 'Orders' }],
+      address: 'https://example.org/',
+    };
+    vi.stubGlobal('workspaceBrowser', async (name: string) => ({
+      value: name === 'show' ? (off ? { off } : page) : null,
+    }));
+    const { root, get, go, settled } = await open('#task/b.10001/r1');
+    get('#browser-toggle').click();
+    await settled(() => expect(get('#web-pane')).toBeTruthy());
+    await go('settings/browser');
+    off = true;
+    await go('task/b.10001/r1');
+    await settled(() => expect(get('#web-pane')).toBeNull());
+    expect(root.dialog).toBe('');
+    get('#browser-toggle').click();
+    await settled(() => expect(root.dialog).toBe('Task browsers are off'));
+    expect(get('dialog[open] a[href="#settings/browser"]').textContent).toContain(
+      'Open browser settings',
+    );
+    expect(get('#web-pane')).toBeNull();
+  });
+
+  it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
+    const checkouts = [
+      { id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false, merged: false },
+    ];
+    snapshot.runs = [started('r1', { status: 'Running', checkouts })];
+    const patch = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n';
+    const review = vi.fn(async () => ({
+      value: {
+        checkouts: [{ ...checkouts[0], head: 'aaa', changed: true, dirty: true }],
+        diff: { digest: 'd', patch, truncated: false },
+        head: 'aaa',
+        branch: 'update/r1',
+        dirty: true,
+        saved: {},
+        outdated: false,
+      },
+    }));
+    window.workspace!['review.diff'] = review;
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
+    expect(review).not.toHaveBeenCalled();
+    snapshot.runs = [started('r1', { status: 'Needs you', revision: 2, checkouts })];
+    window.workspace!['run.items'] = async () => ({
+      value: {
+        run: snapshot.runs[0],
+        messages: [{ role: 'codex', text: 'One question.' }],
+        questions: [{ id: 'ask-1', title: 'How many?', options: ['3', '5 (Recommended)'] }],
+        plan: null,
+      },
+    });
+    await root.poll();
+    get('#details-toggle').click();
+    await settled(() => expect(get('#studio-changes').textContent).toContain('x.ts'));
+    // The question comes first: nothing acts on the changes yet.
+    expect(host.querySelector('#questions')?.textContent).toContain('How many?');
+    expect(host.querySelector('#review-actions')).toBeNull();
+    expect(get('#studio-changes').textContent).toContain('Connect GitHub');
+  });
+});

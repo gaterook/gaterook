@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from './icons';
-import { type Agent, blank, createIntent, nextMatch, relevant, type Run, type Snapshot } from './model';
+import { type Agent, blank, nextMatch, relevant, ticketCommand, type Run, type Snapshot } from './model';
+import { repositoriesOf } from './run-repos';
+import type { Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
 
 describe('Workspace', () => {
@@ -189,7 +191,8 @@ describe('Workspace', () => {
       fixture.detectChanges();
       expect(deny()).toBeNull();
     });
-    expect(call.mock.calls.filter(([name]) => name !== 'shareState')).toEqual([['decline', { runId: run.id }]]);
+    const actions = call.mock.calls.filter(([name]) => !['shareState', 'status'].includes(name));
+    expect(actions).toEqual([['decline', { runId: run.id }]]);
     expect(items).toHaveBeenCalledTimes(1);
     expect(root.browser).toBe(false);
     fixture.destroy();
@@ -405,7 +408,7 @@ describe('Workspace', () => {
     expect(root.app).toBeUndefined();
     expect(host.querySelector('#studio-agent [role="menuitemradio"]')).toBeNull();
     expect(host.querySelector('#app-needed')?.textContent).toContain('Checking your Cursor account');
-    const submit = host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
+    const submit = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
     expect(submit.disabled).toBe(true);
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
@@ -1248,6 +1251,158 @@ describe('Workspace', () => {
     });
     expect(send.mock.calls[0][0]).not.toHaveProperty('queue');
   });
+  describe('with a new ticket', () => {
+    const issue: Issue = {
+      id: 'b.10004', source: 'jira', scope: 'PAY', key: 'PAY-400', title: 'Retry failed webhooks', status: 'To do',
+      type: 'Bug', phase: 'todo', revision: '1', description: 'Retry them.', comments: [], transitions: [],
+    };
+    // Jira answers with little more than the key.
+    const reply = { id: issue.id, source: issue.source, scope: issue.scope, key: issue.key, title: issue.title };
+    const call = vi.fn(async (_input: object): Promise<{ value: unknown } | { error: string }> => ({ value: true }));
+    beforeEach(() => {
+      call.mockClear();
+      snapshot.folders = { api: 'API', web: 'Web' };
+      snapshot.projects = ['api', 'web'].map((id) => ({
+        id, name: id.toUpperCase(), folders: [id], sources: ['jira:' + (id === 'api' ? 'PAY' : 'WEB')], keyword: '',
+        memory: '', revision: 1,
+      }));
+      Object.assign(window.workspace!, {
+        'integration.status': async () => ({
+          value: [{ id: 'b', provider: 'jira', host: 'example.atlassian.net', account: 'demo', scopes: ['PAY', 'WEB'],
+            checked: 'today', pending: false }],
+        }),
+        'issue.list': async () => ({ value: { issues: [], partial: false } }),
+        'issue.get': async () => ({ value: issue }),
+        'repository.branches': async () => ({
+          value: { branch: 'main', head: 'aaa', branches: ['main'], heads: { main: 'aaa' }, dirty: false },
+        }),
+      });
+    });
+    async function ready(text = '') {
+      const root = await setup();
+      await vi.waitFor(() => expect(root.tickets.bindings()).toHaveLength(1));
+      root.append(text);
+      return root;
+    }
+    it('shows unsent words only to the window that opens next to them', async () => {
+      const root = await ready('Private words');
+      root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
+      root.newTicket();
+      expect(root.creating).toMatchObject({
+        purpose: 'attach', text: 'Private words', files: ['trace.txt'], preferred: 'codex',
+        apps: [{ id: 'codex', label: 'Codex' }],
+      });
+      for (const [path, purpose, sources] of [
+        ['tasks', 'repeat', []],
+        ['settings', 'open', []],
+        ['project/web', 'repeat', ['jira:WEB']],
+      ] as const) {
+        history.replaceState(null, '', '#' + path);
+        root.route();
+        expect(root.creating).toBeUndefined();
+        root.newTicket();
+        expect(root.creating).toMatchObject({ purpose, sources, text: '', files: [] });
+      }
+    });
+    it('links a chat to the ticket that its first message became', async () => {
+      snapshot.runs = [{ ...blank(), id: 'r1', title: 'Webhooks', ticket: '', linked: '', project: 'api', agent: 'codex',
+        status: 'In review', revision: 7, branch: '', base: '', repository: '', tokens: 0, updated: '' } as Run];
+      Object.assign(window.workspace!, {
+        'chat.link': call,
+        'run.items': async () => ({ value: { run: snapshot.runs[0], questions: null, plan: null, messages: [
+          { role: 'codex', text: 'Hello' }, { role: 'You', text: 'Webhooks fail at night' }, { role: 'You', text: 'And?' },
+        ] } }),
+      });
+      history.replaceState(null, '', '#chat/r1');
+      const root = await ready('Later');
+      await vi.waitFor(() => expect(root.thread?.messages).toHaveLength(3));
+      root.newTicket();
+      expect(root.creating).toMatchObject({ purpose: 'link', text: 'Webhooks fail at night', sources: ['jira:PAY'] });
+      root.created({ issue: reply as Issue, another: false });
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ id: 'r1', revision: 7, ticket: issue.id }));
+      expect(root.draft.text).toBe('Later');
+      // The words of a command do not stay behind in the message box, also not after a restart.
+      const saved = vi.fn(async (_input: object) => ({ value: 1 }));
+      window.workspace!['draft.save'] = saved;
+      root.draft.text = 'Create a ticket: retry the webhooks';
+      root.edited();
+      await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+      await root.send();
+      expect(root.creating).toMatchObject({ purpose: 'link', text: 'retry the webhooks' });
+      root.created({ issue: reply as Issue, another: false });
+      expect(root.draft.text).toBe('');
+      await vi.waitFor(() =>
+        expect(saved).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'r1', draft: expect.objectContaining({ text: '' }) }),
+        ),
+      );
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('keeps the message that a new ticket goes to', async () => {
+      const root = await ready('Look at this first');
+      root.newTicket();
+      root.created({ issue: reply as Issue, another: false });
+      expect(root.creating).toBeUndefined();
+      expect(root.draft).toMatchObject({ ticket: issue.id, text: 'Look at this first', project: 'api' });
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('starts the work with the ticket alone, in the chosen project', async () => {
+      const root = await ready('Retry the webhooks');
+      await root.send();
+      expect(root.choosing).toBe(true);
+      root.newTicket();
+      expect(root.creating).toMatchObject({ purpose: 'start', text: 'Retry the webhooks' });
+      const { rows } = await repositoriesOf(snapshot.projects[1], snapshot.folders, []);
+      root.created({
+        issue: reply as Issue, another: false,
+        start: { project: 'web', rows: [{ ...rows[0], direct: true }] },
+      });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][0]).toMatchObject({
+        ticket: issue.id, text: '', project: 'web', branch: '', checkouts: [{ id: 'web', base: 'main', direct: true }],
+      });
+    });
+    it('names the branch after the new ticket and never creates it again when the start fails', async () => {
+      const create = vi.fn();
+      window.workspace!['issue.create'] = create;
+      window.workspace!['run.start'] = call.mockResolvedValueOnce({ error: 'BUSY' });
+      const root = await ready();
+      root.draft.text = 'Create a ticket: retry the webhooks';
+      await root.send();
+      expect(root.creating).toMatchObject({ purpose: 'start', text: 'retry the webhooks' });
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      root.created({ issue: reply as Issue, another: false, start: { project: 'api', rows } });
+      const started = { ticket: issue.id, text: '', project: 'api', branch: 'update/pay-400-retry-failed-webhooks' };
+      await vi.waitFor(() => expect(root.error).not.toBe(''));
+      expect(call.mock.calls.map(([input]) => input)).toMatchObject([started]);
+      expect(root.draft).toMatchObject({ ticket: issue.id, project: 'api', text: '' });
+      expect(root.busy).toBe(false);
+      call.mockResolvedValueOnce({ value: { id: 'r1' } });
+      await root.send();
+      expect(call.mock.calls.map(([input]) => input)).toMatchObject([started, started]);
+      expect(create).not.toHaveBeenCalled();
+    });
+    it('asks what a bare command is about, and can still send it as it is', async () => {
+      const root = await ready('Create a ticket');
+      await root.send();
+      expect(root.creating).toMatchObject({ purpose: 'start', text: '' });
+      root.creating = undefined;
+      await root.send();
+      expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket', ticket: '' });
+    });
+    it('stays open for the next ticket and otherwise opens the new one', async () => {
+      Object.assign(window.workspace!, { 'issue.workProject.set': call });
+      history.replaceState(null, '', '#project/web');
+      const root = await ready();
+      root.newTicket();
+      root.created({ issue: reply as Issue, another: true });
+      expect(root.creating).toBeDefined();
+      expect(call).toHaveBeenCalledWith({ ticket: issue.id, project: 'web' });
+      root.created({ issue: reply as Issue, another: false });
+      expect(root.creating).toBeUndefined();
+      expect(location.hash).toContain('task/b.10004');
+    });
+  });
   it('blocks stale saves and preserves the user input', async () => {
     window.workspace!['draft.save'] = async () => ({ error: 'STALE' });
     const root = await setup();
@@ -1256,6 +1411,44 @@ describe('Workspace', () => {
     expect(send).not.toHaveBeenCalled();
     expect(root.draft.text).toBe('Keep my text');
     expect(root.error).toContain('Draft not saved');
+  });
+  it('adds files in a window, returns to the message and says when one of them changed', async () => {
+    const file = { id: 'f1', name: 'notes.md', size: 10 };
+    window.workspace!['context.pick'] = async () => ({ value: { files: [file], refused: [] } });
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host = fixture.nativeElement as HTMLElement;
+    document.body.append(host);
+    await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+    const press = (selector: string) =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        const button = host.querySelector<HTMLButtonElement>(selector + ':enabled');
+        expect(button).not.toBeNull();
+        button!.click();
+      });
+    root.append('Read the notes');
+    await press('[aria-label="Add context"]');
+    await press('dialog[open] #files');
+    expect(root.files).toEqual([]);
+    await press('dialog[open] #context-add');
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-composer__added')?.textContent).toContain('notes.md');
+    expect(host.querySelector('dialog[open]')).toBeNull();
+
+    send.mockImplementationOnce(async () => ({ error: 'FILE_CHANGED' }) as never);
+    await root.send();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ files: ['f1'] }));
+    expect(root.error).toContain('An attached file changed');
+    expect(root.files).toEqual([file]);
+
+    // The window belongs to this page's message.
+    await press('[aria-label="Add context"]');
+    history.replaceState(null, '', '#tasks');
+    root.route();
+    expect(root.attaching).toBe(false);
+    host.remove();
   });
   it('never sends an attachment-only draft, an unresolved task or a repeated Enter', async () => {
     const root = await setup();
@@ -1271,8 +1464,12 @@ describe('Workspace', () => {
   it('wraps search focus, limits intent matching and requires a matching project scope', () => {
     expect(nextMatch('ArrowUp', 0, 5)).toBe(4);
     expect(nextMatch('ArrowDown', 4, 5)).toBe(0);
-    expect(createIntent('Create a ticket: scope')).toBe(true);
-    expect(createIntent('Do not create a ticket')).toBe(false);
+    expect(ticketCommand('Create a ticket: scope')).toBe('scope');
+    expect(ticketCommand(' create issue for the parser')).toBe('for the parser');
+    expect(ticketCommand('\u0421\u043e\u0437\u0434\u0430\u0439 \u0442\u0438\u043a\u0435\u0442 \u2014 API')).toBe('API');
+    expect(ticketCommand('Create ticket')).toBe('');
+    expect(ticketCommand('Create tickets')).toBeUndefined();
+    expect(ticketCommand('Do not create a ticket')).toBeUndefined();
     const issue = {
       source: 'github',
       scope: 'example/api',

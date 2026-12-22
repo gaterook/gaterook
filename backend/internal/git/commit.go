@@ -24,9 +24,19 @@ func author(ctx context.Context, root, key string) (string, error) {
 	}
 	v = strings.TrimSpace(v)
 	if err != nil || v == "" || len(v) > 256 || strings.IndexFunc(v, unicode.IsControl) >= 0 || strings.ContainsAny(v, "<>") {
-		return "", errors.New("Configure a local Git author name and email before committing.")
+		return "", unsigned
 	}
 	return v, nil
+}
+
+// unfinished tells whether a merge, rebase or similar still waits for its end.
+func unfinished(dir string) bool {
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
 }
 
 // Commit is a separate human action on an isolated task branch. A private
@@ -49,10 +59,8 @@ func Commit(ctx context.Context, sourceRoot, baseSHA, expectedDigest, title stri
 	if err != nil || filepath.Dir(dir) != filepath.Join(r.common, "worktrees") || !rootPath(dir) {
 		return "", invalid
 	}
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			return "", stale
-		}
+	if unfinished(dir) {
+		return "", stale
 	}
 	lock := filepath.Join(dir, "index.lock")
 	handle, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

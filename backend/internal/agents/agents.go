@@ -51,13 +51,64 @@ type Question struct {
 	ID      string   `json:"id"`
 	Title   string   `json:"title"`
 	Options []string `json:"options"`
+	// What the agent says about each option, in the same order.
+	Details []string `json:"details,omitempty"`
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
-	Current                                                             func() bool `json:"-"`
-	Recipient                                                           string
-	Kind, Text, Session                                                 string
-	InputTokens, OutputTokens, TotalTokens, ContextWindow, CachedTokens int64
+	Current             func() bool `json:"-"`
+	Recipient           string
+	Kind, Text, Session string
+	// Input includes everything read from and written to the cache.
+	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
+	// Nil when the agent does not report what it wrote to the cache.
+	CacheWrites *int64
+	// The size of the model's context and the part of it that the last request filled.
+	ContextUsed, ContextWindow int64
+	Plan                       []PlanStep
+	Step                       *Step
+}
+
+// Step names one thing that an agent did with a tool GateRook runs for it. It
+// never carries what the tool was given or what it returned.
+type Step struct {
+	// Kind is read, changed, listed or used.
+	Kind string `json:"kind"`
+	// Name is a path inside the granted folder, or the name of a service tool.
+	Name string `json:"name"`
+	// Root is the position of that folder among the granted ones.
+	Root int `json:"-"`
+}
+
+// PlanStep is one line of the list an agent keeps while it works. The state is
+// pending, current or done.
+type PlanStep struct {
+	Text  string `json:"text"`
+	State string `json:"state"`
+}
+
+// planSteps limits a reported list and translates the state names that the
+// supported protocols use.
+func planSteps(reported []PlanStep) []PlanStep {
+	steps := make([]PlanStep, 0, min(len(reported), 50))
+	for _, s := range reported {
+		text := strings.TrimSpace(s.Text)
+		if text == "" || len(steps) == 50 {
+			continue
+		}
+		if utf8.RuneCountInString(text) > 300 {
+			text = string([]rune(text)[:300])
+		}
+		state := "pending"
+		switch s.State {
+		case "in_progress", "inProgress":
+			state = "current"
+		case "completed", "cancelled":
+			state = "done"
+		}
+		steps = append(steps, PlanStep{text, state})
+	}
+	return steps
 }
 
 type Services interface {
@@ -74,11 +125,23 @@ type Request struct {
 	Binding                                                         string
 	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
 	current                                                         func() bool
+	did                                                             func(Step)
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
 	Directories                                                     []string
 	Ask                                                             func(context.Context, []Question) (map[string]string, error)
 	Confirm                                                         func(context.Context, string, string, string) bool
 	Services                                                        Services
+	// Once asks for a single answer. The runner gets no tools, folders or
+	// services, and keeps no conversation where it can be told not to.
+	Once bool
+}
+
+// offered lists the tools that the turn may call.
+func (r Request) offered(folders int) []fields {
+	if r.Once {
+		return []fields{}
+	}
+	return tools(folders, r.Browser != nil)
 }
 
 var (
@@ -427,6 +490,9 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil) {
+		return invalid
+	}
 	switch strings.ToLower(req.Mode) {
 	case "", "manual":
 		req.Mode = "manual"
@@ -438,6 +504,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Effort != "" && !validEffort(req.Effort) {
 		return invalid
 	}
+	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

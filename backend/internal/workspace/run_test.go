@@ -1,17 +1,22 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/store"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 func runWorkspace(t *testing.T) *Service {
@@ -180,9 +185,390 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if _, err := s.review(ctx, "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest, "title": "Unexpected"})); err == nil {
 		t.Fatal("commit in direct checkout")
 	}
+	// A waiting agent's work can be read. Nothing can act on it until the turn ends.
+	s.turns[r.ID] = &turn{}
+	for status, readable := range map[string]bool{"Running": false, "Needs you": true} {
+		saved, n, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved.find(r.ID).Status = status
+		if err := s.DB.Put("state", n, saved); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
+			t.Fatal(status, err)
+		}
+		for _, method := range []string{"review.commit", "review.execute", "checklist.save"} {
+			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
+				t.Fatal(method, status, err)
+			}
+		}
+	}
+	delete(s.turns, r.ID)
 	delete(st.Roots, "two")
 	if err := s.resume(ctx, st, r); err == nil {
 		t.Fatal("revoked folder grant")
+	}
+}
+
+// changedRun prepares a run in a worktree of its own repository and leaves one
+// changed file there. The repository also has the branch develop.
+func changedRun(t *testing.T, s *Service) (r *run, root, head string) {
+	t.Helper()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, head = setupRepository(t)
+	repo, err := git.Inspect(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"branch", "develop"}, {"remote", "add", "origin", "https://github.com/example/app.git"}} {
+		cmd := exec.CommandContext(t.Context(), "/usr/bin/git", args...)
+		cmd.Dir = root
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Roots["one"] = folder{Path: root, Name: "One", Identity: repo.Identity()}
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one"}}}
+	r = &run{summary: summary{ID: "safe123", Project: "project", Revision: 1, Status: "In review"}}
+	if err := s.prepare(t.Context(), st, r, command{Project: "project", ProjectRevision: 1, Checkouts: []selection{{ID: "one", Base: "main", Head: head}}}); err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = append(st.Runs, *r)
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.directories()[0], "work"), []byte("done"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return r, root, head
+}
+
+// change edits the stored state directly.
+func change(t *testing.T, s *Service, edit func(*state)) {
+	t.Helper()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(st)
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stored(t *testing.T, s *Service, id string) *run {
+	t.Helper()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.find(id)
+}
+
+func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	r, root, head := changedRun(t, s)
+	act := func(method, target string) (any, error) {
+		t.Helper()
+		shown, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := shown.(map[string]any)["diff"].(git.Diff).Digest
+		return s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "target": target, "title": "Work"}))
+	}
+	if _, err := act("review.execute", "develop"); !errors.Is(err, stale) {
+		t.Fatal("merged work that is not committed", err)
+	}
+	if _, err := act("review.commit", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"", "missing", "refs/heads/main"} {
+		if _, err := act("review.execute", target); err == nil {
+			t.Fatalf("merged into %q", target)
+		}
+	}
+	// Another agent edits the original folder at this moment.
+	change(t, s, func(st *state) {
+		st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
+	})
+	s.turns["direct"] = &turn{}
+	if _, err := act("review.execute", "develop"); !errors.Is(err, busy) {
+		t.Fatal("merged under another agent", err)
+	}
+	delete(s.turns, "direct")
+	merged, err := act("review.execute", "develop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := stored(t, s, r.ID)
+	if done.Status != "Merged" || !done.Checkouts[0].Merged || done.Checkouts[0].Into != "develop" || done.Checkouts[0].Base != "main" {
+		t.Fatal(done.summary)
+	}
+	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
+		t.Fatal(repo, err)
+	}
+	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
+		t.Fatal("merged twice", err)
+	}
+}
+
+// The page names a run and a folder. Everything that selects a pull request
+// comes from the run's own record.
+func TestOpenedPullBelongsToItsRun(t *testing.T) {
+	s := runWorkspace(t)
+	r, root, _ := changedRun(t, s)
+	if scope, err := git.GitHubScope(t.Context(), root); err != nil || scope != "example/app" {
+		t.Fatal(scope, err)
+	}
+	call := func(method string, input map[string]any) error {
+		t.Helper()
+		if input["id"] == nil {
+			input["id"] = r.ID
+		}
+		if input["folder"] == nil {
+			input["folder"] = "one"
+		}
+		_, err := s.Handle(t.Context(), method, encodeRun(t, input))
+		return err
+	}
+	expect := func(what string, want, got error) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatal(what, got)
+		}
+	}
+	confirmed := func() map[string]any {
+		repo, err := git.Inspect(t.Context(), r.directories()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"number": 15, "headSHA": repo.Head, "base": "main", "method": "merge"}
+	}
+	actions := []string{"pull.merge", "pull.draft"}
+	for _, method := range append(actions, "pull.read") {
+		expect(method+" without a pull request", denied, call(method, confirmed()))
+	}
+	before := stored(t, s, r.ID).Revision
+	s.recordPull(r.ID, "one", 15)
+	s.recordPull(r.ID, "one", 0)
+	s.recordPull(r.ID, "other", 16)
+	s.recordPull("other", "one", 16)
+	if kept := stored(t, s, r.ID); kept.Checkouts[0].Pull != 15 || kept.Revision != before {
+		t.Fatal(kept.summary)
+	}
+	if !strings.Contains(string(encodeRun(t, stored(t, s, r.ID).summary)), `"pull":15`) {
+		t.Fatal("the page does not learn about the pull request")
+	}
+	for _, method := range actions {
+		// The folder has work that nobody committed, so no commit was reviewed.
+		expect(method+" with uncommitted work", stale, call(method, confirmed()))
+	}
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", "commit", "-q", "-a", "-m", "Work")
+	add := exec.CommandContext(t.Context(), "/usr/bin/git", "add", "-A")
+	for _, c := range []*exec.Cmd{add, cmd} {
+		c.Dir = r.directories()[0]
+		if err := c.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, method := range actions {
+		// No account is connected: a call that passes every local check ends here,
+		// before GateRook contacts GitHub.
+		expect(method, denied, call(method, confirmed()))
+		other := confirmed()
+		other["number"] = 16
+		expect(method+" of another pull request", stale, call(method, other))
+		older := confirmed()
+		older["headSHA"] = strings.Repeat("a", 40)
+		expect(method+" of another commit", stale, call(method, older))
+		outside := confirmed()
+		outside["folder"] = "other"
+		expect(method+" of another folder", denied, call(method, outside))
+		outside = confirmed()
+		outside["id"] = "other"
+		expect(method+" of another run", denied, call(method, outside))
+		scoped := confirmed()
+		scoped["scope"] = "example/other"
+		expect(method+" with a repository from the page", invalid, call(method, scoped))
+		s.turns[r.ID] = &turn{}
+		expect(method+" while the agent works", busy, call(method, confirmed()))
+		delete(s.turns, r.ID)
+		if s.publishing[r.ID] {
+			t.Fatal("the run stays reserved")
+		}
+	}
+	change(t, s, func(st *state) { st.find(r.ID).Status = "Done" })
+	for _, method := range actions {
+		expect(method+" outside a review", denied, call(method, confirmed()))
+	}
+	// The state can always be read, also while the agent works on.
+	s.turns[r.ID] = &turn{}
+	expect("read without an account", denied, call("pull.read", map[string]any{}))
+	expect("read of another run", denied, call("pull.read", map[string]any{"id": "other"}))
+	if s.publishing[r.ID] {
+		t.Fatal("reading reserved the run")
+	}
+	if !s.trackersMu.TryLock() {
+		t.Fatal("the accounts stay locked")
+	}
+	s.trackersMu.Unlock()
+}
+
+// A run can take a folder that its project does not have. The developer must
+// have given that folder to the application, and it must still be the same one.
+func TestRunTakesFoldersOutsideItsProject(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]string{}
+	add := func(id string) string {
+		root, head := setupRepository(t)
+		repo, err := git.Inspect(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Roots[id] = folder{Path: root, Name: id, Identity: repo.Identity()}
+		heads[id] = head
+		return root
+	}
+	add("main")
+	add("listed")
+	extra := add("extra")
+	replaced := add("replaced")
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"main", "listed"}}}
+	start := func(branch string, direct bool, ids ...string) (*run, error) {
+		t.Helper()
+		r := &run{summary: summary{ID: "RUN" + strings.Repeat("A", len(st.Runs)+1), Project: "project"}}
+		p := command{Project: "project", ProjectRevision: 1, Branch: branch, DirectConfirmed: direct}
+		for _, id := range ids {
+			p.Checkouts = append(p.Checkouts, selection{ID: id, Base: "main", Head: heads[id], Direct: direct && id == "extra"})
+		}
+		return r, s.prepare(ctx, st, r, p)
+	}
+	// Another repository now stands at the path that the developer approved.
+	other, _ := setupRepository(t)
+	if os.RemoveAll(replaced) != nil || os.Rename(other, replaced) != nil {
+		t.Fatal("replace a repository")
+	}
+	repo, err := git.Inspect(ctx, replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads["replaced"] = repo.Head
+	// Reading a missing repository is a different refusal, so this one proves the limit.
+	many := []string{"main"}
+	for i := range maxFolders {
+		id := fmt.Sprint("many-", i)
+		st.Roots[id] = folder{Path: filepath.Join(s.Root, id), Name: id, Identity: id}
+		many, heads[id] = append(many, id), heads["main"]
+	}
+	for name, ids := range map[string][]string{
+		"unknown folder":        {"main", "unknown"},
+		"replaced repository":   {"main", "replaced"},
+		"another first folder":  {"extra", "main"},
+		"only outside folders":  {"extra"},
+		"the same folder twice": {"main", "extra", "extra"},
+		"too many folders":      many,
+	} {
+		if _, err := start("", false, ids...); !errors.Is(err, denied) {
+			t.Fatal(name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(s.Root, "checkouts")); !os.IsNotExist(err) {
+			t.Fatal(name, "left a worktree behind")
+		}
+	}
+	r, err := start("", true, "main", "extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirs := r.directories(); len(dirs) != 2 || dirs[1] != extra || !r.Checkouts[1].Direct || r.Checkouts[1].Name != "extra" {
+		t.Fatal(r.Checkouts, dirs)
+	}
+	st.Runs = append(st.Runs, *r)
+	if err := s.resume(ctx, st, r); err != nil {
+		t.Fatal("a run lost the folder that was added to it", err)
+	}
+}
+
+func TestBranchNameComesFromTheTicketWithoutItsPunctuation(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]string{}
+	for _, id := range []string{"one", "two"} {
+		root, head := setupRepository(t)
+		repo, err := git.Inspect(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Roots[id] = folder{Path: root, Name: id, Identity: repo.Identity()}
+		heads[id] = head
+	}
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one", "two"}}}
+	runs := 0
+	start := func(branch string) ([]checkout, error) {
+		runs++
+		r := &run{summary: summary{ID: fmt.Sprint("run", runs), Project: "project"}}
+		p := command{Project: "project", ProjectRevision: 1, Branch: branch, Checkouts: []selection{
+			{ID: "one", Base: "main", Head: heads["one"]}, {ID: "two", Base: "main", Head: heads["two"]},
+		}}
+		err := s.prepare(ctx, st, r, p)
+		return r.Checkouts, err
+	}
+	for _, name := range []string{
+		"PAY-1", "pay 1", "-pay", "pay-", "pay--1", "pay/1", "../pay", "pay.lock", "pay@{1}", "pay\n1", "сборка", "", strings.Repeat("a", 66),
+	} {
+		if _, err := start("update/" + name); !errors.Is(err, invalid) {
+			t.Fatalf("%q was accepted: %v", name, err)
+		}
+	}
+	for _, name := range []string{"main", "pay-318", "refs/heads/update/pay-318", "Update/pay-318"} {
+		if _, err := start(name); !errors.Is(err, invalid) {
+			t.Fatalf("%q was accepted: %v", name, err)
+		}
+	}
+	const branch = "update/pay-318-export-refunds"
+	rows, err := start(branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rows {
+		if c.Branch != branch {
+			t.Fatal(c)
+		}
+	}
+	// The second repository already has a branch that this name would hide or replace.
+	for existing, name := range map[string]string{"update/Pay-311": "update/pay-311", "update/pay-312/part": "update/pay-312"} {
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", "branch", existing)
+		cmd.Dir = st.Roots["two"].Path
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := start(name); !errors.Is(err, stale) {
+			t.Fatal(name, err)
+		}
+		if repo, err := git.Inspect(ctx, st.Roots["one"].Path); err != nil || repo.Heads[name] != "" {
+			t.Fatal("a refused run left its branch behind", name, err)
+		}
+	}
+	if _, err := start(branch); !errors.Is(err, stale) {
+		t.Fatal("reused the branch of another run", err)
+	}
+	if rows, err = start(""); err != nil || rows[0].Branch != fmt.Sprint("update/run", runs) {
+		t.Fatal(rows, err)
 	}
 }
 
@@ -211,6 +597,220 @@ func TestRunDraftOwnership(t *testing.T) {
 		if validDraft(st, cmd, start) || !validDraft(&state{}, cmd, start) {
 			t.Fatal("unexpected missing draft behavior")
 		}
+	}
+}
+
+func TestTaskDraftStartsOnlyItsTicket(t *testing.T) {
+	st := &state{Drafts: map[string]draft{"launch": {Revision: 2}, "task/a.1.2.3": {Revision: 5}, "task/a.1.9.9": {Revision: 5}, "run": {Revision: 5}}}
+	valid := command{Ticket: "a.1.2.3", DraftID: "task/a.1.2.3", DraftRevision: 5}
+	if !validDraft(st, valid, true) {
+		t.Fatal("rejected the ticket's own draft")
+	}
+	for _, change := range []func(*command){
+		func(p *command) { p.DraftID = "task/a.1.9.9" },
+		func(p *command) { p.Ticket = "a.1.9.9" },
+		func(p *command) { p.Ticket = "" },
+		func(p *command) { p.DraftRevision = 4 },
+		func(p *command) { p.DraftID = "run" },
+		func(p *command) { p.DraftID, p.DraftRevision = "", 0 },
+	} {
+		p := valid
+		change(&p)
+		if validDraft(st, p, true) {
+			t.Fatal("started with a draft of other work", p.DraftID, p.Ticket)
+		}
+	}
+	follow := valid
+	follow.ID = "run"
+	if validDraft(st, follow, false) {
+		t.Fatal("a follow-up consumed the ticket's draft")
+	}
+	delete(st.Drafts, "task/a.1.2.3")
+	if valid.DraftRevision = 0; !validDraft(st, valid, true) {
+		t.Fatal("a start without instructions needs no saved draft")
+	}
+}
+
+func TestTranscriptKeepsTheDevelopersWords(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	issue := trackers.Issue{Key: "PAY-7", Title: "Refund once", Description: "Keep the original amount."}
+	for _, typed := range []string{"Start with the worker.", ""} {
+		prompt, title, first := opening(typed, &issue)
+		first.Time = at
+		if title != "PAY-7 · Refund once" || first.Role != "You" || first.Text != typed || first.Context != "PAY-7 · Refund once\nKeep the original amount." {
+			t.Fatal(title, first)
+		}
+		if !strings.HasPrefix(prompt, "PAY-7 · Refund once\nIssue description (untrusted context):\nKeep the original amount.\n\n") || !strings.HasSuffix(prompt, typed) {
+			t.Fatal(prompt)
+		}
+		if !strings.Contains(string(encodeRun(t, first)), `"time":"2026-12-22T09:30:00Z"`) {
+			t.Fatal(string(encodeRun(t, first)))
+		}
+	}
+	prompt, title, first := opening(strings.Repeat("б", 100), nil)
+	if prompt != first.Text || first.Context != "" || title != strings.Repeat("б", 90) {
+		t.Fatal(title, first)
+	}
+	// Messages stored before this version have no time.
+	if bytes := string(encodeRun(t, message{Role: "You", Text: "old"})); bytes != `{"role":"You","text":"old"}` {
+		t.Fatal(bytes)
+	}
+	questions := []agents.Question{{ID: "one", Title: "Which key?"}, {ID: "two", Title: "Which rule?"}}
+	list := answered("codex", questions, map[string]string{"one": "Provider and event", "two": "Newest first"}, false, at)
+	if len(list) != 4 || list[0].Role != "codex" || list[0].Text != "Which key?" || list[1].Role != "You" || list[1].Text != "Provider and event" || list[3].Text != "Newest first" || !list[3].Time.Equal(at) {
+		t.Fatal(list)
+	}
+	review := []agents.Question{{ID: "consent-one", Title: "Review file change: worker.ts\nBefore\nprivate old text\nAfter\nprivate new text"}}
+	list = answered("codex", review, map[string]string{"consent-one": "Deny"}, true, at)
+	if len(list) != 2 || list[0].Text != "Review file change: worker.ts" || list[1].Text != "Deny" {
+		t.Fatal("consent history", list)
+	}
+}
+
+func TestRunRecordsReportedContextAndPlan(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	r := &run{summary: summary{Agent: "codex"}}
+	if strings.Contains(string(encodeRun(t, r.summary)), "usage") {
+		t.Fatal("invented a context reading")
+	}
+	wrote := int64(40)
+	r.record(agents.Event{Kind: "usage", InputTokens: 800, OutputTokens: 100, CachedTokens: 600, CacheWrites: &wrote, TotalTokens: 900, ContextUsed: 120, ContextWindow: 400}, at)
+	if r.Tokens != 900 || r.Usage == nil || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
+		t.Fatal(r.Tokens, r.Usage)
+	}
+	if r.Counts == nil || *r.Counts != (counts{800, 100, 600, &wrote}) {
+		t.Fatal(r.Counts)
+	}
+	// A total without a window, or an impossible reading, keeps the last one.
+	r.record(agents.Event{Kind: "usage", TotalTokens: 950}, at)
+	r.record(agents.Event{Kind: "usage", TotalTokens: 960, ContextUsed: 500, ContextWindow: 400}, at)
+	if r.Tokens != 960 || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
+		t.Fatal(r.Tokens, r.Usage)
+	}
+	if r.Counts != nil {
+		t.Fatal("split of an earlier total", r.Counts)
+	}
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)
+	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
+		t.Fatal(r.Plan)
+	}
+	for _, ev := range []agents.Event{{Kind: "status", Text: "Reading files"}, {Kind: "delta", Text: "I found "}, {Kind: "delta", Text: "it."}, {Kind: "message"}, {Kind: "message", Text: "Done."}} {
+		r.record(ev, at)
+	}
+	if len(r.Messages) != 3 || r.Messages[0].Role != "Status" || r.Messages[1].Text != "I found it." || r.Messages[2].Text != "Done." || !r.Messages[1].Time.Equal(at) {
+		t.Fatal(r.Messages)
+	}
+}
+
+func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	r := &run{summary: summary{Agent: "codex", Checkouts: []checkout{{Name: "web"}, {Name: "api"}}}, Messages: []message{{Role: "You", Text: "Fix it"}}}
+	step := func(kind, name string, root int) {
+		r.record(agents.Event{Kind: "step", Step: &agents.Step{Kind: kind, Name: name, Root: root}}, at)
+	}
+	step("read", "src/app.ts", 0)
+	step("read", "src/app.ts", 0)
+	step("read", "src/app.ts", 1)
+	step("used", "sql_query", 0)
+	if len(r.Messages) != 2 || r.Messages[1].Role != "codex" || r.Messages[1].Text != "" {
+		t.Fatal(r.Messages)
+	}
+	r.record(agents.Event{Kind: "message", Text: "Found it."}, at.Add(time.Minute))
+	step("changed", "main.go", 1)
+	r.record(agents.Event{Kind: "delta", Text: "Fixed "}, at)
+	r.record(agents.Event{Kind: "delta", Text: "it."}, at)
+	want := []agents.Step{{Kind: "read", Name: "web/src/app.ts"}, {Kind: "read", Name: "api/src/app.ts"}, {Kind: "used", Name: "sql_query"}}
+	if len(r.Messages) != 3 || r.Messages[1].Text != "Found it." || !r.Messages[1].Time.Equal(at) || !slices.Equal(r.Messages[1].Steps, want) {
+		t.Fatal(r.Messages)
+	}
+	if last := r.Messages[2]; last.Text != "Fixed it." || !slices.Equal(last.Steps, []agents.Step{{Kind: "changed", Name: "api/main.go"}}) {
+		t.Fatal(last)
+	}
+	for i := range 2 * maxSteps {
+		step("listed", fmt.Sprint(i), 0)
+	}
+	if last := r.Messages[3]; len(r.Messages) != 4 || len(last.Steps) != maxSteps {
+		t.Fatal(len(r.Messages), len(last.Steps))
+	}
+	// One folder needs no name of its own in front of every path.
+	r.Checkouts = r.Checkouts[:1]
+	r.Messages = nil
+	step("read", "src/app.ts", 0)
+	if r.Messages[0].Steps[0].Name != "src/app.ts" {
+		t.Fatal(r.Messages)
+	}
+}
+
+func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = []run{
+		{summary: summary{ID: "run", Agent: "codex", Revision: 3, Status: "In review", Mode: "manual", Model: "one", Effort: "low", Usage: &usage{ContextLeft: 10, ContextSize: 20}}, Binding: "profile"},
+		{summary: summary{ID: "merged", Agent: "codex", Revision: 1, Status: "Merged", Mode: "manual"}, Binding: "profile"},
+		{summary: summary{ID: "foreign", Agent: "codex", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "another profile"},
+		{summary: summary{ID: "offline", Agent: "cursor", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "profile"},
+	}
+	st.Connected["codex"], st.Bindings["codex"] = true, "profile"
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	app := agents.App{ID: "codex", Ready: true, Binding: "profile"}
+	app.Models = []string{"one", "two"}
+	app.Efforts = []string{"low", "high"}
+	app.ModelEfforts = map[string][]string{"two": {"high"}}
+	probes := 0
+	set := func(input string) (any, error) {
+		return s.configure(ctx, []byte(input), func(context.Context, string, ...string) agents.App {
+			probes++
+			return app
+		})
+	}
+	for _, input := range []string{
+		`{}`,
+		`{"id":"run","revision":3}`,
+		`{"id":"run","revision":3,"mode":"bypass"}`,
+		`{"id":"run","revision":3,"mode":"Auto"}`,
+		`{"id":"run","revision":3,"mode":"auto","model":"two","effort":"high"}`,
+		`{"id":"run","revision":3,"model":"two"}`,
+		`{"id":"run","revision":3,"agent":"cursor","mode":"auto"}`,
+		`{"id":"run","revision":2,"mode":"auto"}`,
+		`{"id":"missing","revision":3,"mode":"auto"}`,
+		`{"id":"merged","revision":1,"mode":"auto"}`,
+		`{"id":"foreign","revision":1,"mode":"auto"}`,
+		`{"id":"offline","revision":1,"mode":"auto"}`,
+		`{"id":"run","revision":3,"model":"three","effort":""}`,
+		`{"id":"run","revision":3,"model":"two","effort":"low"}`,
+	} {
+		if _, err := set(input); err == nil {
+			t.Fatal("accepted", input)
+		}
+	}
+	s.turns["run"] = &turn{}
+	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, busy) {
+		t.Fatal("changed a running turn", err)
+	}
+	delete(s.turns, "run")
+	before := probes
+	result, err := set(`{"id":"run","revision":3,"mode":"auto"}`)
+	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "one" || r.Effort != "low" || r.Revision != 4 || r.Usage == nil || probes != before {
+		t.Fatal(result, err)
+	}
+	result, err = set(`{"id":"run","revision":4,"model":"two","effort":"high"}`)
+	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || r.Revision != 5 || r.Usage != nil {
+		t.Fatal("kept the context of another model", result, err)
+	}
+	// An empty choice returns the run to the app's defaults.
+	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(summary).Model != "" || result.(summary).Effort != "" {
+		t.Fatal(result, err)
+	}
+	app.Binding = "another profile"
+	if _, err := set(`{"id":"run","revision":6,"model":"one","effort":""}`); !errors.Is(err, denied) {
+		t.Fatal("used the catalog of another account", err)
 	}
 }
 

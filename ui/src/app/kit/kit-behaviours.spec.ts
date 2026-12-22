@@ -229,6 +229,43 @@ describe('shared UI behavior: dialogs', () => {
     expect(host.closed).toEqual(['delete', '']);
   });
 
+  it('opens a dialog of a toolbar in the shell, away from its button styles, and takes it along when it goes', async () => {
+    @Component({
+      imports: [GwDialog, GwDialogOpen],
+      template: `
+        <div class="gw-shell">
+          @if (shown()) {
+            <div class="toolbar">
+              <button id="opener" type="button" [gwDialogOpen]="d">Open</button>
+              <dialog gwDialog gwDialogInShell #d="gwDialog" (closed)="closed = closed + 1">{{ text() }}</dialog>
+            </div>
+          }
+        </div>
+      `,
+    })
+    class Toolbar {
+      readonly shown = signal(true);
+      readonly text = signal('one');
+      closed = 0;
+    }
+    const { el, host, fixture } = await render(Toolbar);
+    const dialog = q<HTMLDialogElement>(el, 'dialog');
+    const opener = q(el, '#opener');
+    opener.focus();
+    opener.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.parentElement).toBe(q(el, '.gw-shell'));
+    host.text.set('two');
+    fixture.detectChanges();
+    expect(dialog.textContent).toBe('two');
+    dialog.close();
+    expect(host.closed).toBe(1);
+    expect(document.activeElement).toBe(opener);
+    host.shown.set(false);
+    fixture.detectChanges();
+    expect(el.querySelector('dialog')).toBeNull();
+  });
+
   it.each(['open', 'closing'] as const)('removes a destroyed %s dialog from the stack without removing another dialog', async (state) => {
     const underlying = await render(Host);
     const current = await render(Host);

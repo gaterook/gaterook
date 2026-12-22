@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,6 +51,19 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	}
 	if err = p.bridge(ctx, endpoint); err != nil {
 		t.Fatal(err)
+	}
+	// A single answer gets no server, and its options have to suit the CLI.
+	once, err := openClaude(ctx, exe, profile, temp(t), "", 0, Request{Once: true, Session: "d09948e4-4709-4f83-8810-77aedb25fa18"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer once.close()
+	var status struct{ MCPServers []json.RawMessage }
+	if _, err = once.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err = once.control("mcp_status", &status); err != nil || len(status.MCPServers) != 0 {
+		t.Fatal("a single answer has tools", status, err)
 	}
 	if err = claudeProfile(profile); err != nil {
 		t.Fatal("CLI-generated profile is not reusable")
@@ -111,6 +125,40 @@ func TestClaudeSessionIsolation(t *testing.T) {
 		}
 		if test.ok && (len(events) != 2 || events[0].TotalTokens != 12 || events[1].Text != "Done") {
 			t.Fatal("invalid usage or message")
+		}
+	}
+}
+func TestClaudeContextComesFromTheLastMainReply(t *testing.T) {
+	const id = "d09948e4-4709-4f83-8810-77aedb25fa18"
+	reply := func(parent, model string, input, cached, output int) string {
+		return fmt.Sprintf(`{"type":"assistant","session_id":%q,"parent_tool_use_id":%s,"message":{"model":%q,"usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":1,"output_tokens":%d}}}`, id, parent, model, input, cached, output)
+	}
+	result := func(models string) string {
+		return `{"type":"result","session_id":"` + id + `","subtype":"success","result":"Done","usage":{"input_tokens":100,"cache_read_input_tokens":750,"cache_creation_input_tokens":50,"output_tokens":90},"modelUsage":` + models + `}`
+	}
+	for _, test := range []struct {
+		name         string
+		frames       []string
+		used, window int64
+	}{
+		{"last main reply", []string{reply("null", "opus", 5, 50, 4), reply("null", "opus", 10, 80, 9), reply(`"tool"`, "haiku", 7, 7, 7), result(`{"opus":{"contextWindow":200},"haiku":{"contextWindow":50}}`)}, 100, 200},
+		{"no window", []string{reply("null", "opus", 10, 80, 9), result(`{}`)}, 0, 0},
+		{"another model", []string{reply("null", "opus", 10, 80, 9), result(`{"haiku":{"contextWindow":50}}`)}, 0, 0},
+		{"larger than the window", []string{reply("null", "opus", 10, 800, 9), result(`{"opus":{"contextWindow":200}}`)}, 0, 0},
+		{"no reply", []string{result(`{"opus":{"contextWindow":200}}`)}, 0, 0},
+	} {
+		p := &claudeStream{input: claudeWrite{new(bytes.Buffer)}, lines: bufio.NewScanner(strings.NewReader(strings.Join(test.frames, "\n")))}
+		var got Event
+		err := p.turn(t.Context(), Request{Session: id, Prompt: "test", current: func() bool { return true }}, 0, func(e Event) {
+			if e.Kind == "usage" {
+				got = e
+			}
+		})
+		if err != nil || got.TotalTokens != 990 || got.ContextUsed != test.used || got.ContextWindow != test.window {
+			t.Fatal(test.name, got.TotalTokens, got.ContextUsed, got.ContextWindow, err)
+		}
+		if got.InputTokens != 900 || got.OutputTokens != 90 || got.CachedTokens != 750 || got.CacheWrites == nil || *got.CacheWrites != 50 {
+			t.Fatal(test.name, got.InputTokens, got.OutputTokens, got.CachedTokens, got.CacheWrites)
 		}
 	}
 }

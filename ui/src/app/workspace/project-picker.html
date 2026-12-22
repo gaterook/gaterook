@@ -1,0 +1,106 @@
+<button
+  type="button"
+  class="gw-btn gw-btn--sm"
+  [class.gw-btn--ghost]="field() === 'repo'"
+  [gwMenuTrigger]="menu"
+  aria-haspopup="menu"
+  [attr.aria-label]="title() + ': ' + label()"
+  [disabled]="disabled()"
+>
+  <svg lucideIcon="folder" class="gw-icon gw-icon--sm"></svg
+  ><span class="gw-truncate">{{ label() }}</span
+  ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+</button>
+<div
+  class="gw-menu gw-menu--wide"
+  [class.studio-project-menu]="ticket() || field() === 'workspace'"
+  role="menu"
+  [id]="'pick-' + field()"
+  [attr.aria-label]="title()"
+  gwMenu
+  #menu="gwMenu"
+  hidden
+  (picked)="pick($event)"
+>
+  @if (ticket() || field() === 'workspace') {
+    @for (group of groups(); track $index) {
+      @if (group[1].length) {
+        <p class="gw-menu__note">{{ group[0] }}</p>
+        @for (p of group[1]; track p.id) {
+          <ng-container
+            *ngTemplateOutlet="option; context: { id: p.id, name: p.name, hint: hint(p) }"
+          />
+        }
+      }
+    }
+    @if (projects().length) {
+      <div class="gw-menu__divider"></div>
+    }
+    @if (field() === 'repo') {
+      <ng-container
+        *ngTemplateOutlet="
+          option;
+          context: {
+            id: '',
+            name: 'No Project',
+            hint: 'Use only the ticket, without local folders',
+          }
+        "
+      />
+    } @else if (home()) {
+      <ng-container
+        *ngTemplateOutlet="
+          option;
+          context: { id: '', name: 'Remove from project', hint: 'Return to automatic suggestions' }
+        "
+      />
+    }
+  } @else {
+    <p class="gw-menu__note">{{ title() }}</p>
+    <button
+      type="button"
+      class="gw-menu__item"
+      role="menuitemradio"
+      tabindex="-1"
+      data-value=""
+      [attr.aria-checked]="value() === ''"
+    >
+      <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+      ><span class="gw-menu__label">No Project</span
+      ><span class="gw-menu__hint">No repositories</span>
+    </button>
+    @for (p of projects(); track p.id) {
+      <button
+        type="button"
+        class="gw-menu__item"
+        role="menuitemradio"
+        tabindex="-1"
+        [attr.data-value]="p.id"
+        [attr.aria-checked]="value() === p.id"
+      >
+        <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+        ><span class="gw-menu__label">{{ p.name }}</span
+        ><span class="gw-menu__hint">{{ size(p) }}</span>
+      </button>
+    }
+    <div class="gw-menu__divider"></div>
+  }
+  <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1">
+    <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> New project
+  </button>
+</div>
+<ng-template #option let-id="id" let-name="name" let-hint="hint">
+  <button
+    type="button"
+    class="gw-menu__item"
+    role="menuitemradio"
+    tabindex="-1"
+    [attr.data-value]="id"
+    [attr.aria-checked]="value() === id"
+  >
+    <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+    ><span class="gw-menu__label"
+      >{{ name }}<span class="gw-menu__hint">{{ hint }}</span></span
+    >
+  </button>
+</ng-template>

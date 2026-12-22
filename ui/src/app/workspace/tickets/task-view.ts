@@ -1,9 +1,10 @@
-import { Injectable, linkedSignal, signal } from '@angular/core';
-import { Issue, Provider, Sprint, failure } from './tickets-store';
+import { Injectable, computed, linkedSignal, signal } from '@angular/core';
+import { Binding, Issue, Provider, Sprint, failure, providers } from './tickets-store';
 import { request } from '../client';
 
 export interface TaskRun {
   id: string;
+  title?: string;
   ticket: string;
   linked?: string;
   tokens?: number;
@@ -72,6 +73,64 @@ export function values(issue: Issue, key: Field) {
   if (key === 'priority') return ['None'];
   return [];
 }
+
+/** What the trackers call the projects and sprints that a filter holds by their codes. */
+export interface Names {
+  readonly projects: ReadonlyMap<string, string>;
+  readonly sprints: ReadonlyMap<string, string>;
+}
+/** Projects by code. Two projects with the same name keep their codes in front. */
+export function projectNames(bindings: readonly Binding[], issues: readonly Issue[]) {
+  const names = new Map<string, string>();
+  for (const { scopes, scopeNames } of bindings)
+    for (const scope of scopes) names.set(scope, scopeNames?.[scope] || scope);
+  for (const { scope, project } of issues) if (project) names.set(scope, project);
+  const codes = new Map<string, number>();
+  for (const name of names.values()) codes.set(name, (codes.get(name) ?? 0) + 1);
+  for (const [scope, name] of names)
+    if (name !== scope && codes.get(name)! > 1) names.set(scope, scope + ' · ' + name);
+  return names;
+}
+export function nameOf(names: Names, key: Field, value: string) {
+  return (key === 'scope' && names.projects.get(value)) || value;
+}
+export function sprintName(names: Names, id: string) {
+  return names.sprints.get(id) ?? 'Unavailable sprint';
+}
+
+const priorities = ['Highest', 'High', 'Medium', 'Low', 'Lowest'];
+/** Where a value goes in the list of its field. Values with the same place follow the alphabet. */
+function place(key: Field, value: string) {
+  if (key === 'assignees') return value === 'You' ? 0 : value === 'Unassigned' ? 2 : 1;
+  if (key !== 'priority') return 0;
+  const known = priorities.indexOf(value);
+  return known >= 0 ? known : priorities.length + (value === 'None' ? 1 : 0);
+}
+/** The values of a field in the issues. A value that the filter already has stays in the list. */
+export function options(issues: readonly Issue[], key: Field, filter: Filter, names: Names) {
+  const found = new Set(issues.flatMap((issue) => values(issue, key)));
+  for (const value of filter.choices[key] ?? []) found.add(value);
+  return [...found].sort(
+    (a, b) =>
+      place(key, a) - place(key, b) || nameOf(names, key, a).localeCompare(nameOf(names, key, b)),
+  );
+}
+/** A filter in words. It is empty when the filter shows everything. */
+export function describe({ query, source, tab, sprint, choices }: Filter, names: Names) {
+  const text = query.trim();
+  return [
+    text && '“' + text + '”',
+    providers.find((p) => p.id === source)?.name,
+    tab !== 'All' && 'Agent · ' + tab,
+    sprint && sprintName(names, sprint),
+    ...facets.map(([key, label]) => {
+      const chosen = choices[key]?.map((value) => nameOf(names, key, value));
+      return chosen?.length && label + ' · ' + chosen.join(', ');
+    }),
+  ]
+    .filter(Boolean)
+    .join(' / ');
+}
 export function toggle(filters: Choices, key: Field, value: string): Choices {
   const choices = { ...filters };
   const selected = choices[key] ?? [];
@@ -91,7 +150,7 @@ export function signature(view: Filter) {
   ]);
 }
 
-interface Saved {
+export interface Saved {
   name: string;
   view: Filter;
 }
@@ -132,6 +191,11 @@ export class TaskView {
   readonly savingDefault = signal(false);
   private defaultLoaded = false;
   readonly saved = signal<Saved[]>([]);
+  /** The saved filter that the list shows now. */
+  readonly matching = computed(() => {
+    const current = signature(this.current());
+    return this.saved().find((s) => signature(s.view) === current);
+  });
   readonly loading = signal(false);
   readonly writing = signal(false);
   readonly error = signal('');
@@ -196,17 +260,19 @@ export class TaskView {
     this.current.update((v) => ({ ...v, ...change }));
   }
 
-  save(raw: string) {
+  /** Why a filter cannot have this name. */
+  nameProblem(raw: string) {
     const name = raw.trim();
-    if (
-      !name ||
-      name.length > 60 ||
-      this.saved().some((s) => s.name.toLowerCase() === name.toLowerCase())
-    ) {
-      this.error.set('Enter a unique name of 1–60 characters.');
-      return false;
-    }
-    return this.persist([...this.saved(), { name, view: structuredClone(this.current()) }]);
+    if (!name) return 'Enter a filter name.';
+    if (name.length > 60) return 'Use up to 60 characters.';
+    return this.saved().some((s) => s.name.toLowerCase() === name.toLowerCase())
+      ? 'This name is already in use. Choose another.'
+      : '';
+  }
+  async save(raw: string) {
+    if (this.nameProblem(raw)) return false;
+    const view = structuredClone(this.current());
+    return this.persist([...this.saved(), { name: raw.trim(), view }]);
   }
   remove(name: string) {
     return this.persist(this.saved().filter((s) => s.name !== name));
@@ -286,7 +352,13 @@ function sprintOrder(a: Sprint, b: Sprint) {
   );
 }
 
-export function groupTasks(issues: Issue[], runs: readonly TaskRun[], filter: Filter) {
+/** `opened` has the run that the person opened last for each ticket. */
+export function groupTasks(
+  issues: Issue[],
+  runs: readonly TaskRun[],
+  filter: Filter,
+  opened: ReadonlyMap<string, string> = new Map(),
+) {
   const planned = new Set<string>();
   const memberships = new Map<string, Sprint>();
   for (const issue of issues) {
@@ -361,7 +433,14 @@ export function groupTasks(issues: Issue[], runs: readonly TaskRun[], filter: Fi
       continue;
     if (candidates.some((r) => r.status === 'Needs you')) needs++;
     const fallback = issue.phase === 'done' ? 'Done' : 'To do';
-    const run = candidates.find((r) => filter.tab === 'All' || r.status === filter.tab);
+    // A row stands for the run that it opens. A status tab can bring up another one, such as an
+    // earlier unanswered question. A linked chat stands in while the ticket has no run of its own.
+    const fits = (r?: TaskRun) => !!r && (filter.tab === 'All' || r.status === filter.tab);
+    const last =
+      candidates.find((r) => r.id === opened.get(issue.id)) ??
+      candidates.filter((r) => r.ticket).at(-1) ??
+      candidates.at(-1);
+    const run = fits(last) ? last : candidates.find(fits);
     if (!run && (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))) continue;
     if (!grouped.has(id))
       grouped.set(id, { id, title: sprint?.name || id, sprint, rows: [], active: 0, done: 0 });

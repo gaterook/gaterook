@@ -1,0 +1,137 @@
+<ng-container *ngTemplateOutlet="blocks; context: { $implicit: tokens(), depth: 0 }" />
+<ng-template #blocks let-items let-depth="depth">
+  @for (t of items; track $index) {
+    @let inner = { $implicit: t.tokens ?? [], depth: depth + 1 };
+    @if (depth > 24) {
+      <ng-container>{{ t.raw }}</ng-container>
+    } @else {
+      @switch (t.type) {
+        @case ('paragraph') {
+          <p class="studio-copy"><ng-container *ngTemplateOutlet="inline; context: inner" /></p>
+        }
+        @case ('text') {
+          <ng-container *ngTemplateOutlet="inline; context: { $implicit: [t], depth: depth + 1 }" />
+        }
+        @case ('heading') {
+          <p class="gw-text-h3" role="heading" [attr.aria-level]="t.depth > 3 ? 6 : t.depth + 2">
+            <ng-container *ngTemplateOutlet="inline; context: inner" />
+          </p>
+        }
+        @case ('list') {
+          @if (t.ordered) {
+            <ol class="studio-bullets" [style.list-style-type]="'decimal'" [attr.start]="t.start">
+              <ng-container *ngTemplateOutlet="entries; context: { $implicit: t.items, depth }" />
+            </ol>
+          } @else {
+            <ul class="studio-bullets">
+              <ng-container *ngTemplateOutlet="entries; context: { $implicit: t.items, depth }" />
+            </ul>
+          }
+        }
+        @case ('code') {
+          <gw-code-block wrap [lang]="t.lang || ''" [text]="t.text" regionLabel="Code in message" />
+        }
+        @case ('blockquote') {
+          <blockquote class="gw-fg-secondary">
+            <ng-container *ngTemplateOutlet="blocks; context: inner" />
+          </blockquote>
+        }
+        @case ('table') {
+          <div class="gw-table-wrap" role="region" tabindex="0" aria-label="Table in message">
+            <table class="gw-table">
+              <thead>
+                <tr>
+                  @for (cell of t.header; track $index) {
+                    <th scope="col">
+                      <ng-container
+                        *ngTemplateOutlet="
+                          inline;
+                          context: { $implicit: cell.tokens, depth: depth + 1 }
+                        "
+                      />
+                    </th>
+                  }
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of t.rows; track $index) {
+                  <tr>
+                    @for (cell of row; track $index) {
+                      <td>
+                        <ng-container
+                          *ngTemplateOutlet="
+                            inline;
+                            context: { $implicit: cell.tokens, depth: depth + 1 }
+                          "
+                        />
+                      </td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+        @case ('hr') {
+          <hr class="gw-divider" />
+        }
+        @case ('space') {}
+        @case ('def') {}
+        @default {
+          <p class="studio-copy">{{ t.raw }}</p>
+        }
+      }
+    }
+  }
+</ng-template>
+<ng-template #entries let-items let-depth="depth">
+  @for (t of items; track $index) {
+    <li>
+      <ng-container
+        *ngTemplateOutlet="blocks; context: { $implicit: t.tokens, depth: depth + 1 }"
+      />
+    </li>
+  }
+</ng-template>
+<ng-template #inline let-items let-depth="depth">
+  @for (t of items; track $index) {
+    @let inner = { $implicit: t.tokens ?? [], depth: depth + 1 };
+    @if (depth > 24) {
+      <ng-container>{{ t.raw }}</ng-container>
+    } @else {
+      @switch (t.type) {
+        @case ('strong') {
+          <strong><ng-container *ngTemplateOutlet="inline; context: inner" /></strong>
+        }
+        @case ('em') {
+          <em><ng-container *ngTemplateOutlet="inline; context: inner" /></em>
+        }
+        @case ('del') {
+          <del><ng-container *ngTemplateOutlet="inline; context: inner" /></del>
+        }
+        @case ('codespan') {
+          <code class="gw-code">{{ t.text }}</code>
+        }
+        @case ('br') {
+          <br />
+        }
+        @case ('link') {
+          <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
+        }
+        @case ('text') {
+          @if (t.tokens) {
+            <ng-container *ngTemplateOutlet="inline; context: inner" />
+          } @else {
+            <ng-container>{{ t.text }}</ng-container>
+          }
+        }
+        @case ('escape') {
+          <ng-container>{{ t.text }}</ng-container>
+        }
+        @default {
+          <ng-container>{{ t.raw }}</ng-container>
+        }
+      }
+    }
+  }
+</ng-template>

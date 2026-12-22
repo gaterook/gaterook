@@ -1,0 +1,95 @@
+<div class="gw-search">
+  <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+  ><input
+    #field
+    class="gw-search__input"
+    id="issue-search"
+    type="search"
+    autocomplete="off"
+    autofocus
+    aria-label="Search Jira and GitHub"
+    placeholder="Search by key, title, repository or URL…"
+    [value]="query()"
+    (input)="query.set(field.value)"
+    (keydown)="keydown($event)"
+  /><button
+    type="button"
+    class="gw-search__clear"
+    aria-label="Clear search"
+    (click)="query.set(''); field.value = ''; field.focus()"
+  >
+    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+  </button>
+</div>
+<div class="gw-toolbar">
+  @if (both()) {
+    <fieldset class="gw-segmented gw-segmented--sm" id="issue-sources">
+      <legend class="gw-sr-only">Ticket system</legend>
+      @for (system of systems; track system[0]) {
+        <label class="gw-segmented__option"
+          ><input
+            type="radio"
+            class="gw-segmented__input"
+            name="issue-source"
+            [value]="system[0]"
+            [checked]="source() === system[0]"
+            (change)="source.set(system[0])"
+          /><span class="gw-segmented__label">{{ system[1] }}</span></label
+        >
+      }
+    </fieldset>
+  }
+  <span class="gw-toolbar__end gw-text-caption gw-fg-muted" id="match-count" role="status">{{
+    plural(count(), 'task')
+  }}</span>
+</div>
+<div
+  class="studio-matches"
+  id="matches"
+  role="group"
+  aria-label="Matching tasks"
+  (keydown)="move($event)"
+>
+  @for (i of rows(); track i.id) {
+    <button
+      type="button"
+      class="gw-menu__item"
+      [attr.aria-current]="i.id === value() || null"
+      (click)="picked.emit(i)"
+    >
+      <gw-source-mark [source]="i.source" /><span class="gw-menu__label"
+        >{{ i.title }}<span class="gw-menu__hint">{{ hint(i) }}</span></span
+      >
+      @if (i.id === value()) {
+        <svg class="gw-icon gw-icon--sm" lucideIcon="check"></svg>
+      }
+    </button>
+  } @empty {
+    <p class="gw-text-small gw-fg-muted">
+      {{
+        store.busy()
+          ? 'Loading tasks…'
+          : 'No matching tasks. Try another search or create a ticket.'
+      }}
+    </p>
+  }
+  @if (count() > rows().length) {
+    <p class="gw-menu__note">Showing the first {{ rows().length }}. Search to narrow the list.</p>
+  }
+</div>
+<div class="gw-toolbar">
+  <button type="button" class="gw-btn gw-btn--sm" (click)="create.emit()">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Create ticket
+  </button>
+  @for (binding of store.more(); track binding.id) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--sm"
+      [title]="binding.host"
+      [disabled]="store.busy()"
+      (click)="store.loadMore(binding.id)"
+    >
+      Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
+    </button>
+  }
+</div>

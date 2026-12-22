@@ -25,6 +25,7 @@ var (
 	stale       = errors.New("STALE")
 	unavailable = errors.New("UNAVAILABLE")
 	unknown     = errors.New("OUTCOME_UNKNOWN")
+	refused     = errors.New("REFUSED")
 	site        = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.atlassian\\.net$")
 	repo        = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
 	project     = regexp.MustCompile("^[A-Z][A-Z0-9_]{1,63}$")
@@ -85,6 +86,10 @@ type Issue struct {
 	Comments    []Comment `json:"comments,omitempty"`
 	Transitions []Option  `json:"transitions,omitempty"`
 	Incomplete  bool      `json:"incomplete,omitempty"`
+	// now holds the options that the ticket has. Names cannot tell two people apart.
+	now Fields
+	// text is the description with its formatting. Only Jira has one that differs from the text.
+	text adf
 }
 
 type Page struct {
@@ -108,6 +113,7 @@ type Comment struct {
 	Body     string `json:"body"`
 	Own      bool   `json:"own"`
 	Edited   bool   `json:"edited"`
+	text     adf
 }
 
 type Option struct {
@@ -123,12 +129,21 @@ type Fields struct {
 	Milestones []Option `json:"milestones,omitempty"`
 	Components []Option `json:"components,omitempty"`
 	Versions   []Option `json:"versions,omitempty"`
+	// Sprints is null where the tracker has none to offer, and empty while none is open.
+	Sprints []Sprint `json:"sprints"`
+	// Me is the signed-in account among the assignees.
+	Me string `json:"me,omitempty"`
+	// A ticket that exists also has its current values, read together with the options.
+	Current  *picks `json:"current,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	// sprint is the custom field that takes the sprint of this ticket.
+	sprint string
 }
 
 type create struct {
 	ID                                      string
 	Scope, Title, Description               string
-	Type, Priority, Milestone               string
+	Type, Priority, Milestone, Sprint       string
 	Labels, Assignees, Components, Versions []string
 }
 
@@ -136,6 +151,7 @@ type change struct {
 	ID, Revision                           string
 	Title, Description                     *string
 	Status, Comment, CommentRevision, Body string
+	picks
 }
 
 type client struct {
@@ -145,6 +161,8 @@ type client struct {
 	transport    http.RoundTripper
 	Binding
 	scope, container, issueID, issueNumber string
+	// How the selected GitHub repository merges a pull request.
+	mergeMethod string
 }
 
 func Mutates(method string) bool {
@@ -167,7 +185,7 @@ func Read(ctx context.Context, bindings []Binding, id string) (Issue, error) {
 	if err := c.resolve(id, bindings); err != nil {
 		return Issue{}, err
 	}
-	return c.read(false)
+	return c.issue(false)
 }
 
 func decode(raw json.RawMessage, out any) error {
@@ -192,11 +210,12 @@ func decodeChange(method string, raw json.RawMessage) (change, error) {
 		var p struct {
 			ID, Revision, Title string
 			Description         *string
+			picks
 		}
 		if decode(raw, &p) != nil || p.Title == "" {
 			return c, invalid
 		}
-		c.ID, c.Revision, c.Title, c.Description = p.ID, p.Revision, &p.Title, p.Description
+		c.ID, c.Revision, c.Title, c.Description, c.picks = p.ID, p.Revision, &p.Title, p.Description, p.picks
 	case "issue.transition":
 		var p struct{ ID, Revision, Status string }
 		if decode(raw, &p) != nil || p.Status == "" {
@@ -351,6 +370,10 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			if decode(raw, &req) != nil {
 				return Result{}, invalid
 			}
+			if _, ticket := issueParts(req.ID); ticket && req.Scope == "" {
+				view, e := c.current(req.ID, bindings)
+				return Result{bindings, view}, e
+			}
 			cr.ID = req.ID
 			cr.Scope = req.Scope
 		} else if decode(raw, &cr) != nil {
@@ -381,7 +404,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if err = c.resolve(ch.ID, bindings); err != nil {
 			return Result{}, err
 		}
-		issue, e := c.read(true)
+		issue, e := c.read()
 		if e != nil {
 			return Result{}, e
 		}
@@ -391,10 +414,19 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if issue.Revision != ch.Revision {
 			return Result{}, stale
 		}
-		if err = c.change(method, ch, issue); err != nil {
+		var fields Fields
+		if !ch.picks.empty() {
+			if fields, err = c.editable(issue, &ch.picks); err != nil {
+				return Result{}, err
+			}
+			if !fields.accepts(ch.picks) {
+				return Result{}, invalid
+			}
+		}
+		if err = c.change(method, ch, issue, fields.sprint); err != nil {
 			return Result{}, err
 		}
-		view, e := c.read(true)
+		view, e := c.read()
 		if e != nil || !confirmed(method, ch, issue, view) {
 			return Result{}, unknown
 		}
@@ -439,9 +471,25 @@ func (c *client) bind(id string, bindings []Binding) error {
 	return denied
 }
 
-func (c *client) resolve(id string, bindings []Binding) error {
+func issueParts(id string) ([]string, bool) {
 	parts := strings.Split(id, ".")
-	if len(parts) != 4 || !number.MatchString(parts[1]) || !number.MatchString(parts[2]) || !number.MatchString(parts[3]) {
+	return parts, len(parts) == 4 && number.MatchString(parts[1]) && number.MatchString(parts[2]) && number.MatchString(parts[3])
+}
+
+// Listed reports whether an identifier names an issue in a configured scope.
+// It reads no issue. A request still has to verify the account's access.
+func Listed(bindings []Binding, id string) bool {
+	parts, ok := issueParts(id)
+	return ok && slices.ContainsFunc(bindings, func(b Binding) bool {
+		return b.ID == parts[0] && !b.Pending && slices.ContainsFunc(b.Scopes, func(scope string) bool {
+			return b.Containers[scope] == parts[1]
+		})
+	})
+}
+
+func (c *client) resolve(id string, bindings []Binding) error {
+	parts, ok := issueParts(id)
+	if !ok {
 		return invalid
 	}
 	if err := c.bind(parts[0], bindings); err != nil {
@@ -531,6 +579,8 @@ func (c *client) call(method, path string, in, out any) error {
 		return stale
 	case 400, 422:
 		return invalid
+	case 405:
+		return refused
 	case 429:
 		return rateLimited
 	}
@@ -617,6 +667,10 @@ func (c *client) selectScope(scope string, initial bool) error {
 		ID        json.Number
 		FullName  string `json:"full_name"`
 		Key, Name string
+		// GitHub leaves these out for an account that cannot merge.
+		Merge  *bool `json:"allow_merge_commit"`
+		Squash *bool `json:"allow_squash_merge"`
+		Rebase *bool `json:"allow_rebase_merge"`
 	}
 	if err := c.call("GET", path, nil, &target); err != nil {
 		return err
@@ -634,6 +688,17 @@ func (c *client) selectScope(scope string, initial bool) error {
 		// A display label must never participate in authorization or request paths.
 		c.ScopeNames[scope] = target.Name
 	}
-	c.scope, c.container = scope, id
+	c.scope, c.container, c.mergeMethod = scope, id, ""
+	if c.Provider == "github" {
+		allowed := func(v *bool) bool { return v != nil && *v }
+		switch {
+		case target.Merge == nil || *target.Merge:
+			c.mergeMethod = "merge"
+		case allowed(target.Squash):
+			c.mergeMethod = "squash"
+		case allowed(target.Rebase):
+			c.mergeMethod = "rebase"
+		}
+	}
 	return nil
 }

@@ -1,0 +1,127 @@
+<div class="gw-card__body">
+  @if (change(); as file) {
+    @let question = questions()[0];
+    <div class="gw-card__heading">
+      <h2 class="gw-card__title" id="agent-question">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg>{{ file.title }}
+      </h2>
+    </div>
+    @if (file.lines; as lines) {
+      <div class="gw-diff gw-diff--wrap">
+        <gw-diff-lines [lines]="lines" label="Proposed change" />
+      </div>
+    } @else {
+      <p class="studio-copy gw-text-code-sm gw-wrap-anywhere">{{ file.text }}</p>
+    }
+    <div class="studio-question-actions">
+      <span class="gw-text-caption gw-fg-muted">The agent waits for your decision.</span>
+      <div class="gw-toolbar">
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          [disabled]="busy()"
+          (click)="send(question.id, 'Deny')"
+        >
+          Deny</button
+        ><button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          [disabled]="busy()"
+          (click)="send(question.id, 'Approve')"
+        >
+          Approve
+        </button>
+      </div>
+    </div>
+  } @else {
+    @let several = rows().length > 1;
+    @for (q of rows(); track q.id) {
+      <div class="gw-card__heading">
+        <h2 class="gw-card__title" [id]="$first ? 'agent-question' : 'agent-question-' + $index">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="message-circle-question"></svg>{{ q.title }}
+        </h2>
+        @if (q.text) {
+          <p class="gw-text-small gw-fg-secondary" [style.white-space]="'pre-line'">{{ q.text }}</p>
+        }
+      </div>
+      @if (q.options.length) {
+        <ul
+          class="studio-options-list"
+          role="list"
+          [attr.aria-label]="
+            several ? 'Suggested answers to question ' + ($index + 1) : 'Suggested answers'
+          "
+        >
+          @for (option of q.options; track $index) {
+            @let chosen = several && answers()[q.id] === option.value;
+            @let note = 'answer-note-' + q.id + '-' + $index;
+            <li class="gw-card gw-card--interactive">
+              <div class="gw-card__heading">
+                <button
+                  type="button"
+                  class="gw-card__link gw-text-h3"
+                  [disabled]="busy()"
+                  [attr.aria-pressed]="several ? chosen : null"
+                  [attr.aria-describedby]="option.note ? note : null"
+                  (click)="several ? set(q.id, option.value) : send(q.id, option.value)"
+                >
+                  <span
+                    ><span class="gw-sr-only">{{ several ? 'Choose' : 'Send' }} answer </span
+                    >{{ option.label }}</span
+                  >
+                  @if (option.recommended) {
+                    <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>
+                  }
+                </button>
+                @if (option.note) {
+                  <p class="gw-card__description" [id]="note">{{ option.note }}</p>
+                }
+              </div>
+              <span class="gw-fg-muted" aria-hidden="true"
+                ><svg
+                  class="gw-icon gw-icon--sm"
+                  [lucideIcon]="!several ? 'corner-down-left' : chosen ? 'circle-check' : 'circle'"
+                ></svg
+              ></span>
+            </li>
+          }
+        </ul>
+      }
+      @if (several) {
+        <input
+          class="gw-input"
+          maxlength="8000"
+          placeholder="Your own answer"
+          [attr.aria-label]="'Your answer to question ' + ($index + 1)"
+          [value]="typed(q.id)"
+          (input)="set(q.id, $any($event.target).value)"
+        />
+      }
+    }
+    <div class="studio-question-actions">
+      @if (several) {
+        <span class="gw-text-caption gw-fg-muted">Answer every question to continue.</span>
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          [disabled]="busy() || !complete()"
+          (click)="answer.emit(answers())"
+        >
+          Send answers
+        </button>
+      } @else {
+        <button
+          type="button"
+          class="gw-btn gw-btn--link gw-btn--sm"
+          aria-controls="prompt"
+          (click)="custom.emit()"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>Write my own answer
+        </button>
+        @if (rows()[0]?.options?.length) {
+          <span class="gw-text-caption gw-fg-muted">Choose an answer to send it.</span>
+        }
+      }
+    </div>
+  }
+</div>

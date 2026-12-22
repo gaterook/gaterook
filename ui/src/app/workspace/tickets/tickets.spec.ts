@@ -3,7 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
 import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
-import { Binding, Issue, NewTicket, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
+import { NewTicket, type TicketOrigin } from './new-ticket';
+import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
 
 const binding: Binding = {
   id: 'b',
@@ -38,6 +39,21 @@ const news: Issue = {
     { id: 5, name: 'Current', state: 'active', startDate: '2026-01-01', endDate: '2026-02-01' },
   ],
 };
+
+/** A ticket that the person writes without an AI app. */
+const byHand: TicketOrigin = {
+  purpose: 'repeat',
+  text: '',
+  files: [],
+  apps: [],
+  preferred: '',
+  sources: [],
+};
+function newTicket() {
+  const f = TestBed.createComponent(NewTicket);
+  f.componentRef.setInput('origin', byHand);
+  return f;
+}
 
 describe('Workspace task filters', () => {
   it('separates token counts from reported context and provider costs', () => {
@@ -94,14 +110,30 @@ describe('Workspace task filters', () => {
         .total,
     ).toBe(0);
   });
-  it('finds an earlier waiting run but counts each ticket once', () => {
-    const run = { id: 'one', status: 'Needs you', ticket: issue.id, agent: 'demo' };
-    const page = groupTasks([issue], [{ ...run, status: 'Running' }, run, { ...run, id: 'two' }], {
-      ...empty(),
-      tab: 'Needs you',
-    });
-    expect(page.needs).toBe(1);
-    expect(page.groups[0].rows[0].run).toBe(run);
+  it('lists the run that the ticket opens, and an earlier one only under its own status', () => {
+    const run = (id: string, status: string) => ({ id, status, ticket: issue.id, agent: 'demo' });
+    const runs = [run('one', 'In review'), run('two', 'Needs you'), run('three', 'Running')];
+    const listed = (tab: string, opened?: string) => {
+      const page = groupTasks(
+        [issue],
+        runs,
+        { ...empty(), tab },
+        new Map(opened ? [[issue.id, opened]] : []),
+      );
+      // The ticket waits for the person whichever run its row shows, and counts once.
+      expect(page.needs).toBe(1);
+      return page.groups[0]?.rows.map((row) => row.run?.id).join();
+    };
+    expect(listed('All')).toBe('three');
+    expect(listed('All', 'one')).toBe('one');
+    expect(listed('All', 'deleted')).toBe('three');
+    expect(listed('Needs you', 'one')).toBe('two');
+    expect(listed('Running')).toBe('three');
+    expect(listed('Done')).toBeUndefined();
+    const chat = { ...run('chat', 'Stopped'), ticket: '', linked: issue.id };
+    const [row] = groupTasks([issue], [...runs, chat], empty()).groups[0].rows;
+    expect(row.run?.id).toBe('three');
+    expect(groupTasks([issue], [chat], empty()).groups[0].rows[0].run?.id).toBe('chat');
   });
   it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
     let finish!: (result: { value: boolean }) => void;
@@ -139,8 +171,12 @@ describe('Workspace task filters', () => {
     await view.load();
     view.update({ source: 'jira' });
     expect(await view.save('  My view  ')).toBe(true);
+    expect(view.matching()?.name).toBe('My view');
+    expect(view.nameProblem(' ')).toBe('Enter a filter name.');
+    expect(view.nameProblem('my VIEW ')).toContain('already in use');
     expect(await view.save('my VIEW')).toBe(false);
     view.update({ source: 'github' });
+    expect(view.matching()).toBeUndefined();
     expect(view.saved()[0].view.source).toBe('jira');
     const next = new TaskView();
     await next.load();
@@ -187,22 +223,6 @@ describe('Direct tracker workflows', () => {
     f.componentRef.setInput('assignments', { [issue.id]: 'b' });
     expect(f.componentInstance.locations().get(issue.id)?.text).toBe('Second');
   });
-  it('dismisses staged filters without changing the list', async () => {
-    const f = TestBed.createComponent(Tasks);
-    f.componentInstance.clear();
-    await f.componentInstance.store.refresh();
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.choose('labels', 'missing');
-    c.filters().close();
-    expect(c.results().total).toBe(1);
-    c.stage();
-    c.choose('labels', 'missing');
-    c.apply();
-    expect(c.results().total).toBe(0);
-  });
   it('starts with my assignments and toggles people independently, including unassigned', async () => {
     const rows = [['Alice', 'You'], ['Bob'], [], ['You']].map((assignees, n) => ({
       ...issue,
@@ -227,54 +247,7 @@ describe('Direct tracker workflows', () => {
     expect(c.results().total).toBe(4);
     button('Unassigned').click();
     expect(c.groups()[0].rows.map((r) => r.issue.id)).toEqual(['b.2']);
-    c.stage();
-    expect(c.selected().assignees).toEqual(['Unassigned']);
     expect(c.store.issues()).toHaveLength(4);
-  });
-  it('persists the startup choice only on Apply and keeps temporary avatar changes local', async () => {
-    let mine = true;
-    const save = vi.fn(async (input: object) => {
-      mine = (input as { value: boolean }).value;
-      return { value: true };
-    });
-    window.workspace!['preferences.get'] = async (p) => ({
-      value: (p as { id: string }).id === 'tasksMine' ? mine : [],
-    });
-    window.workspace!['preferences.save'] = save;
-    const f = TestBed.createComponent(Tasks);
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.changeDefault(false);
-    c.filters().close();
-    expect(save).not.toHaveBeenCalled();
-    expect(c.filter().choices.assignees).toEqual(['You']);
-    c.stage();
-    expect(c.defaultMine()).toBe(true);
-    c.changeDefault(false);
-    await c.apply();
-    expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'tasksMine', value: false });
-    expect(c.results().total).toBe(1);
-    c.toggleChoice('assignees', 'You');
-    const view = new TaskView();
-    await view.load();
-    expect(view.mineByDefault()).toBe(false);
-    expect(view.current().choices).toEqual({});
-  });
-  it('keeps the filter dialog open on a failed default save', async () => {
-    window.workspace!['preferences.save'] = async () => ({ error: 'UNAVAILABLE' });
-    const f = TestBed.createComponent(Tasks);
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.changeDefault(false);
-    await c.apply();
-    expect(c.view.defaultError()).toBeTruthy();
-    expect(c.view.mineByDefault()).toBe(true);
-    expect(c.filter().choices.assignees).toEqual(['You']);
-    expect(c.filters().element.open).toBe(true);
   });
   it('paginates filtered rows, keeps the page on refresh and resets on criteria and size changes', async () => {
     const rows = Array.from({ length: 1000 }, (_, index) => ({
@@ -339,7 +312,7 @@ describe('Direct tracker workflows', () => {
     expect(c.store.bindings()).toEqual([]);
     expect(c.selectedScopes).toEqual(pending.scopes);
   });
-  it('keeps acceptance criteria as literal text and preserves the complete source for editing', async () => {
+  it('keeps acceptance criteria as literal text', async () => {
     const description = 'Brief\nAcceptance criteria\n- <script>\n- Another item';
     window.workspace!['issue.get'] = async () => ({ value: { ...issue, description } });
     const f = TestBed.createComponent(Ticket);
@@ -351,8 +324,6 @@ describe('Direct tracker workflows', () => {
     f.detectChanges();
     expect(c.brief()).toEqual({ text: 'Brief', criteria: ['<script>', 'Another item'] });
     expect(f.nativeElement.querySelector('.studio-bullets script')).toBeNull();
-    c.edit(c.issue()!);
-    expect(c.store.draft(issue.id).issue?.description).toBe(description);
     expect(c.facts(news)).toContainEqual(['Sprint', 'Current']);
   });
   it('cancels a staged credential but never disconnects an accepted one', async () => {
@@ -404,7 +375,7 @@ describe('Direct tracker workflows', () => {
     expect(store.issues()).toEqual([]);
     expect(store.visible(issue)).toBe(false);
   });
-  it('keeps preview-only sprint and image controls out of native Jira requests', async () => {
+  it('sends a sprint as a field of its own and keeps preview images out of real requests', async () => {
     const account = {
       ...binding,
       id: 'j',
@@ -414,24 +385,36 @@ describe('Direct tracker workflows', () => {
     };
     window.workspace!['integration.status'] = async () => ({ value: [account] });
     window.workspace!['issue.fields'] = async () => ({
-      value: { types: [{ id: '5', name: 'Task' }], sprints: [{ id: '6', name: 'Current' }] },
+      value: {
+        types: [{ id: '5', name: 'Task' }],
+        assignees: [{ id: 'unassigned', name: 'Unassigned' }],
+        sprints: [{ id: 6, name: 'Current', state: 'active' }],
+      },
     });
     const create = vi.fn(async () => ({ error: 'DENIED' }));
     window.workspace!['issue.create'] = create;
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     const c = f.componentInstance;
     await c.store.refresh();
     f.detectChanges();
     await f.whenStable();
     await c.destination('WEB');
     f.detectChanges();
-    const image = f.nativeElement.querySelector(
-      '[aria-label="Add screenshot"]',
-    ) as HTMLButtonElement;
-    expect(image.disabled).toBe(true);
-    c.previewImage();
-    expect(c.screenshots()).toBe(0);
-    expect(c.properties().some((p) => p.key === 'sprint')).toBe(false);
+    const editor = c.editor()!;
+    const button = (label: string): HTMLButtonElement =>
+      f.nativeElement.querySelector(`#ticket-editor [aria-label="${label}"]`);
+    expect(['Add screenshot', 'Bold', 'Bulleted list'].map((l) => button(l).disabled)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    editor.previewImage();
+    expect(editor.screenshots()).toBe(0);
+    expect(f.nativeElement.querySelector('#value-assignees').textContent).toBe('Automatic');
+    expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Backlog');
+    c.pick({ sprint: '6' });
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Current');
     c.summary = 'Preview';
     await c.create();
     expect(create).toHaveBeenCalledWith({
@@ -442,6 +425,7 @@ describe('Direct tracker workflows', () => {
       type: '5',
       priority: '',
       milestone: '',
+      sprint: '6',
       assignees: [],
       labels: [],
       components: [],
@@ -449,21 +433,18 @@ describe('Direct tracker workflows', () => {
     });
     f.componentRef.setInput('simulated', true);
     f.detectChanges();
-    expect(image.disabled).toBe(false);
-    image.click();
-    expect(c.screenshots()).toBe(1);
-    const sprint = c.properties().find((p) => p.key === 'sprint')!;
-    c.pick(sprint, '6');
-    expect(c.label(sprint)).toBe('Current');
+    expect(button('Add screenshot').disabled).toBe(false);
+    button('Add screenshot').click();
+    expect(editor.screenshots()).toBe(1);
     await c.create();
     expect(create).toHaveBeenLastCalledWith(
-      expect.objectContaining({ preview: { sprint: '6', screenshots: 1 } }),
+      expect.objectContaining({ preview: { screenshots: 1 } }),
     );
   });
   it('blocks duplicate create requests after an unknown outcome', async () => {
     const create = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
     window.workspace!['issue.create'] = create;
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
@@ -476,7 +457,7 @@ describe('Direct tracker workflows', () => {
   });
   it('preserves title and description when create fails', async () => {
     window.workspace!['issue.create'] = async () => ({ error: 'DENIED' });
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
@@ -488,22 +469,6 @@ describe('Direct tracker workflows', () => {
     expect(c.error()).toContain('Access denied');
     expect(c.summary).toBe('Test');
     expect(c.body).toBe('Body');
-  });
-  it('omits unchanged provider text from edits and preserves conflicting drafts', async () => {
-    const edit = vi.fn(async () => ({ error: 'STALE' }));
-    window.workspace!['issue.edit'] = edit;
-    const f = TestBed.createComponent(Ticket);
-    f.componentRef.setInput('ticketId', issue.id);
-    const c = f.componentInstance;
-    await c.store.refresh();
-    f.detectChanges();
-    await c.reload();
-    c.edit(c.issue()!);
-    const draft = c.store.draft(issue.id);
-    draft.issue!.title = 'Changed';
-    await c.save(issue);
-    expect(edit).toHaveBeenCalledWith({ id: issue.id, revision: issue.revision, title: 'Changed' });
-    expect(draft.issue?.title).toBe('Changed');
   });
 });
 
@@ -534,24 +499,29 @@ describe('Ticket writer', () => {
         },
       }),
     };
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
     f.detectChanges();
-    const c = f.componentInstance;
-    await vi.waitFor(() => expect(c.properties()).toHaveLength(3));
-    f.detectChanges();
-    const labels = c.properties().find((p) => p.key === 'labels')!;
-    const milestone = c.properties().find((p) => p.key === 'milestone')!;
-    c.pick(labels, 'one');
-    c.pick(labels, 'two');
-    c.pick(labels, 'invalid');
-    expect(c.label(labels)).toBe('One, Two');
-    c.pick(labels, 'two');
-    expect(c.label(labels)).toBe('One');
-    c.pick(milestone, '1');
-    expect(c.label(milestone)).toBe('Milestone 1');
+    const pick = (field: string, id: string) => {
+      const list: HTMLElement = f.nativeElement.querySelector('#ticket-' + field);
+      // A menu with several choices stays open.
+      if (list.hidden) f.nativeElement.querySelector(`[aria-controls="${list.id}"]`).click();
+      list.querySelector<HTMLElement>(`[data-value="${id}"]`)!.click();
+      f.detectChanges();
+      return f.nativeElement.querySelector('#value-' + field).textContent;
+    };
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(f.nativeElement.querySelectorAll('.studio-property')).toHaveLength(3);
+    });
+    expect(pick('labels', 'one')).toBe('One');
+    expect(pick('labels', 'two')).toBe('One, Two');
+    expect(pick('labels', 'two')).toBe('One');
+    expect(pick('milestone', '1')).toBe('Milestone 1');
+    expect(pick('milestone', '')).toBe('No milestone');
+    expect(f.componentInstance.fields()).toMatchObject({ labels: ['one'], milestone: '' });
     expect(f.nativeElement.querySelector('[aria-label="Format description"]')).toBeTruthy();
     delete window.workspace;
   });

@@ -38,7 +38,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 			return cancel, nil
 		}
 		known := false
-		for _, entry := range tools(len(s.req.Directories), s.req.Browser != nil) {
+		for _, entry := range s.req.offered(len(s.req.Directories)) {
 			name := entry["name"].(string)
 			if slices.Contains([]string{"mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name}, p.ToolCall.Title) {
 				known = true

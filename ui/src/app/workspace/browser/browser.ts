@@ -5,32 +5,23 @@ import {
   ElementRef,
   Injectable,
   type OnChanges,
+  type OnInit,
   afterNextRender,
+  booleanAttribute,
   computed,
+  effect,
+  forwardRef,
   inject,
   input,
   linkedSignal,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import {
-  LucideCloudOff,
-  LucideCookie,
-  LucideScan,
-  LucideImport,
-  LucidePanelsTopLeft,
-  LucideMaximize2,
-  LucideMinimize2,
-  LucideMousePointerSquareDashed,
-  LucidePanelRightClose,
-  LucideSmartphone,
-  LucideSquare,
-  provideLucideIcons,
-} from '@lucide/angular';
-import { KIT_ICONS } from '../../kit/icons.generated';
+import { workspaceIcons } from '../icons';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
 
@@ -49,28 +40,13 @@ async function browser<T>(action: string, data: object = {}): Promise<T> {
   if (!api) throw new Error('Open the GateRook desktop workspace to use the browser.');
   const reply = await api(action, data);
   if (reply.error)
-    throw new Error(
-      errors[reply.error] ?? 'Browser unavailable. Check permissions or close the source browser and retry.',
+    throw Object.assign(
+      new Error(
+        errors[reply.error] ?? 'Browser unavailable. Check permissions or close the source browser and retry.',
+      ),
+      { code: reply.error },
     );
   return reply.value as T;
-}
-
-// A user action can cross the transition to settings. A deep link alone
-// cannot trigger profile discovery. Native confirmation remains mandatory.
-@Injectable({ providedIn: 'root' })
-class BrowserImport {
-  private until = 0;
-  private site = '';
-  request(address: string) {
-    this.site = URL.parse(address)?.hostname ?? '';
-    this.until = performance.now() + 2000;
-  }
-  consume() {
-    const site = performance.now() < this.until ? this.site : undefined;
-    this.until = 0;
-    this.site = '';
-    return site;
-  }
 }
 
 interface Review {
@@ -95,7 +71,7 @@ interface Share {
 @Component({
   selector: 'gw-access-banner',
   imports: [GwIcon, GwDialog, FormsModule],
-  providers: [provideLucideIcons(...KIT_ICONS, LucidePanelsTopLeft.icon, LucideSquare.icon)],
+  providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './access.html',
@@ -275,28 +251,83 @@ interface Page {
   loading: boolean;
   failed: boolean;
   selecting: boolean;
-  imported: boolean;
+  /** Where the sign-in for this page was imported from. */
+  imported: string;
   mention?: string;
   escape?: boolean;
 }
 
+/** Keeps the page of a closed browser one click away from the conversation. */
+@Component({
+  selector: 'gw-web-peek',
+  imports: [GwIcon],
+  host: { id: 'web-peek', '[style.display]': '"contents"', '(window:focus)': 'read()' },
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `@if (page(); as p) {
+    <button
+      type="button"
+      class="gw-card gw-card--interactive studio-web-peek"
+      (click)="show.emit()"
+      ><span class="studio-web-thumbnail" aria-hidden="true"
+        ><span class="studio-store-mark"
+          ><svg lucideIcon="globe" class="gw-icon gw-icon--xs"></svg></span
+        ><span></span><span></span><span></span></span
+      ><span class="gw-card__heading"
+        ><span class="studio-meta gw-text-caption gw-fg-muted"
+          ><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg>Browser · {{ p.host }}</span
+        ><span class="gw-text-h3 gw-truncate">{{ p.title }}</span></span
+      ><span class="studio-meta gw-text-small gw-fg-brand"
+        ><span>Open browser</span
+        ><svg lucideIcon="panel-right-open" class="gw-icon gw-icon--sm"></svg></span
+    ></button>
+  }`,
+})
+export class WebPeek {
+  readonly runId = input.required<string>();
+  /** An agent can open pages too, so every change of the run may bring another one. */
+  readonly revision = input(0);
+  readonly show = output<void>();
+  readonly page = signal<{ host: string; title: string } | undefined>(undefined);
+  private seq = 0;
+  constructor() {
+    effect(() => {
+      this.runId();
+      this.revision();
+      untracked(() => void this.read());
+    });
+    inject(DestroyRef).onDestroy(() => this.seq++);
+  }
+  async read() {
+    const seq = ++this.seq;
+    let page: { host: string; title: string } | undefined;
+    try {
+      const s = await browser<Partial<Page>>('status', { runId: this.runId() });
+      const host = s.address && new URL(s.address).host;
+      const title = s.tabs?.find((t) => t.id === s.current)?.title;
+      if (host) page = { host, title: s.failed ? 'Page unavailable' : title || host };
+    } catch {
+      // No browser for this run: there is nothing to go back to.
+    }
+    if (seq === this.seq) this.page.set(page);
+  }
+}
+
+/** The size of the pane and of its page stay as the person left them. */
+@Injectable({ providedIn: 'root' })
+class BrowserLayout {
+  readonly split = signal(53);
+  readonly phones = signal<ReadonlySet<string>>(new Set());
+}
+
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [GwIcon, GwDialog, AccessBanner],
-  providers: [
-    provideLucideIcons(
-      ...KIT_ICONS,
-      LucideSmartphone.icon,
-      LucideCloudOff.icon,
-      LucideCookie.icon,
-      LucideScan.icon,
-      LucidePanelRightClose.icon,
-      LucideMaximize2.icon,
-      LucideMinimize2.icon,
-      LucideMousePointerSquareDashed.icon,
-    ),
-  ],
-  host: { '[style.display]': '"contents"', '(keydown.escape)': 'escape($event)' },
+  imports: [GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
+  providers: [workspaceIcons()],
+  host: {
+    '[style.display]': '"contents"',
+    '(keydown.escape)': 'escape($event)',
+    '(document:keydown.escape)': 'stopSelecting($event)',
+  },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './browser.html',
 })
@@ -305,22 +336,27 @@ export class WorkspaceBrowser {
   readonly requested = input(false);
   readonly answered = output<void>();
   readonly dismiss = output<void>();
+  /** Task browsers are turned off in Settings. */
+  readonly off = output<void>();
   readonly settings = output<void>();
   readonly mention = output<string>();
   readonly state = signal<Page | undefined>(undefined);
   readonly error = signal('');
-  readonly phone = signal(false);
+  private readonly layout = inject(BrowserLayout);
+  readonly phone = computed(() => this.layout.phones().has(this.runId()));
   readonly full = signal(false);
-  readonly split = signal(53);
+  readonly split = this.layout.split;
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
   readonly banner = viewChild.required(AccessBanner);
-  private request = inject(BrowserImport);
+  readonly importer = viewChild.required(BrowserSettings);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private alive = true;
   private moving = false;
   private pending = false;
+  /** The page could not be shown. The next successful try takes the message away. */
+  private lost = false;
   private get pane() {
     return this.host.nativeElement.parentElement!;
   }
@@ -337,6 +373,7 @@ export class WorkspaceBrowser {
         modal.disconnect();
         this.park();
       };
+      this.resize(this.split());
       void this.position();
     });
     inject(DestroyRef).onDestroy(() => {
@@ -376,9 +413,12 @@ export class WorkspaceBrowser {
         return;
       }
       if ('off' in page) {
-        this.error.set('Task browsers are off. Turn them on in Browser settings.');
+        this.alive = false;
+        this.off.emit();
         return;
       }
+      if (this.lost) this.error.set('');
+      this.lost = false;
       const address = this.address().nativeElement;
       const changed = this.state()?.current !== page.current;
       if (changed || document.activeElement !== address || name === 'open') address.value = page.address;
@@ -386,25 +426,36 @@ export class WorkspaceBrowser {
       if (changed)
         requestAnimationFrame(() => {
           if (!this.alive) return;
-          this.pane.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-          if (!page.address) address.focus();
+          const tab = this.pane.querySelector<HTMLElement>('[aria-current="page"]');
+          tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          if (name === 'close') tab?.focus();
+          // Returning to a run leaves the focus where the person put it.
+          else if (!page.address && this.pane.contains(document.activeElement)) address.focus();
         });
       if (page.mention) this.mention.emit(page.mention);
       if (page.escape) this.escape();
     } catch (e) {
+      this.lost = name === 'show';
       this.error.set((e as Error).message);
     } finally {
       this.pending = false;
     }
+  }
+  resizePage() {
+    this.layout.phones.update((all) => {
+      const next = new Set(all);
+      if (!next.delete(this.runId())) next.add(this.runId());
+      return next;
+    });
   }
   showOptions() {
     this.park();
     this.options().open();
   }
   startImport() {
+    this.options().close();
     this.park();
-    this.request.request(this.state()?.address ?? '');
-    this.settings.emit();
+    this.importer().start(this.state()?.address);
   }
   expand() {
     this.full.update((v) => !v);
@@ -415,6 +466,12 @@ export class WorkspaceBrowser {
     if (this.state()?.selecting) void this.action('select');
     else if (this.full()) this.expand();
     else this.dismiss.emit();
+  }
+  /** Escape ends a selection from the message box too. */
+  stopSelecting(event: Event) {
+    if (!this.state()?.selecting || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    void this.action('select');
   }
   start(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -475,13 +532,15 @@ interface ImportResult {
 
 @Component({
   selector: 'gw-browser-settings',
-  providers: [provideLucideIcons(...KIT_ICONS, LucideImport.icon, LucidePanelsTopLeft.icon)],
+  providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
   imports: [GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './settings.html',
 })
-export class BrowserSettings {
+export class BrowserSettings implements OnInit {
+  /** Only the window that imports cookies, for a browser next to a conversation. */
+  readonly bare = input(false, { transform: booleanAttribute });
   readonly state = signal<Settings | undefined>(undefined);
   readonly rows = signal<Site[]>([]);
   readonly profile = signal('');
@@ -492,9 +551,10 @@ export class BrowserSettings {
   readonly notice = signal('');
   readonly files = errors['FILES'];
   readonly dialog = viewChild.required(GwDialog);
-  readonly site = inject(BrowserImport).consume();
+  /** The site of the page in front. Its sign-in comes first in the list. */
+  private readonly site = signal('');
   current(site: string) {
-    return this.site === site || !!this.site?.endsWith('.' + site);
+    return this.site() === site || this.site().endsWith('.' + site);
   }
   private readonly ordered = computed(() =>
     [...this.rows()].sort((a, b) => Number(this.current(b.site)) - Number(this.current(a.site))),
@@ -520,13 +580,19 @@ export class BrowserSettings {
     const modal = this.dialog().element;
     requestAnimationFrame(() => {
       if (!modal.open) return;
-      modal.querySelector('.gw-dialog__body')?.scrollTo(0, 0);
+      const body = modal.querySelector('.gw-dialog__body');
+      if (body) body.scrollTop = 0;
       modal.querySelector<HTMLElement>(value ? '#signin-cancel' : '#signin-profile')?.focus();
     });
   }
   domain = '';
-  constructor() {
-    void this.act(this.site === undefined ? 'settings' : 'profiles');
+  ngOnInit() {
+    if (!this.bare()) void this.act('settings');
+  }
+  /** Asks for the browser profiles. The desktop confirms that, the choice of a profile and the import itself. */
+  start(address = '') {
+    this.site.set(URL.parse(address)?.hostname ?? '');
+    void this.act('profiles');
   }
   async act(name: string, data: object = {}) {
     if (this.busy()) return;
@@ -579,11 +645,8 @@ export class BrowserSettings {
         }
       }
     } catch (e) {
-      if (name === 'profiles' && !this.state()) {
-        this.busy.set(false);
-        await this.act('settings');
-      }
-      this.error.set((e as Error).message);
+      // Closing a system window is an answer, not a problem.
+      if ((e as { code?: string }).code !== 'CANCELLED') this.error.set((e as Error).message);
       if (name === 'import') {
         this.rows.set([]);
         this.review.set(false);

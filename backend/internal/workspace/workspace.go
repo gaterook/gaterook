@@ -7,13 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -42,6 +40,7 @@ type Service struct {
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
+	drafts       drafting
 	DB           *store.Store
 	Root, Legacy string
 	Ctx          context.Context
@@ -130,6 +129,15 @@ func (st *state) find(id string) *run {
 		}
 	}
 	return nil
+}
+
+// granted finds a folder that the developer picked or dropped in the native window.
+func (st *state) granted(id string) (folder, bool) {
+	f, ok := st.Roots[id]
+	if id == "" || !ok || f.Path == "" || f.Identity == "" {
+		return folder{}, false
+	}
+	return f, true
 }
 func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any {
 	folders := map[string]string{}
@@ -296,7 +304,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if err != nil {
 			return nil, err
 		}
-		f, ok := indexFolder(st, input.ID)
+		// A run can work in a folder that belongs to no project.
+		f, ok := st.granted(input.ID)
 		if !ok {
 			return nil, denied
 		}
@@ -316,6 +325,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return true, nil
 	case "pull.preview", "pull.create":
 		return s.pull(ctx, m, b)
+	case "pull.read", "pull.merge", "pull.draft":
+		return s.openedPull(ctx, m, b)
 	case "preferences.get", "preferences.save":
 		var p struct {
 			ID    string
@@ -365,10 +376,20 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 	case "run.start", "run.send", "run.stop", "run.answer":
 		return s.control(ctx, m, b)
+	case "run.configure":
+		return s.configure(ctx, b, agents.InspectApp)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)
+	case "issue.draft":
+		return s.draftIssue(ctx, b, agents.Run)
+	case "issue.draft.cancel":
+		if ipc.Decode(b, &struct{}{}) != nil {
+			return nil, invalid
+		}
+		s.drafts.cancel("")
+		return true, nil
 	case "issue.workProject.set", "chat.link":
 		var p struct {
 			ID, Ticket, Project string
@@ -523,6 +544,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			result = target
 		}
 		if !st.Connected[app] || old != binding {
+			s.drafts.cancel(app)
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()
@@ -538,7 +560,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions}, nil
+		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}, nil
 	case "draft.save":
 		var p struct {
 			ID    string
@@ -547,11 +569,24 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if ipc.Decode(b, &p) != nil || p.ID == "" || len(p.ID) > 180 || utf8.RuneCountInString(p.Draft.Text) > 10000 || len(b) > 64000 {
 			return nil, invalid
 		}
-		if p.ID != "launch" && st.find(p.ID) == nil {
+		ticket, task := strings.CutPrefix(p.ID, taskDraft)
+		if task {
+			if p.Draft.Ticket != ticket {
+				return nil, invalid
+			}
+			if e := s.admitTaskDraft(st, ticket, p.Draft); e != nil {
+				return nil, e
+			}
+		} else if p.ID != "launch" && st.find(p.ID) == nil {
 			return nil, denied
 		}
 		if p.Draft.Revision != st.Drafts[p.ID].Revision {
 			return nil, stale
+		}
+		if task && strings.TrimSpace(p.Draft.Text) == "" {
+			delete(st.Drafts, p.ID)
+			result = int64(0)
+			break
 		}
 		p.Draft.Revision++
 		st.Drafts[p.ID] = p.Draft
@@ -562,7 +597,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > 16 || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
+		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
 			return nil, invalid
 		}
 		for i, f := range p.Folders {
@@ -605,41 +640,33 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	return result, nil
 }
 
-type attachment struct {
-	Path   string
-	Info   os.FileInfo
-	Expiry time.Time
-}
-
-func (s *Service) pick(raw json.RawMessage) (any, error) {
-	var p struct{ Paths []string }
-	if ipc.Decode(raw, &p) != nil || len(p.Paths) > 10 {
-		return nil, invalid
+// admitTaskDraft limits the unsent instructions kept for tickets. Each
+// workspace snapshot carries every draft and has to fit in one frame. The
+// identifier selects a configured account and scope, it grants no access.
+func (s *Service) admitTaskDraft(st *state, ticket string, next draft) error {
+	var bindings []trackers.Binding
+	if _, err := s.DB.Get("bindings", &bindings); err != nil {
+		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, f := range s.files {
-		if time.Now().After(f.Expiry) {
-			delete(s.files, id)
+	if !trackers.Listed(bindings, ticket) {
+		return denied
+	}
+	size := func(d draft) int { data, _ := json.Marshal(d); return len(data) }
+	count, total := 1, size(next)
+	for id, d := range st.Drafts {
+		other, task := strings.CutPrefix(id, taskDraft)
+		if !task || other == ticket {
+			continue
 		}
-	}
-	if len(s.files) > 100 {
-		return nil, busy
-	}
-	list := []any{}
-	for _, path := range p.Paths {
-		info, e := os.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 64000 {
-			return nil, invalid
+		if !trackers.Listed(bindings, other) {
+			delete(st.Drafts, id)
+			continue
 		}
-		id := rand.Text()
-		for key, f := range s.files {
-			if os.SameFile(f.Info, info) {
-				id = key
-			}
-		}
-		s.files[id] = attachment{path, info, time.Now().Add(30 * time.Minute)}
-		list = append(list, map[string]any{"id": id, "name": info.Name(), "size": info.Size()})
+		count++
+		total += size(d)
 	}
-	return list, nil
+	if count > 100 || total > 200_000 {
+		return errors.New("LIMIT")
+	}
+	return nil
 }

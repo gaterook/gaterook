@@ -27,8 +27,8 @@ type indexListing struct {
 const indexPermissions = "repository-index-grants"
 
 func indexFolder(st *state, id string) (folder, bool) {
-	f, ok := st.Roots[id]
-	if id == "" || !ok || f.Path == "" || f.Identity == "" {
+	f, ok := st.granted(id)
+	if !ok {
 		return folder{}, false
 	}
 	return f, slices.ContainsFunc(st.Projects, func(p Project) bool { return slices.Contains(p.Folders, id) })

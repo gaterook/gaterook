@@ -1,31 +1,6 @@
-import {
-  LucideBold,
-  LucideCalendarDays,
-  LucideChevronsDownUp,
-  LucideCode,
-  LucideHeading3,
-  LucideImagePlus,
-  LucideItalic,
-  LucideListOrdered,
-  LucideLoader,
-  LucideTicketPlus,
-  provideLucideIcons,
-} from '@lucide/angular';
-import { KIT_ICONS } from '../../kit/icons.generated';
+import { workspaceIcons } from '../icons';
 
-export const ticketIcons = provideLucideIcons(
-  ...KIT_ICONS,
-  LucideBold.icon,
-  LucideCalendarDays.icon,
-  LucideChevronsDownUp.icon,
-  LucideCode.icon,
-  LucideHeading3.icon,
-  LucideImagePlus.icon,
-  LucideItalic.icon,
-  LucideListOrdered.icon,
-  LucideLoader.icon,
-  LucideTicketPlus.icon,
-);
+export const ticketIcons = workspaceIcons();
 
 export function initials(name: string) {
   return name

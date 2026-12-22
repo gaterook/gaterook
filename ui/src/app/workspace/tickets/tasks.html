@@ -6,21 +6,31 @@
       <div class="gw-toolbar">
         <h1 class="gw-page-header__title">
           Tasks
-          <span class="gw-counter gw-tabular" role="status">{{ results().total }}</span>
+          <span
+            class="gw-counter gw-tabular"
+            role="status"
+            [attr.aria-label]="results().total + (results().total === 1 ? ' task' : ' tasks')"
+            >{{ results().total }}</span
+          >
         </h1>
         @if (store.bindings().length) {
           <div class="gw-toolbar__end">
+            @let applied = view.matching();
+            @let savedLabel =
+              applied ? 'Saved filters · ' + applied.name : 'Save or apply a filter';
             <button
               class="gw-btn gw-btn--ghost"
               id="task-saved"
-              [class.gw-fg-brand]="matching()"
+              [class.gw-fg-brand]="applied"
               type="button"
               aria-haspopup="dialog"
-              (click)="name.set(''); saved.open()"
+              [title]="savedLabel"
+              [attr.aria-label]="savedLabel"
+              (click)="window.set('saved')"
             >
               <svg lucideIcon="bookmark" class="gw-icon gw-icon--sm"></svg
               ><span id="task-applied" class="gw-truncate">{{
-                matching() || 'Saved filters'
+                applied?.name || 'Saved filters'
               }}</span>
               @if (view.saved().length) {
                 <span class="gw-counter">{{ view.saved().length }}</span>
@@ -82,7 +92,7 @@
                   aria-label="More assignees"
                   title="More assignees"
                   aria-haspopup="dialog"
-                  (click)="stage()"
+                  (click)="window.set('filter')"
                 >
                   +{{ quick().extra }}
                 </button>
@@ -124,18 +134,19 @@
               <option value="settings">Manage sources…</option>
             </select>
             <button
+              #filters
               class="gw-btn"
               type="button"
               aria-haspopup="dialog"
               id="task-filters"
-              (click)="stage()"
+              (click)="window.set('filter')"
             >
               <svg lucideIcon="list-filter" class="gw-icon gw-icon--sm"></svg>Filters
               @if (chips().length) {
                 <span class="gw-counter">{{ chips().length }}</span>
               }
             </button>
-            @if (filtered()) {
+            @if (clearable()) {
               <button
                 class="gw-btn gw-btn--ghost gw-btn--sm"
                 type="button"
@@ -149,13 +160,15 @@
           @if (visibleChips().length) {
             <div class="gw-tag-list" role="group" aria-label="Applied filters">
               @for (c of visibleChips(); track c.key + c.value) {
+                @let value = nameOf(names(), c.key, c.value);
                 <span class="gw-tag gw-tag--brand"
-                  ><span class="gw-tag__label">{{ c.name }} · {{ c.value }}</span>
+                  ><span class="gw-tag__label" [title]="value">{{ c.name }} · {{ value }}</span>
                   <button
                     type="button"
                     class="gw-tag__remove"
-                    [attr.aria-label]="'Remove ' + c.name + ' ' + c.value"
-                    (click)="toggleChoice(c.key, c.value)"
+                    [attr.aria-label]="'Remove ' + c.name + ' filter ' + value"
+                    (mousedown)="$event.preventDefault()"
+                    (click)="toggleChoice(c.key, c.value); filters.focus()"
                   >
                     <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
                   </button>
@@ -224,19 +237,21 @@
           }
         </div>
         @if (groups().length > 1) {
+          @let folded = collapsed().size === groups().length;
+          @let foldLabel = folded ? 'Expand all' : 'Collapse all';
           <button
             id="task-fold-all"
             class="gw-btn gw-btn--sm gw-btn--ghost"
             type="button"
+            [title]="foldLabel"
+            [attr.aria-label]="foldLabel"
             (click)="foldAll()"
           >
             <svg
               class="gw-icon gw-icon--sm"
-              [lucideIcon]="
-                collapsed().size === groups().length ? 'chevrons-up-down' : 'chevrons-down-up'
-              "
+              [lucideIcon]="folded ? 'chevrons-up-down' : 'chevrons-down-up'"
             ></svg>
-            <span>{{ collapsed().size === groups().length ? 'Expand all' : 'Collapse all' }}</span>
+            <span>{{ foldLabel }}</span>
           </button>
         }
       </div>
@@ -273,6 +288,7 @@
                     class="gw-progress gw-progress--sm"
                     [class.gw-progress--success]="g.done === g.total"
                     aria-hidden="true"
+                    [title]="progress(g.active, g.done, g.total)"
                     [style.--gw-progress]="(g.active + g.done) / g.total"
                     ><span class="gw-progress__bar"></span
                   ></span>
@@ -518,156 +534,17 @@
     </nav>
   }
 </ng-template>
-<dialog
-  gwDialog
-  #filters="gwDialog"
-  [gwDialogStatic]="view.savingDefault()"
-  class="gw-dialog gw-dialog--md"
-  aria-labelledby="filter-title"
->
-  <header class="gw-dialog__header">
-    <h2 class="gw-dialog__title" id="filter-title">Filter tasks</h2>
-  </header>
-  <div class="gw-dialog__body">
-    @if (filters.isOpen()) {
-      <div class="studio-form">
-        <section class="studio-task-options">
-          <h3 class="gw-text-h3">Assignee</h3>
-          <label class="gw-checkbox">
-            <input
-              type="checkbox"
-              class="gw-checkbox__input"
-              [disabled]="view.loading() || view.savingDefault()"
-              [ngModel]="defaultMine()"
-              (ngModelChange)="changeDefault($event)"
-            />
-            <span class="gw-checkbox__control"></span>
-            <span class="gw-checkbox__label">Show only my tasks by default</span>
-          </label>
-          @if (view.defaultError()) {
-            <p role="alert" class="gw-field__error">{{ view.defaultError() }}</p>
-          }
-          @if (people().length > 6) {
-            <input
-              type="search"
-              class="gw-input"
-              placeholder="Find an assignee…"
-              aria-label="Find an assignee"
-              [ngModel]="findPerson()"
-              (ngModelChange)="findPerson.set($event)"
-            />
-          }
-          <div class="gw-toolbar">
-            @for (person of matchingPeople(); track person) {
-              <button
-                type="button"
-                class="gw-btn gw-btn--sm"
-                [attr.aria-pressed]="selected().assignees?.includes(person) || false"
-                (click)="choose('assignees', person)"
-              >
-                {{ person }}
-              </button>
-            } @empty {
-              <span class="gw-fg-muted">No matching assignees</span>
-            }
-          </div>
-        </section>
-        @for (f of allChoices(); track f.key) {
-          @if (f.options.length) {
-            <section class="studio-task-options">
-              <h3 class="gw-text-h3">{{ f.name }}</h3>
-              <div class="gw-toolbar">
-                @for (option of f.options; track option) {
-                  <button
-                    type="button"
-                    class="gw-btn gw-btn--sm"
-                    [attr.aria-pressed]="selected()[f.key]?.includes(option) || false"
-                    (click)="choose(f.key, option)"
-                  >
-                    {{ option }}
-                  </button>
-                }
-              </div>
-            </section>
-          }
-        }
-      </div>
+@defer (when window(); prefetch on idle) {
+  @switch (window()) {
+    @case ('filter') {
+      <gw-task-filter [names]="names()" (dismiss)="window.set('')" />
     }
-  </div>
-  <footer class="gw-dialog__footer">
-    <button class="gw-btn gw-btn--ghost" type="button" (click)="selected.set({})">
-      Clear selection
-    </button>
-    <button
-      class="gw-btn"
-      type="button"
-      [disabled]="view.savingDefault()"
-      (click)="filters.close()"
-    >
-      Cancel
-    </button>
-    <button
-      class="gw-btn gw-btn--primary"
-      type="button"
-      [disabled]="view.savingDefault()"
-      (click)="apply()"
-    >
-      Apply filters
-    </button>
-  </footer>
-</dialog>
-<dialog gwDialog #saved="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="saved-title">
-  <header class="gw-dialog__header">
-    <h2 class="gw-dialog__title" id="saved-title">Saved filters</h2>
-  </header>
-  <div class="gw-dialog__body">
-    <div class="studio-form">
-      @for (s of view.saved(); track s.name) {
-        <div class="gw-toolbar">
-          <button
-            type="button"
-            class="gw-btn"
-            [disabled]="!available(s.view.source)"
-            (click)="view.current.set(s.view); saved.close()"
-          >
-            {{ s.name }}
-          </button>
-          <button
-            type="button"
-            class="gw-btn gw-btn--danger-ghost"
-            [attr.aria-label]="'Delete ' + s.name"
-            (click)="view.remove(s.name)"
-            [disabled]="view.writing()"
-          >
-            Delete
-          </button>
-        </div>
-      }
-      <label
-        >Filter name<input
-          class="gw-input"
-          maxlength="60"
-          [(ngModel)]="name"
-          autofocus
-          (keydown.enter)="save()"
-      /></label>
-      @if (view.error()) {
-        <p class="gw-field__error" role="alert">{{ view.error() }}</p>
-        @if (!view.ready()) {
-          <button type="button" class="gw-btn" (click)="view.load()">Retry</button>
-        }
-      }
-    </div>
-  </div>
-  <footer class="gw-dialog__footer">
-    <button type="button" class="gw-btn" (click)="saved.close()">Cancel</button>
-    <button
-      class="gw-btn gw-btn--primary"
-      type="button"
-      (click)="save()"
-      [disabled]="!view.ready() || view.writing()"
-    >
-      Save current filter
-    </button>
-  </footer>
-</dialog>
+    @case ('saved') {
+      <gw-saved-filters
+        [names]="names()"
+        (chooseFilters)="window.set('filter')"
+        (dismiss)="window.set('')"
+      />
+    }
+  }
+}

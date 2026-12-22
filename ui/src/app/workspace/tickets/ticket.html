@@ -1,34 +1,67 @@
-@if (error()) {
-  <div class="gw-toolbar" role="alert">
-    {{ error() }}
-    <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">Reload ticket</button>
-  </div>
-}
-@if (issue(); as i) {
-  @let draft = store.draft(i.id);
-  @let disabled = busy() || unknown();
+@let i = head();
+@let reading = view() === 'issue';
+@let active = run();
+@let draft = store.draft(ticketId());
+@let disabled = !canEdit();
+@let state = change();
 
-  <div class="studio-session studio-reading">
-    <div class="studio-chat">
-      <header class="gw-page gw-page--narrow studio-heading">
-        <div class="gw-page-header">
-          <div class="gw-toolbar">
-            <h1 class="gw-page-header__title" [title]="i.title">{{ i.title }}</h1>
-          </div>
-          <div class="gw-toolbar">
-            <span class="studio-meta gw-text-small gw-mono">
-              <span
-                class="studio-meta"
-                [title]="i.source === 'jira' ? 'Jira' : 'GitHub'"
-                [class.gw-fg-primary]="i.source === 'github'"
-                [class.gw-fg-info]="i.source === 'jira'"
-                ><svg
-                  class="gw-icon"
-                  [lucideIcon]="i.source === 'jira' ? 'layers' : 'circle-dot'"
-                ></svg
-                ><span class="gw-sr-only">{{ i.source === 'jira' ? 'Jira' : 'GitHub' }}</span></span
-              >{{ i.key }}
-            </span>
+<div class="studio-session" [class.studio-reading]="reading">
+  <div class="studio-chat">
+    <header class="gw-page gw-page--narrow studio-heading">
+      <div class="gw-page-header">
+        <div class="gw-toolbar">
+          <h1 class="gw-page-header__title" [attr.title]="title() || null">
+            @if (title()) {
+              {{ title() }}
+            } @else if (loading()) {
+              <span class="gw-sr-only">Loading task</span
+              ><gw-loading width="var(--gw-layout-sidebar-width)" />
+            } @else {
+              Task
+            }
+          </h1>
+          @if (issue(); as full) {
+            @if (!reading && fresh()) {
+              <button
+                type="button"
+                class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                aria-label="Edit issue"
+                title="Edit issue"
+                [disabled]="disabled"
+                (click)="edit(full)"
+              >
+                <svg class="gw-icon" lucideIcon="pencil"></svg>
+              </button>
+            }
+          }
+        </div>
+        <div class="gw-toolbar">
+          @if (key()) {
+            @if (reading) {
+              <span class="studio-meta gw-text-small gw-mono">
+                @if (source(); as from) {
+                  <gw-source-mark [source]="from" />
+                }
+                {{ key() }}</span
+              >
+            } @else {
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm"
+                title="View issue and comments"
+                (click)="open.emit('issue')"
+              >
+                @if (source(); as from) {
+                  <gw-source-mark [source]="from" />
+                }
+                {{ key() }}
+              </button>
+            }
+          } @else if (loading()) {
+            <gw-loading width="calc(3 * var(--gw-space-10))" />
+          }
+          @if (i) {
+            @let options = statuses(i);
             <div class="gw-menu-host">
               <button
                 type="button"
@@ -36,10 +69,10 @@
                 [gwMenuTrigger]="status"
                 aria-haspopup="menu"
                 [attr.data-ticket-phase]="i.phase === 'todo' ? 'pending' : i.phase"
-                [attr.aria-label]="'Tracker status ' + i.status"
-                [disabled]="disabled || !i.transitions?.length"
+                [attr.aria-label]="tracker() + ' status: ' + (state.pending || i.status)"
+                [disabled]="state.busy || state.unknown || (fresh() && options.length < 2)"
               >
-                <span class="gw-truncate">{{ pending() || i.status }}</span
+                <span class="gw-truncate">{{ state.pending || i.status }}</span
                 ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
               </button>
               <div
@@ -47,19 +80,19 @@
                 class="gw-menu"
                 id="pick-status"
                 role="menu"
-                aria-label="Tracker status"
+                [attr.aria-label]="tracker() + ' status'"
                 gwMenu
                 #status="gwMenu"
                 (picked)="transition(i, $event.value)"
               >
-                @for (t of statuses; track t.id) {
+                @for (t of options; track t.id) {
                   <button
                     class="gw-menu__item"
                     type="button"
                     role="menuitemradio"
                     tabindex="-1"
                     [attr.data-value]="t.id"
-                    [attr.aria-checked]="t.name === (pending() || i.status)"
+                    [attr.aria-checked]="t.name === (state.pending || i.status)"
                   >
                     <span class="gw-stepper__marker" aria-hidden="true"
                       ><svg lucideIcon="check" class="gw-icon gw-icon--xs"></svg
@@ -67,329 +100,515 @@
                     <span class="gw-menu__label">{{ t.name }}</span>
                   </button>
                 }
-              </div>
-            </div>
-            <span class="gw-sr-only" aria-live="polite">{{ pending() || i.status }}</span>
-            <div class="gw-menu-host">
-              <button
-                class="gw-btn gw-btn--sm"
-                type="button"
-                [gwMenuTrigger]="workspace"
-                aria-haspopup="menu"
-                [attr.aria-label]="'Work project ' + (project?.name || 'Set project')"
-                [disabled]="!projects().length || disabled"
-              >
-                <svg lucideIcon="folder" class="gw-icon gw-icon--sm"></svg
-                ><span class="gw-truncate">{{ project?.name || 'Set project' }}</span
-                ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
-              </button>
-              <div
-                class="gw-menu gw-menu--wide studio-project-menu"
-                role="menu"
-                id="pick-workspace"
-                aria-label="Work project"
-                gwMenu
-                #workspace="gwMenu"
-                hidden
-                (picked)="assign.emit({ issue: i, id: $event.value })"
-              >
-                <p class="gw-menu__note">All projects</p>
-                @for (p of projects(); track p.id) {
-                  <button
-                    class="gw-menu__item"
-                    type="button"
-                    role="menuitemradio"
-                    tabindex="-1"
-                    [attr.aria-checked]="p.id === projectID()"
-                    [attr.data-value]="p.id"
-                  >
-                    <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-                    ><span class="gw-menu__label">{{ p.name }}</span>
-                  </button>
-                }
-                @if (project) {
-                  <button
-                    class="gw-menu__item"
-                    type="button"
-                    role="menuitem"
-                    data-value=""
-                    tabindex="-1"
-                  >
-                    Remove from project
-                  </button>
+                @if (!fresh()) {
+                  <p class="gw-menu__note" role="status">
+                    {{ loading() ? 'Loading statuses…' : 'Statuses did not load.' }}
+                  </p>
                 }
               </div>
             </div>
-            <div class="gw-toolbar__end">
-              @if (draft.issue; as edit) {
+            <span class="gw-sr-only" aria-live="polite">{{ state.pending || i.status }}</span>
+          }
+          @if (reading && !gone()) {
+            <gw-project-picker
+              field="workspace"
+              [issue]="i"
+              [projects]="projects()"
+              [folders]="folders()"
+              [saved]="projectID()"
+              [value]="projectID()"
+              (picked)="assign.emit($event)"
+              (create)="addProject.emit()"
+            />
+          }
+          @if (active) {
+            <span class="gw-divider gw-divider--vertical"></span>
+            <gw-run-state [status]="active.status" />
+          }
+          <div class="gw-toolbar__end">
+            @if (reading) {
+              @if (draft.issue) {
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm"
-                  [disabled]="busy()"
-                  (click)="draft.issue = undefined"
+                  [disabled]="state.busy"
+                  (click)="cancel()"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm gw-btn--primary"
-                  [disabled]="disabled || !edit.title.trim()"
-                  (click)="save(i)"
+                  [disabled]="disabled"
+                  (click)="save()"
                 >
                   Save changes
                 </button>
-              } @else {
+              } @else if (!gone()) {
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm"
+                  id="edit-issue"
                   [disabled]="disabled"
-                  (click)="edit(i)"
+                  (click)="edit(issue()!)"
                 >
                   <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>Edit ticket
                 </button>
               }
-            </div>
+            } @else {
+              @if (active?.status === 'Running' || active?.status === 'Needs you') {
+                <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="stop.emit()">
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="square"></svg>Stop
+                </button>
+              }
+              @if (closed()) {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--ghost gw-btn--sm"
+                  (click)="panel.emit()"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="panel-right"></svg>Details
+                </button>
+              }
+            }
           </div>
         </div>
-        <div class="studio-runs">
-          <div class="gw-tabs__list" role="tablist" [attr.aria-label]="'Task views for ' + i.key">
+      </div>
+      @if (!reading) {
+        @if (state.error) {
+          <ng-container *ngTemplateOutlet="problem" />
+        }
+        <ng-container *ngTemplateOutlet="banner() || null" />
+      }
+      <div class="studio-runs">
+        <div
+          class="gw-tabs__list"
+          role="tablist"
+          [attr.aria-label]="'Task views for ' + (key() || 'this task')"
+        >
+          <button
+            type="button"
+            class="gw-tabs__tab"
+            role="tab"
+            id="issue-tab"
+            [attr.aria-selected]="reading"
+            [tabindex]="reading ? 0 : -1"
+            aria-controls="issue-panel"
+            (click)="open.emit('issue')"
+          >
+            <svg lucideIcon="file-text" class="gw-icon gw-icon--sm"></svg
+            >{{ tracker() ? tracker() + ' issue' : 'Issue' }}
+            @if (issue(); as full) {
+              <span class="studio-meta gw-text-caption gw-fg-muted" title="Comments"
+                ><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg
+                >{{ full.comments?.length || 0 }}<span class="gw-sr-only"> comments</span></span
+              >
+            } @else if (loading()) {
+              <span class="studio-meta gw-text-caption gw-fg-muted" title="Comments"
+                ><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg
+                ><gw-loading width="var(--gw-space-2)"
+              /></span>
+            }
+          </button>
+          @for (r of runs(); track r.id) {
+            @let name = agentName(r.agent) + ' · ' + ($index + 1);
             <button
               type="button"
               class="gw-tabs__tab"
               role="tab"
-              id="issue-tab"
-              aria-selected="true"
-              aria-controls="issue-panel"
+              [id]="'run-tab-' + $index"
+              [attr.aria-selected]="r.id === view()"
+              [tabindex]="r.id === view() ? 0 : -1"
+              aria-controls="thread"
+              [attr.aria-label]="name"
+              [title]="name"
+              (click)="open.emit(r.id)"
             >
-              <svg lucideIcon="file-text" class="gw-icon gw-icon--sm"></svg
-              >{{ i.source === 'jira' ? 'Jira' : 'GitHub' }} issue
-              <span class="studio-meta gw-text-caption gw-fg-muted" title="Comments"
-                ><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg
-                >{{ i.comments?.length || 0 }}<span class="gw-sr-only">comments</span></span
+              <gw-agent-mark [agent]="r.agent" /><span
+                ><span class="studio-run-name">{{ agentName(r.agent) }} · </span
+                >{{ $index + 1 }}</span
               >
             </button>
-            @for (r of runs(); track r.id) {
-              <a
-                class="gw-tabs__tab"
-                [href]="'#chat/' + r.id"
-                role="tab"
-                aria-selected="false"
-                [attr.aria-label]="agent(r.agent) + ' · ' + ($index + 1)"
-                [title]="agent(r.agent) + ' · ' + ($index + 1)"
-              >
-                @if (marks.get(agent(r.agent)); as file) {
-                  <span
-                    aria-hidden="true"
-                    class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
-                    ><img [src]="'assets/integrations/' + file" alt=""
-                  /></span>
-                } @else {
-                  <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg>
-                }
-                <span
-                  ><span class="studio-run-name">{{ agent(r.agent) }} · </span
-                  >{{ $index + 1 }}</span
-                >
-              </a>
-            }
-          </div>
+          }
+          @if (drafting()) {
+            <button
+              type="button"
+              class="gw-tabs__tab"
+              role="tab"
+              id="run-tab-new"
+              [attr.aria-selected]="view() === 'new'"
+              [tabindex]="view() === 'new' ? 0 : -1"
+              aria-controls="thread"
+              (click)="open.emit('new')"
+            >
+              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg><span>New run</span>
+            </button>
+          }
+        </div>
+        @if (!drafting()) {
           <button
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
             aria-label="New run"
             title="New run"
-            [disabled]="disabled || !!draft.issue"
-            (click)="start.emit(i)"
+            (click)="open.emit('new')"
           >
             <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg><span>New run</span>
           </button>
-        </div>
-      </header>
+        }
+      </div>
+    </header>
+    <div
+      id="issue-panel"
+      class="gw-page gw-page--narrow"
+      role="tabpanel"
+      aria-labelledby="issue-tab"
+      tabindex="0"
+      [hidden]="!reading"
+      [attr.aria-busy]="loading() && !issue()"
+    >
+      @if (reading) {
+        @if (loading() && !issue()) {
+          <p class="gw-sr-only" role="status">{{ wait() }}</p>
+        }
+        @if (gone()) {
+          <ng-container *ngTemplateOutlet="lost" />
+        } @else {
+          @if (state.error) {
+            <ng-container *ngTemplateOutlet="problem" />
+          }
+          @if (draft.issue; as edit) {
+            @if (failed()) {
+              <ng-container *ngTemplateOutlet="retry" />
+            }
+            @defer (on immediate) {
+              <div
+                gwTicketForm
+                #form="gwTicketForm"
+                [edit]="edit"
+                [simulated]="simulated()"
+                [disabled]="state.busy"
+                (ready)="settle()"
+              ></div>
+            }
+          } @else {
+            <div class="studio-issue-content">
+              <div class="studio-brief gw-stack gw-stack--sm">
+                <h2 class="gw-text-h2">Description</h2>
+                @if (failed()) {
+                  <ng-container *ngTemplateOutlet="retry" />
+                }
+                @if (issue()) {
+                  <ng-container *ngTemplateOutlet="text" />
+                  @if (brief().criteria.length) {
+                    <h2 class="gw-text-h2">Acceptance criteria</h2>
+                    <ng-container *ngTemplateOutlet="criteria" />
+                  }
+                } @else if (loading()) {
+                  <gw-loading [lines]="3" /><gw-loading [lines]="2" />
+                }
+              </div>
+              <aside class="studio-facts gw-stack gw-stack--sm" aria-labelledby="ticket-facts">
+                <h2 class="gw-text-h2" id="ticket-facts">Details</h2>
+                <dl class="gw-kv">
+                  @if (i) {
+                    @for (pair of facts(i); track pair[0]) {
+                      <div class="gw-kv__row">
+                        <dt class="gw-kv__key">{{ pair[0] }}</dt>
+                        <dd class="gw-kv__value">{{ pair[1] }}</dd>
+                      </div>
+                    }
+                  } @else {
+                    @for (name of names(); track name) {
+                      <div class="gw-kv__row">
+                        <dt class="gw-kv__key">{{ name }}</dt>
+                        <dd class="gw-kv__value">
+                          @if (loading()) {
+                            <gw-loading width="100%" />
+                          } @else {
+                            —
+                          }
+                        </dd>
+                      </div>
+                    }
+                  }
+                </dl>
+              </aside>
+              @if (issue(); as full) {
+                <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
+                  <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">
+                    Comments <span class="gw-counter">{{ full.comments?.length || 0 }}</span>
+                  </h2>
+                  @if (full.incomplete) {
+                    <p role="status">
+                      Some comments are missing. View the full discussion in the tracker.
+                    </p>
+                  }
+                  @if (full.comments?.length) {
+                    <ol class="gw-stack">
+                      @for (c of full.comments; track c.id) {
+                        <li class="studio-comment">
+                          <span
+                            class="gw-avatar"
+                            [class]="personTone(c.own ? 'You' : c.author)"
+                            aria-hidden="true"
+                            >{{ initials(store.person(full, c.author)) }}</span
+                          >
+                          <div class="gw-stack gw-stack--sm">
+                            <div class="gw-toolbar">
+                              <span class="gw-text-h3">{{ c.own ? 'You' : c.author }}</span>
+                              <span class="gw-text-caption gw-fg-muted"
+                                >{{
+                                  today(c.revision)
+                                    ? 'Today, ' + (c.revision | date: 'HH:mm')
+                                    : (c.revision | date: 'medium')
+                                }}{{ c.edited ? ' · Edited' : '' }}</span
+                              >
+                              @if (c.own && !draft.editing) {
+                                <span class="gw-toolbar__end"
+                                  ><button
+                                    [attr.aria-label]="'Edit comment ' + ($index + 1)"
+                                    [attr.data-edit-comment]="$index"
+                                    class="gw-btn gw-btn--ghost gw-btn--sm"
+                                    type="button"
+                                    (click)="editComment(full, c)"
+                                    [disabled]="disabled"
+                                  >
+                                    <svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Edit
+                                  </button></span
+                                >
+                              }
+                            </div>
+                            @if (draft.editing?.comment?.id === c.id) {
+                              <ng-container
+                                *ngTemplateOutlet="commentBox; context: { $implicit: full }"
+                              />
+                            } @else {
+                              <p class="studio-copy gw-text-body-read">{{ c.body }}</p>
+                            }
+                          </div>
+                        </li>
+                      }
+                    </ol>
+                  } @else {
+                    <p class="gw-text-small gw-fg-muted">No comments yet.</p>
+                  }
+                  @if (!draft.editing) {
+                    <ng-container *ngTemplateOutlet="commentBox; context: { $implicit: full }" />
+                  }
+                </section>
+              } @else if (loading()) {
+                <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
+                  <h2 class="gw-toolbar gw-text-h2" id="comments-heading" tabindex="-1">
+                    Comments
+                  </h2>
+                  <div class="studio-loading" aria-hidden="true">
+                    <ol class="gw-stack">
+                      @for (n of [1, 2]; track n) {
+                        <li class="studio-comment">
+                          <span
+                            class="gw-skeleton gw-skeleton--circle"
+                            [style.width]="'var(--gw-size-control-sm)'"
+                            [style.height]="'var(--gw-size-control-sm)'"
+                          ></span>
+                          <div class="gw-stack gw-stack--sm">
+                            <div class="gw-toolbar">
+                              <span
+                                class="gw-skeleton gw-skeleton--text"
+                                [style.width]="'calc(2 * var(--gw-space-12))'"
+                              ></span>
+                            </div>
+                            <gw-loading [lines]="2" />
+                          </div>
+                        </li>
+                      }
+                    </ol>
+                  </div>
+                </section>
+              }
+            </div>
+          }
+        }
+      }
+    </div>
+    @if (reading) {
+      <div hidden id="thread"></div>
+    } @else {
       <div
-        id="issue-panel"
-        class="gw-page gw-page--narrow"
+        id="thread"
+        class="gw-page gw-page--narrow studio-thread"
         role="tabpanel"
-        aria-labelledby="issue-tab"
+        [attr.aria-labelledby]="active ? 'run-tab-' + runs().indexOf(active) : 'run-tab-new'"
         tabindex="0"
       >
-        <div class="studio-issue-content">
-          <div class="studio-brief gw-stack gw-stack--sm">
-            @if (draft.issue; as edit) {
-              <label class="gw-field"
-                >Title<input
-                  class="gw-input"
-                  [(ngModel)]="edit.title"
-                  [maxLength]="i.source === 'jira' ? 255 : 256"
-                  required
-                  [disabled]="busy()"
-              /></label>
-              <label class="gw-field"
-                >Description<textarea
-                  class="gw-textarea gw-textarea--wrap"
-                  rows="10"
-                  maxlength="32000"
-                  [(ngModel)]="edit.description"
-                  [disabled]="busy()"
-                ></textarea>
-              </label>
-              @if (i.source === 'jira') {
-                <p class="gw-field__hint">
-                  Editing the description replaces its formatting with plain text.
-                </p>
-              }
-              @if (i.revision !== edit.original.revision) {
-                <p role="alert">
-                  The original ticket changed. Compare your draft with the latest version before
-                  editing again.
-                </p>
-                <p class="gw-text-h3">{{ i.title }}</p>
-                <p class="studio-copy">{{ i.description }}</p>
-              }
-            } @else {
-              <h2 class="gw-text-h2">Description</h2>
-              @if (brief().text) {
-                @for (line of brief().text.split('\n'); track $index) {
-                  <p class="gw-text-body-read">{{ line }}</p>
+        @if (view() === 'new') {
+          @if (gone()) {
+            <ng-container *ngTemplateOutlet="lost" />
+          } @else {
+            @if (failed()) {
+              <ng-container *ngTemplateOutlet="retry" />
+            }
+            @if (issue() || loading()) {
+              <section class="gw-section" [attr.aria-busy]="!issue()">
+                <h2 class="gw-text-h2">Issue description</h2>
+                @if (issue()) {
+                  <ng-container *ngTemplateOutlet="text" />
+                } @else {
+                  <p class="gw-sr-only" role="status">{{ wait() }}</p>
+                  <gw-loading [lines]="3" />
                 }
-              } @else {
-                <p class="gw-text-small gw-fg-muted">No description yet.</p>
-              }
-              @if (brief().criteria.length) {
+              </section>
+            }
+            @if (brief().criteria.length) {
+              <section class="gw-section">
                 <h2 class="gw-text-h2">Acceptance criteria</h2>
-                <ul class="studio-bullets gw-text-small">
-                  @for (item of brief().criteria; track $index) {
-                    <li>{{ item }}</li>
-                  }
-                </ul>
-              }
+                <ng-container *ngTemplateOutlet="criteria" />
+              </section>
             }
-          </div>
-          <aside class="studio-facts gw-stack gw-stack--sm">
-            <h2 class="gw-text-h2">Details</h2>
-            <dl class="gw-kv">
-              @for (pair of facts(i); track pair[0]) {
-                <div class="gw-kv__row">
-                  <dt class="gw-kv__key">{{ pair[0] }}</dt>
-                  <dd class="gw-kv__value">{{ pair[1] }}</dd>
-                </div>
-              }
-            </dl>
-          </aside>
-          <section class="studio-comments gw-stack" aria-labelledby="comments-heading">
-            <h2 class="gw-toolbar gw-text-h2" id="comments-heading">
-              Comments <span class="gw-counter">{{ i.comments?.length || 0 }}</span>
-            </h2>
-            @if (i.incomplete) {
-              <p role="status">
-                Some comments are missing. View the full discussion in the tracker.
-              </p>
-            }
-            <ol class="gw-stack">
-              @for (c of i.comments; track c.id) {
-                <li class="studio-comment">
-                  <span
-                    class="gw-avatar"
-                    [class]="personTone(c.own ? 'You' : c.author)"
-                    aria-hidden="true"
-                    >{{ initials(store.person(i, c.author)) }}</span
-                  >
-                  <div class="gw-stack gw-stack--sm">
-                    <div class="gw-toolbar">
-                      <span class="gw-text-h3">{{ c.own ? 'You' : c.author }}</span>
-                      <span class="gw-text-caption gw-fg-muted"
-                        >{{
-                          today(c.revision)
-                            ? 'Today, ' + (c.revision | date: 'HH:mm')
-                            : (c.revision | date: 'medium')
-                        }}{{ c.edited ? ' · Edited' : '' }}</span
-                      >
-                      @if (c.own && !draft.editing) {
-                        <span class="gw-toolbar__end"
-                          ><button
-                            [attr.aria-label]="'Edit comment ' + ($index + 1)"
-                            class="gw-btn gw-btn--ghost gw-btn--sm"
-                            type="button"
-                            (click)="editComment(i, c)"
-                            [disabled]="disabled"
-                          >
-                            <svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Edit
-                          </button></span
-                        >
-                      }
-                    </div>
-                    <p class="studio-copy gw-text-body-read">{{ c.body }}</p>
-                  </div>
-                </li>
-              } @empty {
-                <li class="gw-text-small gw-fg-muted">No comments yet.</li>
-              }
-            </ol>
-            <form class="gw-stack gw-stack--sm" id="comment-form" (ngSubmit)="comment(i)">
-              <label for="comment" class="gw-sr-only"
-                >{{ draft.editing ? 'Edit comment' : 'Add a comment' }} on {{ i.key }}</label
-              >
-              @if (draft.editing; as editing) {
-                <textarea
-                  class="gw-textarea gw-textarea--wrap"
-                  rows="3"
-                  id="comment"
-                  required
-                  name="comment"
-                  aria-describedby="comment-hint"
-                  maxlength="10000"
-                  [(ngModel)]="editing.text"
-                  (keydown)="keydown($event, i)"
-                  [disabled]="busy()"
-                ></textarea>
-              } @else {
-                <textarea
-                  class="gw-textarea gw-textarea--wrap"
-                  rows="3"
-                  id="comment"
-                  required
-                  name="comment"
-                  aria-describedby="comment-hint"
-                  [placeholder]="'Add a comment to ' + i.key + '…'"
-                  maxlength="10000"
-                  [(ngModel)]="draft.comment"
-                  (keydown)="keydown($event, i)"
-                  [disabled]="busy()"
-                ></textarea>
-              }
-              <div class="gw-toolbar">
-                <span class="studio-meta gw-text-caption gw-fg-muted" id="comment-hint"
-                  ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg
-                  >{{ simulated() ? 'Local preview · ' : 'Post to '
-                  }}{{ i.source === 'jira' ? 'Jira' : 'GitHub' }}</span
-                >
-                <div class="gw-toolbar__end">
-                  @if (draft.editing) {
-                    <button
-                      type="button"
-                      class="gw-btn gw-btn--sm"
-                      [disabled]="busy()"
-                      (click)="draft.editing = undefined"
-                    >
-                      Cancel
-                    </button>
-                  }
-                  <button
-                    type="submit"
-                    title="Submit (⌘/Ctrl+Enter)"
-                    class="gw-btn gw-btn--sm gw-btn--primary"
-                    aria-keyshortcuts="Control+Enter Meta+Enter"
-                    [disabled]="disabled || !(draft.editing?.text ?? draft.comment).trim()"
-                  >
-                    {{ draft.editing ? 'Save comment' : 'Add comment' }}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </section>
+            <ng-container
+              *ngTemplateOutlet="setup() || null; context: { $implicit: loading() && !i }"
+            />
+          }
+        } @else {
+          <ng-container *ngTemplateOutlet="thread() || null" />
+        }
+      </div>
+      <div class="gw-page gw-page--narrow studio-reply">
+        <ng-container *ngTemplateOutlet="reply() || null" />
+      </div>
+    }
+  </div>
+  <ng-container *ngTemplateOutlet="(!reading && side()) || null" />
+</div>
+
+<ng-template #text>
+  @if (brief().text) {
+    @for (line of brief().text.split('\n'); track $index) {
+      <p class="gw-text-body-read">{{ line }}</p>
+    }
+  } @else {
+    <p class="gw-text-small gw-fg-muted">No description yet.</p>
+  }
+</ng-template>
+<ng-template #criteria>
+  <ul class="studio-bullets gw-text-small">
+    @for (item of brief().criteria; track $index) {
+      <li>{{ item }}</li>
+    }
+  </ul>
+</ng-template>
+<ng-template #problem>
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">{{ change().error }}</p>
+      @if (change().unknown) {
+        <div class="gw-alert__actions">
+          <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
+          </button>
         </div>
+      }
+    </div>
+  </div>
+</ng-template>
+<ng-template #retry>
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">
+        {{ key() || 'The task' }} did not load{{ tracker() ? ' from ' + tracker() : '' }}
+      </p>
+      <p class="gw-alert__body">{{ failed() }} Runs and their messages are still here.</p>
+      <div class="gw-alert__actions">
+        <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
+        </button>
       </div>
     </div>
   </div>
-} @else if (!error()) {
-  <p role="status">Loading ticket…</p>
-}
+</ng-template>
+<ng-template #lost>
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">{{ gone() }}</p>
+      @if (runs().length) {
+        <p class="gw-alert__body">Runs and their messages are still here.</p>
+      }
+      <div class="gw-alert__actions">
+        <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
+        </button>
+      </div>
+    </div>
+  </div>
+</ng-template>
+<ng-template #commentBox let-full>
+  <form class="gw-stack gw-stack--sm" id="comment-form" (ngSubmit)="comment(full)">
+    <label for="comment" class="gw-sr-only"
+      >{{ draft.editing ? 'Edit comment' : 'Add a comment' }} on {{ full.key }}</label
+    >
+    @if (draft.editing; as editing) {
+      <textarea
+        class="gw-textarea gw-textarea--wrap"
+        rows="3"
+        id="comment"
+        required
+        name="comment"
+        aria-describedby="comment-hint"
+        maxlength="10000"
+        [(ngModel)]="editing.text"
+        (keydown)="keydown($event, full)"
+        [disabled]="state.busy"
+      ></textarea>
+      @if (editing.theirs !== undefined) {
+        <details class="studio-disclosure" open>
+          <summary>Version in {{ tracker() }}</summary>
+          <p class="studio-copy" [textContent]="editing.theirs"></p>
+        </details>
+      }
+    } @else {
+      <textarea
+        class="gw-textarea gw-textarea--wrap"
+        rows="3"
+        id="comment"
+        required
+        name="comment"
+        aria-describedby="comment-hint"
+        [placeholder]="'Add a comment to ' + full.key + '…'"
+        maxlength="10000"
+        [(ngModel)]="draft.comment"
+        (keydown)="keydown($event, full)"
+        [disabled]="state.busy"
+      ></textarea>
+    }
+    <div class="gw-toolbar">
+      <span class="studio-meta gw-text-caption gw-fg-muted" id="comment-hint"
+        ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg
+        >{{ simulated() ? 'Local preview · ' : 'Post to ' }}{{ tracker() }}</span
+      >
+      <div class="gw-toolbar__end">
+        @if (draft.editing) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            [disabled]="state.busy"
+            (click)="closeComment(full)"
+          >
+            Cancel
+          </button>
+        }
+        <button
+          type="submit"
+          title="Submit (⌘/Ctrl+Enter)"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          aria-keyshortcuts="Control+Enter Meta+Enter"
+          [disabled]="disabled || !(draft.editing?.text ?? draft.comment).trim()"
+        >
+          {{ draft.editing ? 'Save comment' : 'Add comment' }}
+        </button>
+      </div>
+    </div>
+  </form>
+</ng-template>

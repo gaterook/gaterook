@@ -1,0 +1,323 @@
+@let frame = view();
+@let kind = step().kind;
+<dialog
+  gwDialog
+  class="gw-dialog"
+  [class.gw-dialog--lg]="frame.wide"
+  [class.gw-dialog--md]="!frame.wide"
+  [gwDialogStatic]="kind === 'manual' || kind === 'check'"
+  [attr.aria-label]="frame.title"
+>
+  <header class="gw-dialog__header">
+    @if (frame.agent; as agent) {
+      <gw-agent-mark [agent]="agent" />
+    } @else if (frame.tile; as tile) {
+      <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+        ><svg class="gw-icon" [lucideIcon]="tile"></svg
+      ></span>
+    }
+    <h2 class="gw-dialog__title">{{ frame.title }}</h2>
+    @if (frame.subtitle; as subtitle) {
+      <p class="gw-dialog__description">{{ subtitle }}</p>
+    }
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @switch (kind) {
+        @case ('changes') {
+          <p class="gw-text-small gw-fg-muted">
+            @for (repo of shown(); track repo.id) {
+              {{ repo.name }} · {{ repo.branch }}<br />
+            }
+            @if (run().status === 'Running') {
+              The agent is still working. These are the changes from before this turn.
+            } @else {
+              Select code and choose Ask to quote it in chat.
+            }
+          </p>
+          @for (file of files().slice(0, limit()); track $index) {
+            <div class="gw-diff gw-diff--wrap">
+              <div class="gw-diff__header">
+                <span class="gw-diff__filename">{{ file.path }}</span
+                ><span class="gw-diff__summary"><gw-diff-stats [files]="[file]" /></span
+                ><button
+                  type="button"
+                  class="gw-btn gw-btn--ghost gw-btn--sm"
+                  [attr.aria-label]="'Ask about ' + file.path"
+                  (click)="ask(file, body)"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="text-quote"></svg>Ask
+                </button>
+              </div>
+              <div #body>
+                @if (file.lines.length) {
+                  <gw-diff-lines [lines]="file.lines" [label]="file.path" />
+                } @else {
+                  <p class="gw-diff__line gw-diff__line--hunk">
+                    <span class="gw-diff__text">{{
+                      file.binary ? 'Binary file changed' : 'No changes to the text'
+                    }}</span>
+                  </p>
+                }
+              </div>
+            </div>
+          } @empty {
+            <p class="gw-text-small gw-fg-muted">These files are no longer part of the change.</p>
+          }
+          @if (files().length > limit()) {
+            <button type="button" class="gw-btn gw-btn--sm" (click)="limit.set(limit() * 2)">
+              Show {{ plural(files().length - limit(), 'more file') }}
+            </button>
+          }
+          @for (repo of shown(); track repo.id) {
+            @if (repo.truncated) {
+              <p class="studio-meta gw-text-small gw-fg-warning">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="triangle-alert"></svg>The change in
+                {{ repo.name }} is too large to show in full. Review it in your Git client.
+              </p>
+            }
+          }
+        }
+        @case ('merge') {
+          @if (commonHead(); as head) {
+            <p class="studio-meta gw-text-code-sm gw-wrap-anywhere">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ head }}
+            </p>
+          }
+          <div id="merge-targets" class="gw-stack">
+            @for (repo of destinations(); track repo.id) {
+              <div class="studio-merge-row">
+                <div class="gw-card__heading">
+                  <span class="studio-meta gw-text-h3"
+                    ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                    >{{ repo.name }}</span
+                  >
+                  @if (!commonHead()) {
+                    <span class="studio-meta gw-text-code-sm gw-wrap-anywhere"
+                      ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+                      >{{ repo.branch }}</span
+                    >
+                  }
+                  <span class="gw-mono gw-text-caption gw-fg-muted">{{
+                    repo.head.slice(0, 12)
+                  }}</span>
+                </div>
+                <gw-branch-menu
+                  kind="merge"
+                  [index]="$index"
+                  [repository]="repo.name"
+                  [branches]="repo.options"
+                  [value]="repo.target"
+                  [disabled]="busy()"
+                  (picked)="send(repo.id, $event)"
+                />
+              </div>
+            }
+          </div>
+          <ng-container *ngTemplateOutlet="commit" />
+          <p class="gw-text-small gw-fg-muted" id="merge-note">
+            Local merge only. No push or pull request.
+          </p>
+        }
+        @case ('pull') {
+          <fieldset class="gw-field">
+            <legend class="gw-field__label">
+              {{ targets().length > 1 ? 'Repositories' : 'Repository' }}
+            </legend>
+            <div class="gw-stack gw-stack--sm">
+              @for (repo of targets(); track repo.id) {
+                @let id = 'pull-' + $index;
+                @if (targets().length > 1) {
+                  <div class="gw-checkbox">
+                    <input
+                      class="gw-checkbox__input"
+                      type="checkbox"
+                      [id]="id"
+                      [attr.aria-describedby]="id + '-detail'"
+                      [checked]="!excluded().has(repo.id)"
+                      (change)="include(repo.id, $any($event.target).checked)"
+                    /><span class="gw-checkbox__control" aria-hidden="true"></span
+                    ><label class="gw-checkbox__label" [for]="id">{{ repo.name }}</label>
+                    <p class="gw-checkbox__hint" [id]="id + '-detail'">
+                      <ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
+                    </p>
+                  </div>
+                } @else {
+                  <div class="gw-stack gw-stack--xs">
+                    <strong>{{ repo.name }}</strong>
+                    <p class="gw-text-small">
+                      <ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
+                    </p>
+                  </div>
+                }
+              }
+            </div>
+          </fieldset>
+          <ng-container *ngTemplateOutlet="commit" />
+          @if (uncommitted().length) {
+            <p class="gw-text-caption gw-fg-muted">
+              Commit the changes first. Then push the branch and create the pull request.
+            </p>
+          } @else {
+            <fieldset class="gw-segmented">
+              <legend class="gw-sr-only">Pull request type</legend>
+              <label class="gw-segmented__option"
+                ><input
+                  class="gw-segmented__input"
+                  type="radio"
+                  name="pr-mode"
+                  [checked]="!draft()"
+                  (change)="draft.set(false)"
+                /><span class="gw-segmented__label">Ready for review</span></label
+              ><label class="gw-segmented__option"
+                ><input
+                  class="gw-segmented__input"
+                  type="radio"
+                  name="pr-mode"
+                  [checked]="draft()"
+                  (change)="draft.set(true)"
+                /><span class="gw-segmented__label">Draft</span></label
+              >
+            </fieldset>
+            <p class="gw-text-caption gw-fg-muted">
+              GateRook does not push. The branch and this commit must already be on GitHub.
+            </p>
+          }
+        }
+        @case ('manual') {
+          @for (repo of targets(); track repo.id) {
+            <p class="gw-text-small">
+              <strong>{{ repo.name }}</strong
+              ><br /><ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
+            </p>
+          }
+          <label
+            >Title<input
+              class="gw-input"
+              autofocus
+              required
+              maxlength="256"
+              [value]="message()"
+              (input)="message.set($any($event.target).value)" /></label
+          ><label
+            >Description<textarea
+              class="gw-textarea"
+              rows="5"
+              maxlength="32000"
+              [value]="text()"
+              (input)="text.set($any($event.target).value)"
+            ></textarea>
+          </label>
+          <p class="gw-text-caption gw-fg-muted">
+            GateRook does not push. The branch and this commit must already be on GitHub.
+          </p>
+        }
+        @case ('view') {
+          @if (pull(); as pr) {
+            <h3 class="gw-text-h3">{{ pr.title }}</h3>
+            <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ pr.body }}</p>
+            <dl class="gw-kv">
+              <div class="gw-kv__row">
+                <dt class="gw-kv__key">Repository</dt>
+                <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.scope }}</dd>
+              </div>
+              <div class="gw-kv__row">
+                <dt class="gw-kv__key">Head</dt>
+                <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.head }}</dd>
+              </div>
+              <div class="gw-kv__row">
+                <dt class="gw-kv__key">Commit</dt>
+                <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
+              </div>
+              <div class="gw-kv__row">
+                <dt class="gw-kv__key">Base</dt>
+                <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.base }}</dd>
+              </div>
+            </dl>
+          }
+        }
+        @case ('check') {
+          <p class="gw-text-code-sm gw-fg-secondary gw-wrap-anywhere">{{ revisions() }}</p>
+          <div id="test-steps" class="gw-stack">
+            @for (item of guides(); track item.id) {
+              <label class="gw-checkbox"
+                ><input
+                  class="gw-checkbox__input"
+                  type="checkbox"
+                  [checked]="checked().includes(item.id)"
+                  (change)="mark(item.id, $any($event.target).checked)"
+                /><span class="gw-checkbox__control" aria-hidden="true"></span
+                ><span class="gw-checkbox__label">{{ item.text }}</span></label
+              >
+            }
+          </div>
+          @if (environment().env === 'Dev') {
+            <div>
+              <button type="button" class="gw-btn gw-btn--sm" (click)="close(); browse.emit()">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="globe"></svg>View in browser
+              </button>
+            </div>
+          }
+          <p class="gw-text-caption gw-fg-muted">
+            Local checklist only. No tests or deployments run automatically.
+          </p>
+        }
+      }
+      @if (error()) {
+        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (kind === 'check') {
+      <div class="studio-ticket-extra">
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--ghost"
+          title="Prepare an editable request for the agent"
+          (click)="close(); guide.emit(environment().env)"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="message-square"></svg>Draft guide
+        </button>
+      </div>
+    }
+    <button
+      type="button"
+      class="gw-btn"
+      [attr.autofocus]="kind === 'manual' ? null : ''"
+      (click)="close()"
+    >
+      {{ frame.confirm ? 'Cancel' : 'Close' }}
+    </button>
+    @if (frame.confirm; as label) {
+      <button type="button" class="gw-btn gw-btn--primary" [disabled]="blocked()" (click)="apply()">
+        {{ busy() ? 'Working…' : label }}
+      </button>
+    }
+  </footer>
+</dialog>
+<ng-template #revision let-repo>
+  <span class="gw-mono gw-wrap-anywhere"
+    >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 12) }}</span
+  >
+</ng-template>
+<ng-template #commit>
+  @if (uncommitted().length) {
+    <label
+      >Commit message<input
+        class="gw-input"
+        required
+        maxlength="256"
+        [value]="message()"
+        (input)="message.set($any($event.target).value)"
+    /></label>
+  }
+</ng-template>

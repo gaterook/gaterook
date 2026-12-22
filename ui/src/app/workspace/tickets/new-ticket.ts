@@ -1,70 +1,149 @@
 import {
   Component,
+  DestroyRef,
+  Injector,
   afterNextRender,
   computed,
   effect,
-  untracked,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { ticketIcons } from './ticket-icons';
-import { formats, formatted, Format } from './ticket-editor';
 import { request } from '../client';
-import { Binding, Issue, Option, Provider, TicketsStore, failure, hasError } from './tickets-store';
+import type { Project, Selection } from '../model';
+import { AgentMark } from '../parts';
+import { REQUEST_LIMIT, TicketDraft, type Proposal } from './ticket-draft';
+import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
+import { TicketFields } from './ticket-fields';
+import { ticketIcons } from './ticket-icons';
+import { TicketStart, type StartSetup } from './ticket-start';
+import { TicketText } from './ticket-text';
+import { Binding, Issue, Provider, TicketsStore, failure, hasError } from './tickets-store';
 
-interface Metadata {
-  types?: Option[];
-  priorities?: Option[];
-  assignees?: Option[];
-  labels?: Option[];
-  milestones?: Option[];
-  versions?: Option[];
-  components?: Option[];
-  sprints?: Option[];
+/** What the window for a new ticket starts from. */
+export interface TicketOrigin {
+  /**
+   * What happens with the ticket once it exists: it opens, it can be the first of several, it goes to the
+   * message that is being written, work on it starts at once, or it is linked to the chat on screen.
+   */
+  readonly purpose: 'open' | 'repeat' | 'attach' | 'start' | 'link';
+  /** What the person already wrote about it. */
+  readonly text: string;
+  /** The names of the files of that message. They never go to a tracker or into a draft. */
+  readonly files: readonly string[];
+  /** The connected AI apps with their accounts. */
+  readonly apps: readonly { readonly id: string; readonly label: string }[];
+  /** The app of the message box. */
+  readonly preferred: string;
+  /** Where the project in front takes its tickets from, as `tracker:scope`. */
+  readonly sources: readonly string[];
+  readonly setup?: StartSetup;
 }
-const blankFields = () => ({
-  type: '',
-  priority: '',
-  milestone: '',
-  sprint: '',
-  labels: [] as string[],
-  assignees: [] as string[],
-  components: [] as string[],
-  versions: [] as string[],
-});
+export interface CreatedTicket {
+  readonly issue: Issue;
+  /** The window stays open for the next one. */
+  readonly another: boolean;
+  /** Where the work starts. */
+  readonly start?: { readonly project: string; readonly rows: readonly Selection[] };
+}
+type Step = 'compose' | 'prepare' | 'ask' | 'form';
 
-interface Property {
-  key: keyof ReturnType<typeof blankFields>;
-  label: string;
-  icon: string;
-  options: Option[];
-  multi: boolean;
-}
+/**
+ * Creates a ticket. A connected AI app can write it from a few words, with one question at most. The person reads
+ * and edits the result in the same form as a ticket written by hand, and only that form creates it.
+ */
 @Component({
   selector: 'gw-new-ticket',
-  imports: [FormsModule, GwDialog, GwIcon, GwMenu, GwMenuTrigger],
+  imports: [
+    AgentMark,
+    FormsModule,
+    GwDialog,
+    GwIcon,
+    GwMenu,
+    GwMenuTrigger,
+    NgTemplateOutlet,
+    TicketFields,
+    TicketStart,
+    TicketText,
+  ],
   providers: [ticketIcons],
   templateUrl: './new-ticket.html',
 })
 export class NewTicket {
   readonly store = inject(TicketsStore);
-  readonly openTicket = output<string>();
+  private readonly injector = inject(Injector);
+
+  readonly origin = input.required<TicketOrigin>();
+  readonly projects = input<readonly Project[]>([]);
+  readonly folders = input<Readonly<Record<string, string>>>({});
+  readonly simulated = input(false);
+  readonly created = output<CreatedTicket>();
   readonly settings = output<void>();
   readonly dismiss = output<void>();
-  readonly simulated = input(false);
-  readonly title = input('');
-  readonly description = input('');
+
   readonly dialog = viewChild.required(GwDialog);
+  readonly editor = viewChild(TicketText);
+  private readonly start = viewChild(TicketStart);
+
+  readonly step = signal<Step | undefined>(undefined);
+  protected readonly requestLimit = REQUEST_LIMIT;
+  readonly request = signal('');
+  readonly answer = signal('');
+  readonly draft = new TicketDraft();
+  /** The draft on screen, or the one that its question belongs to. */
+  readonly proposal = signal<Proposal | undefined>(undefined);
+  private readonly picked = signal('');
+  readonly app = computed(() => {
+    const { apps, preferred } = this.origin();
+    const find = (id: string) => apps.find((app) => app.id === id);
+    return find(this.picked()) ?? find(preferred) ?? apps[0];
+  });
+  protected readonly head = computed(() => {
+    const app = this.app()?.label;
+    switch (this.step()) {
+      case 'compose':
+        return {
+          icon: 'sparkles',
+          title: 'New ticket',
+          text: 'Prepare a draft with AI or fill in the ticket yourself.',
+        };
+      case 'prepare':
+      case 'ask':
+        return {
+          title:
+            this.step() === 'ask'
+              ? 'One question before review'
+              : this.draft.failed()
+                ? 'Ticket not drafted'
+                : 'Preparing ticket',
+          text: [app, this.tracker(), this.place()].join(' · '),
+        };
+    }
+    return this.proposal()
+      ? { title: 'Review ticket', text: 'Drafted by ' + app }
+      : {
+          icon: 'ticket-plus',
+          title: 'New ticket',
+          text: 'Fill in the details before creating the ticket.',
+        };
+  });
+
   readonly selected = signal<Provider>('jira');
   readonly binding = computed(() =>
     this.store.bindings().find((b) => b.provider === this.selected()),
+  );
+  protected readonly tracker = computed(() => (this.selected() === 'jira' ? 'Jira' : 'GitHub'));
+  readonly scope = signal('');
+  protected readonly place = computed(
+    () => this.binding()?.scopeNames?.[this.scope()] ?? this.scope(),
   );
   readonly error = signal('');
   readonly notice = signal('');
@@ -72,168 +151,175 @@ export class NewTicket {
   readonly saving = signal(false);
   readonly uncertain = signal(false);
   readonly metadata = signal<Metadata | undefined>(undefined);
-  readonly formats = formats;
-  readonly properties = computed(() => {
-    const m = this.metadata();
-    if (!m) return [];
-    const list: Property[] = [];
-    function add(
-      key: Property['key'],
-      label: string,
-      icon: string,
-      values: Option[] | undefined,
-      multi = false,
-      initial?: string,
-    ) {
-      if (values?.length || initial)
-        list.push({
-          key,
-          label,
-          icon,
-          multi,
-          options: [...(initial ? [{ id: '', name: initial }] : []), ...(values ?? [])],
-        });
-    }
-    if (this.selected() === 'jira') {
-      add('type', 'Type', 'square-check', m.types);
-      add('assignees', 'Assignee', 'user-round', m.assignees, false, 'Automatic');
-      if (this.simulated()) add('sprint', 'Sprint', 'calendar-days', m.sprints, false, 'Backlog');
-      add('priority', 'Priority', 'equal', m.priorities, false, 'Default');
-      add('components', 'Components', 'component', m.components, true);
-      add('versions', 'Fix versions', 'tag', m.versions, true);
-    } else {
-      add('labels', 'Labels', 'tags', m.labels, true);
-      add('assignees', 'Assignees', 'users-round', m.assignees, true);
-      add('milestone', 'Milestone', 'milestone', m.milestones, false, 'No milestone');
-    }
-    return list;
+  readonly fields = signal(noPicks());
+  /** What the choice of a work project depends on. Typing a title does not change it. */
+  protected readonly subject = signal<Pick<Issue, 'source' | 'scope' | 'key' | 'title'>>({
+    source: 'jira',
+    scope: '',
+    key: '',
+    title: '',
   });
-  url = '';
-  link = false;
-  isSelected(p: Property, id: string) {
-    const field = this.fields[p.key];
-    return typeof field === 'string'
-      ? field === id
-      : p.multi
-        ? field.includes(id)
-        : (field[0] ?? '') === id;
-  }
-  label(p: Property) {
-    return (
-      p.options
-        .filter((o) => this.isSelected(p, o.id))
-        .map((o) => o.name)
-        .join(', ') || 'None'
-    );
-  }
-  marker(p: Property) {
-    const value = this.label(p);
-    if (p.key === 'type' && value === 'Bug') return 'bug';
-    if (p.key === 'type' && value === 'Story') return 'bookmark';
-    return p.icon;
-  }
-  pick(p: Property, id: string) {
-    if (this.saving() || !p.options.some((o) => o.id === id)) return;
-    const key = p.key;
-    if (key === 'type' || key === 'priority' || key === 'milestone' || key === 'sprint')
-      this.fields[key] = id;
-    else if (!p.multi) this.fields[key] = id ? [id] : [];
-    else
-      this.fields[key] = this.fields[key].includes(id)
-        ? this.fields[key].filter((v) => v !== id)
-        : [...this.fields[key], id];
-  }
-  format(input: HTMLTextAreaElement, kind: Format) {
-    if (this.saving() || (this.selected() !== 'github' && !this.simulated())) return;
-    if (kind === 'link' && !this.link) {
-      this.link = true;
-      setTimeout(() =>
-        this.dialog().element.querySelector<HTMLInputElement>('input[type=url]')?.focus(),
-      );
-      return;
-    }
-    const start = input.selectionStart,
-      end = input.selectionEnd;
-    const value = formatted(kind, this.body.slice(start, end), this.url);
-    if (!value || (start === end && kind !== 'link')) {
-      this.error.set(
-        kind === 'link'
-          ? 'Enter an absolute HTTP or HTTPS link without credentials.'
-          : 'Select text to format.',
-      );
-      return;
-    }
-    if (this.body.length + value.length - (end - start) > 32000) {
-      this.error.set('The description is too long.');
-      return;
-    }
-    input.setRangeText(value, start, end, 'end');
-    this.body = input.value;
-    this.link = false;
-    this.url = '';
-    this.error.set('');
-    input.focus();
-  }
-  // The isolated visual preview can count screenshot placeholders. It never loads,
-  // stores or transfers image contents, local paths or clipboard text.
-  readonly screenshots = signal(0);
-  previewImage(event?: DragEvent | ClipboardEvent) {
-    if (!this.simulated() || this.selected() !== 'jira' || this.saving()) return;
-    let n = 1;
-    if (event) {
-      const transfer = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
-      if (!transfer?.types.includes('Files')) return;
-      event.preventDefault();
-      n = Array.from(transfer.items).filter((f) =>
-        /^image\/(png|jpeg|gif|webp)$/.test(f.type),
-      ).length;
-    }
-    if (n < 1) {
-      this.error.set('Choose a PNG, JPEG, GIF or WebP image.');
-      return;
-    }
-    this.error.set('');
-    this.screenshots.update((current) => current + n);
-  }
   private revision = 0;
-  scope = '';
-  fields = blankFields();
   summary = '';
   body = '';
+  /** The description as it was filled in. A person's own text stays as it is when the tracker changes. */
+  private filled = '';
   another = false;
+
   constructor() {
     effect(() => {
-      const options = this.store.bindings();
-      const chosen = options.find((b) => b.provider === this.store.preferred()) ?? options[0];
-      if (chosen) untracked(() => this.switchProvider(chosen));
+      const bindings = this.store.bindings();
+      untracked(() => {
+        if (this.step() && this.binding()?.scopes.includes(this.scope())) return;
+        const { binding, scope } = this.first(bindings) ?? {};
+        if (!binding) return;
+        this.switchProvider(binding, scope);
+        if (!this.step()) this.begin();
+      });
     });
     afterNextRender(() => {
-      this.summary = this.title();
-      this.body = this.description();
       this.dialog().open();
       if (!this.store.ready()) void this.store.refresh();
     });
+    inject(DestroyRef).onDestroy(() => this.draft.cancel());
   }
-  switchProvider(provider: Binding) {
-    this.selected.set(provider.provider);
-    this.screenshots.set(0);
-    this.link = false;
-    this.url = '';
-    void this.destination(provider.scopes[0]);
+
+  /** Words that already exist go straight to the app of the message box, and to no other one. */
+  private begin() {
+    const { text, apps, preferred } = this.origin();
+    this.request.set(text.trim());
+    const chosen = apps.some((app) => app.id === preferred);
+    if (!apps.length || (this.request() && !chosen) || this.request().length > REQUEST_LIMIT)
+      this.review();
+    else if (this.request()) this.prepare();
+    else this.show('compose');
+  }
+  private show(step: Step) {
+    this.step.set(step);
+    afterNextRender(
+      () => {
+        const { element } = this.dialog();
+        if (!element.open) return;
+        element.querySelector<HTMLElement>('[autofocus]')?.focus({ preventScroll: true });
+        const body = element.querySelector('.gw-dialog__body');
+        if (body) body.scrollTop = 0;
+      },
+      { injector: this.injector },
+    );
+  }
+  /** Points at a field that has nothing to read in it. */
+  private filledIn(id: string, value: string) {
+    if (value.trim()) return true;
+    const field = this.dialog().element.querySelector<HTMLInputElement | HTMLTextAreaElement>(id);
+    if (field) {
+      field.value = '';
+      field.focus();
+      field.reportValidity();
+    }
+    return false;
+  }
+
+  protected pickApp(id: string) {
+    this.picked.set(id);
+  }
+  protected suggest(option: string) {
+    this.answer.set(option);
+    this.dialog().element.querySelector<HTMLElement>('#ticket-answer')?.focus();
+  }
+  /** The keys that send a text. A held key and an unfinished word do not. */
+  protected key(e: Event, send: () => void) {
+    if (!(e instanceof KeyboardEvent) || e.isComposing) return;
+    e.preventDefault();
+    if (!e.repeat) send();
+  }
+  readonly compose = () => {
+    if (this.filledIn('#ticket-request', this.request())) this.prepare();
+  };
+  readonly reply = () => {
+    if (this.filledIn('#ticket-answer', this.answer())) this.prepare();
+  };
+  /** Lets the app write the ticket, or write it again with the answer to its question. */
+  prepare() {
+    const app = this.app();
+    if (!app) return;
+    this.show('prepare');
+    const question = this.proposal()?.question;
+    const answer = question ? this.answer().trim() : '';
+    void this.draft.write(app.id, this.request().trim(), question, answer).then((proposal) => {
+      if (!proposal) return;
+      this.proposal.set(proposal);
+      if (proposal.question) {
+        this.answer.set('');
+        this.show('ask');
+      } else this.review(proposal);
+    });
+  }
+  /** The form with a draft, or with the person's own words. */
+  review(proposal?: Proposal) {
+    this.draft.cancel();
+    this.proposal.set(proposal);
+    const request = this.request().trim();
+    this.summary = proposal?.title ?? request.split('\n')[0].trim().slice(0, 255);
+    this.filled = this.body = proposal
+      ? this.proposed(proposal)
+      : [request, this.answer().trim()].filter(Boolean).join('\n\n');
+    this.pick({ type: this.kind(this.metadata()) });
+    this.aim();
+    this.show('form');
+  }
+  /** Each tracker shows a list of criteria in its own way. */
+  private proposed({ description, criteria }: Proposal) {
+    return described(this.selected(), '', description, criteria.join('\n'));
+  }
+  private kind(metadata?: Metadata) {
+    const types = metadata?.types ?? [];
+    const named = (name?: string) => types.find((t) => t.name === name);
+    return (named(this.proposal()?.type) ?? named('Task') ?? types[0])?.id ?? '';
+  }
+  private aim() {
+    const scope = this.scope();
+    this.subject.set({ source: this.selected(), scope, key: scope, title: this.summary });
+  }
+
+  /** The project in front decides first, then the ticket system for new tickets. */
+  private first(bindings: Binding[]) {
+    const usual = bindings.find((b) => b.provider === this.store.preferred());
+    const options = usual ? [usual, ...bindings.filter((b) => b !== usual)] : bindings;
+    for (const binding of options) {
+      const scope = binding.scopes.find((s) =>
+        this.origin().sources.includes(binding.provider + ':' + s),
+      );
+      if (scope) return { binding, scope };
+    }
+    return options.length ? { binding: options[0], scope: options[0].scopes[0] } : undefined;
+  }
+  switchProvider(binding: Binding, scope = binding.scopes[0]) {
+    this.selected.set(binding.provider);
+    this.editor()?.screenshots.set(0);
+    this.editor()?.unlink();
+    const proposal = this.proposal();
+    if (proposal && this.step() === 'form' && this.body === this.filled)
+      this.filled = this.body = this.proposed(proposal);
+    void this.destination(scope);
+  }
+  pick(change: Partial<Picks>) {
+    this.fields.update((fields) => ({ ...fields, ...change }));
   }
   async destination(scope: string) {
-    this.scope = scope;
+    this.scope.set(scope);
+    this.aim();
     const rev = ++this.revision;
     this.loading.set(true);
     this.error.set('');
     this.metadata.set(undefined);
-    this.fields = blankFields();
+    this.fields.set(noPicks());
     try {
       const meta = await request<Metadata>('issue.fields', { id: this.binding()?.id, scope });
       if (rev !== this.revision) return;
-      this.fields.type =
-        meta.types?.find((t) => t.name === 'Task')?.id ?? meta.types?.[0]?.id ?? '';
-      this.fields.priority = meta.priorities?.find((t) => t.name === 'Medium')?.id ?? '';
+      this.pick({
+        type: this.kind(meta),
+        priority: meta.priorities?.find((t) => t.name === 'Medium')?.id ?? '',
+      });
       this.metadata.set(meta);
     } catch (e) {
       if (rev === this.revision) this.error.set(failure(e));
@@ -242,45 +328,47 @@ export class NewTicket {
     }
   }
   async create() {
-    if (this.link || !this.metadata() || this.saving() || this.uncertain()) return;
-    if (!this.summary.trim()) {
+    const editor = this.editor();
+    if (!editor || !this.metadata() || this.saving() || this.uncertain()) return;
+    if (!this.filledIn('#summary', this.summary)) {
       this.summary = '';
-      const field = this.dialog().element.querySelector<HTMLInputElement>('#summary');
-      if (field) {
-        field.value = '';
-        field.focus();
-        field.reportValidity();
-      }
       return;
     }
+    const start = this.start();
+    if (!editor.validate() || (start && !start.validate())) return;
     this.saving.set(true);
     this.error.set('');
     this.notice.set('');
     try {
-      const { sprint, ...fields } = this.fields;
-      const preview =
-        this.simulated() && this.selected() === 'jira'
-          ? { preview: { sprint, screenshots: this.screenshots() } }
-          : {};
       const issue = await request<Issue>('issue.create', {
         id: this.binding()?.id,
-        scope: this.scope,
+        scope: this.scope(),
         title: this.summary.trim(),
         description: this.body,
-        ...fields,
-        ...preview,
+        ...this.fields(),
+        ...(editor.pictures() ? { preview: { screenshots: editor.screenshots() } } : {}),
       });
       this.store.changed();
-      if (this.another) {
+      const another = this.another;
+      if (another) {
         this.notice.set('Created ' + issue.key);
         this.summary = '';
-        this.body = '';
-        this.screenshots.set(0);
-        this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus();
-      } else {
-        this.dialog().close('created');
-        this.openTicket.emit(issue.id);
-      }
+        this.filled = this.body = '';
+        editor.screenshots.set(0);
+        // The form enables its fields again just after it was drawn.
+        afterNextRender(
+          () =>
+            queueMicrotask(() =>
+              this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus(),
+            ),
+          { injector: this.injector },
+        );
+      } else this.dialog().close('created');
+      this.created.emit({
+        issue,
+        another,
+        ...(start ? { start: { project: start.project(), rows: start.rows() } } : {}),
+      });
     } catch (e) {
       this.error.set(failure(e));
       if (hasError(e, 'OUTCOME_UNKNOWN')) this.uncertain.set(true);

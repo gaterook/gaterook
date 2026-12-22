@@ -42,7 +42,14 @@ var (
 	object       = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
 	unsafeConfig = regexp.MustCompile(`^(?:include(?:if)?\.|filter\.|diff\..*\.(?:command|textconv)$|merge\..*\.driver$|extensions\.(?:worktreeconfig|partialclone)$|core\.(?:worktree|gitproxy|sshcommand|alternaterefscommand)$|remote\..*\.promisor$)`)
 	invalid      = errors.New("Select an existing Git checkout with a local branch and safe Git settings.")
-	stale        = errors.New("The repository or selected revision changed. Review the changes again.")
+	// These reach the person as codes. The page explains each of them.
+	stale    = errors.New("STALE")
+	unsigned = errors.New("AUTHOR_REQUIRED")
+	// Refusals of Merge. It has changed nothing when it returns one of them.
+	conflict = errors.New("CONFLICT")
+	behind   = errors.New("TARGET_BEHIND")
+	dirty    = errors.New("TARGET_DIRTY")
+	open     = errors.New("TARGET_OPEN")
 )
 
 type limitBuffer struct {
@@ -200,6 +207,64 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 	return result, nil
 }
 
+// added writes a file Git does not track yet as its own patch. Every content line
+// carries a marker, so text inside the file cannot pass for another file's header.
+func added(name string, mode os.FileMode, data []byte, binary bool) string {
+	from, to := pathname("a/"+name), pathname("b/"+name)
+	bits := "100644"
+	if mode&0o111 != 0 {
+		bits = "100755"
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "diff --git %s %s\nnew file mode %s\n", from, to, bits)
+	if binary {
+		fmt.Fprintf(&out, "Binary files /dev/null and %s differ\n", to)
+		return out.String()
+	}
+	if len(data) == 0 {
+		return out.String()
+	}
+	text, ended := strings.CutSuffix(string(data), "\n")
+	lines := strings.Split(text, "\n")
+	if strings.Contains(name, " ") {
+		to += "\t"
+	}
+	count := ""
+	if len(lines) > 1 {
+		count = fmt.Sprintf(",%d", len(lines))
+	}
+	fmt.Fprintf(&out, "--- /dev/null\n+++ %s\n@@ -0,0 +1%s @@\n", to, count)
+	for _, line := range lines {
+		out.WriteString("+" + line + "\n")
+	}
+	if !ended {
+		out.WriteString("\\ No newline at end of file\n")
+	}
+	return out.String()
+}
+
+// pathname quotes a path exactly as Git does in a patch header.
+func pathname(name string) string {
+	if !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' }) {
+		return name
+	}
+	var out strings.Builder
+	out.WriteByte('"')
+	for _, b := range []byte(name) {
+		switch {
+		case b == '"' || b == '\\':
+			out.WriteByte('\\')
+			out.WriteByte(b)
+		case b < ' ' || b > '~':
+			fmt.Fprintf(&out, "\\%03o", b)
+		default:
+			out.WriteByte(b)
+		}
+	}
+	out.WriteByte('"')
+	return out.String()
+}
+
 // Review fingerprints the complete tracked patch, index, and new file bytes
 // before imposing the text preview limit. Reject unsupported special files.
 func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
@@ -274,21 +339,20 @@ func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
 		record(name)
 		record(info.Mode().String())
 		record(string(data))
-		appendText(fmt.Sprintf("\nNew file %q\n", name))
-		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-			incomplete = true
-			appendText("Binary content omitted.\n")
-		} else {
-			appendText(string(data))
-		}
+		binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+		incomplete = incomplete || binary
+		appendText(added(name, info.Mode(), data, binary))
 	}
 	s := preview.String()
 	return Diff{Patch: strings.ToValidUTF8(s[:min(len(s), maximum)], "?"), Digest: hex.EncodeToString(h.Sum(nil)), Truncated: incomplete || len(s) > maximum}, nil
 }
 
-// Merge advances a clean checkout to an already reviewed, committed candidate.
-// Divergent histories require a separate integration and a fresh review.
-func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedTargetSHA, expectedDigest string, expectedBranch ...string) (string, error) {
+// Merge brings a reviewed, committed candidate into a local branch of the same
+// repository. Only the reviewed commits can land: the branch must already hold
+// the revision that the run started from. A branch with newer work gets a merge
+// commit, and one that has none simply moves to the candidate. The commit is
+// built from objects alone, so a conflict leaves every file and ref as it was.
+func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest, branch string) (string, error) {
 	writers.Lock()
 	defer writers.Unlock()
 	target, err := Inspect(ctx, targetRoot)
@@ -299,28 +363,128 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedTargetS
 	if err != nil {
 		return "", err
 	}
-	if len(expectedBranch) > 0 && target.Branch != expectedBranch[0] {
-		return "", stale
-	}
-	if targetRoot == sourceRoot || source.common != target.common || target.Dirty || source.Dirty || target.Head != expectedTargetSHA || target.Head != baseSHA || source.Head == target.Head {
+	previous := target.Heads[branch]
+	if targetRoot == sourceRoot || source.common != target.common || source.Dirty || previous == "" || branch == source.Branch || source.Head == baseSHA {
 		return "", stale
 	}
 	diff, err := Review(ctx, sourceRoot, baseSHA)
 	if err != nil || diff.Truncated || diff.Digest != expectedDigest {
 		return "", stale
 	}
+	holds := func(tip, commit string) bool {
+		_, err := command(ctx, targetRoot, "merge-base", "--is-ancestor", commit, tip)
+		return err == nil
+	}
+	if !holds(previous, baseSHA) {
+		return "", behind
+	}
+	if holds(previous, source.Head) {
+		return previous, nil
+	}
+	// A checkout of the branch has to move with it. Only the registered one may.
+	here := target.Branch == branch
+	if here && edited(ctx, targetRoot) {
+		return "", dirty
+	}
+	if !here && checkedOut(ctx, target, branch) {
+		return "", open
+	}
+	result := source.Head
+	if !holds(source.Head, previous) {
+		if result, err = combine(ctx, targetRoot, previous, source, branch); err != nil {
+			return "", err
+		}
+	}
 	latest, err := Inspect(ctx, targetRoot)
-	if err != nil || latest.Dirty || latest.Head != target.Head || latest.Branch != target.Branch || latest.Heads[source.Branch] != source.Head {
+	if err != nil || latest.Heads[branch] != previous || latest.Heads[source.Branch] != source.Head || latest.Branch != target.Branch {
 		return "", stale
 	}
-	if _, err := command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", source.Head); err != nil {
+	if here {
+		_, err = command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result)
+	} else {
+		_, err = command(ctx, targetRoot, "update-ref", "-m", "GateRook reviewed merge", "refs/heads/"+branch, result, previous)
+	}
+	final, e := Inspect(ctx, targetRoot)
+	switch {
+	case e != nil || final.Branch != target.Branch:
+		return "", errors.New("OUTCOME_UNKNOWN")
+	case err != nil && final.Heads[branch] == previous && here && !edited(ctx, targetRoot):
+		// Git keeps a file that it does not track instead of replacing it.
+		return "", dirty
+	case err != nil && final.Heads[branch] == previous && !here:
+		return "", stale
+	case err != nil || final.Heads[branch] != result || here && edited(ctx, targetRoot):
+		return "", errors.New("OUTCOME_UNKNOWN")
+	}
+	return result, nil
+}
+
+// edited tells whether a checkout has work that a merge must not touch. Files
+// that Git does not track can stay: the merge stops instead of replacing them.
+func edited(ctx context.Context, root string) bool {
+	status, err := command(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
+	dir, e := command(ctx, root, "rev-parse", "--absolute-git-dir")
+	return err != nil || e != nil || status != "" || unfinished(strings.TrimSuffix(dir, "\n"))
+}
+
+// combine records the merge of a candidate into a branch that moved on.
+func combine(ctx context.Context, root, previous string, source Repository, branch string) (string, error) {
+	name, err := author(ctx, root, "user.name")
+	if err != nil {
 		return "", err
 	}
-	final, err := Inspect(ctx, targetRoot)
-	if err != nil || final.Head != source.Head || final.Branch != target.Branch || final.Dirty {
-		return "", errors.New("Merge outcome unknown. Inspect the target before continuing.")
+	email, err := author(ctx, root, "user.email")
+	if err != nil {
+		return "", err
 	}
-	return final.Head, nil
+	merge := func(theirs string) (string, error) {
+		tree, err := command(ctx, root, "merge-tree", "--write-tree", "--no-messages", previous, theirs)
+		return strings.TrimSpace(tree), err
+	}
+	tree, err := merge(source.Head)
+	if err != nil {
+		// Git before 2.38 cannot build a merge this way. It then fails for equal sides too.
+		if _, err := merge(previous); err != nil {
+			return "", errors.New("INCOMPATIBLE")
+		}
+		return "", conflict
+	}
+	title := fmt.Sprintf("Merge branch '%s' into %s", source.Branch, branch)
+	commit, err := command(ctx, root, "-c", "user.name="+name, "-c", "user.email="+email, "commit-tree", tree, "-p", previous, "-p", source.Head, "-m", title)
+	commit = strings.TrimSpace(commit)
+	if err != nil || !object.MatchString(tree) || !object.MatchString(commit) {
+		return "", stale
+	}
+	return commit, nil
+}
+
+// checkedOut also reports a branch as open when the list cannot be read, and an
+// alias of another branch, which would move that one instead.
+func checkedOut(ctx context.Context, r Repository, branch string) bool {
+	if _, err := command(ctx, r.Root, "symbolic-ref", "--quiet", "refs/heads/"+branch); err == nil {
+		return true
+	}
+	list, err := command(ctx, r.Root, "worktree", "list", "--porcelain", "-z")
+	return err != nil || strings.Contains("\x00"+list, "\x00branch refs/heads/"+branch+"\x00") || returning(r.common, branch)
+}
+
+// returning tells whether a folder rebases or bisects a branch. Git lists it as
+// detached, although it returns to the branch and expects the old commit there.
+func returning(common, branch string) bool {
+	dirs := []string{common}
+	linked, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, entry := range linked {
+		dirs = append(dirs, filepath.Join(common, "worktrees", entry.Name()))
+	}
+	for _, dir := range dirs {
+		for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
+			data, _ := os.ReadFile(filepath.Join(dir, name))
+			if strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") == branch {
+				return true
+			}
+		}
+	}
+	return err != nil && !os.IsNotExist(err)
 }
 
 // Identity binds a registered repository to its actual common directory.

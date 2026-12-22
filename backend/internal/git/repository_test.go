@@ -54,7 +54,7 @@ func TestIsolationAndReview(t *testing.T) {
 	if err != nil || !strings.Contains(now.Patch, "hello") || now.Digest == initial.Digest {
 		t.Fatal(now, err)
 	}
-	if _, err := Merge(ctx, root, dest, head, head, now.Digest); err == nil {
+	if _, err := Merge(ctx, root, dest, head, now.Digest, "main"); err == nil {
 		t.Fatal("dirty merge")
 	}
 	if _, err := command(ctx, dest, "add", "file"); err != nil {
@@ -63,14 +63,14 @@ func TestIsolationAndReview(t *testing.T) {
 	if _, err := command(ctx, dest, "commit", "-m", "file"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Merge(ctx, root, dest, head, head, now.Digest); err == nil {
+	if _, err := Merge(ctx, root, dest, head, now.Digest, "main"); err == nil {
 		t.Fatal("stale merge")
 	}
 	committed, err := Review(ctx, dest, head)
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, err := Merge(ctx, root, dest, head, head, committed.Digest)
+	merged, err := Merge(ctx, root, dest, head, committed.Digest, "main")
 	if err != nil || merged == head {
 		t.Fatal(merged, err)
 	}
@@ -143,6 +143,42 @@ func TestReviewedCommit(t *testing.T) {
 	}
 }
 
+// The preview must read like the patch Git writes once the same files are staged.
+func TestUntrackedFilesReadLikeAPatch(t *testing.T) {
+	root, head, run := sample(t)
+	ctx := t.Context()
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(ctx, root, "main", head, "update/new", dest); err != nil {
+		t.Fatal(err)
+	}
+	forged := "diff --git a/other b/other\n--- a/other\n+++ b/other\n@@ -1 +1 @@\n-safe\n+unsafe"
+	for name, text := range map[string]string{"empty": "", "notes.md": "one\ntwo\n", "forged.txt": forged, "caf\u00e9 \"menu\".txt": "crème\r\n"} {
+		if err := os.WriteFile(filepath.Join(dest, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := Review(ctx, dest, head)
+	if err != nil || d.Truncated {
+		t.Fatal(d, err)
+	}
+	for _, line := range strings.Split(d.Patch, "\n") {
+		if strings.HasPrefix(line, "diff --git a/other") || strings.HasPrefix(line, "-safe") {
+			t.Fatalf("file content passed for a header:\n%s", d.Patch)
+		}
+	}
+	run("-C", dest, "add", "-A")
+	staged := run("-C", dest, "diff", "--cached", "--no-ext-diff", "--no-color", head)
+	var kept []string
+	for _, line := range strings.Split(staged, "\n") {
+		if !strings.HasPrefix(line, "index ") {
+			kept = append(kept, line)
+		}
+	}
+	if want := strings.Join(kept, "\n"); strings.TrimSpace(d.Patch) != strings.TrimSpace(want) {
+		t.Fatalf("got:\n%s\nwant:\n%s", d.Patch, want)
+	}
+}
+
 func TestTruncatedContentIsNotReviewed(t *testing.T) {
 	root, head, _ := sample(t)
 	ctx := t.Context()
@@ -192,4 +228,182 @@ func TestGitHubScope(t *testing.T) {
 	if _, err := GitHubScope(ctx, root); err == nil {
 		t.Fatal("rewritten remote")
 	}
+}
+
+// Each case merges one reviewed commit, which adds the file "work" on top of base.
+func TestMergeIntoLocalBranches(t *testing.T) {
+	type fixture struct {
+		root, base, work, digest string
+		run                      func(...string) string
+		write                    func(name, text string)
+	}
+	prepare := func(t *testing.T) fixture {
+		t.Parallel()
+		root, _, run := sample(t)
+		write := func(name, text string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("shared", "base\n")
+		run("add", "shared")
+		run("commit", "-m", "shared")
+		f := fixture{root: root, base: run("rev-parse", "HEAD"), work: filepath.Join(filepath.Dir(root), "run"), run: run, write: write}
+		if _, err := Prepare(t.Context(), root, "main", f.base, "update/test", f.work); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{"work": "done\n", "shared": "changed\n"} {
+			if err := os.WriteFile(filepath.Join(f.work, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		draft, err := Review(t.Context(), f.work, f.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Commit(t.Context(), f.work, f.base, draft.Digest, "Work"); err != nil {
+			t.Fatal(err)
+		}
+		done, err := Review(t.Context(), f.work, f.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.digest = done.Digest
+		return f
+	}
+	// advance adds a commit to a branch without leaving it checked out.
+	advance := func(f fixture, branch, name, text string) {
+		f.run("switch", "-c", branch)
+		f.write(name, text)
+		f.run("add", name)
+		f.run("commit", "-m", name)
+		f.run("switch", "main")
+	}
+	refs := func(f fixture) string {
+		return f.run("for-each-ref") + f.run("status", "--porcelain", "--ignored")
+	}
+	// elsewhere opens a branch in another folder and starts something there that leaves the branch for now.
+	elsewhere := func(t *testing.T, f fixture, branch string, args ...string) {
+		folder := filepath.Join(filepath.Dir(f.root), "elsewhere")
+		f.run("worktree", "add", folder, branch)
+		_, _ = command(t.Context(), folder, args...)
+		if list := f.run("worktree", "list", "--porcelain"); strings.Contains(list, "refs/heads/"+branch) {
+			t.Fatal("the folder did not leave its branch", list)
+		}
+	}
+
+	t.Run("moves a branch that has no newer work", func(t *testing.T) {
+		f := prepare(t)
+		f.run("branch", "develop")
+		f.write("shared", "being edited in the project folder\n")
+		merged, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, "develop")
+		if err != nil || merged != f.run("rev-parse", "update/test") || merged != f.run("rev-parse", "develop") {
+			t.Fatal(merged, err)
+		}
+		if f.run("rev-parse", "HEAD") != f.base || f.run("status", "--porcelain") != "M shared" {
+			t.Fatal("the project folder changed")
+		}
+		again, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, "develop")
+		if err != nil || again != merged {
+			t.Fatal("a branch that has the work already", again, err)
+		}
+	})
+	t.Run("adds a merge commit to a branch with newer work", func(t *testing.T) {
+		f := prepare(t)
+		advance(f, "develop", "other", "theirs\n")
+		before := f.run("rev-parse", "develop")
+		merged, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, "develop")
+		if err != nil || merged != f.run("rev-parse", "develop") {
+			t.Fatal(merged, err)
+		}
+		if parents := f.run("log", "-1", "--format=%P %an %s", "develop"); parents != before+" "+f.run("rev-parse", "update/test")+" Test Merge branch 'update/test' into develop" {
+			t.Fatal(parents)
+		}
+		if f.run("show", "develop:other") != "theirs" || f.run("show", "develop:work") != "done" || f.run("show", "develop:shared") != "changed" {
+			t.Fatal("a side is missing")
+		}
+		if f.run("rev-parse", "HEAD") != f.base || f.run("status", "--porcelain") != "" {
+			t.Fatal("the project folder changed")
+		}
+	})
+	t.Run("updates the project folder with its own branch", func(t *testing.T) {
+		f := prepare(t)
+		f.write("other", "theirs\n")
+		f.run("add", "other")
+		f.run("commit", "-m", "other")
+		f.write("notes", "not in Git\n")
+		merged, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, "main")
+		if err != nil || merged != f.run("rev-parse", "HEAD") || f.run("status", "--porcelain") != "?? notes" {
+			t.Fatal(merged, err, f.run("status", "--porcelain"))
+		}
+		if text, err := os.ReadFile(filepath.Join(f.root, "work")); err != nil || string(text) != "done\n" {
+			t.Fatal("the files were not updated", err)
+		}
+	})
+	for name, test := range map[string]struct {
+		branch  string
+		want    error
+		arrange func(*testing.T, fixture)
+	}{
+		"conflicting changes":          {"develop", conflict, func(t *testing.T, f fixture) { advance(f, "develop", "shared", "theirs\n") }},
+		"a branch from before the run": {"old", behind, func(t *testing.T, f fixture) { f.run("branch", "old", f.base+"~1") }},
+		"edits in the project folder":  {"main", dirty, func(t *testing.T, f fixture) { f.write("shared", "edited\n") }},
+		"an unknown file in the way":   {"main", dirty, func(t *testing.T, f fixture) { f.write("work", "mine\n") }},
+		"an ignored file in the way": {"main", dirty, func(t *testing.T, f fixture) {
+			f.write(".git/info/exclude", "work\n")
+			f.write("work", "mine\n")
+		}},
+		"a branch open in another folder": {"develop", open, func(t *testing.T, f fixture) {
+			f.run("worktree", "add", "-b", "develop", filepath.Join(filepath.Dir(f.root), "elsewhere"))
+		}},
+		"a branch that another folder rebases": {"develop", open, func(t *testing.T, f fixture) {
+			advance(f, "develop", "other", "theirs\n")
+			advance(f, "next", "other", "ours\n")
+			elsewhere(t, f, "develop", "rebase", "next")
+		}},
+		"a branch that another folder bisects": {"develop", open, func(t *testing.T, f fixture) {
+			advance(f, "develop", "one", "1\n")
+			f.run("switch", "develop")
+			f.run("commit", "--allow-empty", "-m", "two")
+			f.run("switch", "main")
+			elsewhere(t, f, "develop", "bisect", "start", "develop", "main")
+		}},
+		"an alias of another branch": {"alias", open, func(t *testing.T, f fixture) { f.run("symbolic-ref", "refs/heads/alias", "refs/heads/main") }},
+		"no author for a merge commit": {"develop", unsigned, func(t *testing.T, f fixture) {
+			advance(f, "develop", "other", "theirs\n")
+			f.run("config", "user.email", "<nobody>")
+		}},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			f := prepare(t)
+			test.arrange(t, f)
+			before := refs(f)
+			mine, _ := os.ReadFile(filepath.Join(f.root, "work"))
+			if _, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, test.branch); err != test.want {
+				t.Fatal(err)
+			}
+			if after := refs(f); after != before {
+				t.Fatal("a refused merge changed something", before, after)
+			}
+			if text, _ := os.ReadFile(filepath.Join(f.root, "work")); string(text) != string(mine) {
+				t.Fatalf("a refused merge replaced a file with %q", text)
+			}
+		})
+	}
+	t.Run("refuses another review and anything but a local branch", func(t *testing.T) {
+		f := prepare(t)
+		before := refs(f)
+		if _, err := Merge(t.Context(), f.root, f.work, f.base, strings.Repeat("0", 64), "main"); err != stale {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"update/test", "refs/heads/main", "HEAD", "--detach", "", "missing"} {
+			if _, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, name); err != stale {
+				t.Fatalf("%q: %v", name, err)
+			}
+		}
+		if after := refs(f); after != before {
+			t.Fatal("a refused merge changed something", before, after)
+		}
+	})
 }

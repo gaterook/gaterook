@@ -54,6 +54,11 @@ export class GwDialog implements OnDestroy {
 
   readonly gwDialogStatic = input(false, { transform: booleanAttribute });
   readonly gwDialogGuard = input(false, { transform: booleanAttribute });
+  /**
+   * For a dialog written inside a toolbar or a pane that styles its own buttons: it opens as a child of the
+   * shell, where those styles do not reach it.
+   */
+  readonly gwDialogInShell = input(false, { transform: booleanAttribute });
   /** The close value (`returnValue`): `''` for Cancel / Esc, `next` when a step handed over. */
   readonly closed = output<string>();
   readonly opened = output<void>();
@@ -63,6 +68,8 @@ export class GwDialog implements OnDestroy {
   ngOnDestroy(): void {
     // Routing can destroy the dialog before the native asynchronous close event reaches its listener.
     this.stack.remove(this.element);
+    // Angular removes only what is still inside the component.
+    if (this.gwDialogInShell()) this.element.remove();
   }
 
   /** Opens the dialog modally; `opener` is where focus returns (default: the focused element). */
@@ -74,6 +81,7 @@ export class GwDialog implements OnDestroy {
     // A dialog keeps its last returnValue across openings, and Esc closes without one: start from "" (Cancel), so
     // an earlier "allow" or "delete" never answers this opening.
     this.element.returnValue = '';
+    if (this.gwDialogInShell()) this.element.closest('.gw-shell')?.append(this.element);
     this.element.showModal();
     this.element.setAttribute('data-gw-modal', '');
     this.stack.push(this.element);

@@ -1,0 +1,423 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Run } from './model';
+import { RunReviews } from './run-reviews';
+
+interface Repo {
+  name: string;
+  base: string;
+  head: string;
+  dirty: boolean;
+  merged: boolean;
+  patch: string;
+}
+const patchOf = (path: string, text: string) =>
+  `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${text}\n`;
+
+describe('RunReviews', () => {
+  let repos: Record<string, Repo>;
+  let revision: number;
+  let saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
+  let calls: string[];
+  /** Errors to answer with, by method and folder. */
+  let failing: Record<string, string>;
+  const pull = {
+    number: 0,
+    state: 'open',
+    url: '',
+    title: 'Retry refunds',
+    body: '',
+    draft: false,
+    scope: 'acme/api',
+    account: '@alex',
+    head: 'update/r1',
+    headSHA: 'aaa',
+    base: 'main',
+  };
+  let found: typeof pull;
+  /** The numbers that the backend keeps for a run, by folder. */
+  let opened: Record<string, number>;
+  let reviews: RunReviews;
+
+  const run = (): Run => ({
+    id: 'r1',
+    title: 'Retry refunds',
+    ticket: '',
+    linked: '',
+    project: 'p',
+    agent: 'codex',
+    model: '',
+    effort: '',
+    mode: 'manual',
+    status: 'In review',
+    revision,
+    branch: '',
+    base: '',
+    repository: '',
+    tokens: 0,
+    updated: '',
+    checkouts: rows().map(({ id, name, base, branch, direct, merged }) => ({
+      id,
+      name,
+      base,
+      branch,
+      direct,
+      merged,
+      pull: opened[id],
+    })),
+  });
+  const rows = () =>
+    Object.entries(repos).map(([id, { name, base, head, dirty, merged, patch }]) => ({
+      id,
+      name,
+      base,
+      head,
+      dirty,
+      merged,
+      branch: 'update/r1',
+      direct: false,
+      changed: !!patch,
+    }));
+  // The digest covers the content and the revision of the run, as in the core.
+  const digest = (folder: string) => {
+    const { head, dirty, patch } = repos[folder];
+    return [folder, head, dirty, patch, revision].join('|');
+  };
+
+  beforeEach(() => {
+    revision = 4;
+    saved = {};
+    calls = [];
+    failing = {};
+    found = { ...pull };
+    opened = {};
+    repos = {
+      api: {
+        name: 'API',
+        base: 'main',
+        head: 'aaa',
+        dirty: true,
+        merged: false,
+        patch: patchOf('retry.ts', 'new'),
+      },
+      docs: { name: 'Docs', base: 'main', head: 'ddd', dirty: false, merged: false, patch: '' },
+      web: {
+        name: 'Web',
+        base: 'master',
+        head: 'bbb',
+        dirty: false,
+        merged: false,
+        patch: patchOf('app.ts', 'new'),
+      },
+    };
+    type Input = Record<string, never>;
+    const on =
+      (name: string, act: (input: Input) => unknown, checked = true) =>
+      async (raw: object) => {
+        const input = raw as Input;
+        const error = failing[name + ' ' + input['folder']];
+        if (error) return { error };
+        if (checked && input['digest'] !== digest(input['folder'])) return { error: 'STALE' };
+        return { value: act(input) };
+      };
+    window.workspace = {
+      'review.diff': on(
+        'diff',
+        ({ folder }) => {
+          calls.push('read ' + folder);
+          const { head, dirty, patch } = repos[folder];
+          return {
+            checkouts: rows(),
+            diff: { digest: digest(folder), patch, truncated: false },
+            head,
+            branch: 'update/r1',
+            dirty,
+            saved,
+            outdated: false,
+          };
+        },
+        false,
+      ),
+      'review.commit': on('commit', ({ folder, title }) => {
+        calls.push(`commit ${folder} "${title}"`);
+        Object.assign(repos[folder], { head: 'new-' + folder, dirty: false });
+        revision++;
+        return repos[folder].head;
+      }),
+      'review.execute': on('merge', ({ folder, target }) => {
+        if (repos[folder].dirty) throw new Error('Only committed work can be merged');
+        calls.push(`merge ${folder} into ${target}`);
+        repos[folder].merged = true;
+        revision++;
+        return null;
+      }),
+      'pull.preview': on('preview', ({ folder }) => {
+        calls.push('preview ' + folder);
+        return { preview: 'p1', pull: found };
+      }),
+      'pull.create': on('create', ({ folder, preview }) => {
+        calls.push(`create ${folder} ${preview}`);
+        return { ...found, number: 7, url: 'https://github.example/7' };
+      }),
+      'pull.read': on(
+        'pull',
+        ({ folder }) => {
+          calls.push('read pull ' + folder);
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
+      'pull.merge': on(
+        'merge pull',
+        ({ folder }) => {
+          calls.push('merge pull ' + folder);
+          found = { ...found, state: 'merged' };
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
+      'pull.draft': on(
+        'draft pull',
+        ({ folder }) => {
+          calls.push('draft pull ' + folder);
+          found = { ...found, draft: true };
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
+      'checklist.save': on('check', ({ environment, steps, verified, revision: at }) => {
+        calls.push(`check ${environment} ${steps} at ${at}`);
+        saved = { ...saved, [environment]: { steps, verified, revision: at + 1 } };
+        return { saved };
+      }),
+    };
+    reviews = TestBed.inject(RunReviews);
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    delete window.workspace;
+  });
+  const actions = () => calls.filter((call) => !call.startsWith('read'));
+
+  it('reads the changed repositories once for each revision of a run', async () => {
+    await reviews.load(run());
+    await reviews.load(run());
+    // The first repository answers for all of them, so the unchanged one is not read.
+    expect(calls).toEqual(['read api', 'read web']);
+    expect(reviews.repos(run()).map((r) => [r.name, r.base, r.files[0].path])).toEqual([
+      ['API', 'main', 'retry.ts'],
+      ['Web', 'master', 'app.ts'],
+    ]);
+    revision++;
+    await reviews.load(run());
+    expect(calls).toHaveLength(4);
+    expect(reviews.repos(undefined)).toEqual([]);
+  });
+
+  it('asks again after a turn that kept the files busy and remembers a failure', async () => {
+    failing = { 'diff api': 'BUSY' };
+    await reviews.load(run());
+    expect(reviews.failed(run())).toBe(false);
+    failing = { 'diff api': 'UNAVAILABLE' };
+    await reviews.load(run());
+    expect(reviews.failed(run())).toBe(true);
+    failing = {};
+    await reviews.load(run());
+    expect(reviews.repos(run())).toEqual([]);
+    await reviews.load(run(), true);
+    expect(reviews.failed(run())).toBe(false);
+    expect(reviews.repos(run())).toHaveLength(2);
+  });
+
+  it('commits what is open and merges each repository into the branch it started from', async () => {
+    await reviews.load(run());
+    await reviews.merge(run(), reviews.repos(run()), 'Retry refunds');
+    expect(actions()).toEqual([
+      'commit api "Retry refunds"',
+      'merge api into main',
+      'merge web into master',
+    ]);
+    expect(reviews.repos(run()).map((r) => [r.name, r.merged, r.dirty])).toEqual([
+      ['API', true, false],
+      ['Web', true, false],
+    ]);
+  });
+
+  it('merges into the branches that the person chose and explains why one refuses', async () => {
+    await reviews.load(run());
+    const [api, web] = reviews.repos(run());
+    await reviews.merge(run(), [web], 'Retry refunds', { web: 'develop' });
+    expect(actions()).toEqual(['merge web into develop']);
+    for (const [code, reason] of [
+      ['CONFLICT', 'conflict with develop'],
+      ['TARGET_BEHIND', 'develop does not have the commit'],
+      ['TARGET_DIRTY', 'has develop open with uncommitted changes'],
+      ['TARGET_OPEN', 'Another folder has develop open'],
+      ['BUSY', 'This operation is busy'],
+    ]) {
+      failing = { 'merge api': code };
+      const merge = reviews.merge(run(), [reviews.repos(run())[0]], 'Retry', { api: 'develop' });
+      await expect(merge).rejects.toMatchObject({ code, message: expect.stringContaining(reason) });
+    }
+    expect(api.merged).toBe(false);
+  });
+
+  it('acts only on the content that was reviewed', async () => {
+    await reviews.load(run());
+    const reviewed = reviews.repos(run());
+    repos['api'].patch = patchOf('retry.ts', 'something else');
+    for (const act of [
+      () => reviews.merge(run(), reviewed, 'Retry refunds'),
+      () => reviews.commit(run(), reviewed, 'Retry refunds'),
+      () => reviews.publish(run(), reviewed[0], { title: 'Retry', body: '', draft: false }),
+    ])
+      await expect(act()).rejects.toThrow('Close this window and review them again.');
+    expect(actions()).toEqual([]);
+    // The commit itself must be the one that was made, too.
+    repos['api'].patch = reviewed[0].patch;
+    const commit = window.workspace!['review.commit'];
+    window.workspace!['review.commit'] = async (input) => {
+      const reply = await commit(input);
+      repos['api'].head = 'another';
+      return reply;
+    };
+    await expect(reviews.merge(run(), reviewed, 'Retry refunds')).rejects.toThrow('out of date');
+    expect(actions()).toEqual(['commit api "Retry refunds"']);
+  });
+
+  it('says what was merged when a later repository stops', async () => {
+    await reviews.load(run());
+    failing = { 'merge web': 'CANCELLED' };
+    await expect(reviews.merge(run(), reviews.repos(run()), 'Retry refunds')).rejects.toMatchObject(
+      { code: 'CANCELLED', message: 'Merged API → main. The rest stopped: Cancelled.' },
+    );
+    expect(reviews.repos(run()).map((r) => [r.name, r.merged])).toEqual([
+      ['API', true],
+      ['Web', false],
+    ]);
+  });
+
+  it('creates a pull request, or shows the one that is open already', async () => {
+    await reviews.load(run());
+    const [api, web] = reviews.repos(run());
+    const text = { title: 'Retry refunds', body: '', draft: false };
+    await reviews.publish(run(), api, text);
+    expect(actions()).toEqual(['preview api', 'create api p1']);
+    expect(reviews.pull(run(), 'api')?.number).toBe(7);
+    found = { ...pull, number: 3, url: 'https://github.example/3' };
+    await reviews.publish(run(), web, text);
+    expect(actions().at(-1)).toBe('preview web');
+    expect(reviews.pull(run(), 'web')?.number).toBe(3);
+    failing = { 'preview web': 'DENIED' };
+    await expect(reviews.publish(run(), web, text)).rejects.toThrow(
+      'GitHub does not have this commit on update/r1. Push the branch',
+    );
+    failing = { 'preview web': 'RATE_LIMITED' };
+    await expect(reviews.publish(run(), web, text)).rejects.toThrow('rate limiting');
+  });
+
+  it('reads the pull requests of a run once for each revision, and again when time passed', async () => {
+    await reviews.readPulls(run());
+    expect(calls).toEqual([]);
+    opened = { api: 7, web: 9 };
+    expect(reviews.pullNumber(run(), 'api')).toBe(7);
+    await reviews.readPulls(run());
+    await reviews.readPulls(run());
+    await reviews.readPulls(run(), 30_000);
+    expect(calls).toEqual(['read pull api', 'read pull web']);
+    expect(reviews.pull(run(), 'web')).toMatchObject({ number: 9, state: 'open' });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    found = { ...found, state: 'closed' };
+    await reviews.readPulls(run());
+    expect(calls).toHaveLength(2);
+    await reviews.readPulls(run(), 30_000);
+    now.mockRestore();
+    expect(calls).toHaveLength(4);
+    expect(reviews.pull(run(), 'web')?.state).toBe('closed');
+    revision++;
+    await reviews.readPulls(run());
+    expect(calls).toHaveLength(6);
+  });
+
+  it('keeps what GitHub said last while it does not answer', async () => {
+    opened = { api: 7 };
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(run());
+    expect(reviews.pullFailed(run(), 'api')).toBe(true);
+    expect(reviews.failed(run())).toBe(false);
+    expect(reviews.pullNumber(run(), 'api')).toBe(7);
+    failing = {};
+    await reviews.readPulls(run(), 0);
+    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(run(), 0);
+    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    expect(reviews.pull(run(), 'api')?.state).toBe('open');
+  });
+
+  it('changes a pull request on GitHub and explains a refusal', async () => {
+    opened = { api: 7 };
+    await reviews.changePull(run(), 'api', 'pull.draft');
+    expect(reviews.pull(run(), 'api')).toMatchObject({ number: 7, draft: true });
+    await reviews.changePull(run(), 'api', 'pull.merge');
+    expect(reviews.pull(run(), 'api')?.state).toBe('merged');
+    expect(calls).toEqual(['draft pull api', 'merge pull api']);
+    failing = { 'merge pull api': 'CANCELLED' };
+    await expect(reviews.changePull(run(), 'api', 'pull.merge')).rejects.toMatchObject({
+      code: 'CANCELLED',
+    });
+    expect(calls).toHaveLength(2);
+    // Another person may have changed it, so its state is read again.
+    failing = { 'merge pull api': 'REFUSED' };
+    await expect(reviews.changePull(run(), 'api', 'pull.merge')).rejects.toMatchObject({
+      code: 'REFUSED',
+      message: expect.stringContaining('required checks'),
+    });
+    expect(calls.at(-1)).toBe('read pull api');
+  });
+
+  it('lets work whose pull request does not stand for it anymore have another one', async () => {
+    repos['api'].dirty = false;
+    await reviews.load(run());
+    const stands = () => reviews.published(run(), reviews.repos(run())[0]);
+    expect(stands()).toBe(false);
+    opened = { api: 7 };
+    // Until GitHub answers, a second one must not be offered.
+    expect(stands()).toBe(true);
+    for (const [state, headSHA, expected] of [
+      ['open', 'aaa', true],
+      ['open', 'older', true],
+      ['merged', 'aaa', true],
+      ['merged', 'older', false],
+      ['closed', 'aaa', false],
+    ] as const) {
+      found = { ...found, state, headSHA };
+      await reviews.readPulls(run(), 0);
+      expect([state, headSHA, stands()]).toEqual([state, headSHA, expected]);
+    }
+  });
+
+  it('keeps a checklist for the reviewed content', async () => {
+    await expect(reviews.check(run(), 'Dev', ['revision'])).rejects.toThrow('out of date');
+    await reviews.load(run());
+    await reviews.check(run(), 'Dev', ['revision']);
+    expect(reviews.done(run(), 'Dev')).toEqual(['revision']);
+    expect(reviews.done(run(), 'Production')).toEqual([]);
+    await reviews.check(run(), 'Dev', ['revision', 'behavior', 'regression']);
+    expect(actions()).toEqual([
+      'check Dev revision at 0',
+      'check Dev revision,behavior,regression at 1',
+    ]);
+    expect(saved['Dev'].verified).toBe(true);
+  });
+
+  it('keeps the changes of the runs opened last', async () => {
+    const other = (n: number) => ({ ...run(), id: 'run-' + n });
+    for (let n = 0; n < 9; n++) await reviews.load(other(n));
+    expect(reviews.repos(other(0))).toEqual([]);
+    expect(reviews.repos(other(1))).toHaveLength(2);
+    // A dropped one is read again when the person returns to it.
+    await reviews.load(other(0));
+    expect(reviews.repos(other(0))).toHaveLength(2);
+  });
+});

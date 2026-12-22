@@ -1,0 +1,116 @@
+@let values = edit().values();
+@let theirs = edit().theirs();
+@if (edit().clashes().length) {
+  <div class="gw-alert gw-alert--warning" role="alert">
+    <svg class="gw-icon gw-alert__icon" lucideIcon="triangle-alert"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">
+        {{ issue().key }} changed in {{ tracker() }} while you were editing
+      </p>
+      <p class="gw-alert__body">
+        Somebody else also changed the {{ edit().clash() }}. Save again to replace their version
+        with yours.
+      </p>
+      <div class="gw-alert__actions">
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          [disabled]="disabled()"
+          (click)="edit().useTheirs()"
+        >
+          Use the version in {{ tracker() }}
+        </button>
+      </div>
+    </div>
+  </div>
+}
+<div class="studio-ticket">
+  <div class="studio-ticket-copy">
+    <div class="studio-destination">
+      <div class="gw-field">
+        <label class="gw-field__label" for="destination-repo"
+          >{{ tracker() }} {{ issue().source === 'jira' ? 'Project' : 'Repository' }}</label
+        >
+        <select class="gw-select" id="destination-repo" disabled>
+          <option selected>{{ place() }}</option>
+        </select>
+      </div>
+    </div>
+    <div class="gw-field">
+      <label class="gw-field__label" for="summary">Title</label>
+      <input
+        class="gw-input"
+        id="summary"
+        required
+        autocomplete="off"
+        placeholder="Give the task a concise title"
+        [maxLength]="issue().source === 'jira' ? 255 : 256"
+        [ngModel]="values.title"
+        (ngModelChange)="edit().set({ title: $event })"
+        [disabled]="disabled()"
+      />
+      @if (theirs.title !== undefined) {
+        <p class="gw-field__hint">In {{ tracker() }}: {{ theirs.title }}</p>
+      }
+    </div>
+    <div class="gw-field">
+      <label class="gw-field__label" for="description">Description</label>
+      <div
+        gwTicketText
+        existing
+        [source]="issue().source"
+        [simulated]="simulated()"
+        [disabled]="disabled()"
+        [text]="values.text"
+        (textChange)="edit().set({ text: $event })"
+      ></div>
+      @if (theirs.text !== undefined) {
+        <ng-container
+          *ngTemplateOutlet="version; context: { $implicit: theirs.text || 'No description.' }"
+        />
+      }
+    </div>
+    <div class="gw-field">
+      <label class="gw-field__label" for="ticket-criteria">Acceptance criteria</label>
+      <textarea
+        class="gw-textarea gw-textarea--wrap"
+        id="ticket-criteria"
+        rows="3"
+        aria-describedby="ticket-criteria-hint"
+        [ngModel]="values.criteria"
+        (ngModelChange)="edit().set({ criteria: $event })"
+        [disabled]="disabled()"
+      ></textarea>
+      <p class="gw-field__hint" id="ticket-criteria-hint">Enter one criterion per line.</p>
+      @if (theirs.criteria !== undefined) {
+        <ng-container
+          *ngTemplateOutlet="version; context: { $implicit: theirs.criteria || 'No criteria.' }"
+        />
+      }
+    </div>
+  </div>
+  @let shown = fields();
+  <section
+    gwTicketFields
+    [source]="issue().source"
+    [metadata]="shown.metadata"
+    [values]="shown.values"
+    [theirs]="theirs"
+    [disabled]="disabled() || !edit().metadata()"
+    [attr.aria-busy]="!edit().metadata() && !edit().failed()"
+    (changed)="edit().set($event)"
+  >
+    @if (edit().failed(); as failed) {
+      <p role="alert" class="gw-field__error">{{ failed }}</p>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="edit().load()">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Load the fields again
+      </button>
+    }
+  </section>
+</div>
+<ng-template #version let-text>
+  <details class="studio-disclosure">
+    <summary>Version in {{ tracker() }}</summary>
+    <p class="studio-copy" [textContent]="text"></p>
+  </details>
+</ng-template>

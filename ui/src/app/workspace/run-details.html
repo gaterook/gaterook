@@ -1,0 +1,177 @@
+<section class="gw-section">
+  <div class="gw-toolbar">
+    <h2 class="gw-text-h3">{{ heading() }}</h2>
+    <div class="gw-toolbar__end">
+      <button
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+        aria-label="Close details"
+        title="Close details"
+        (click)="dismiss.emit()"
+      >
+        <svg class="gw-icon" lucideIcon="x"></svg>
+      </button>
+    </div>
+  </div>
+  @if (!issueID()) {
+    <p class="gw-text-small gw-fg-muted">No issue linked</p>
+    <div>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="link.emit()">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="link-2"></svg>Link issue
+      </button>
+    </div>
+  } @else {
+    @if (!task() && issue(); as i) {
+      <div class="gw-toolbar">
+        <gw-source-mark [source]="i.source" /><a
+          class="gw-link"
+          [href]="'#task/' + encode(i.id) + '/issue'"
+          >{{ i.key }}</a
+        ><span class="gw-text-small gw-fg-muted">{{ i.status }}</span>
+      </div>
+    }
+    @if (full(); as i) {
+      @for (line of brief().text.split('\n'); track $index) {
+        <p class="gw-text-body-read">{{ line }}</p>
+      }
+      @if (!brief().text && !brief().criteria.length) {
+        <p class="gw-text-small gw-fg-muted">No description yet.</p>
+      }
+      @if (brief().criteria.length) {
+        <details class="studio-disclosure">
+          <summary>Acceptance criteria ({{ brief().criteria.length }})</summary>
+          <ul class="studio-bullets gw-text-small">
+            @for (item of brief().criteria; track $index) {
+              <li>{{ item }}</li>
+            }
+          </ul>
+        </details>
+      }
+      @if (task()) {
+        <button type="button" class="gw-btn gw-btn--sm" (click)="comments.emit()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="messages-square"></svg>Comments ({{
+            i.comments?.length || 0
+          }})
+        </button>
+      }
+    } @else if (waiting()) {
+      <p class="gw-sr-only" role="status">Loading the description</p>
+      <gw-loading [lines]="3" />
+    } @else if (failed()) {
+      <p class="gw-text-small gw-fg-muted">The description did not load.</p>
+      <div>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="again()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
+        </button>
+      </div>
+    }
+  }
+  @for (chat of chats(); track chat.id) {
+    <a class="gw-link studio-meta gw-text-small" [href]="'#' + runPath(chat)"
+      ><svg class="gw-icon gw-icon--sm" lucideIcon="message-square"></svg
+      ><span class="gw-wrap-anywhere">{{ chat.title }}</span></a
+    >
+  }
+</section>
+@if (steps().length) {
+  <section class="gw-section">
+    <div class="gw-toolbar">
+      <h2 class="gw-text-h3">Agent plan</h2>
+      <span class="gw-toolbar__end gw-text-caption gw-fg-muted"
+        >{{ done() }} of {{ steps().length }}</span
+      >
+    </div>
+    <div
+      class="gw-progress gw-progress--sm"
+      role="progressbar"
+      aria-label="Steps complete"
+      aria-valuemin="0"
+      [attr.aria-valuenow]="done()"
+      [attr.aria-valuemax]="steps().length"
+      [style.--gw-progress]="done() / steps().length"
+    >
+      <div class="gw-progress__bar"></div>
+    </div>
+    <ol class="gw-stack gw-stack--sm">
+      @for (step of steps(); track $index) {
+        <li class="studio-meta gw-text-small">
+          <svg
+            class="gw-icon gw-icon--sm"
+            [class]="'gw-fg-' + look[step.state][1]"
+            [lucideIcon]="look[step.state][0]"
+          ></svg
+          ><span class="gw-sr-only">{{ step.state }}</span
+          >{{ step.text }}
+        </li>
+      }
+    </ol>
+  </section>
+}
+@if (run(); as r) {
+  @if (hasChanges()) {
+    <section
+      gwRunChanges
+      [run]="r"
+      [github]="github()"
+      [body]="body()"
+      (show)="show.emit($event)"
+      (changed)="changed.emit()"
+    ></section>
+  } @else if (changesFailed()) {
+    <section class="gw-section">
+      <h2 class="gw-text-h3">Changes</h2>
+      <p class="gw-text-small gw-fg-muted">
+        The changes did not load. Check that the run’s folder and branch are still there.
+      </p>
+      <div>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="reread()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
+        </button>
+      </div>
+    </section>
+  }
+}
+<section class="gw-section">
+  <h2 class="gw-text-h3">Environment</h2>
+  @if (project()) {
+    <div class="gw-toolbar">
+      <span class="gw-text-h3 gw-wrap-anywhere">{{ project() }}</span>
+      @if (repositories().length) {
+        <div class="gw-toolbar__end">
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="manage.emit()">
+            <svg
+              class="gw-icon gw-icon--sm"
+              [lucideIcon]="run() ? 'folder-git-2' : 'folder-plus'"
+            ></svg
+            >{{ run() ? 'Show repos' : 'Manage repos' }}
+          </button>
+        </div>
+      }
+    </div>
+    @for (repo of repositories(); track $index) {
+      <div class="gw-card__heading">
+        <div class="gw-toolbar">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+          ><span class="gw-text-small gw-wrap-anywhere">{{ repo.name }}</span
+          ><span
+            class="gw-toolbar__end gw-text-caption"
+            [class.gw-fg-muted]="!repo.direct"
+            [class.gw-fg-warning]="repo.direct"
+            >{{ repo.direct ? 'Local' : 'Worktree' }}</span
+          >
+        </div>
+        <span class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ repo.base
+          }}{{ repo.branch && repo.branch !== repo.base ? ' → ' + repo.branch : '' }}</span
+        >
+      </div>
+    }
+  } @else {
+    <p class="gw-text-small gw-fg-muted">No project</p>
+  }
+  @if (mode()) {
+    <span class="studio-meta gw-text-small gw-fg-secondary"
+      ><svg class="gw-icon gw-icon--sm" lucideIcon="shield-check"></svg>{{ mode() }}</span
+    >
+  }
+</section>

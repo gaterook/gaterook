@@ -32,6 +32,19 @@ type PullPreview struct {
 	Account string `json:"account"`
 	URL     string `json:"url"`
 	Number  int    `json:"number"`
+	// State is "open", "merged" or "closed" for a pull request that exists.
+	State string `json:"state,omitempty"`
+	// Method is how this repository merges: "merge", "squash" or "rebase".
+	Method string `json:"method,omitempty"`
+}
+
+// PullRef names a pull request that the workspace opened. The number comes from
+// its own record, the repository and the branch from the reviewed checkout. An
+// action also carries what the person confirmed: the commit, the branch that
+// receives it and the method.
+type PullRef struct {
+	Scope, Head, HeadSHA, Base, Method string
+	Number                             int
 }
 
 // PreviewPull resolves the current GitHub binding and the base SHA if omitted.
@@ -44,6 +57,21 @@ func PreviewPull(ctx context.Context, bindings []Binding, target PullTarget) (Pu
 // and both commit IDs from the preview. Never replay an uncertain POST.
 func CreatePull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
 	return (&client{ctx: ctx, transport: direct}).pull(bindings, target, true)
+}
+
+// ReadPull returns what GitHub has now.
+func ReadPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
+	return (&client{ctx: ctx, transport: direct}).readPull(bindings, ref)
+}
+
+// MergePull and DraftPull are called only after desktop confirmation. They act
+// on the confirmed commit alone. Never replay an uncertain answer.
+func MergePull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
+	return (&client{ctx: ctx, transport: direct}).mergePull(bindings, ref)
+}
+
+func DraftPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
+	return (&client{ctx: ctx, transport: direct}).draftPull(bindings, ref)
 }
 
 var (
@@ -73,8 +101,9 @@ type pullSide struct {
 }
 type pullResponse struct {
 	Number             int
+	NodeID             string `json:"node_id"`
 	Title, Body, State string
-	Draft              *bool
+	Draft, Merged      *bool
 	User               person
 	Head, Base         pullSide
 }
@@ -125,26 +154,10 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 		return PullPreview{}, invalid
 	}
 	t.Scope = strings.ToLower(t.Scope)
-	var id string
-	for _, b := range bindings {
-		if b.Provider != "github" || b.Pending || !slices.Contains(b.Scopes, t.Scope) {
-			continue
-		}
-		if id != "" || t.BindingID != "" && b.ID != t.BindingID {
-			return PullPreview{}, denied
-		}
-		id = b.ID
-	}
-	if id == "" {
-		return PullPreview{}, denied
-	}
-	if err := c.bind(id, bindings); err != nil {
+	if err := c.selectRepository(bindings, t.Scope, t.BindingID); err != nil {
 		return PullPreview{}, err
 	}
-	if err := c.selectScope(t.Scope, false); err != nil {
-		return PullPreview{}, err
-	}
-	t.BindingID = id
+	t.BindingID = c.ID
 	path := "/repos/" + t.Scope + "/pulls"
 	owner, _, _ := strings.Cut(t.Scope, "/")
 	params := url.Values{"state": {"open"}, "head": {owner + ":" + t.Head}, "base": {t.Base}, "per_page": {"2"}}
@@ -200,8 +213,140 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 		return PullPreview{}, conflict
 	}
 	result.Title, result.Body, result.Draft = current.Title, current.Body, *current.Draft
-	result.Number = current.Number
-	// Never pass through an arbitrary URL from a provider response.
-	result.URL = "https://github.com/" + c.scope + "/pull/" + strconv.Itoa(current.Number)
+	result.Number, result.URL, result.State = current.Number, c.pullURL(current.Number), "open"
 	return result, nil
+}
+
+// Never pass through an arbitrary URL from a provider response.
+func (c *client) pullURL(number int) string {
+	return "https://github.com/" + c.scope + "/pull/" + strconv.Itoa(number)
+}
+
+// selectRepository takes the one verified account that has this repository.
+func (c *client) selectRepository(bindings []Binding, scope, binding string) error {
+	var id string
+	for _, b := range bindings {
+		if b.Provider != "github" || b.Pending || !slices.Contains(b.Scopes, scope) {
+			continue
+		}
+		if id != "" || binding != "" && b.ID != binding {
+			return denied
+		}
+		id = b.ID
+	}
+	if id == "" {
+		return denied
+	}
+	if err := c.bind(id, bindings); err != nil {
+		return err
+	}
+	return c.selectScope(scope, false)
+}
+
+// openedPull reads one pull request of this repository by its number. A number
+// that belongs to other work, or to a fork, is refused.
+func (c *client) openedPull(ref PullRef) (pullResponse, error) {
+	var p pullResponse
+	if err := c.call("GET", "/repos/"+c.scope+"/pulls/"+strconv.Itoa(ref.Number), nil, &p); err != nil {
+		return p, err
+	}
+	if p.Number != ref.Number || p.NodeID == "" || p.Draft == nil || p.Merged == nil || p.State != "closed" && (p.State != "open" || *p.Merged) ||
+		p.Head.Ref != ref.Head || !oid.MatchString(p.Head.SHA) || !safeBranch(p.Base.Ref) ||
+		p.Head.Repo.ID.String() != c.container || p.Base.Repo.ID.String() != c.container ||
+		!strings.EqualFold(p.Head.Repo.FullName, c.scope) || !strings.EqualFold(p.Base.Repo.FullName, c.scope) {
+		return p, conflict
+	}
+	return p, nil
+}
+
+func (c *client) shown(p pullResponse) PullPreview {
+	state := p.State
+	if *p.Merged {
+		state = "merged"
+	}
+	return PullPreview{
+		PullTarget: PullTarget{BindingID: c.ID, Scope: c.scope, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, Body: p.Body, Draft: *p.Draft},
+		Account:    c.Account.Account, URL: c.pullURL(p.Number), Number: p.Number, State: state, Method: c.mergeMethod,
+	}
+}
+
+func (c *client) readPull(bindings []Binding, ref PullRef) (PullPreview, error) {
+	ref.Scope = strings.ToLower(ref.Scope)
+	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || ref.Number <= 0 {
+		return PullPreview{}, invalid
+	}
+	if err := c.selectRepository(bindings, ref.Scope, ""); err != nil {
+		return PullPreview{}, err
+	}
+	p, err := c.openedPull(ref)
+	if err != nil {
+		return PullPreview{}, err
+	}
+	return c.shown(p), nil
+}
+
+// confirmedPull reads the pull request again right before an action, and stops
+// when it is no longer the one that the person confirmed.
+func (c *client) confirmedPull(bindings []Binding, ref PullRef) (pullResponse, error) {
+	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || !safeBranch(ref.Base) || !oid.MatchString(ref.HeadSHA) || ref.Number <= 0 {
+		return pullResponse{}, invalid
+	}
+	if err := c.selectRepository(bindings, ref.Scope, ""); err != nil {
+		return pullResponse{}, err
+	}
+	p, err := c.openedPull(ref)
+	if err != nil {
+		return p, err
+	}
+	if p.State != "open" || *p.Draft || p.Head.SHA != ref.HeadSHA || p.Base.Ref != ref.Base {
+		return p, stale
+	}
+	return p, nil
+}
+
+// settledPull lets GitHub's own record decide what an action did, also when its
+// answer never arrived.
+func (c *client) settledPull(ref PullRef, done func(pullResponse) bool) (PullPreview, error) {
+	p, err := c.openedPull(ref)
+	if err != nil || p.Head.SHA != ref.HeadSHA || p.Base.Ref != ref.Base || !done(p) {
+		return PullPreview{}, unknown
+	}
+	return c.shown(p), nil
+}
+
+func (c *client) mergePull(bindings []Binding, ref PullRef) (PullPreview, error) {
+	ref.Scope = strings.ToLower(ref.Scope)
+	if !slices.Contains([]string{"merge", "squash", "rebase"}, ref.Method) {
+		return PullPreview{}, invalid
+	}
+	if _, err := c.confirmedPull(bindings, ref); err != nil {
+		return PullPreview{}, err
+	}
+	// GitHub merges only while the head is still this commit.
+	err := c.call("PUT", "/repos/"+c.scope+"/pulls/"+strconv.Itoa(ref.Number)+"/merge", map[string]any{"sha": ref.HeadSHA, "merge_method": ref.Method}, nil)
+	if err != nil && err != unknown {
+		return PullPreview{}, err
+	}
+	return c.settledPull(ref, func(p pullResponse) bool { return *p.Merged })
+}
+
+// GitHub converts a pull request to a draft through its GraphQL API alone.
+const toDraft = "mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { clientMutationId } }"
+
+func (c *client) draftPull(bindings []Binding, ref PullRef) (PullPreview, error) {
+	ref.Scope = strings.ToLower(ref.Scope)
+	p, err := c.confirmedPull(bindings, ref)
+	if err != nil {
+		return PullPreview{}, err
+	}
+	var answer struct{ Errors []json.RawMessage }
+	err = c.call("POST", "/graphql", map[string]any{"query": toDraft, "variables": map[string]string{"id": p.NodeID}}, &answer)
+	if err != nil && err != unknown {
+		return PullPreview{}, err
+	}
+	result, e := c.settledPull(ref, func(p pullResponse) bool { return p.State == "open" && *p.Draft })
+	if e != nil && err == nil && len(answer.Errors) > 0 {
+		return PullPreview{}, refused
+	}
+	return result, e
 }

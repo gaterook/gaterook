@@ -1,10 +1,11 @@
-import { GwIcon } from '../../kit/icons';
-import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { initials, personTone } from './ticket-icons';
-import { TaskRun } from './task-view';
-import { DatePipe } from '@angular/common';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  TemplateRef,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -12,57 +13,237 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
-import { Comment, Issue, TicketsStore, failure, hasError } from './tickets-store';
+import type { Project } from '../model';
+import { AgentMark, Loading, RunState, SourceMark, agentName } from '../parts';
+import { ProjectPicker } from '../project-picker';
+import { briefOf, splitTitle } from '../run-view';
+import { TaskRun } from './task-view';
+import { TicketEdit } from './ticket-edit';
+import { TicketForm } from './ticket-form';
+import { initials, personTone } from './ticket-icons';
+import { Comment, Issue, TicketsStore, failure, hasError, lostAccess } from './tickets-store';
 
+const unavailable = 'This ticket is no longer available.';
+const known = {
+  jira: ['Project', 'Type', 'Assignee', 'Priority', 'Sprint'],
+  github: ['Repository', 'Assignees', 'Labels'],
+};
+
+/**
+ * A task with its issue and every run on it. The issue has to come from the tracker, but runs, drafts
+ * and the project choice are on this computer, so the page opens with whatever is already known.
+ */
 @Component({
   selector: 'gw-ticket',
-  imports: [FormsModule, DatePipe, GwMenu, GwMenuTrigger, GwIcon],
+  imports: [
+    FormsModule,
+    DatePipe,
+    NgTemplateOutlet,
+    GwMenu,
+    GwMenuTrigger,
+    GwIcon,
+    AgentMark,
+    Loading,
+    ProjectPicker,
+    RunState,
+    SourceMark,
+    TicketForm,
+  ],
   templateUrl: './ticket.html',
 })
 export class Ticket {
   readonly store = inject(TicketsStore);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  private readonly injector = inject(Injector);
+
+  readonly ticketId = input.required<string>();
+  /** The open tab: the issue, the run being prepared, or the id of a started run. */
+  readonly view = input('issue');
+  /** Started runs in the order they were created. */
   readonly runs = input<readonly TaskRun[]>([]);
-  readonly projects = input<readonly { id: string; name: string }[]>([]);
+  /** A run is being prepared, so it has its own tab. */
+  readonly drafting = input(false);
+  readonly projects = input<readonly Project[]>([]);
+  readonly folders = input<Readonly<Record<string, string>>>({});
   readonly projectID = input('');
-  readonly assign = output<{ issue: Issue; id: string }>();
+  readonly simulated = input(false);
+  /** Run details are closed and can be opened. */
+  readonly closed = input(false);
+  readonly banner = input<TemplateRef<unknown>>();
+  /** Where the run will work. The context says that the ticket which decides it is still unknown. */
+  readonly setup = input<TemplateRef<unknown>>();
+  readonly thread = input<TemplateRef<unknown>>();
+  readonly reply = input<TemplateRef<unknown>>();
+  readonly side = input<TemplateRef<unknown>>();
+  /** Loads with the first edit, so this file names no class of it. */
+  private readonly form = viewChild<{ validate(): boolean }>('form');
+
+  readonly open = output<string>();
+  readonly stop = output<void>();
+  readonly panel = output<void>();
+  /** The work project of the ticket. An empty value removes it from its project. */
+  readonly assign = output<string>();
+  readonly addProject = output<void>();
+
   readonly initials = initials;
   readonly personTone = personTone;
-  get project() {
-    return this.projects().find((p) => p.id === this.projectID());
+  readonly agentName = agentName;
+
+  /** The full ticket: from this visit once `fresh`, otherwise from an earlier one. */
+  readonly issue = computed(() => this.store.detail(this.ticketId()));
+  readonly fresh = signal(false);
+  readonly failed = signal('');
+  readonly gone = signal('');
+  readonly change = computed(() => this.store.change(this.ticketId()));
+  readonly loading = computed(() => !this.fresh() && !this.failed() && !this.gone());
+
+  /** The most recent facts. A task list row is newer than a ticket from an earlier visit. */
+  readonly head = computed(() => {
+    if (this.gone()) return;
+    const full = this.issue();
+    if (full && this.fresh()) return full;
+    return this.store.issues().find((i) => i.id === this.ticketId()) ?? full;
+  });
+  readonly run = computed(() => this.runs().find((r) => r.id === this.view()));
+  readonly source = computed(
+    () =>
+      this.head()?.source ??
+      this.store.bindings().find((b) => this.ticketId().startsWith(b.id + '.'))?.provider,
+  );
+  readonly tracker = computed(() => {
+    const source = this.source();
+    return source === 'jira' ? 'Jira' : source === 'github' ? 'GitHub' : '';
+  });
+  /** A run keeps the key and title it started with, even without access to its ticket. */
+  private readonly started = computed(() =>
+    splitTitle((this.run() ?? this.runs()[0])?.title ?? ''),
+  );
+  readonly key = computed(() => this.head()?.key || this.started().key);
+  readonly title = computed(() => this.head()?.title || this.started().title);
+  readonly wait = computed(
+    () =>
+      'Loading ' + (this.key() || 'the task') + (this.tracker() ? ' from ' + this.tracker() : ''),
+  );
+  readonly brief = computed(() => briefOf(this.issue()?.description ?? ''));
+  readonly names = computed(() => known[this.source() ?? 'jira']);
+  readonly canEdit = computed(() => this.fresh() && !this.change().busy && !this.change().unknown);
+
+  private current = '';
+  private wanted = '';
+  /** Only the last read may answer. */
+  private reads = 0;
+  /** A change may move the focus only while the person is still where it was sent. */
+  private visit = 0;
+
+  constructor() {
+    effect(() => {
+      const id = this.ticketId();
+      const binding = this.store.bindings().find((b) => id.startsWith(b.id + '.'));
+      const lost = binding ? this.store.denied().includes(binding.id) : this.store.ready();
+      untracked(() => {
+        if (id !== this.current || lost) {
+          this.leave();
+          this.current = id;
+          this.wanted = '';
+          this.reads++;
+          this.reset();
+        }
+        if (lost) this.gone.set(unavailable);
+        else if (binding) void this.read();
+      });
+    });
+    effect(() => {
+      const issue = this.issue();
+      if (issue && this.fresh()) untracked(() => this.follow(issue));
+    });
+    effect(() => {
+      this.view();
+      this.settle();
+      afterNextRender(
+        () =>
+          this.host
+            .querySelector('.studio-runs [aria-selected=true]')
+            ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }),
+        { injector: this.injector },
+      );
+    });
+    inject(DestroyRef).onDestroy(() => this.leave());
   }
-  get statuses() {
-    const issue = this.issue();
-    if (!issue) return [];
+  ngOnInit() {
+    if (!this.store.ready()) void this.store.refresh();
+  }
+
+  private reset() {
+    this.fresh.set(false);
+    this.failed.set('');
+    this.gone.set('');
+  }
+  /** The person has seen the last error, unless they have to act on it. */
+  private leave() {
+    this.visit++;
+    const { error, unknown } = this.store.change(this.current);
+    if (error && !unknown) this.store.mark(this.current, { error: '' });
+  }
+  /** Asks the tracker again, for instance after a failure or an unknown outcome. */
+  reload() {
+    this.store.mark(this.ticketId(), { error: '', unknown: false });
+    this.reset();
+    return this.read();
+  }
+  private async read() {
+    const read = ++this.reads;
+    const id = this.ticketId();
+    try {
+      const issue = await this.store.load(id);
+      if (read !== this.reads) return;
+      this.store.keep(issue);
+      this.failed.set('');
+      this.gone.set('');
+      this.fresh.set(true);
+    } catch (e) {
+      if (read !== this.reads) return;
+      if (lostAccess(e)) this.lose(e);
+      else if (!this.fresh()) this.failed.set(failure(e));
+    }
+  }
+  private lose(e: unknown) {
+    this.store.forget((id) => id === this.ticketId());
+    this.fresh.set(false);
+    this.gone.set(failure(e));
+  }
+  /** Reads a ticket that may have left the screen since its change was sent. */
+  private async latest(id: string) {
+    const issue = await this.store.load(id);
+    this.store.keep(issue);
+    this.show(id);
+    return issue;
+  }
+  /** The kept version is newer than every read so far. */
+  private show(id: string) {
+    if (id !== this.ticketId()) return;
+    this.reads++;
+    this.failed.set('');
+    this.gone.set('');
+    this.fresh.set(true);
+  }
+
+  statuses(i: Issue) {
     const names =
-      issue.source === 'jira' ? ['to do', 'in progress', 'in review', 'done'] : ['open', 'closed'];
+      i.source === 'jira' ? ['to do', 'in progress', 'in review', 'done'] : ['open', 'closed'];
     const index = (s: string) => {
-      const i = names.indexOf(s.toLowerCase());
-      return i === -1 ? 99 : i;
+      const at = names.indexOf(s.toLowerCase());
+      return at === -1 ? 99 : at;
     };
     return [
-      { name: issue.status, id: '' },
-      ...(issue.transitions ?? []).filter((t) => t.name !== issue.status),
+      { name: i.status, id: '' },
+      ...((this.fresh() && i.transitions) || []).filter((t) => t.name !== i.status),
     ].sort((a, b) => index(a.name) - index(b.name));
-  }
-  readonly marks = new Map([
-    ['Claude Desktop', 'claude-desktop.png'],
-    ['Codex', 'codex.png'],
-    ['GitHub Copilot', 'github-copilot.svg'],
-    ['Cursor', 'cursor.png'],
-    ['Antigravity', 'antigravity.png'],
-  ]);
-  agent(value: string) {
-    const key = value.split(' · ')[0];
-    return (
-      [...this.marks.keys()].find(
-        (n) =>
-          n.toLowerCase().replaceAll(' ', '-') === key ||
-          (n === 'GitHub Copilot' && key === 'copilot'),
-      ) ?? key
-    );
   }
   today(value: string) {
     return new Date(value).toDateString() === new Date().toDateString();
@@ -92,86 +273,118 @@ export class Ticket {
       ['Fix versions', i.fixVersions?.join(', ')],
     ].filter(([, v]) => !!v);
   }
-  readonly brief = computed(() => {
-    const text = this.issue()?.description ?? '';
-    const lines = text.split(/\r?\n/);
-    const heading = lines.findIndex((line) =>
-      /^#{0,6}\s*acceptance criteria:?$/i.test(line.trim()),
+
+  /** Focuses a control once it is on the page. Opening another tab can take one more render. */
+  private focus(selector: string, visit = this.visit) {
+    if (visit !== this.visit) return;
+    this.wanted = selector;
+    this.settle();
+  }
+  private settle() {
+    afterNextRender(
+      // A form enables its fields just after it was drawn.
+      () =>
+        queueMicrotask(() => {
+          const target = this.wanted && this.host.querySelector<HTMLElement>(this.wanted);
+          if (!target) return;
+          this.wanted = '';
+          target.focus();
+        }),
+      { injector: this.injector },
     );
-    const criteria = lines.slice(heading + 1).filter((line) => line.trim());
-    if (heading < 0 || !criteria.length || criteria.some((line) => !/^[-*•]\s+/.test(line)))
-      return { text, criteria: [] };
-    return {
-      text: lines.slice(0, heading).join('\n').trimEnd(),
-      criteria: criteria.map((line) => line.slice(1).trim()),
-    };
-  });
-  readonly ticketId = input.required<string>();
-  readonly simulated = input(false);
-  readonly start = output<Issue>();
-  readonly issue = signal<Issue | undefined>(undefined);
-  readonly error = signal('');
-  readonly busy = signal(false);
-  readonly pending = signal('');
-  readonly unknown = signal(false);
-  private revision = 0;
-  constructor() {
-    effect(() => {
-      const id = this.ticketId();
-      const binding = this.store.bindings().find((b) => id.startsWith(b.id + '.'));
-      if (
-        (!binding && this.store.ready()) ||
-        (binding && this.store.denied().includes(binding.id))
-      ) {
-        this.revision++;
-        this.issue.set(undefined);
-        this.error.set('This ticket is no longer available.');
-        return;
-      }
-      if (binding) untracked(() => void this.reload());
-    });
   }
-  ngOnInit() {
-    if (!this.store.ready()) void this.store.refresh();
+  /** Opens the discussion from a run. */
+  showComments() {
+    this.open.emit('issue');
+    this.focus('#comments-heading');
   }
-  async reload() {
-    const rev = ++this.revision;
-    this.error.set('');
-    this.issue.set(undefined);
-    this.unknown.set(false);
-    this.pending.set('');
-    this.busy.set(false);
-    try {
-      const issue = await this.store.load(this.ticketId());
-      if (this.revision === rev) this.issue.set(issue);
-    } catch (e) {
-      if (this.revision === rev) this.error.set(failure(e));
+  /** Continues an edit that is not saved yet, or starts one. */
+  edit(i: Issue) {
+    const draft = this.store.draft(i.id);
+    if (!draft.issue) {
+      draft.issue = new TicketEdit(i);
+      void this.options(draft.issue);
+    }
+    if (this.view() !== 'issue') this.open.emit('issue');
+    this.focus('#summary');
+  }
+  cancel() {
+    delete this.store.draft(this.ticketId()).issue;
+    this.focus('#edit-issue');
+  }
+  /** Keeps unsaved text on the version of the ticket that the page shows. */
+  private follow(issue: Issue) {
+    const draft = this.store.draft(issue.id);
+    const { issue: edit, editing } = draft;
+    if (edit && (edit.follow(issue) || !edit.metadata())) void this.options(edit);
+    if (!editing) return;
+    const { comment, text } = editing;
+    const now = issue.comments?.find((c) => c.id === comment.id);
+    if (now?.revision === comment.revision) return;
+    delete draft.editing;
+    const mine = text !== comment.body && text !== now?.body;
+    if (now)
+      draft.editing = mine
+        ? { comment: now, text, theirs: now.body }
+        : { comment: now, text: now.body };
+    else if (mine) {
+      draft.comment = [draft.comment, text].filter((part) => part.trim()).join('\n\n');
+      this.store.mark(issue.id, {
+        error: `The comment is no longer in ${this.tracker()}. Your version is now in the box for a new comment.`,
+      });
     }
   }
-  edit(i: Issue) {
-    this.store.draft(i.id).issue = {
-      original: i,
-      title: i.title,
-      description: i.description ?? '',
-    };
+  /** Asks what the form can offer. A ticket that changed since it was opened is read again. */
+  private async options(edit: TicketEdit) {
+    await edit.load();
+    const { id, revision } = edit.original();
+    const now = edit.metadata()?.revision;
+    if (now && now !== revision && id === this.ticketId()) void this.read();
   }
   editComment(i: Issue, c: Comment) {
-    if (c.own) this.store.draft(i.id).editing = { comment: c, text: c.body };
+    if (!c.own) return;
+    this.store.draft(i.id).editing = { comment: c, text: c.body };
+    this.focus('#comment');
   }
-  async save(i: Issue) {
+  closeComment(i: Issue, visit = this.visit) {
     const draft = this.store.draft(i.id);
-    if (!draft.issue) return;
-    const { original, title, description } = draft.issue;
-    if (
-      await this.write(original, 'issue.edit', {
-        title,
-        ...(description === (original.description ?? '') ? {} : { description }),
-      })
-    )
-      delete draft.issue;
+    const id = draft.editing?.comment.id;
+    delete draft.editing;
+    const index = this.issue()?.comments?.findIndex((c) => c.id === id) ?? -1;
+    if (index >= 0) this.focus(`[data-edit-comment="${index}"]`, visit);
+  }
+  async save() {
+    const id = this.ticketId();
+    const draft = this.store.draft(id);
+    const { visit } = this;
+    const edit = draft.issue;
+    if (!edit || !this.form()?.validate()) return;
+    if (edit.changes() && !(await this.write(id, () => this.saveEdit(edit)))) return;
+    if (draft.issue === edit) delete draft.issue;
+    this.focus('#edit-issue', visit);
+  }
+  private async saveEdit(edit: TicketEdit) {
+    const save = () => {
+      const { id, revision } = edit.original();
+      return request<Issue>('issue.edit', { id, revision, ...edit.changes() });
+    };
+    const { id, revision } = edit.original();
+    try {
+      return await save();
+    } catch (e) {
+      if (!hasError(e, 'STALE')) throw e;
+      // Somebody else changed the ticket. Only a value that both changed needs a decision.
+      const latest = await this.latest(id);
+      if (latest.revision === revision) throw e;
+      edit.follow(latest);
+      await edit.load();
+      if (edit.clashes().length) return undefined;
+      if (edit.metadata()?.revision !== latest.revision) throw e;
+      return edit.changes() ? save() : latest;
+    }
   }
   keydown(e: KeyboardEvent, i: Issue) {
-    if (e.key === 'Escape') delete this.store.draft(i.id).editing;
+    if (e.key === 'Escape' && this.store.draft(i.id).editing) this.closeComment(i);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
       e.preventDefault();
       void this.comment(i);
@@ -179,47 +392,73 @@ export class Ticket {
   }
   async comment(i: Issue) {
     const draft = this.store.draft(i.id);
-    const editing = draft.editing;
-    const body = editing?.text ?? draft.comment;
+    const { visit } = this;
+    const comment = draft.editing?.comment;
+    const body = draft.editing?.text ?? draft.comment;
     if (!body.trim()) return;
-    if (editing) {
-      if (
-        await this.write(i, 'comment.edit', {
-          comment: editing.comment.id,
-          commentRevision: editing.comment.revision,
-          body,
-        })
-      )
-        delete draft.editing;
-    } else if (await this.write(i, 'comment.create', { body })) draft.comment = '';
+    if (!comment) {
+      if (!(await this.write(i.id, () => this.send(i, 'comment.create', { body })))) return;
+      if (draft.comment === body) draft.comment = '';
+      this.focus('#comment', visit);
+      return;
+    }
+    const { id, revision } = comment;
+    const input = { comment: id, commentRevision: revision, body };
+    const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
+    const change = () => this.send(i, 'comment.edit', input, same);
+    if (body === comment.body || (await this.write(i.id, change))) this.closeComment(i, visit);
   }
   async transition(i: Issue, status: string) {
-    if (!status) return;
-    this.pending.set(i.transitions?.find((t) => t.id === status)?.name ?? '');
-    await this.write(i, 'issue.transition', { status });
-    this.pending.set('');
+    const name = i.transitions?.find((t) => t.id === status)?.name;
+    if (!name) return;
+    const same = (now: Issue) =>
+      now.status === i.status && !!now.transitions?.some((t) => t.id === status);
+    await this.write(i.id, () => this.send(i, 'issue.transition', { status }, same), name);
   }
-  private async write(i: Issue, method: string, input: object) {
-    if (this.busy() || this.unknown()) return false;
-    const rev = this.revision;
-    this.busy.set(true);
-    this.error.set('');
+  /**
+   * Sends a change of the version that the person saw. If somebody else has changed the ticket since then, the
+   * change goes out again as long as what it is about is the same.
+   */
+  private async send(i: Issue, method: string, input: object, same = (_now: Issue) => true) {
+    const change = (revision: string) => request<Issue>(method, { id: i.id, revision, ...input });
     try {
-      const result = await request<Issue>(method, { id: i.id, revision: i.revision, ...input });
-      if (this.revision !== rev || !this.store.visible(result)) return false;
-      this.issue.set(result);
-      this.store.changed();
+      return await change(i.revision);
+    } catch (e) {
+      if (!hasError(e, 'STALE')) throw e;
+      const latest = await this.latest(i.id);
+      if (!same(latest)) throw e;
+      return await change(latest.revision);
+    }
+  }
+  /** Runs one change of a ticket at a time. It resolves to true once the tracker has confirmed it. */
+  private async write(id: string, act: () => Promise<Issue | undefined>, pending = '') {
+    const { busy, unknown } = this.store.change(id);
+    if (busy || unknown) return false;
+    this.store.mark(id, { busy: true, error: '', pending });
+    try {
+      const result = await act();
+      if (!result || !this.store.visible(result)) return false;
+      this.store.saved(result);
+      this.show(id);
       return true;
     } catch (e) {
-      if (this.revision === rev) {
-        const message = failure(e);
-        this.error.set(message);
-        if (hasError(e, 'OUTCOME_UNKNOWN')) this.unknown.set(true);
-        if (hasError(e, 'DENIED', 'AUTH_REQUIRED')) this.issue.set(undefined);
-      }
+      const error = hasError(e, 'STALE')
+        ? 'This ticket changed while you were working. Review it and try again.'
+        : failure(e);
+      this.store.mark(id, { error, unknown: hasError(e, 'OUTCOME_UNKNOWN') });
+      // An account that may not change a ticket can often still read it.
+      if (lostAccess(e)) await this.check(id);
       return false;
     } finally {
-      if (this.revision === rev) this.busy.set(false);
+      this.store.mark(id, { busy: false, pending: '' });
+    }
+  }
+  private async check(id: string) {
+    if (id === this.ticketId()) return this.read();
+    try {
+      this.store.keep(await this.store.load(id));
+    } catch (e) {
+      if (lostAccess(e)) this.store.forget((other) => other === id);
     }
   }
 }

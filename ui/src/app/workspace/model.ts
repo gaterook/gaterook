@@ -24,6 +24,10 @@ export interface Checkout {
   branch: string;
   direct: boolean;
   merged: boolean;
+  /** The branch that received the work. */
+  into?: string;
+  /** The number of the pull request that the run opened. */
+  pull?: number;
 }
 export interface Selection {
   id: string;
@@ -32,12 +36,18 @@ export interface Selection {
   base: string;
   direct: boolean;
   included: boolean;
+  /** Added for this run. The project does not have it. */
+  extra?: boolean;
 }
 export interface Run {
   appAccessRequested?: boolean;
   accountMismatch?: boolean;
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
+  /** The split of `tokens`. Input includes cache reads and writes. */
+  counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
+  /** The last context reading that the agent reported. */
+  usage?: { contextLeft: number; contextSize: number };
   id: string;
   title: string;
   ticket: string;
@@ -122,10 +132,40 @@ export interface Status {
   count: number;
   message: string;
 }
+export interface Question {
+  id: string;
+  title: string;
+  options: string[];
+  /** What the agent says about each option, in the same order. */
+  details?: string[];
+}
+export interface PlanStep {
+  text: string;
+  state: 'pending' | 'current' | 'done';
+}
+/** Something an agent did with a tool that GateRook runs for it. */
+export interface Step {
+  kind: 'read' | 'changed' | 'listed' | 'used';
+  /** A path in the project, or the name of a tool. */
+  name: string;
+}
+export interface Message {
+  /** `You`, `Status`, or the id of the agent that wrote it. */
+  role: string;
+  text: string;
+  time?: string;
+  /** The task text sent along with the first message. */
+  context?: string;
+  /** Names of the attached files. */
+  files?: string[];
+  /** What the agent did before it wrote the text. */
+  steps?: Step[];
+}
 export interface Thread {
   run: Run;
-  messages: { role: string; text: string }[];
-  questions: { id: string; title: string; options: string[] }[] | null;
+  messages: Message[];
+  questions: Question[] | null;
+  plan?: PlanStep[] | null;
 }
 export interface Branches {
   branch: string;
@@ -151,12 +191,12 @@ export interface Attachment {
 export const steps = ['revision', 'behavior', 'regression'];
 export const guides = {
   Dev: [
-    'Confirm the Dev build includes these revisions. Use an isolated test account and sample data.',
-    'Follow the main workflow in the brief. Confirm each expected result.',
+    'Confirm the Dev build includes the reviewed changes.',
+    'Follow the main workflow in the ticket. Confirm each expected result.',
     'Repeat the edge case with isolated inputs. Check for duplicate effects and regressions.',
   ],
   Production: [
-    'Confirm the approved rollout includes these revisions. Use read-only observations.',
+    'Confirm the approved release contains the reviewed changes.',
     'Check existing records for the expected outcome. Do not modify live data.',
     'Compare error rates and duplicate events with the previous release.',
   ],
@@ -181,10 +221,13 @@ export function nextMatch(key: string, index: number, n: number) {
   if (!n) return 0;
   return key === 'Home' ? 0 : key === 'End' ? n - 1 : (index + (key === 'ArrowUp' ? -1 : 1) + n) % n;
 }
-export function createIntent(text: string) {
-  return /^(?:create (?:a )?(?:ticket|issue)|\u0441\u043e\u0437\u0434\u0430\u0439 (?:\u0442\u0438\u043a\u0435\u0442|\u0437\u0430\u0434\u0430\u0447\u0443))(?:\s|:|$)/iu.test(
-    text.trimStart(),
-  );
+/** What follows a request like "create a ticket" at the start of a message. Any other text gives nothing. */
+export function ticketCommand(text: string) {
+  const command =
+    /^(?:create\s+(?:an?\s+)?(?:ticket|issue)|\u0441\u043e\u0437\u0434\u0430(?:\u0439|\u0442\u044c)\s+(?:\u0442\u0438\u043a\u0435\u0442|\u0437\u0430\u0434\u0430\u0447\u0443))(?=$|[\s:,.!\u2013\u2014-])/iu;
+  const input = text.trim();
+  if (!command.test(input)) return undefined;
+  return input.replace(command, '').replace(/^\s*[:,.!\u2013\u2014-]?\s*/, '');
 }
 export function relevant(
   issue: { source: string; scope: string; key: string; title: string; labels?: string[] },

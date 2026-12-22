@@ -140,7 +140,9 @@ export class Core {
               ? 200000
               : method === 'private.agent.install'
                 ? 120000
-                : 45000;
+                : method === 'issue.draft'
+                  ? 130000 // Two minutes for the app to answer and the time to start it.
+                  : 45000;
     this.write({
       id,
       method,

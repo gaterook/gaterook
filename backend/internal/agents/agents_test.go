@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,15 @@ func TestSignedAppServer(t *testing.T) {
 	var thread struct{ Thread struct{ ID string } }
 	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, true)}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
 		t.Error("thread", e)
+	}
+	var once struct {
+		Thread struct {
+			ID        string
+			Ephemeral bool
+		}
+	}
+	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "ephemeral": true}, &once); e != nil || !uuid.MatchString(once.Thread.ID) || !once.Thread.Ephemeral {
+		t.Error("single answer", e)
 	}
 	if e := checkProfile(dir); e != nil {
 		t.Error(e)
@@ -95,22 +105,34 @@ func TestStream(t *testing.T) {
 		`{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"1","delta":"hi"}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
-		`{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"b","tokenUsage":{"total":{"totalTokens":32}}}}`,
-		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes"}]}]}}`,
+		`{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"b","tokenUsage":{"total":{"totalTokens":32},"last":{"totalTokens":20},"modelContextWindow":100}}}`,
+		`{"method":"turn/plan/updated","params":{"threadId":"other","turnId":"b","plan":[{"step":"omit","status":"pending"}]}}`,
+		`{"method":"turn/plan/updated","params":{"threadId":"a","turnId":"b","explanation":null,"plan":[{"step":"Read","status":"completed"},{"step":"Change","status":"inProgress"},{"step":" ","status":"pending"},{"step":"Test","status":"unknown"}]}}`,
+		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes","description":"Use the new parser."},{"label":"No"}]}]}}`,
 		`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`,
 	}, "\n")
 	out := new(output)
 	s := session{in: out, out: bufio.NewScanner(strings.NewReader(data))}
 	msg := ""
-	var tokens int64
+	var tokens, used, window int64
+	var plan []PlanStep
 	err := s.stream(t.Context(), Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
-		if len(qs) != 1 || qs[0].Title != "Choose" || qs[0].Options[0] != "Yes" {
+		if len(qs) != 1 || qs[0].Title != "Choose" || !slices.Equal(qs[0].Options, []string{"Yes", "No"}) || !slices.Equal(qs[0].Details, []string{"Use the new parser.", ""}) {
 			t.Fatalf("question %v", qs)
 		}
 		return map[string]string{"foo": "Yes"}, nil
-	}}, nil, "a", "b", func(ev Event) { msg += ev.Text; tokens += ev.TotalTokens })
-	if err != nil || msg != "hi!" || tokens != 32 || !strings.Contains(out.String(), `"answers":["Yes"]`) {
-		t.Fatal(msg, tokens, out.String(), err)
+	}}, nil, "a", "b", func(ev Event) {
+		msg += ev.Text
+		tokens += ev.TotalTokens
+		used += ev.ContextUsed
+		window += ev.ContextWindow
+		plan = append(plan, ev.Plan...)
+	})
+	if err != nil || msg != "hi!" || tokens != 32 || used != 20 || window != 100 || !strings.Contains(out.String(), `"answers":["Yes"]`) {
+		t.Fatal(msg, tokens, used, window, out.String(), err)
+	}
+	if !slices.Equal(plan, []PlanStep{{"Read", "done"}, {"Change", "current"}, {"Test", "pending"}}) {
+		t.Fatal(plan)
 	}
 }
 func TestDeniedCapabilities(t *testing.T) {
@@ -332,5 +354,48 @@ func TestWindowInputArguments(t *testing.T) {
 		if ParseBrowserAction(tool, []byte(raw)).Action != "" {
 			t.Fatal("accepted malformed window input", raw)
 		}
+	}
+}
+
+type echo struct{}
+
+func (echo) Call(_ context.Context, name string, _ json.RawMessage) (string, error) {
+	if name == "call_tool" {
+		return "", errors.New("Needs approval in GRAI.")
+	}
+	return "private result", nil
+}
+
+func TestToolsReportFinishedWorkWithoutItsContents(t *testing.T) {
+	dir := temp(t)
+	if err := os.WriteFile(filepath.Join(dir, "app.ts"), []byte("private text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var done []Step
+	req := Request{Mode: "manual", Services: echo{}, did: func(s Step) { done = append(done, s) }}
+	call := func(tool, args string) {
+		invokeTool(t.Context(), req, roots{root}, tool, json.RawMessage(args))
+	}
+	call("workspace_list", `{"root":0,"path":"."}`)
+	call("workspace_read", `{"root":0,"path":"app.ts"}`)
+	call("call_read_tool", `{"connection":"orders-db","tool":"sql_query","arguments":{"sql":"select secret"}}`)
+	want := []Step{{"listed", ".", 0}, {"read", "app.ts", 0}, {"used", "sql_query", 0}}
+	if !slices.Equal(done, want) {
+		t.Fatal(done)
+	}
+	// Refused, failed and unfinished calls are not work, and neither is looking things up.
+	call("workspace_read", `{"root":0,"path":".env"}`)
+	call("workspace_read", `{"root":4,"path":"app.ts"}`)
+	call("workspace_write", `{"root":0,"path":"app.ts","text":"new","revision":"new"}`)
+	call("call_tool", `{"connection":"orders-db","tool":"sql_execute","arguments":{}}`)
+	call("call_read_tool", `{"connection":"orders-db","tool":"<b>spoofed</b> name","arguments":{}}`)
+	call("list_connections", `{}`)
+	if !slices.Equal(done, want) {
+		t.Fatal(done)
 	}
 }

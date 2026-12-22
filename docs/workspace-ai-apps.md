@@ -40,6 +40,12 @@ GateRook saves the list of models and their settings in the encrypted workspace 
 
 The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
 
+## Draft a ticket
+
+In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.
+
+The app receives only the words of your request and your answer. It gets no project folders, files, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Cancel** or disconnecting the app stops it. Codex and Claude Code keep no conversation for a draft. Cursor, Antigravity and GitHub Copilot can keep the request in the private profile that GateRook gives them.
+
 ## Local accounts on macOS
 
 - GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.

@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
-import { AccessBanner, BrowserSettings, WorkspaceBrowser } from './browser';
+import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
 
 const state = {
   enabled: true,
@@ -286,5 +286,222 @@ describe('Workspace browser', () => {
     }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
+  });
+
+  it('keeps the page of a closed browser one click away, for the run on screen only', async () => {
+    const pages: Record<string, object> = {
+      r1: { current: 'b', tabs: [{ id: 'b', title: 'Refund RF-2048' }], address: 'https://example.org/r' },
+      r2: { closed: true },
+    };
+    const call = vi.fn(async (_name: string, { runId }: { runId: string }) => ({ value: pages[runId] }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(WebPeek);
+    const show = vi.fn();
+    f.componentInstance.show.subscribe(show);
+    f.componentRef.setInput('runId', 'r1');
+    const settled = (check: () => void) =>
+      vi.waitFor(() => {
+        f.detectChanges();
+        check();
+      });
+    const card = () => f.nativeElement.querySelector('button');
+    await settled(() => expect(card()?.textContent).toContain('Refund RF-2048'));
+    expect(card().textContent).toContain('Browser · example.org');
+    card().click();
+    expect(show).toHaveBeenCalledOnce();
+    // An agent opened another page in the meantime.
+    pages['r1'] = { ...pages['r1'], failed: true };
+    f.componentRef.setInput('revision', 2);
+    await settled(() => expect(card()?.textContent).toContain('Page unavailable'));
+    f.componentRef.setInput('runId', 'r2');
+    await settled(() => expect(card()).toBeNull());
+    expect(call.mock.calls.every(([name]) => name === 'status')).toBe(true);
+  });
+
+  describe('beside a conversation', () => {
+    const tabs = [
+      { id: 'one', title: 'Orders' },
+      { id: 'two', title: 'Refunds' },
+    ];
+    const page = (over: object = {}) => ({ current: 'one', tabs, address: 'https://example.org/', ...over });
+    let reply: object;
+    let call: ReturnType<typeof vi.fn<(name: string, data: object) => Promise<{ value: object }>>>;
+    beforeEach(() => {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      reply = page();
+      call = vi.fn(async () => ({ value: reply }));
+      vi.stubGlobal('workspaceBrowser', call);
+    });
+    afterEach(() => document.querySelectorAll('.beside').forEach((el) => el.remove()));
+    function beside<T extends HTMLElement>(el: T) {
+      el.classList.add('beside');
+      document.body.append(el);
+      return el;
+    }
+    function show(runId = 'r1') {
+      const f = TestBed.createComponent(WorkspaceBrowser);
+      const pane = beside(document.createElement('div')).appendChild(document.createElement('aside'));
+      pane.append(f.nativeElement);
+      f.componentRef.setInput('runId', runId);
+      f.detectChanges();
+      return f;
+    }
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+
+    it('comes back as wide as it was, with the page size of each run', () => {
+      const first = show();
+      first.componentInstance.resize(60);
+      first.nativeElement.querySelector('[data-web="size"]').click();
+      expect(first.componentInstance.phone()).toBe(true);
+      first.destroy();
+      const again = show();
+      expect(again.componentInstance.split()).toBe(60);
+      expect(again.componentInstance.phone()).toBe(true);
+      again.destroy();
+      const other = show('r2');
+      expect(other.componentInstance.split()).toBe(60);
+      expect(other.componentInstance.phone()).toBe(false);
+      other.destroy();
+    });
+
+    it('moves the focus only for what the person does inside it', async () => {
+      const prompt = beside(document.createElement('textarea'));
+      prompt.focus();
+      const f = show();
+      const pane = f.componentInstance;
+      reply = page({ current: 'two', address: '' });
+      await pane.action('show', { x: 1, y: 60, width: 300, height: 300 });
+      await frame();
+      expect(document.activeElement).toBe(prompt);
+      f.detectChanges();
+      reply = page();
+      f.nativeElement.querySelector('[aria-label="Close Refunds"]').focus();
+      await pane.action('close', { tab: 'two' });
+      f.detectChanges();
+      await frame();
+      expect((document.activeElement as HTMLElement).title).toBe('Orders');
+      f.nativeElement.querySelector('[data-web="new"]').focus();
+      reply = page({ current: 'three', tabs: [...tabs, { id: 'three', title: 'New tab' }], address: '' });
+      await pane.action('new');
+      f.detectChanges();
+      await frame();
+      expect(document.activeElement?.id).toBe('web-url');
+      f.destroy();
+    });
+
+    it('stops a selection with Escape from the message box, except under a dialog', async () => {
+      const f = show();
+      reply = page({ selecting: true });
+      await f.componentInstance.action('select');
+      call.mockClear();
+      const escape = () => {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const dialog = beside(document.createElement('dialog'));
+      dialog.setAttribute('open', '');
+      expect(escape()).toBe(false);
+      dialog.remove();
+      reply = page();
+      expect(escape()).toBe(true);
+      await vi.waitFor(() => expect(f.componentInstance.state()?.selecting).toBeFalsy());
+      expect(call).toHaveBeenCalledWith('select', { runId: 'r1' });
+      expect(escape()).toBe(false);
+      f.destroy();
+    });
+
+    it('imports cookies over the conversation, with the site in front first', async () => {
+      const answers: Record<string, unknown> = {
+        profiles: state,
+        sites,
+        settings: state,
+        import: { sites: 2, cookies: 2, storage: 4, storageError: null, unreadable: 0 },
+        shareState: null,
+      };
+      // The person closes the question that the desktop asks before this step.
+      let refused = '';
+      const desktop = vi.fn(async (name: string) =>
+        name === refused ? { error: 'CANCELLED' } : { value: name in answers ? answers[name] : reply },
+      );
+      vi.stubGlobal('workspaceBrowser', desktop);
+      reply = page({ address: 'https://app.second.example/orders' });
+      const f = show();
+      const shell = f.nativeElement.closest('.beside');
+      shell.classList.add('gw-shell');
+      const pane = f.componentInstance;
+      const settings = vi.fn();
+      pane.settings.subscribe(settings);
+      const settled = (check: () => void) =>
+        vi.waitFor(() => {
+          f.detectChanges();
+          check();
+        });
+      const idle = () => settled(() => expect(pane.importer().busy()).toBe(false));
+      const notice = () => f.nativeElement.querySelector('.studio-web-notice');
+      const dialog = () => shell.querySelector(':scope > dialog[open]');
+      await pane.action('show', { x: 1, y: 60, width: 300, height: 300 });
+      refused = 'profiles';
+      f.nativeElement.querySelector('.studio-web-bottom [data-web="import"]').click();
+      await idle();
+      expect(desktop).toHaveBeenLastCalledWith('profiles', {});
+      expect([notice(), dialog()]).toEqual([null, null]);
+      refused = '';
+      pane.showOptions();
+      dialog().querySelector('.gw-toolbar button').click();
+      await settled(() => expect(dialog()?.textContent).toContain('Browser profile'));
+      expect(pane.options().element.open).toBe(false);
+      const select = dialog().querySelector('select');
+      select.value = 'example';
+      select.dispatchEvent(new Event('change'));
+      await settled(() => expect(dialog().querySelectorAll('#signin-sites li')).toHaveLength(3));
+      expect(dialog().querySelector('#signin-sites li').textContent).toMatch(/second\.example\s*Current site/);
+      const press = async () => {
+        dialog().querySelector('.gw-btn--primary').click();
+        await idle();
+      };
+      await press();
+      refused = 'import';
+      await press();
+      expect(dialog().querySelector('[role="alert"]')).toBeNull();
+      refused = '';
+      await pane.importer().act('sites');
+      f.detectChanges();
+      await press();
+      await press();
+      expect(dialog()).toBeNull();
+      expect(notice().textContent).toContain('Imported 2 sites, 2 cookies and 4 storage items.');
+      expect(notice().getAttribute('role')).toBe('status');
+      notice().querySelector('button').click();
+      f.detectChanges();
+      expect(notice()).toBeNull();
+      expect(settings).not.toHaveBeenCalled();
+      f.destroy();
+      expect(shell.querySelector('dialog')).toBeNull();
+    });
+
+    it('names the source of an imported sign-in and gives way when browsers are off', async () => {
+      const f = show();
+      reply = page({ imported: 'Example · Work' });
+      await f.componentInstance.action('reload');
+      f.detectChanges();
+      const options = () => f.nativeElement.querySelector('dialog[aria-labelledby="browser-options-title"]');
+      expect(options().textContent).toContain('Imported sign-in · Example · Work');
+      const off = vi.fn();
+      f.componentInstance.off.subscribe(off);
+      reply = { off: true };
+      await f.componentInstance.action('reload');
+      expect(off).toHaveBeenCalledOnce();
+      call.mockClear();
+      await f.componentInstance.action('reload');
+      expect(call).not.toHaveBeenCalled();
+      f.destroy();
+    });
   });
 });

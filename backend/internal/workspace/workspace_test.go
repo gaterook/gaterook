@@ -3,11 +3,15 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/appversion"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 func TestSnapshotApplicationVersion(t *testing.T) {
@@ -88,6 +92,24 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 			t.Fatalf("%s permitted an unknown repository", method)
 		}
 	}
+	// The developer gave this folder to one run. That is no permission to index it.
+	loose, _ := setupRepository(t)
+	added, err = s.Handle(ctx, "repository.pick", encodeRun(t, map[string]string{"path": loose}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = added.(map[string]string)["id"]
+	if path, err := s.Handle(ctx, "private.repository.path", encodeRun(t, map[string]string{"id": id})); err != nil || path != loose {
+		t.Fatal(path, err)
+	}
+	for method, input := range map[string]any{
+		"repository.index":  map[string]any{"id": id, "enabled": true},
+		"repository.search": map[string]any{"id": id, "query": ""},
+	} {
+		if _, err := s.Handle(ctx, method, encodeRun(t, input)); !errors.Is(err, denied) {
+			t.Fatal(method, err)
+		}
+	}
 }
 
 func TestDraftOwnershipAndRestart(t *testing.T) {
@@ -136,6 +158,83 @@ func TestDraftOwnershipAndRestart(t *testing.T) {
 	}
 	if _, e = s.Handle(ctx, "run.answer", []byte(`{"id":"run-a","revision":7,"answers":{"consent-expired":"Approve"}}`)); e == nil {
 		t.Fatal("reused stale approval")
+	}
+}
+
+func TestTaskDraftsStayWithTheirTicket(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	list := []trackers.Binding{
+		{Account: trackers.Account{ID: "jira", Provider: "jira", Scopes: []string{"PAY"}}, Containers: map[string]string{"PAY": "100"}},
+		{Account: trackers.Account{ID: "waiting", Provider: "jira", Scopes: []string{"PAY"}, Pending: true}, Containers: map[string]string{"PAY": "100"}},
+	}
+	if err := s.DB.Put("bindings", 0, list); err != nil {
+		t.Fatal(err)
+	}
+	save := func(id string, d draft) (any, error) {
+		return s.Handle(ctx, "draft.save", encodeRun(t, map[string]any{"id": id, "draft": d}))
+	}
+	const ticket = "jira.100.7.7"
+	for _, id := range []string{"", "launch", "jira", "jira.100.7", "jira.100.7.7.7", "jira.200.7.7", "jira.100.x.7", "other.100.7.7", "waiting.100.7.7", "../jira.100.7.7"} {
+		if _, err := save("task/"+id, draft{Ticket: id, Text: "unowned"}); err == nil {
+			t.Fatal("accepted a draft for an unknown ticket", id)
+		}
+	}
+	if _, err := save("task/"+ticket, draft{Ticket: "jira.100.8.8", Text: "another ticket"}); err == nil {
+		t.Fatal("accepted a draft that names another ticket")
+	}
+	if rev, err := save("task/"+ticket, draft{Ticket: ticket, Text: "keep the retry"}); err != nil || rev != int64(1) {
+		t.Fatal(rev, err)
+	}
+	if _, err := save("task/"+ticket, draft{Ticket: ticket, Text: "outdated"}); !errors.Is(err, stale) {
+		t.Fatal("replaced a newer draft", err)
+	}
+	if rev, err := save("launch", draft{Text: "a separate question"}); err != nil || rev != int64(1) {
+		t.Fatal(rev, err)
+	}
+	// Every snapshot carries the drafts, so their total size is limited.
+	large := strings.Repeat("a", 10000)
+	var err error
+	for i := 10; i < 200 && err == nil; i++ {
+		id := fmt.Sprintf("jira.100.%d.%d", i, i)
+		_, err = save("task/"+id, draft{Ticket: id, Text: large})
+	}
+	if err == nil || err.Error() != "LIMIT" {
+		t.Fatal("unlimited task drafts", err)
+	}
+	st, _, err := s.read()
+	if err != nil || st.Drafts["task/"+ticket].Text != "keep the retry" || st.Drafts["launch"].Text != "a separate question" {
+		t.Fatal("a refused draft changed another", err)
+	}
+	if n := len(encodeRun(t, st.Drafts)); n > ipc.Limit/2 {
+		t.Fatal("task drafts do not fit in a snapshot", n)
+	}
+	// The choices beside the text take the same space.
+	const full = "jira.100.9.9"
+	if _, err = save("task/"+full, draft{Ticket: full, Text: "a", Model: strings.Repeat("m", 50_000)}); err == nil || err.Error() != "LIMIT" {
+		t.Fatal("a draft hides its size", err)
+	}
+	// Clearing the text removes the record. The next save starts again.
+	if rev, err := save("task/"+ticket, draft{Ticket: ticket, Text: "  ", Revision: 1}); err != nil || rev != int64(0) {
+		t.Fatal(rev, err)
+	}
+	if st, _, err = s.read(); err != nil || st.Drafts["task/"+ticket].Revision != 0 || len(st.Drafts) < 3 {
+		t.Fatal("empty draft retained", err)
+	}
+	// Drafts of a disconnected account do not hold the shared limit.
+	n, err := s.DB.Get("bindings", &list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = []trackers.Binding{{Account: trackers.Account{ID: "next", Provider: "jira", Scopes: []string{"OPS"}}, Containers: map[string]string{"OPS": "300"}}}
+	if err := s.DB.Put("bindings", n, list); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := save("task/next.300.1.1", draft{Ticket: "next.300.1.1", Text: large}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, err = s.read(); err != nil || len(st.Drafts) != 2 {
+		t.Fatal("kept drafts of a removed account", len(st.Drafts), err)
 	}
 }
 
