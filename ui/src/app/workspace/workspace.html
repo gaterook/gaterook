@@ -36,6 +36,7 @@
         aria-keyshortcuts="Meta+K Control+K"
         aria-haspopup="dialog"
         aria-label="Search workspace"
+        title="Search workspace (⌘K)"
         (click)="open('Search workspace')"
         ><svg lucideIcon="search" class="gw-icon"></svg><span>Search</span><kbd class="gw-btn__kbd">⌘K</kbd></button
       >
@@ -43,6 +44,8 @@
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
         aria-label="Notifications"
+        title="Notifications"
+        aria-haspopup="dialog"
         data-action="inbox"
         (click)="open('Notifications')"
         ><svg lucideIcon="bell" class="gw-icon"></svg
@@ -51,6 +54,7 @@
         class="gw-btn gw-btn--ghost gw-btn--icon"
         data-action="appearance"
         aria-label="Appearance"
+        title="Appearance"
         (click)="page === 'welcome' ? theme.toggle() : go('settings/general')"
         ><svg lucideIcon="sun-moon" class="gw-icon"></svg
       ></button>
@@ -113,8 +117,8 @@
                 @if ($first) {
                   <kbd class="gw-btn__kbd">⌥⌘N</kbd>
                 }
-                @if (item[0] === 'tasks' && attention) {
-                  <span class="gw-nav__counter gw-counter">{{ attention }}</span>
+                @if (item[0] === 'tasks' && waiting.length; as count) {
+                  <span class="gw-nav__counter gw-counter">{{ count }}</span>
                 }
               </a></li
             >
@@ -228,11 +232,17 @@
       ></nav
     >
     <div class="gw-sidebar__account"
-      ><button class="gw-sidebar__account-button" aria-label="Account" data-action="account" (click)="open('Account')"
-        ><span class="gw-avatar">{{ state?.identity?.initials || 'GR' }}</span
+      ><button
+        type="button"
+        class="gw-sidebar__account-button"
+        [attr.aria-label]="'Account: ' + person.name + ' ' + person.workspace"
+        aria-haspopup="dialog"
+        data-action="account"
+        (click)="open('Account')"
+        ><span class="gw-avatar" aria-hidden="true">{{ letters }}</span
         ><span class="gw-sidebar__account-text"
-          ><span class="gw-sidebar__account-name">{{ state?.identity?.name || 'Local workspace' }}</span
-          ><span class="gw-sidebar__account-detail">{{ state?.identity?.workspace || 'This computer' }}</span></span
+          ><span class="gw-sidebar__account-name">{{ person.name }}</span
+          ><span class="gw-sidebar__account-detail">{{ person.workspace }}</span></span
         ><svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg></button
     ></div>
   </div>
@@ -1033,8 +1043,8 @@
                 This replaces the current unsent chat draft.
               }
               @case ('Notifications') {
-                @for (r of waiting; track r.id) {
-                  <button class="gw-btn" (click)="go('chat/' + r.id)">{{ r.title }}</button>
+                @for (task of waiting; track task.path) {
+                  <a class="gw-link" [href]="'#' + task.path" (click)="close()">{{ task.title }}</a>
                 } @empty {
                   No tasks need you.
                 }
@@ -1043,17 +1053,12 @@
                 <dl class="gw-kv"
                   ><div class="gw-kv__row"
                     ><dt class="gw-kv__key">Workspace</dt
-                    ><dd class="gw-kv__value">{{ state?.identity?.workspace || 'This computer' }}</dd></div
+                    ><dd class="gw-kv__value">{{ person.workspace }}</dd></div
                   ><div class="gw-kv__row"
                     ><dt class="gw-kv__key">Account</dt
-                    ><dd class="gw-kv__value">{{
-                      state?.identity?.account || 'Current operating system user'
-                    }}</dd></div
+                    ><dd class="gw-kv__value">{{ person.account }}</dd></div
                   ></dl
                 >
-                @for (b of tickets.bindings(); track b.id) {
-                  <p>{{ b.provider }} · {{ b.account }}</p>
-                }
                 <a class="gw-btn gw-btn--sm" href="#settings" (click)="close()">Workspace settings</a>
               }
               @case ('Task browsers are off') {

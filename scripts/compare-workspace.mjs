@@ -148,7 +148,6 @@ try {
             migration: { present: false },
             identity: {
               name: 'Alex Morgan',
-              initials: 'AM',
               workspace: 'Acme',
               account: 'alex@acme.example',
             },

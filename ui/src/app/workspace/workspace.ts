@@ -25,6 +25,7 @@ import { GwToasts, Toasts } from '../kit/toast';
 import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
 import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
+import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { AddContext } from './add-context';
@@ -343,6 +344,13 @@ export class Workspace {
         this.followTicket();
         if (this.page === 'task') document.title = this.title() + ' · GateRook';
       });
+    });
+    // A connected or disconnected account changes whose workspace this is. The first list comes with the start.
+    let listed = false;
+    effect(() => {
+      this.tickets.bindings();
+      if (listed) untracked(() => void this.poll());
+      listed = this.tickets.ready();
     });
     void this.boot();
     const refresh = window.setInterval(() => {
@@ -1077,13 +1085,23 @@ export class Workspace {
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
   }
+  /** The tasks that wait for the person. Each is there once and leads to its latest run that asks. */
   get waiting() {
-    return this.list.filter(
-      (r) => r.status === 'Needs you' && (!r.ticket || this.tickets.issues().some((i) => i.id === r.ticket)),
-    );
+    const runs = this.list.filter((r) => r.ticket && r.status === 'Needs you');
+    if (!runs.length) return [];
+    return this.tickets.issues().flatMap((issue) => {
+      const run = runs.find((r) => r.ticket === issue.id);
+      return run ? [{ path: runPath(run), title: issue.key + ' · ' + issue.title }] : [];
+    });
   }
-  get attention() {
-    return new Set(this.waiting.map((r) => r.ticket).filter(Boolean)).size;
+  /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
+  get person() {
+    const { identity } = this.state ?? {};
+    return identity ?? { name: 'Local workspace', workspace: 'This computer', account: 'Current operating system user' };
+  }
+  get letters() {
+    const { identity } = this.state ?? {};
+    return identity ? initials(identity.name.replace('@', '')) : 'GR';
   }
   get recent() {
     const chats = this.list.filter((r) => !r.ticket);
@@ -1472,7 +1490,7 @@ export class Workspace {
     this.editing = undefined;
   }
   get dialogTitle() {
-    if (this.dialog === 'Account') return this.state?.identity?.name || 'Local workspace';
+    if (this.dialog === 'Account') return this.person.name;
     if (this.dialog === 'New chat') return `Start a new chat in ${this.project?.name}?`;
     if (this.dialog === 'Disconnect app') return `Disconnect ${this.leaving?.name}?`;
     return this.dialog;

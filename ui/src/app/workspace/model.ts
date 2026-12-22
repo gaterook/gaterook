@@ -126,7 +126,8 @@ export interface Snapshot {
   cachedModels?: Agent[];
   indexed?: Record<string, boolean>;
   capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
-  identity?: { name: string; initials: string; workspace: string; account?: string };
+  /** Who works here, as the connected ticket system names them. */
+  identity?: { name: string; workspace: string; account: string };
   started: boolean;
   projects: Project[];
   assignments: Record<string, string>;

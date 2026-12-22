@@ -203,6 +203,35 @@ const views = {
     press: "Disconnect Codex",
     opens: "dialog[open] .gw-btn--primary",
   },
+  "search-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "#workspace-search",
+    opens: "dialog[open] [role=option]",
+  },
+  "search-results-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "#workspace-search",
+    opens: "dialog[open] [role=option]",
+    type: "refund",
+  },
+  "notifications-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "[data-action=inbox]",
+    opens: "dialog[open] .gw-link",
+  },
+  "account-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "[data-action=account]",
+    opens: "dialog[open] .gw-kv",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
@@ -581,11 +610,8 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       capabilities: { browserAuth: true, simulated: true, serviceCount: 100 },
       identity: {
         name: owner.name,
-        initials: owner.name
-          .split(" ")
-          .map((w) => w[0])
-          .join(""),
         workspace: "Acme",
+        account: "alex@acme.example",
       },
       runs,
       accounts,
@@ -1073,6 +1099,16 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
+      }),
+    );
+  }
+  // The name of a button can be out of sight in a narrow window.
+  if (view.click) {
+    await Promise.all(
+      [reference, app].map(async (page) => {
+        await page.locator(view.click).click({ timeout: 5000 });
+        await page.waitForSelector(view.opens, { timeout: 5000 });
+        if (view.type) await page.keyboard.type(view.type);
       }),
     );
   }

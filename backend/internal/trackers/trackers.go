@@ -45,15 +45,17 @@ type Account struct {
 	Truncated  bool              `json:"truncated,omitempty"`
 }
 
-// Binding is private to the encrypted profile. Only Account can cross the UI boundary.
+// Binding is private to the encrypted profile. Only Account and Person can cross the UI boundary.
 type Binding struct {
 	Imported bool
 	Account
 	Principal, Email, Token string
-	CloudID, RefreshToken   string
-	ExpiresAt               time.Time
-	JiraWriteGranted        bool
-	Containers              map[string]string
+	// Address is what the site calls the e-mail address of the account. It takes no part in a request.
+	Address               string
+	CloudID, RefreshToken string
+	ExpiresAt             time.Time
+	JiraWriteGranted      bool
+	Containers            map[string]string
 }
 
 type Result struct {
@@ -635,7 +637,10 @@ func (c *client) verify() error {
 }
 
 func (c *client) verifyAccount() error {
-	var me person
+	var me struct {
+		person
+		EmailAddress string
+	}
 	path := "/user"
 	if c.Provider == "jira" {
 		path = "/rest/api/3/myself"
@@ -654,6 +659,10 @@ func (c *client) verifyAccount() error {
 	}
 	c.Principal = id
 	c.Account.Account = me.name("")
+	c.Address = ""
+	if c.Provider == "jira" && c.safeAddress(me.EmailAddress) {
+		c.Address = me.EmailAddress
+	}
 	c.Checked = time.Now().UTC()
 	return nil
 }

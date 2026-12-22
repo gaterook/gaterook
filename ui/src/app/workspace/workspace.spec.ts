@@ -1120,6 +1120,96 @@ describe('Workspace', () => {
     expect(host.querySelector('#ai-apps [role="alert"]')?.textContent).toContain('Some apps could not be checked.');
     host.remove();
   });
+  it('names the person of the connected account, and nobody without one', async () => {
+    const binding = { id: 'b', provider: 'jira', host: 'acme.atlassian.net', account: 'Alex Morgan', scopes: ['PAY'],
+      checked: 'today', pending: false };
+    const person = { name: 'Alex Morgan', workspace: 'acme', account: 'alex@acme.example' };
+    let bindings: object[] = [];
+    const read = vi.fn(async () => ({ value: { ...snapshot, ...(bindings.length ? { identity: person } : {}) } }));
+    window.workspace!['workspace.snapshot'] = read;
+    window.workspace!['integration.status'] = async () => ({ value: bindings });
+    window.workspace!['issue.list'] = async () => ({ value: { issues: [], partial: false } });
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host = fixture.nativeElement as HTMLElement;
+    document.body.append(host);
+    const button = () => host.querySelector<HTMLButtonElement>('[data-action="account"]')!;
+    const shown = () => host.querySelector('dialog[open]')!;
+    const rows = () => Array.from(shown().querySelectorAll('.gw-kv__value'), (value) => value.textContent!.trim());
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.tickets.ready()).toBe(true);
+      expect(button().getAttribute('aria-label')).toBe('Account: Local workspace This computer');
+    });
+    expect(button().querySelector('.gw-avatar')?.textContent).toBe('GR');
+    const reads = read.mock.calls.length;
+    bindings = [binding];
+    await root.tickets.refresh();
+    // The names come from the core as soon as the account is there.
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(button().textContent).toContain('Alex Morgan');
+    });
+    expect(read.mock.calls.length).toBe(reads + 1);
+    expect(button().getAttribute('aria-label')).toBe('Account: Alex Morgan acme');
+    expect(button().querySelector('.gw-avatar')?.textContent).toBe('AM');
+    button().click();
+    fixture.detectChanges();
+    expect(shown().querySelector('h2')?.textContent).toBe('Alex Morgan');
+    expect(rows()).toEqual(['acme', 'alex@acme.example']);
+    expect(shown().querySelector('.studio-form a')?.getAttribute('href')).toBe('#settings');
+    shown().querySelector<HTMLButtonElement>('.gw-dialog__footer .gw-btn')!.click();
+    bindings = [];
+    await root.tickets.refresh();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(button().textContent).toContain('Local workspace');
+    });
+    host.remove();
+  });
+  it('lists every task that waits once, and leads to the run that asks', async () => {
+    const issue = { id: 'b.1', source: 'jira', scope: 'PAY', key: 'PAY-311', title: 'Retry the webhooks', status: 'To do',
+      type: 'Task', phase: 'todo', revision: '1' };
+    window.workspace!['integration.status'] = async () => ({
+      value: [{ id: 'b', provider: 'jira', host: 'acme.atlassian.net', account: 'Alex Morgan', scopes: ['PAY'], checked: 'today',
+        pending: false }],
+    });
+    window.workspace!['issue.list'] = async () => ({ value: { issues: [issue], partial: false } });
+    const waiting = { ...blank(), title: 'PAY-311 · An older title', ticket: issue.id, linked: '', project: '', agent: 'codex',
+      status: 'Needs you', revision: 1, branch: '', base: '', repository: '', tokens: 0 } as unknown as Run;
+    snapshot.runs = [
+      { ...waiting, id: 'r1', updated: '2026-01-01T00:00:00Z' },
+      { ...waiting, id: 'r2', updated: '2026-01-03T00:00:00Z' },
+      { ...waiting, id: 'r3', updated: '2026-01-04T00:00:00Z', status: 'In review' },
+      { ...waiting, id: 'r4', updated: '2026-01-02T00:00:00Z', ticket: '', title: 'Webhooks fail at night' },
+      { ...waiting, id: 'r5', updated: '2026-01-05T00:00:00Z', ticket: 'b.2', title: 'PAY-9 · Out of reach' },
+    ];
+    window.workspace!['run.items'] = async () => ({ value: { run: snapshot.runs[1], messages: [], questions: [], plan: null } });
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host = fixture.nativeElement as HTMLElement;
+    document.body.append(host);
+    const links = () => Array.from(host.querySelectorAll<HTMLAnchorElement>('dialog[open] .studio-form a'));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('#task-count, .gw-nav__item .gw-counter')?.textContent?.trim()).toBe('1');
+    });
+    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
+    fixture.detectChanges();
+    // A chat waits on its own page, and a ticket out of reach has no page.
+    expect(links().map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['PAY-311 · Retry the webhooks', '#task/b.1/r2'],
+    ]);
+    links()[0].click();
+    expect(root.dialog).toBe('');
+    await vi.waitFor(() => expect(root.run?.id).toBe('r2'));
+    snapshot.runs = [];
+    await root.poll();
+    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
+    fixture.detectChanges();
+    expect(host.querySelector('dialog[open] .studio-form')?.textContent?.trim()).toBe('No tasks need you.');
+    host.remove();
+  });
   it('asks before it disconnects an app, and needs no other scan for it', async () => {
     history.replaceState(null, '', '#settings/apps');
     snapshot.connected = { cursor: true, 'claude-desktop': true };

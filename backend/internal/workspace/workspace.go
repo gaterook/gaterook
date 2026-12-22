@@ -537,6 +537,13 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		snap["migration"] = result
 		snap["indexed"] = s.indexStatus(st)
 		snap["savedEfforts"] = s.savedEfforts(st)
+		var bindings []trackers.Binding
+		// The workspace opens without a name as well.
+		if _, err := s.DB.Get("bindings", &bindings); err == nil {
+			if person := trackers.Owner(bindings); person != nil {
+				snap["identity"] = person
+			}
+		}
 		if req.IncludeModels {
 			s.addModelPreviews(snap, st)
 		}

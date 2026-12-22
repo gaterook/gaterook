@@ -75,7 +75,7 @@ func TestJiraMultiSiteSelectionAndRevocation(t *testing.T) {
 			}
 			return ok(testSites)
 		case "/ex/jira/first/rest/api/3/myself", "/ex/jira/second/rest/api/3/myself":
-			return ok(`{"accountId":"owner:42","displayName":"Demo"}`)
+			return ok(`{"accountId":"owner:42","displayName":"Demo","emailAddress":"demo@example.org"}`)
 		case "/ex/jira/first/rest/api/3/project/search":
 			return ok(`{"startAt":0,"total":1,"isLast":true,"values":[{"id":"7","key":"OPS","name":"Operations"}]}`)
 		case "/ex/jira/second/rest/api/3/project/search":
@@ -106,7 +106,7 @@ func TestJiraMultiSiteSelectionAndRevocation(t *testing.T) {
 	}
 	view, _ := execute(t, rt, list, "integration.status", args{})
 	raw, _ := json.Marshal(view.View)
-	for _, secret := range []string{"fictional", "owner:42", "RefreshToken", "Token", "CloudID", "second", "https://"} {
+	for _, secret := range []string{"fictional", "owner:42", "RefreshToken", "Token", "CloudID", "second", "https://", "demo@example.org"} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatal("private token or identity in review")
 		}
@@ -120,6 +120,9 @@ func TestJiraMultiSiteSelectionAndRevocation(t *testing.T) {
 	if err != nil || len(grant.Bindings) != 1 || grant.Bindings[0].Pending || grant.Bindings[0].CloudID != "second" ||
 		len(grant.Bindings[0].ScopeNames) != 1 || grant.Bindings[0].Containers["APP"] != "14" {
 		t.Fatal("did not restrict to selected site and scopes", err)
+	}
+	if person := Owner(grant.Bindings); person == nil || *person != (Person{"Demo", "two", "demo@example.org"}) {
+		t.Fatal("wrong person", person)
 	}
 	c := client{ctx: t.Context(), transport: rt, Binding: grant.Bindings[0]}
 	if err := c.verify(); err != nil || c.call("POST", "/rest/api/3/issue", nil, nil) != denied {
