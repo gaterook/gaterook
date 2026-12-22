@@ -49,7 +49,7 @@ const refusals: Readonly<Record<string, (branch: string) => string>> = {
   CONFLICT: (branch) =>
     `The changes conflict with ${branch}. Ask the agent to merge ${branch} into its branch, then review the result.`,
   TARGET_BEHIND: (branch) =>
-    `${branch} does not have the commit that this run started from. Update it first, or choose another branch.`,
+    `${branch} does not have the commit that these changes start from. Update it first, or choose another branch.`,
   TARGET_DIRTY: (branch) =>
     `The project folder has ${branch} open with uncommitted changes. Commit them first, or choose another branch.`,
   TARGET_OPEN: (branch) =>

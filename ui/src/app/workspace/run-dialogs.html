@@ -7,6 +7,7 @@
   [class.gw-dialog--md]="!frame.wide"
   [gwDialogStatic]="kind === 'manual' || kind === 'check'"
   [attr.aria-label]="frame.title"
+  (closed)="settle()"
 >
   <header class="gw-dialog__header">
     @if (frame.agent; as agent) {

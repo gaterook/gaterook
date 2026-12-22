@@ -34,8 +34,9 @@ type checkout struct {
 }
 type grant struct {
 	Folder, Directory, Root, BaseSHA, Identity string
-	// The commit that the last merge brought to another branch.
-	Merged string
+	// The commit that the last merge brought to another branch, and the one that
+	// its part of the work starts from.
+	Merged, From string
 }
 type selection struct {
 	ID, Base, Head string
@@ -583,6 +584,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				continue
 			}
 		}
+		result := ""
+		if err == nil && ctx.Err() == nil {
+			result = s.outcome(ctx, r.ID)
+		}
 		edit(func(entry *run) {
 			entry.Questions = nil
 			switch {
@@ -592,7 +597,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				entry.Status = "Failed"
 				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: time.Now().UTC()})
 			default:
-				entry.Status = "In review"
+				entry.Status = result
 			}
 		})
 		break
@@ -756,7 +761,7 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 		return denied
 	}
 	for i, c := range r.Checkouts {
-		g := &r.Grants[i]
+		g := r.Grants[i]
 		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
@@ -764,14 +769,11 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return stale
 		}
-		if !c.Merged {
-			continue
+		// Merges from before a run could go on after them left no commit to compare
+		// with. The next review shows all of the work again.
+		if g.Merged == "" {
+			r.Checkouts[i].Merged, r.Checkouts[i].Into = false, ""
 		}
-		// The base branch has the work so far, so the next review shows what follows.
-		if c.Into == c.Base && g.Merged != "" {
-			g.BaseSHA = g.Merged
-		}
-		r.Checkouts[i].Merged, r.Checkouts[i].Into, g.Merged = false, "", ""
 	}
 	return nil
 }

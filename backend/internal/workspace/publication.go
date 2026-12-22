@@ -31,7 +31,7 @@ func (s *Service) reservePull(id string) (*state, *run, error) {
 		return nil, nil, err
 	}
 	r := st.find(id)
-	if r == nil || r.Status != "In review" || len(r.Queued) > 0 {
+	if r == nil || !r.finished() || len(r.Queued) > 0 {
 		return nil, nil, denied
 	}
 	if s.publishing == nil {
@@ -70,7 +70,7 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		return nil, err
 	}
 	g, row := r.Grants[set.selected], set.rows[set.selected]
-	if row.Direct || row.Merged || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
+	if row.Direct || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
 		return nil, stale
 	}
 	scope, err := git.GitHubScope(ctx, g.Root)

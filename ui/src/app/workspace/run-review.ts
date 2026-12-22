@@ -23,7 +23,14 @@ import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, BusyButton, agentName } from './parts';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
-import { plural, splitTitle, totals, type ChangedFile, type RepoChanges } from './run-view';
+import {
+  finished,
+  plural,
+  splitTitle,
+  totals,
+  type ChangedFile,
+  type RepoChanges,
+} from './run-view';
 
 /** Which window to open over a run. */
 export type ReviewStep =
@@ -77,9 +84,13 @@ function pullLook(pull: Pull) {
 const FILES = 20;
 const QUOTE = 60;
 
-/** Repositories that GateRook can merge or publish: the change is complete and on its own branch. */
+/** Repositories that GateRook can publish: the change is complete and on its own branch. */
 function open(repos: readonly RepoChanges[]) {
-  return repos.filter((r) => !r.direct && !r.merged && !r.truncated);
+  return repos.filter((r) => !r.direct && !r.truncated);
+}
+/** Whether a merge is left: the branch that the run started from does not have the work yet. */
+function apart(repo: RepoChanges) {
+  return !repo.merged || (repo.into ?? repo.base) !== repo.base;
 }
 /** The key of the ticket is in the description. */
 function pullTitle(run: Run) {
@@ -110,7 +121,7 @@ export class DiffStats {
         <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
         <gw-diff-stats [files]="files()" />
       </button>
-      @if (ready().length) {
+      @if (mergeable()) {
         <button
           type="button"
           class="gw-btn gw-btn--sm"
@@ -184,7 +195,8 @@ export class ReviewActions {
   protected readonly total = steps.length;
   private readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
-  protected readonly ready = computed(() => open(this.repos()));
+  private readonly ready = computed(() => open(this.repos()));
+  protected readonly mergeable = computed(() => this.ready().some(apart));
   protected readonly merged = computed(() =>
     this.repos()
       .filter((r) => r.merged)
@@ -253,7 +265,7 @@ export class RunChanges {
     if (repo.truncated)
       return 'This change is too large to check here. Create the PR in your Git client.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
-    if (this.run().status !== 'In review') return 'Create a PR when the agent finishes.';
+    if (!finished(this.run())) return 'Create a PR when the agent finishes.';
     return '';
   }
   /** Why an open pull request cannot be merged or turned into a draft from here. */
@@ -262,7 +274,7 @@ export class RunChanges {
     if (!this.github()) return 'connect';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
     if (this.run().status === 'Running') return 'Change this PR when the agent finishes.';
-    if (this.run().status !== 'In review') return 'Change this PR on GitHub.';
+    if (!finished(this.run())) return 'Change this PR on GitHub.';
     if (repo.dirty || repo.head !== pull.headSHA)
       return 'The branch or commit has changed since this PR was prepared.';
     return '';
@@ -377,6 +389,7 @@ export class RunDialogs {
   protected readonly reviews = inject(RunReviews);
   private readonly dialog = viewChild.required(GwDialog);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   protected readonly step = signal<ReviewStep>({ kind: 'changes' });
   /** The runs that an action works on. It goes on when the person opens another run. */
   private readonly working = signal<ReadonlySet<string>>(new Set());
@@ -407,9 +420,15 @@ export class RunDialogs {
       .map((r) => ({ ...r, files: r.files.filter((f) => !path || f.path === path) }));
   });
   protected readonly files = computed(() => this.shown().flatMap((r) => r.files));
-  protected readonly targets = computed(() =>
-    open(this.repos()).filter((r) => !this.folder() || r.id === this.folder()),
-  );
+  protected readonly targets = computed(() => {
+    const merging = this.step().kind === 'merge';
+    return open(this.repos()).filter(
+      (r) =>
+        (!this.folder() || r.id === this.folder()) &&
+        // The branch that was chosen here can have the work by now, as when another one refused it.
+        (!merging || (apart(r) && !(r.merged && r.into === this.into()[r.id]))),
+    );
+  });
   protected readonly chosen = computed(() =>
     this.targets().filter((r) => !this.excluded().has(r.id)),
   );
@@ -418,7 +437,9 @@ export class RunDialogs {
     this.targets().map((repo) => ({
       ...repo,
       target: this.into()[repo.id] ?? repo.base,
-      options: this.branches()[repo.id] ?? [repo.base],
+      options: (this.branches()[repo.id] ?? [repo.base]).filter(
+        (branch) => !repo.merged || branch !== repo.into,
+      ),
     })),
   );
   protected readonly commonHead = computed(() => {
@@ -531,6 +552,18 @@ export class RunDialogs {
   }
   close() {
     this.dialog().close();
+  }
+  /** "Merge to…" goes away with the last merge. Its focus stays with the other quick actions. */
+  protected settle() {
+    afterNextRender(
+      () => {
+        if (document.activeElement !== document.body) return;
+        document
+          .querySelector<HTMLElement>('#review-actions button')
+          ?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
   protected include(id: string, on: boolean) {
     this.excluded.update((all) => {

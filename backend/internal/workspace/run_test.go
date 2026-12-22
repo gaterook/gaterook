@@ -314,8 +314,17 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
 		t.Fatal(repo, err)
 	}
-	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
-		t.Fatal("merged twice", err)
+	// The base branch does not have the work yet. Once it does, no merge is left.
+	if _, err := act("review.execute", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if done := stored(t, s, r.ID); done.Status != "Merged" || done.Checkouts[0].Into != "main" {
+		t.Fatal(done.summary)
+	}
+	for _, target := range []string{"main", "develop"} {
+		if _, err := act("review.execute", target); !errors.Is(err, stale) {
+			t.Fatal("merged twice", target, err)
+		}
 	}
 }
 

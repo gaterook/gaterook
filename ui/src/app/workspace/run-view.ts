@@ -42,6 +42,9 @@ export interface RepoChanges {
   readonly files: readonly ChangedFile[];
 }
 
+/** The agent is done, so a person can review its work, merge it and publish it. */
+export const finished = ({ status }: Run) => status === 'In review' || status === 'Merged';
+
 /** The line above the acceptance criteria. */
 export const ACCEPTANCE = /^#{0,6}\s*acceptance criteria:?$/i;
 /** The mark that starts an acceptance criterion. */

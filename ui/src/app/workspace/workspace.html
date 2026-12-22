@@ -869,7 +869,7 @@
                       >
                     }
                     <span class="gw-text-caption gw-fg-muted">Quick chat</span>
-                    @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (r.status === 'In review' && changed)) {
+                    @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (finished(r) && changed)) {
                       <gw-run-state [status]="r.status" />
                     }
                     <div class="gw-toolbar__end">
@@ -1254,7 +1254,7 @@
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
       } @else if (changed) {
-        @if (r.status === 'In review') {
+        @if (finished(r)) {
           <gw-review-actions
             [run]="r"
             [github]="github"

@@ -281,26 +281,38 @@ func pathname(name string) string {
 // Review fingerprints the complete tracked patch, index, and new file bytes
 // before imposing the text preview limit. Reject unsupported special files.
 func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
-	_, d, err := Changes(ctx, root, baseSHA)
-	return d, err
-}
-
-// Changes also returns the state of the repository that the review belongs to.
-func Changes(ctx context.Context, root, baseSHA string) (Repository, Diff, error) {
 	r, err := Inspect(ctx, root)
 	if err != nil {
-		return Repository{}, Diff{}, err
+		return Diff{}, err
 	}
-	d, err := r.changes(ctx, baseSHA)
-	return r, d, err
+	return r.Changes(ctx, baseSHA)
 }
 
-func (r Repository) changes(ctx context.Context, baseSHA string) (Diff, error) {
+// Holds tells whether a commit is a part of the history that ends with tip.
+func Holds(ctx context.Context, root, tip, commit string) bool {
+	if !object.MatchString(tip) || !object.MatchString(commit) {
+		return false
+	}
+	_, err := command(ctx, root, "merge-base", "--is-ancestor", commit, tip)
+	return err == nil
+}
+
+// Fork returns the newest commit that two histories have in common.
+func Fork(ctx context.Context, root, one, two string) (string, error) {
+	if !object.MatchString(one) || !object.MatchString(two) {
+		return "", invalid
+	}
+	commit, err := command(ctx, root, "merge-base", one, two)
+	return strings.TrimSpace(commit), err
+}
+
+// Changes is the review of a repository whose state is known already.
+func (r Repository) Changes(ctx context.Context, baseSHA string) (Diff, error) {
 	root := r.Root
 	if !object.MatchString(baseSHA) {
 		return Diff{}, invalid
 	}
-	if _, err := command(ctx, root, "merge-base", "--is-ancestor", baseSHA, r.Head); err != nil {
+	if !Holds(ctx, root, r.Head, baseSHA) {
 		return Diff{}, stale
 	}
 	h := sha256.New()
@@ -396,14 +408,10 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	if err != nil || diff.Truncated || diff.Digest != expectedDigest {
 		return "", stale
 	}
-	holds := func(tip, commit string) bool {
-		_, err := command(ctx, targetRoot, "merge-base", "--is-ancestor", commit, tip)
-		return err == nil
-	}
-	if !holds(previous, baseSHA) {
+	if !Holds(ctx, targetRoot, previous, baseSHA) {
 		return "", behind
 	}
-	if holds(previous, source.Head) {
+	if Holds(ctx, targetRoot, previous, source.Head) {
 		return previous, nil
 	}
 	// A checkout of the branch has to move with it. Only the registered one may.
@@ -415,7 +423,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 		return "", open
 	}
 	result := source.Head
-	if !holds(source.Head, previous) {
+	if !Holds(ctx, targetRoot, source.Head, previous) {
 		if result, err = combine(ctx, targetRoot, previous, source, branch); err != nil {
 			return "", err
 		}

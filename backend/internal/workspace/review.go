@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -39,6 +38,7 @@ type reviewed struct {
 	Head    string `json:"head"`
 	Dirty   bool   `json:"dirty"`
 	Changed bool   `json:"changed"`
+	base    string
 }
 
 type reviewSet struct {
@@ -55,6 +55,27 @@ type reviewSet struct {
 
 // answerRoom is how much of an answer all patches of a run may take together.
 const answerRoom = 320000
+
+// part finds the work to review: the commit that it starts from, and whether a
+// merge covers all of it. The base branch has what was merged into it, so later
+// work is reviewed on its own, or from where the agent rewrote that commit.
+func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base string, merged bool, err error) {
+	switch {
+	case !c.Merged:
+		return g.BaseSHA, false, nil
+	case g.Merged == "":
+		return g.BaseSHA, true, nil
+	case repo.Head == g.Merged && !repo.Dirty:
+		return g.From, true, nil
+	case !git.Holds(ctx, g.Directory, repo.Head, g.BaseSHA):
+		return "", false, stale
+	case c.held():
+		base, err = git.Fork(ctx, g.Directory, repo.Head, g.Merged)
+	default:
+		base, err = git.Fork(ctx, g.Directory, repo.Head, g.From)
+	}
+	return base, false, err
+}
 
 // A displayed patch authorizes only the selected repository. Both manual
 // checklists use the complete ordered set, regardless of the visible tab.
@@ -75,14 +96,23 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	}
 	// Each repository takes a dozen Git commands, so they are read side by side.
 	found := make([]struct {
-		repo git.Repository
-		diff git.Diff
-		err  error
+		repo   git.Repository
+		diff   git.Diff
+		base   string
+		merged bool
+		err    error
 	}, len(r.Grants))
 	var jobs sync.WaitGroup
 	for i, g := range r.Grants {
 		jobs.Go(func() {
-			found[i].repo, found[i].diff, found[i].err = git.Changes(ctx, g.Directory, g.BaseSHA)
+			v := &found[i]
+			if v.repo, v.err = git.Inspect(ctx, g.Directory); v.err != nil {
+				return
+			}
+			if v.base, v.merged, v.err = g.part(ctx, r.Checkouts[i], v.repo); v.err != nil {
+				return
+			}
+			v.diff, v.err = v.repo.Changes(ctx, v.base)
 		})
 	}
 	jobs.Wait()
@@ -94,9 +124,13 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		if found[i].err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return set, stale
 		}
-		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, g.BaseSHA, d.Digest)
+		if !found[i].merged {
+			c.Merged, c.Into = false, ""
+		}
+		base := found[i].base
+		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
 		set.incomplete = set.incomplete || d.Truncated
-		set.rows = append(set.rows, reviewed{c, repo.Head, repo.Dirty, d.Patch != ""})
+		set.rows = append(set.rows, reviewed{c, repo.Head, repo.Dirty, d.Patch != "", base})
 		if c.ID == folder {
 			set.selected = i
 			set.diff = d
@@ -114,10 +148,10 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	}
 	set.diff = sign(set.diff, folder)
 	set.others = map[string]git.Diff{}
-	room := answerRoom - encoded(set.diff.Patch)
+	room := answerRoom - ipc.Size(set.diff.Patch)
 	for i, c := range r.Checkouts {
 		d := found[i].diff
-		if size := encoded(d.Patch); i != set.selected && d.Patch != "" && size <= room {
+		if size := ipc.Size(d.Patch); i != set.selected && d.Patch != "" && size <= room {
 			room -= size
 			set.others[c.ID] = sign(d, c.ID)
 		}
@@ -125,10 +159,47 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	return set, nil
 }
 
-// encoded is the length of a text in an answer. Markup grows several times there.
-func encoded(text string) int {
-	data, _ := json.Marshal(text)
-	return len(data)
+// held tells whether the branch that the run started from has the work.
+func (c checkout) held() bool {
+	return c.Merged && (c.Into == "" || c.Into == c.Base)
+}
+
+// finished tells whether the agent is done, so that a person can review its
+// work, merge it and publish it. Merged work can still go to other places.
+func (r *run) finished() bool {
+	return r.Status == "In review" || r.Status == "Merged"
+}
+
+// status is that of a finished run. It is merged once merges have all of its work.
+func (set reviewSet) status() string {
+	merged := false
+	for _, v := range set.rows {
+		if v.Changed && !v.Merged {
+			return "In review"
+		}
+		merged = merged || v.Merged
+	}
+	if merged {
+		return "Merged"
+	}
+	return "In review"
+}
+
+// outcome is the status after a turn. One that changes nothing leaves the work
+// merged, as when a person only asks about it.
+func (s *Service) outcome(ctx context.Context, id string) string {
+	s.mu.Lock()
+	st, _, e := s.read()
+	s.mu.Unlock()
+	if e == nil {
+		r := st.find(id)
+		if r != nil && slices.ContainsFunc(r.Checkouts, func(c checkout) bool { return c.Merged }) {
+			if set, e := inspectSet(ctx, st, r, ""); e == nil {
+				return set.status()
+			}
+		}
+	}
+	return "In review"
 }
 
 // answer is what the page shows of the changes and of the checks saved for them.
@@ -213,7 +284,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	}
 	g, row := r.Grants[set.selected], set.rows[set.selected]
 	if m == "review.commit" || m == "review.execute" {
-		if r.Status != "In review" || row.Direct || row.Merged || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
+		if !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
 			return nil, stale
 		}
 		var head string
@@ -221,7 +292,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			if !row.Dirty {
 				return nil, stale
 			}
-			head, e = git.Commit(ctx, g.Directory, g.BaseSHA, set.localDigest, p.Title)
+			head, e = git.Commit(ctx, g.Directory, row.base, set.localDigest, p.Title)
 		} else {
 			if row.Dirty {
 				return nil, stale
@@ -230,20 +301,18 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			if s.reserved(st, r.ID, g.Root) {
 				return nil, busy
 			}
-			head, e = git.Merge(ctx, g.Root, g.Directory, g.BaseSHA, set.localDigest, p.Target)
+			head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
 			if e == nil {
-				r.Checkouts[set.selected].Merged = true
-				r.Checkouts[set.selected].Into = p.Target
-				r.Grants[set.selected].Merged = row.Head
+				c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
+				c.Merged, c.Into = true, p.Target
+				g.From, g.Merged = row.base, row.Head
 				set.rows[set.selected].Merged = true
-				if !slices.ContainsFunc(set.rows, func(v reviewed) bool { return v.Changed && !v.Merged }) {
-					r.Status = "Merged"
-				}
 			}
 		}
 		if e != nil {
 			return nil, e
 		}
+		r.Status = set.status()
 		r.Revision++
 		r.Updated = time.Now().UTC()
 		if e = s.DB.Put("state", n, st); e != nil {
@@ -252,7 +321,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return head, nil
 	}
 	if m == "checklist.save" {
-		if set.incomplete || r.Status != "In review" || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
+		if set.incomplete || !r.finished() || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
 			return nil, invalid
 		}
 		key := p.Environment + "/v1/" + set.digest

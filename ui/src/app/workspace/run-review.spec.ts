@@ -131,6 +131,26 @@ describe('Finished run', () => {
       expect(buttons(host)).not.toContain('Create PR');
     });
 
+    it('keeps the rest at hand after a merge', () => {
+      const { fixture, host } = show(true);
+      const after = (into?: string) => {
+        reviews.rows.set([repo('api', { merged: true, into })]);
+        fixture.detectChanges();
+        expect(host.querySelectorAll('.studio-test')).toHaveLength(2);
+        return [
+          host.querySelector('[role="status"]')?.textContent?.trim(),
+          buttons(host).slice(1, -2),
+        ];
+      };
+      expect(after('develop')).toEqual([
+        'Merged · api → develop',
+        ['Merge to…', 'Create PR', 'Code review'],
+      ]);
+      // The branch that the run started from has the work, so no merge is left.
+      expect(after('main')).toEqual(['Merged · api → main', ['Create PR', 'Code review']]);
+      expect(after()).toEqual(['Merged · api → main', ['Create PR', 'Code review']]);
+    });
+
     it('leads to an open pull request, or to the list of several', () => {
       reviews.rows.set([repo('api')]);
       reviews.open.set({ api: pull });
@@ -193,6 +213,15 @@ describe('Finished run', () => {
       button.click();
       expect(reviews.publish).not.toHaveBeenCalled();
       expect(steps).toEqual([]);
+    });
+
+    it('publishes work that a local branch has already', async () => {
+      reviews.rows.set([repo('api', { merged: true, into: 'develop' })]);
+      const { host, changed } = show({ status: 'Merged' });
+      expect(host.textContent).toContain('Merged into develop.');
+      create(host).click();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(reviews.publish).toHaveBeenCalledOnce();
     });
 
     it('creates a pull request in the chosen way and shows an error beside its repository', async () => {
@@ -287,7 +316,7 @@ describe('Finished run', () => {
       ['GitHub is not connected', {}, false, {}, 'Connect GitHub to manage pull requests.'],
       ['the agent asks', { status: 'Needs you' }, true, {}, 'Answer the agent first'],
       ['the agent works', { status: 'Running' }, true, {}, 'when the agent finishes'],
-      ['the run is over', { status: 'Merged' }, true, {}, 'Change this PR on GitHub.'],
+      ['the run was stopped', { status: 'Stopped' }, true, {}, 'Change this PR on GitHub.'],
       ['there is newer work', {}, true, { head: 'another' }, 'has changed since this PR'],
       ['a file changed', {}, true, { dirty: true }, 'has changed since this PR'],
     ])('leaves an open pull request alone when %s', (_when, over, github, change, reason) => {
@@ -495,6 +524,51 @@ describe('Finished run', () => {
       });
       // The next window starts from the usual branches again.
       expect((await show({ kind: 'merge' })).confirm().textContent?.trim()).toBe('Merge to main');
+    });
+
+    it('goes on with the rest of a merge that stopped, and offers merged work to other branches', async () => {
+      window.workspace = {
+        'repository.branches': async () => ({
+          value: { branches: ['develop', 'main', 'release'] },
+        }),
+      };
+      reviews.rows.set([repo('api'), repo('web')]);
+      const { fixture, dialog, confirm, send } = await show({ kind: 'merge' });
+      const rows = (host: HTMLElement) =>
+        Array.from(host.querySelectorAll('.studio-merge-row'), (row) => [
+          row.querySelector('.gw-text-h3')!.textContent!.trim(),
+          ...Array.from(row.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim()),
+        ]);
+      const all = ['develop', 'main', 'release'];
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(rows(dialog)).toEqual([
+          ['api', ...all],
+          ['web', ...all],
+        ]);
+      });
+      for (const menu of dialog.querySelectorAll('gw-branch-menu')) {
+        menu.querySelector('button')!.click();
+        menu.querySelector<HTMLButtonElement>('[data-value="develop"]')!.click();
+      }
+      fixture.detectChanges();
+      expect(confirm().textContent?.trim()).toBe('Merge to develop');
+      reviews.merge.mockImplementationOnce(async () => {
+        reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
+        throw new Error('The rest stopped.');
+      });
+      await send();
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('The rest stopped.');
+      expect(rows(dialog)).toEqual([['web', ...all]]);
+      const next = await show({ kind: 'merge' });
+      await vi.waitFor(() => {
+        next.fixture.detectChanges();
+        expect(rows(next.dialog)).toEqual([
+          ['api', 'main', 'release'],
+          ['web', ...all],
+        ]);
+      });
+      expect(next.confirm().textContent?.trim()).toBe('Merge to main');
     });
 
     it('stays open with the reason when an action stops, and quietly when it was cancelled', async () => {

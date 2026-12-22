@@ -10,7 +10,7 @@
   @let pull = reviews.pull(run(), repo.id);
   @let number = reviews.pullNumber(run(), repo.id);
   @let published = reviews.published(run(), repo);
-  @let why = pull && published ? held(repo, pull) : published || repo.merged ? '' : reason(repo);
+  @let why = pull && published ? held(repo, pull) : published ? '' : reason(repo);
   <div class="studio-repo-changes gw-stack gw-stack--sm">
     <div class="gw-toolbar studio-pr-head">
       <button
@@ -27,7 +27,7 @@
           <button type="button" class="gw-btn gw-btn--sm" data-pr="restore" (click)="toggle(key)">
             Show PR
           </button>
-        } @else if (published || repo.merged) {
+        } @else if (published) {
           <gw-diff-stats [files]="repo.files" />
         } @else {
           <div class="gw-menu-host">

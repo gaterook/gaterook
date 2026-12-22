@@ -700,6 +700,36 @@ describe('Task page', () => {
     expect(thread.scrollTop).toBe(100);
   });
 
+  it('keeps the quick actions and the focus after a merge', async () => {
+    let merged = false;
+    const [checkout] = changes.checkouts;
+    window.workspace!['review.diff'] = async () => ({
+      value: { ...changes, dirty: false, checkouts: [{ ...checkout, dirty: false, merged }] },
+    });
+    window.workspace!['review.execute'] = async () => {
+      merged = true;
+      snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts })];
+      return { value: 'aaa' };
+    };
+    snapshot.runs = [started('r1', { checkouts })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    const action = (name: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
+        b.textContent!.trim().startsWith(name),
+      );
+    await settled(() => expect(action('Merge to…')).toBeTruthy());
+    action('Merge to…')!.focus();
+    action('Merge to…')!.click();
+    await settled(() => expect(get('dialog[open] .gw-btn--primary')).toBeTruthy());
+    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(root.run?.status).toBe('Merged'));
+    await settled(() => expect(document.activeElement).toBe(action('Review changes')));
+    // The branch that the run started from has the work, so no merge is left.
+    expect(action('Merge to…')).toBeUndefined();
+    expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
+    expect(host.querySelectorAll('#review-actions .studio-test')).toHaveLength(2);
+  });
+
   it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
     snapshot.runs = [started('r1', { status: 'Running', checkouts })];
     const review = vi.fn(async () => ({ value: changes }));

@@ -531,6 +531,9 @@ function install({
   window.workspace = {
     "review.execute": async (input) => {
       Object.assign(part(input), { merged: true, into: input.target });
+      const run = state.runs.find((r) => r.id === input.id);
+      const left = run.checkouts.some((c) => changes[run.id][c.id] && !c.merged);
+      if (!left) run.status = "Merged";
       return { value: head };
     },
     "pull.preview": async (input) => {

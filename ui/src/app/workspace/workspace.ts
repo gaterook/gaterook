@@ -40,6 +40,7 @@ import { RunReviews, type Environment } from './run-reviews';
 import { RunUsage } from './run-usage';
 import {
   briefOf,
+  finished,
   plural,
   resolveProject,
   runPath,
@@ -171,6 +172,7 @@ export class Workspace {
   readonly undecided = UNDECIDED;
   readonly agentName = agentName;
   readonly runPath = runPath;
+  readonly finished = finished;
   readonly plural = plural;
   readonly fileIcon = fileIcon;
   readonly encode = encodeURIComponent;
