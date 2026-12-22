@@ -280,7 +280,18 @@ func TestMergeIntoLocalBranches(t *testing.T) {
 		f.run("commit", "-m", name)
 		f.run("switch", "main")
 	}
-	refs := func(f fixture) string { return f.run("for-each-ref") + f.run("status", "--porcelain") }
+	refs := func(f fixture) string {
+		return f.run("for-each-ref") + f.run("status", "--porcelain", "--ignored")
+	}
+	// elsewhere opens a branch in another folder and starts something there that leaves the branch for now.
+	elsewhere := func(t *testing.T, f fixture, branch string, args ...string) {
+		folder := filepath.Join(filepath.Dir(f.root), "elsewhere")
+		f.run("worktree", "add", folder, branch)
+		_, _ = command(t.Context(), folder, args...)
+		if list := f.run("worktree", "list", "--porcelain"); strings.Contains(list, "refs/heads/"+branch) {
+			t.Fatal("the folder did not leave its branch", list)
+		}
+	}
 
 	t.Run("moves a branch that has no newer work", func(t *testing.T) {
 		f := prepare(t)
@@ -339,8 +350,24 @@ func TestMergeIntoLocalBranches(t *testing.T) {
 		"a branch from before the run": {"old", behind, func(t *testing.T, f fixture) { f.run("branch", "old", f.base+"~1") }},
 		"edits in the project folder":  {"main", dirty, func(t *testing.T, f fixture) { f.write("shared", "edited\n") }},
 		"an unknown file in the way":   {"main", dirty, func(t *testing.T, f fixture) { f.write("work", "mine\n") }},
+		"an ignored file in the way": {"main", dirty, func(t *testing.T, f fixture) {
+			f.write(".git/info/exclude", "work\n")
+			f.write("work", "mine\n")
+		}},
 		"a branch open in another folder": {"develop", open, func(t *testing.T, f fixture) {
 			f.run("worktree", "add", "-b", "develop", filepath.Join(filepath.Dir(f.root), "elsewhere"))
+		}},
+		"a branch that another folder rebases": {"develop", open, func(t *testing.T, f fixture) {
+			advance(f, "develop", "other", "theirs\n")
+			advance(f, "next", "other", "ours\n")
+			elsewhere(t, f, "develop", "rebase", "next")
+		}},
+		"a branch that another folder bisects": {"develop", open, func(t *testing.T, f fixture) {
+			advance(f, "develop", "one", "1\n")
+			f.run("switch", "develop")
+			f.run("commit", "--allow-empty", "-m", "two")
+			f.run("switch", "main")
+			elsewhere(t, f, "develop", "bisect", "start", "develop", "main")
 		}},
 		"an alias of another branch": {"alias", open, func(t *testing.T, f fixture) { f.run("symbolic-ref", "refs/heads/alias", "refs/heads/main") }},
 		"no author for a merge commit": {"develop", unsigned, func(t *testing.T, f fixture) {
@@ -352,11 +379,15 @@ func TestMergeIntoLocalBranches(t *testing.T) {
 			f := prepare(t)
 			test.arrange(t, f)
 			before := refs(f)
+			mine, _ := os.ReadFile(filepath.Join(f.root, "work"))
 			if _, err := Merge(t.Context(), f.root, f.work, f.base, f.digest, test.branch); err != test.want {
 				t.Fatal(err)
 			}
 			if after := refs(f); after != before {
 				t.Fatal("a refused merge changed something", before, after)
+			}
+			if text, _ := os.ReadFile(filepath.Join(f.root, "work")); string(text) != string(mine) {
+				t.Fatalf("a refused merge replaced a file with %q", text)
 			}
 		})
 	}

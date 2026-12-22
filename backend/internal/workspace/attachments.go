@@ -69,25 +69,28 @@ func readAttachment(path string) (os.FileInfo, []byte, string) {
 	return info, text, ""
 }
 
-// titles names the files of one message. Files that share a name keep the part of their paths that differs, so the
-// developer and the agent can tell them apart.
+// titles names the files of one message. Files that share a name get the folders that tell them apart, two at most:
+// a name goes to the page and to the agent, so it must not lead back to the whole path. A number separates the rest.
 func titles(files []attachment) []string {
-	list := make([]string, len(files))
-	for i, f := range files {
+	tail := func(f attachment, folders int) string {
 		parts := strings.Split(filepath.ToSlash(f.Path), "/")
-		start := len(parts) - 1
-		for j, other := range files {
-			if i == j || other.Info.Name() != f.Info.Name() {
-				continue
+		return strings.Join(parts[max(1, len(parts)-1-folders):], "/")
+	}
+	list := make([]string, len(files))
+	same := map[string]int{}
+	for i, f := range files {
+		for folders := range 3 {
+			list[i] = tail(f, folders)
+			if !slices.ContainsFunc(slices.Delete(slices.Clone(files), i, i+1), func(other attachment) bool {
+				return tail(other, folders) == list[i]
+			}) {
+				break
 			}
-			path := strings.Split(filepath.ToSlash(other.Path), "/")
-			same := 0
-			for same < min(start, len(path)-1) && path[same] == parts[same] {
-				same++
-			}
-			start = same
 		}
-		list[i] = strings.Join(parts[start:], "/")
+		same[list[i]]++
+		if n := same[list[i]]; n > 1 {
+			list[i] += fmt.Sprintf(" (%d)", n)
+		}
 	}
 	return list
 }

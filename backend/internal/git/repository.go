@@ -386,7 +386,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	if here && edited(ctx, targetRoot) {
 		return "", dirty
 	}
-	if !here && checkedOut(ctx, targetRoot, branch) {
+	if !here && checkedOut(ctx, target, branch) {
 		return "", open
 	}
 	result := source.Head
@@ -400,7 +400,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 		return "", stale
 	}
 	if here {
-		_, err = command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", result)
+		_, err = command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result)
 	} else {
 		_, err = command(ctx, targetRoot, "update-ref", "-m", "GateRook reviewed merge", "refs/heads/"+branch, result, previous)
 	}
@@ -420,7 +420,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 }
 
 // edited tells whether a checkout has work that a merge must not touch. Files
-// that Git does not track can stay: Git itself never replaces them.
+// that Git does not track can stay: the merge stops instead of replacing them.
 func edited(ctx context.Context, root string) bool {
 	status, err := command(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
 	dir, e := command(ctx, root, "rev-parse", "--absolute-git-dir")
@@ -460,12 +460,31 @@ func combine(ctx context.Context, root, previous string, source Repository, bran
 
 // checkedOut also reports a branch as open when the list cannot be read, and an
 // alias of another branch, which would move that one instead.
-func checkedOut(ctx context.Context, root, branch string) bool {
-	if _, err := command(ctx, root, "symbolic-ref", "--quiet", "refs/heads/"+branch); err == nil {
+func checkedOut(ctx context.Context, r Repository, branch string) bool {
+	if _, err := command(ctx, r.Root, "symbolic-ref", "--quiet", "refs/heads/"+branch); err == nil {
 		return true
 	}
-	list, err := command(ctx, root, "worktree", "list", "--porcelain", "-z")
-	return err != nil || strings.Contains("\x00"+list, "\x00branch refs/heads/"+branch+"\x00")
+	list, err := command(ctx, r.Root, "worktree", "list", "--porcelain", "-z")
+	return err != nil || strings.Contains("\x00"+list, "\x00branch refs/heads/"+branch+"\x00") || returning(r.common, branch)
+}
+
+// returning tells whether a folder rebases or bisects a branch. Git lists it as
+// detached, although it returns to the branch and expects the old commit there.
+func returning(common, branch string) bool {
+	dirs := []string{common}
+	linked, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, entry := range linked {
+		dirs = append(dirs, filepath.Join(common, "worktrees", entry.Name()))
+	}
+	for _, dir := range dirs {
+		for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
+			data, _ := os.ReadFile(filepath.Join(dir, name))
+			if strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") == branch {
+				return true
+			}
+		}
+	}
+	return err != nil && !os.IsNotExist(err)
 }
 
 // Identity binds a registered repository to its actual common directory.

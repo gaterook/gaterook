@@ -209,6 +209,11 @@ func TestTaskDraftsStayWithTheirTicket(t *testing.T) {
 	if n := len(encodeRun(t, st.Drafts)); n > ipc.Limit/2 {
 		t.Fatal("task drafts do not fit in a snapshot", n)
 	}
+	// The choices beside the text take the same space.
+	const full = "jira.100.9.9"
+	if _, err = save("task/"+full, draft{Ticket: full, Text: "a", Model: strings.Repeat("m", 50_000)}); err == nil || err.Error() != "LIMIT" {
+		t.Fatal("a draft hides its size", err)
+	}
 	// Clearing the text removes the record. The next save starts again.
 	if rev, err := save("task/"+ticket, draft{Ticket: ticket, Text: "  ", Revision: 1}); err != nil || rev != int64(0) {
 		t.Fatal(rev, err)

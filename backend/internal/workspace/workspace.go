@@ -574,7 +574,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			if p.Draft.Ticket != ticket {
 				return nil, invalid
 			}
-			if e := s.admitTaskDraft(st, ticket, len(p.Draft.Text)); e != nil {
+			if e := s.admitTaskDraft(st, ticket, p.Draft); e != nil {
 				return nil, e
 			}
 		} else if p.ID != "launch" && st.find(p.ID) == nil {
@@ -643,7 +643,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 // admitTaskDraft limits the unsent instructions kept for tickets. Each
 // workspace snapshot carries every draft and has to fit in one frame. The
 // identifier selects a configured account and scope, it grants no access.
-func (s *Service) admitTaskDraft(st *state, ticket string, size int) error {
+func (s *Service) admitTaskDraft(st *state, ticket string, next draft) error {
 	var bindings []trackers.Binding
 	if _, err := s.DB.Get("bindings", &bindings); err != nil {
 		return err
@@ -651,7 +651,8 @@ func (s *Service) admitTaskDraft(st *state, ticket string, size int) error {
 	if !trackers.Listed(bindings, ticket) {
 		return denied
 	}
-	count := 1
+	size := func(d draft) int { data, _ := json.Marshal(d); return len(data) }
+	count, total := 1, size(next)
 	for id, d := range st.Drafts {
 		other, task := strings.CutPrefix(id, taskDraft)
 		if !task || other == ticket {
@@ -662,9 +663,9 @@ func (s *Service) admitTaskDraft(st *state, ticket string, size int) error {
 			continue
 		}
 		count++
-		size += len(d.Text)
+		total += size(d)
 	}
-	if count > 100 || size > 200_000 {
+	if count > 100 || total > 200_000 {
 		return errors.New("LIMIT")
 	}
 	return nil
