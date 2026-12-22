@@ -3,7 +3,15 @@ import { Component, DestroyRef, inject, input, output, signal, viewChild } from 
 import { FormsModule } from '@angular/forms';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-import { Binding, Provider, TicketsStore, failure, hasError, providers } from './tickets-store';
+import {
+  Binding,
+  Provider,
+  TicketsStore,
+  accountName,
+  failure,
+  hasError,
+  providers,
+} from './tickets-store';
 
 @Component({
   selector: 'gw-ticket-settings',
@@ -71,6 +79,7 @@ export class TicketSettings {
   readonly browse = output<void>();
   readonly settings = output<void>();
   readonly providers = providers;
+  protected readonly accountName = accountName;
   readonly busy = signal(false);
   readonly error = signal('');
   readonly dialog = viewChild.required(GwDialog);

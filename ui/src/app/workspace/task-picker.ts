@@ -1,4 +1,13 @@
-import { Component, ElementRef, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  booleanAttribute,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { GwIcon } from '../kit/icons';
 import { relevant, type Project } from './model';
 import { SourceMark } from './parts';
@@ -31,6 +40,8 @@ export class TaskPicker {
   readonly assignments = input<Readonly<Record<string, string>>>({});
   /** Tasks of this project come first. */
   readonly project = input('');
+  /** Leaves out the tasks that have a work project. */
+  readonly unassigned = input(false, { transform: booleanAttribute });
   /** The id of the task chosen earlier. */
   readonly value = input('');
   readonly picked = output<Issue>();
@@ -46,8 +57,13 @@ export class TaskPicker {
     ['jira', 'Jira'],
     ['github', 'GitHub'],
   ] as const;
-  protected readonly both = computed(() => {
+  private readonly issues = computed(() => {
     const issues = this.store.issues();
+    const assignments = this.assignments();
+    return this.unassigned() ? issues.filter((i) => !assignments[i.id]) : issues;
+  });
+  protected readonly both = computed(() => {
+    const issues = this.issues();
     return issues.some((i) => i.source === 'jira') && issues.some((i) => i.source === 'github');
   });
   private readonly found = computed(() => {
@@ -60,8 +76,7 @@ export class TaskPicker {
       const own = !!project && (this.assignments()[i.id] === project.id || relevant(i, project));
       return (i.phase === 'done' ? 20 : 0) + (own ? 0 : 10) + phase;
     };
-    return this.store
-      .issues()
+    return this.issues()
       .filter((i) => {
         if (source && i.source !== source) return false;
         const text = [i.key, i.title, i.scope, issueURL(i, bindings)].join(' ').toLowerCase();
@@ -75,8 +90,7 @@ export class TaskPicker {
   protected readonly rows = computed(() => this.found().slice(0, ROWS));
 
   protected hint(i: Issue) {
-    const project = this.projects().find((p) => p.id === this.assignments()[i.id]);
-    return [i.key, project?.name ?? i.scope, i.status].join(' · ');
+    return [i.key, this.store.scopeName(i), i.status].join(' · ');
   }
   protected keydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.isComposing) {

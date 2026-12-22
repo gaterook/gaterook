@@ -2,10 +2,11 @@ import { workspaceIcons } from '../icons';
 
 export const ticketIcons = workspaceIcons();
 
+/** The first letters of a name. A login without spaces has its parts between other signs. */
 export function initials(name: string) {
-  return name
-    .trim()
-    .split(/\s+/)
+  const words = name.trim().split(/\s+/);
+  return (words.length > 1 ? words : words[0].split(/[-._]+/))
+    .filter(Boolean)
     .slice(0, 2)
     .map((s) => Array.from(s)[0])
     .join('')

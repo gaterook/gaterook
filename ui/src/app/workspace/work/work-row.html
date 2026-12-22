@@ -8,10 +8,8 @@
   <span class="studio-meta gw-text-caption gw-fg-muted">
     {{ from.name }} ·
     @if (name().key; as key) {
-      <span class="gw-mono">{{ key }}</span> ·
-      @if (detailed() && issue(); as issue) {
-        {{ issue.status }} ·
-      }
+      <span class="gw-mono">{{ key }}</span>
+      {{ detailed() && issue() ? '· ' + issue()!.status + ' ·' : '·' }}
     }
     <span class="gw-truncate" [title]="place().title">{{ place().text }}</span>
     @if (usage(); as usage) {
@@ -47,7 +45,7 @@
       >
         <span class="gw-avatar" [class]="people.owners.length ? personTone(people.owners[0]) : ''">
           @if (people.owners.length) {
-            {{ initials(store.person(issue, people.owners[0])) }}
+            {{ initials(store.avatar(people.owners[0])) }}
           } @else {
             <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
           }
@@ -65,7 +63,7 @@
           ></svg>
           @for (name of people.others.slice(0, 2); track name) {
             <span class="gw-avatar gw-avatar--sm" [class]="personTone(name)">{{
-              initials(store.person(issue, name))
+              initials(store.avatar(name))
             }}</span>
           }
           @if (people.others.length > 2) {

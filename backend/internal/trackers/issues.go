@@ -120,12 +120,13 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		i.Assignees = []string{f.Assignee.name(c.Principal)}
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
 	}
+	// The task sources of a project look for a keyword in these too.
+	for _, component := range f.Components {
+		i.Components = append(i.Components, component.Name)
+	}
 	if !summary {
 		i.Description, i.Rich, i.text = f.Description.plain(), f.Description.rich(), f.Description
 		i.Due = f.DueDate
-		for _, component := range f.Components {
-			i.Components = append(i.Components, component.Name)
-		}
 		for _, version := range f.FixVersions {
 			i.FixVersions = append(i.FixVersions, version.Name)
 		}
@@ -264,7 +265,7 @@ func (c *client) issueRows(at issuePosition, sprint string) ([]Issue, issuePosit
 		return rows, next, nil
 	}
 
-	params := url.Values{"jql": {"project = " + c.container + " ORDER BY updated DESC"}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels"}}
+	params := url.Values{"jql": {"project = " + c.container + " ORDER BY updated DESC"}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels,components"}}
 	if sprint != "" {
 		params.Set("fields", params.Get("fields")+","+sprint)
 	}

@@ -1,10 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from './icons';
-import { type Agent, blank, nextMatch, relevant, ticketCommand, type Run, type Snapshot } from './model';
+import { type Agent, blank, nextMatch, ticketCommand, type Run, type Snapshot } from './model';
 import { repositoriesOf } from './run-repos';
 import type { Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
+
+const project = { sources: [], assignee: '', status: '', keyword: '', memory: '', revision: 1 };
 
 describe('Workspace', () => {
   const previous = location.href;
@@ -111,7 +113,7 @@ describe('Workspace', () => {
   it('opens GRAI from the sidebar even in a project and keeps indexing in Settings', async () => {
     snapshot.folders = { src: 'Sample repository' };
     snapshot.projects = [
-      { id: 'project', name: 'Sample', folders: ['src'], sources: [], keyword: '', memory: '', revision: 1 },
+      { ...project, id: 'project', name: 'Sample', folders: ['src'] },
     ];
     const external = vi.fn();
     window.workspace!['services.open'] = external;
@@ -121,8 +123,8 @@ describe('Workspace', () => {
     await vi.waitFor(() => expect(root.project?.name).toBe('Sample'));
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    expect(host.querySelector('.gw-titlebar #grai')).toBeNull();
-    const link = host.querySelector<HTMLAnchorElement>('#gw-sidebar a#grai')!;
+    expect(host.querySelector('.gw-titlebar a[href="#grai"]')).toBeNull();
+    const link = host.querySelector<HTMLAnchorElement>('#gw-sidebar a[href="#grai"]')!;
     expect(link.getAttribute('aria-label')).toBe('GRAI offline');
     link.click();
     await vi.waitFor(() => expect(root.page).toBe('grai'));
@@ -1263,8 +1265,7 @@ describe('Workspace', () => {
       call.mockClear();
       snapshot.folders = { api: 'API', web: 'Web' };
       snapshot.projects = ['api', 'web'].map((id) => ({
-        id, name: id.toUpperCase(), folders: [id], sources: ['jira:' + (id === 'api' ? 'PAY' : 'WEB')], keyword: '',
-        memory: '', revision: 1,
+        ...project, id, name: id.toUpperCase(), folders: [id], sources: ['jira:' + (id === 'api' ? 'PAY' : 'WEB')],
       }));
       Object.assign(window.workspace!, {
         'integration.status': async () => ({
@@ -1461,7 +1462,7 @@ describe('Workspace', () => {
     root.enter(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }));
     expect(send).not.toHaveBeenCalled();
   });
-  it('wraps search focus, limits intent matching and requires a matching project scope', () => {
+  it('wraps search focus and limits intent matching', () => {
     expect(nextMatch('ArrowUp', 0, 5)).toBe(4);
     expect(nextMatch('ArrowDown', 4, 5)).toBe(0);
     expect(ticketCommand('Create a ticket: scope')).toBe('scope');
@@ -1470,23 +1471,5 @@ describe('Workspace', () => {
     expect(ticketCommand('Create ticket')).toBe('');
     expect(ticketCommand('Create tickets')).toBeUndefined();
     expect(ticketCommand('Do not create a ticket')).toBeUndefined();
-    const issue = {
-      source: 'github',
-      scope: 'example/api',
-      key: 'api#4',
-      title: 'Review',
-      labels: ['backend'],
-    };
-    const project = {
-      id: 'project',
-      name: 'Sample',
-      folders: ['src'],
-      sources: ['github:example/api'],
-      keyword: 'BACKEND',
-      memory: '',
-      revision: 1,
-    };
-    expect(relevant(issue, project)).toBe(true);
-    expect(relevant({ ...issue, scope: 'example/tools' }, project)).toBe(false);
   });
 });

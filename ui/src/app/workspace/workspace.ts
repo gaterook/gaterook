@@ -1,4 +1,4 @@
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterEveryRender,
   afterNextRender,
@@ -20,6 +20,7 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
+import { GwToasts, Toasts } from '../kit/toast';
 import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
 import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
@@ -53,6 +54,8 @@ import {
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
 import { Chats } from './work/chats';
+import { ProjectForm } from './work/project-form';
+import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
 import {
   blank,
@@ -135,8 +138,11 @@ const permissions = [
     GwMenu,
     GwMenuTrigger,
     GwModelPicker,
+    GwToasts,
     GraiConsole,
     Loading,
+    ProjectForm,
+    ProjectPage,
     ProjectPicker,
     Questions,
     ReviewActions,
@@ -155,7 +161,6 @@ const permissions = [
     Chats,
     RecentWork,
     FormsModule,
-    DatePipe,
     NgTemplateOutlet,
     GwSidebarToggle,
     GwIcon,
@@ -189,8 +194,8 @@ export class Workspace {
   readonly plural = plural;
   readonly fileIcon = fileIcon;
   readonly encode = encodeURIComponent;
-  readonly filters = ['All', 'Needs you', 'Running', 'In review'];
   readonly reviews = inject(RunReviews);
+  private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
   private readonly taskPage = viewChild(Ticket);
   private readonly dialogs = viewChild(RunDialogs);
@@ -202,8 +207,6 @@ export class Workspace {
   /** The open tab of a task: `issue`, `new`, or the id of a run. */
   tab = '';
   path = '';
-  filter = 'All';
-  search = '';
   error = '';
   busy = false;
   /** The draft whose message is on its way. The person can open another conversation meanwhile. */
@@ -241,8 +244,8 @@ export class Workspace {
   dialog = '';
   query = '';
   index = 0;
-  editing?: Project;
-  names: Record<string, string> = {};
+  /** The window for a project, while it is open. A new project comes without one. */
+  editing?: { readonly project?: Project };
   selections: Selection[] = [];
   /** The repositories that the person set for an unsent run, until it starts. */
   private readonly setups = new Map<string, { readonly project: string; readonly rows: readonly Selection[] }>();
@@ -270,6 +273,8 @@ export class Workspace {
   lastRun: ReadonlyMap<string, string> = new Map();
   /** Unsent messages whose project the person picked. */
   private readonly chosen = new Set<string>();
+  /** Where the person opened a ticket, when that was the page of a project. */
+  private readonly origins = new Map<string, string>();
   /** The tab whose message box takes the focus: a new run, or a run that has just started. */
   private arriving = '';
   private failedWrites = new Set<string>();
@@ -1013,17 +1018,6 @@ export class Workspace {
       })
       .slice(0, 6);
   }
-  get visible() {
-    return this.list
-      .filter(
-        (r) =>
-          (this.page !== 'project' || r.project === this.id) &&
-          (this.page !== 'chats' || !r.ticket) &&
-          (this.filter === 'All' || r.status === this.filter) &&
-          this.matches(r.title, this.search),
-      )
-      .slice(0, this.page === 'home' ? 5 : undefined);
-  }
   /** The runs of the task on screen, in the order they started. */
   get ticketRuns() {
     const runs = this.state?.runs;
@@ -1053,27 +1047,6 @@ export class Workspace {
   }
   get github() {
     return this.tickets.bindings().some((b) => b.provider === 'github' && !b.pending && b.scopes.length > 0);
-  }
-  get scopes() {
-    return this.tickets.bindings().flatMap((b) => b.scopes.map((scope) => b.provider + ':' + scope));
-  }
-  get suggestions() {
-    return this.tickets
-      .issues()
-      .filter(
-        (i) =>
-          this.project &&
-          !this.state?.assignments[i.id] &&
-          relevant(i, this.project) &&
-          this.matches(i.key + ' ' + i.title, this.search),
-      );
-  }
-  get assigned() {
-    return this.tickets
-      .issues()
-      .filter(
-        (i) => this.state?.assignments[i.id] === this.id && this.matches(i.key + ' ' + i.title, this.search),
-      );
   }
   active(r: Run) {
     return ['Needs you', 'Running'].includes(r.status);
@@ -1109,8 +1082,9 @@ export class Workspace {
     this.panel = false;
     this.browserAsked = false;
     this.choosing = false;
-    this.search = '';
-    this.filter = 'All';
+    const last = { path: this.path, page: this.page };
+    const from = this.page === 'project' ? this.id : '';
+    const before = this.id;
     if (['chat', 'new', 'home'].includes(this.page) || (this.page === 'task' && this.tab !== 'issue'))
       this.returnTo = '#' + this.path;
     const decode = (part = '') => {
@@ -1135,6 +1109,7 @@ export class Workspace {
       // The address always names the run, so the desktop knows whose browser may open.
       this.path = TASK + encodeURIComponent(this.id) + '/' + this.tab;
       if (location.hash !== '#' + this.path) history.replaceState(history.state, '', '#' + this.path);
+      if (this.id !== before) this.origins.set(this.id, from);
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
     } else this.settle();
@@ -1147,6 +1122,7 @@ export class Workspace {
       });
     }
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
+    this.followTicket();
     if (this.page === 'task' || this.run) {
       const entry = this.page === 'task' ? TASK + this.id : this.id;
       this.history = [entry, ...this.history.filter((id) => id !== entry)].slice(0, 6);
@@ -1157,6 +1133,7 @@ export class Workspace {
     }
     document.title = this.title() + ' · GateRook';
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
+    else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
     this.arriving = '';
     document.querySelector('main')?.scrollTo?.(0, 0);
   }
@@ -1207,14 +1184,14 @@ export class Workspace {
       ...(connected ? { agent: from.agent, model: from.model, effort: from.effort } : {}),
     };
   }
+  /** The project of a ticket, or the one that the person opened it from when it fits there. */
   private projectFor(ticket: string) {
-    const picked = this.chosen.has('launch') ? this.drafts.get('launch')?.project : '';
     return resolveProject(
       this.known(ticket),
       this.state?.projects ?? [],
       this.state?.folders ?? {},
       this.state?.assignments[ticket],
-      picked,
+      this.origins.get(ticket),
     );
   }
   /** An unsent run follows the project of its ticket until the person picks one. */
@@ -1232,7 +1209,8 @@ export class Workspace {
     const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
     const saved = this.drafts.get(id) ?? this.state?.drafts[id];
     if (task && saved && !this.drafts.has(id) && saved.project !== UNDECIDED) this.chosen.add(id);
-    this.draft = saved ?? (task ? this.prepared(task) : blank());
+    if (id === 'launch') this.draft = this.drafts.get(id) ?? this.launch(saved);
+    else this.draft = saved ?? (task ? this.prepared(task) : blank());
     this.matchRun();
     this.drafts.set(id, this.draft);
     this.files = this.attachments.get(id) ?? [];
@@ -1240,7 +1218,12 @@ export class Workspace {
     this.branchEpoch++;
     this.selections = [];
     this.branches = undefined;
-    if (this.selected && !this.run && this.tab !== 'issue') void this.loadBranches();
+    if (this.messaging) void this.loadBranches();
+  }
+  /** An unsent chat begins in the first project. One with anything in it stays as it was. */
+  private launch(saved = blank()): Draft {
+    if (saved.text || saved.ticket || saved.project) return saved;
+    return { ...saved, project: this.state?.projects[0]?.id ?? '' };
   }
   /** The next message of a run goes out with the settings that the run has now. */
   private matchRun() {
@@ -1273,6 +1256,15 @@ export class Workspace {
   }
   focus() {
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus());
+  }
+  /** The keyboard goes on from the page that has just opened, or from the tab chosen on it. */
+  private land(within: boolean) {
+    const target =
+      within && ['settings', 'usage'].includes(this.page) ? '#main [role=tab][aria-selected=true]' : '#main';
+    afterNextRender(() => document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true }), {
+      injector: this.injector,
+    });
+    this.change.markForCheck();
   }
   append(str: string) {
     this.draft.text += (this.draft.text ? '\n' : '') + str;
@@ -1334,6 +1326,9 @@ export class Workspace {
       this.threads.delete(id);
     }
   }
+  settingsTab(path: string) {
+    return 'tab-' + (path.split('/')[1] ?? 'tickets');
+  }
   title() {
     if (this.page === 'task') return this.taskKey || 'Task';
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
@@ -1355,6 +1350,11 @@ export class Workspace {
     this.sheet()?.nativeElement.close();
     this.dialog = '';
     this.editing = undefined;
+  }
+  get dialogTitle() {
+    if (this.dialog === 'Account') return this.state?.identity?.name || 'Local workspace';
+    if (this.dialog === 'New chat') return `Start a new chat in ${this.project?.name}?`;
+    return this.dialog;
   }
   /** Everything that the search can open: pages, projects, chats and tasks. */
   private get places() {
@@ -1442,9 +1442,10 @@ export class Workspace {
       e.preventDefault();
       this.open('Search workspace');
     }
-    if (mod && e.altKey && e.key.toLowerCase() === 'n') {
+    // With Option, the key itself types another character.
+    if (mod && e.altKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) {
       e.preventDefault();
-      this.go('new');
+      this.newChat();
     }
     if (
       this.choosing &&
@@ -1479,74 +1480,40 @@ export class Workspace {
   }
   edit(project?: Project) {
     this.picker = '';
-    this.editing = project
-      ? structuredClone(project)
-      : {
-          id: '',
-          name: '',
-          folders: [],
-          keyword: '',
-          memory: '',
-          revision: 0,
-          sources: this.scopes.filter((s) => s.startsWith('github:')),
-        };
-    this.names = { ...this.state?.folders };
-    this.open(project ? 'Edit project' : 'New project');
+    this.editing = { project };
   }
-  get quickAdd() {
-    return Object.keys(this.names).filter((id) => !this.editing?.folders.includes(id));
-  }
-  drop(e: DragEvent) {
-    e.preventDefault();
-    if (!e.isTrusted || !e.dataTransfer) return;
-    const files = Array.from(e.dataTransfer.files).slice(0, 16);
+  /** A new project goes to the picker that asked for it. Otherwise the person sees the project next. */
+  projectSaved(saved: Project) {
+    const { picker } = this;
+    const existing = !!this.editing?.project;
     void this.attempt(async () => {
-      const p = this.editing;
-      for (const file of files) {
-        if (!p || p !== this.editing) return;
-        const f = await request<{ id: string; name: string }>('repository.drop', { file });
-        if (this.editing === p) this.addKnown(p, f.id, f.name);
-      }
-    });
-  }
-  addFolder() {
-    void this.attempt(async () => {
-      const p = this.editing;
-      if (!p) return;
-      const f = await request<{ id: string; name: string }>('repository.pick');
-      if (this.editing !== p) return;
-      this.addKnown(p, f.id, f.name);
-    });
-  }
-  addKnown(p: Project, id: string, name: string) {
-    const f = { id, name };
-    if (p.folders.includes(f.id)) throw Error('This repository is already included.');
-    p.folders.push(f.id);
-    this.names[f.id] = f.name;
-    if (!p.name.trim()) {
-      p.name = f.name;
-      for (let n = 2; this.state?.projects.some((q) => q.name.toLowerCase() === p.name.toLowerCase()); n++)
-        p.name = f.name + ' ' + n;
-    }
-  }
-  toggle(list: string[], id: string) {
-    const i = list.indexOf(id);
-    if (i < 0) list.push(id);
-    else list.splice(i, 1);
-  }
-  saveProject() {
-    void this.attempt(async () => {
-      const p = await request<Project>('project.save', this.editing);
-      const { picker } = this;
       await this.reload();
-      if (!picker) {
-        this.go('project/' + p.id);
-        return;
-      }
-      this.close();
-      if (picker === 'repo') this.selectProject(p.id);
-      else this.assign(this.id, p.id);
+      if (picker === 'repo') this.selectProject(saved.id);
+      else if (picker) this.assign(this.id, saved.id);
+      else if (existing) {
+        // An unsent message works in the folders that the project has now.
+        if (this.messaging && this.draft.project === saved.id) await this.loadBranches();
+      } else if (this.adopt(saved.id)) this.focus();
+      else this.go('project/' + saved.id);
     });
+  }
+  /** A message on a ticket may have a project now that suggests it. */
+  sourcesSaved() {
+    void this.attempt(async () => {
+      await this.reload();
+      const { draft, issue } = this;
+      if (issue && !this.chosen.has(this.draftID)) draft.project = this.projectFor(issue.id);
+    });
+  }
+  /** The unsent chat takes the first project there is. It says whether the person is looking at that chat. */
+  private adopt(project: string) {
+    const launch = this.drafts.get('launch');
+    if (this.state?.projects.length !== 1 || !launch || launch.ticket || launch.project) return false;
+    launch.project = project;
+    if (launch.text) this.save('launch', launch);
+    if (!['home', 'new'].includes(this.page)) return false;
+    void this.loadBranches();
+    return true;
   }
   /** The person picked a project for the unsent message. An empty value works without folders. */
   selectProject(id: string) {
@@ -1642,21 +1609,30 @@ export class Workspace {
       this.change.markForCheck();
     });
   }
-  newHere() {
-    if (
-      this.drafts.get('launch')?.text.trim() &&
-      this.draft.project !== this.id &&
-      this.dialog !== 'Change project'
-    ) {
-      this.open('Change project');
-      return;
+  /** On the page of a project the chat works there. An unsent chat from elsewhere gives way when the person agrees. */
+  newChat(replace = false) {
+    const { project, draft } = this;
+    if (project) {
+      if (draft.project !== project.id || draft.ticket) {
+        if (!replace && (draft.text || draft.ticket || this.files.length)) {
+          this.open('New chat');
+          return;
+        }
+        Object.assign(draft, { project: project.id, ticket: '', text: '' });
+        this.files.length = 0;
+        this.setups.delete('launch');
+        this.edited();
+      }
+      this.chosen.add('launch');
     }
-    this.selectProject(this.id);
-    this.go('new');
+    if (this.page === 'new') this.focus();
+    else this.go('new');
   }
   /** Moves a ticket to a work project. The choice shows at once, and a refusal brings the old one back. */
-  assign(ticket: string, project: string) {
+  assign(ticket: string, project: string, report = true) {
     const { state } = this;
+    const name = state?.projects.find((p) => p.id === project)?.name;
+    const key = this.known(ticket)?.key || splitTitle(state?.runs.find((r) => r.ticket === ticket)?.title ?? '').key;
     const saved = state?.assignments[ticket] ?? '';
     const show = (id: string) => {
       if (state) state.assignments = { ...state.assignments, [ticket]: id };
@@ -1669,6 +1645,7 @@ export class Workspace {
         show(saved);
         throw e;
       }
+      if (report) this.toasts.report((key || 'Task') + (name ? ' added to ' + name : ' removed from the project'));
       await this.reload();
       // A run that has not started moves along with its ticket.
       const id = TASK + ticket;
@@ -1688,6 +1665,7 @@ export class Workspace {
       const { id, revision } = this.run;
       void this.attempt(async () => {
         await request('chat.link', { id, revision, ticket: i.id });
+        this.toasts.report('Chat linked to ' + i.key);
         await this.poll();
       });
       return;
@@ -1753,8 +1731,11 @@ export class Workspace {
   }
   created({ issue, another, start }: CreatedTicket) {
     const purpose = this.creating?.purpose;
-    if (this.page === 'project') this.assign(issue.id, this.id);
-    if (another) return;
+    if (this.page === 'project') this.assign(issue.id, this.id, false);
+    if (another) {
+      this.toasts.report('Created ' + issue.key);
+      return;
+    }
     this.creating = undefined;
     if (start) void this.startOn(issue.id, start);
     else if (purpose === 'attach' || purpose === 'link') {
@@ -2013,7 +1994,9 @@ export class Workspace {
   }
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
-    if (this.covered) return false;
+    return !this.covered && this.messaging;
+  }
+  private get messaging() {
     return ['home', 'new'].includes(this.page) || (this.page === 'chat' && !!this.run) || (this.page === 'task' && this.tab !== 'issue');
   }
   /** The first message of a run on a ticket. */

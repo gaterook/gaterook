@@ -81,7 +81,7 @@
                   @if (person === 'Unassigned') {
                     <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
                   } @else {
-                    {{ initials(person === 'You' ? quick().account : person) }}
+                    {{ initials(store.avatar(person)) }}
                   }
                 </button>
               }

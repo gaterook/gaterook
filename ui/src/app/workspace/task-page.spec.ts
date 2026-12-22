@@ -89,6 +89,8 @@ describe('Task page', () => {
           name: 'Payments',
           folders: ['api'],
           sources: ['jira:PAY'],
+          assignee: '',
+          status: '',
           keyword: '',
           memory: '',
           revision: 1,

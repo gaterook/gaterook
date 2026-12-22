@@ -95,6 +95,50 @@ const views = {
     opens: "#signin-profile",
     profile: "Chrome · Work",
   },
+  "home-populated": {
+    route: "home",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "new-populated": { route: "new", query: "", ready: ".studio-suggestions" },
+  "chats-populated": {
+    route: "chats",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "project-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "project-sources-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Manage task sources",
+    opens: "dialog[open] #project-sources",
+  },
+  "add-task-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Add task",
+    opens: "dialog[open] #match-count",
+  },
+  "edit-project-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Edit project and repositories",
+    opens: "dialog[open] #repo-choose",
+  },
+  "new-project-populated": {
+    route: "home",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "New project",
+    opens: "dialog[open] #repo-choose",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
@@ -125,7 +169,18 @@ const answers = {
   },
 };
 
-function snapshot({ usage: reports, answers, ask }) {
+// The order of the kit's recent work. The kit keeps this apart from its records.
+const recent = [
+  "PAY-311",
+  "PAY-318",
+  "web#412",
+  "trace",
+  "ORD-482",
+  "SUP-1182",
+  "WEB-97",
+];
+
+function snapshot({ usage: reports, answers, ask, recent }) {
   const {
     issues,
     systems,
@@ -155,7 +210,7 @@ function snapshot({ usage: reports, answers, ask }) {
     return {
       id: name.toLowerCase(),
       provider: name.toLowerCase(),
-      account: jira ? owner.name : "@" + owner.login,
+      account: jira ? owner.name : owner.login,
       host: jira ? "acme.atlassian.net" : "github.com/acme",
       method: jira ? "signin" : "token",
       pending: false,
@@ -176,6 +231,8 @@ function snapshot({ usage: reports, answers, ask }) {
         ...jira.keys.map((key) => "jira:" + key),
         ...github.map((repo) => "github:" + repo),
       ],
+      assignee: member(jira.assignee ?? "").me ? "You" : jira.assignee || "",
+      status: jira.status || "",
       keyword: jira.keyword || "",
       memory: "",
       revision: 1,
@@ -193,7 +250,9 @@ function snapshot({ usage: reports, answers, ask }) {
     const id = source + "." + i.key;
     const sprint = sprints[i.sprint];
     const phase = ticketPhase(i.status);
-    const project = projects.find((p) => p.id === i.repo);
+    const project =
+      projects.find((p) => p.folders[0] === folder(i.repo)) ??
+      projects.find((p) => p.sources.includes("jira:" + i.key.split("-")[0]));
     if (project && i.messages.length) assignments[id] = project.id;
     const criteria = i.criteria?.length
       ? "\nAcceptance criteria\n- " + i.criteria.join("\n- ")
@@ -313,8 +372,11 @@ function snapshot({ usage: reports, answers, ask }) {
       title: ticket ? i.key + " · " + i.title : i.title,
       ticket,
       linked: "",
-      project: assignments[ticket] || "",
+      project: ticket
+        ? assignments[ticket] || ""
+        : (projects.find((p) => p.id === i.repo)?.id ?? ""),
       agent,
+      messages: i.messages.length,
       checkouts: repos.map((name) => ({
         id: folder(name),
         name,
@@ -336,10 +398,12 @@ function snapshot({ usage: reports, answers, ask }) {
         ? { usage: { contextLeft, contextSize, cents, estimated } }
         : {}),
       updated: revision(i.ago),
+      asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
     };
   }
+  // The core lists the runs in the order they were started. The kit's latest chat comes first.
   const runs = [
-    ...chats.map((i, n) => run(i, n)),
+    ...chats.map((i, n) => run(i, n)).reverse(),
     ...issues.flatMap((i, n) =>
       i.messages.length
         ? [
@@ -612,6 +676,11 @@ function install({
         },
       };
     },
+    "repository.origins": async ({ ids }) => ({
+      value: Object.fromEntries(
+        ids.map((id) => [id, "acme/" + state.folders[id]]),
+      ),
+    }),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
       if (project) state.assignments[ticket] = project;
@@ -799,8 +868,9 @@ export async function openPopulated(
     usage,
     answers,
     ask: view.ask,
+    recent,
   });
-  if (view.route === "tasks") {
+  if (view.route && !view.ask) {
     // Until a person opens another run, the kit lists the first run of a task and the app the latest.
     const { runs } = data.state;
     const first = (run) =>

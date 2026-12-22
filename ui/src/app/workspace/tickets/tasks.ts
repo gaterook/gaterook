@@ -127,11 +127,9 @@ export class Tasks {
     const people = [...counts.keys()].sort(
       (a, b) => counts.get(b)! - counts.get(a)! || a.localeCompare(b),
     );
-    const account = this.store.bindings().find((b) => !source || b.provider === source)?.account;
     const names = ['You', ...people.slice(0, 4), 'Unassigned'];
     return {
       names,
-      account: account || 'Me',
       extra: Math.max(0, people.length - 4),
     };
   });

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,7 +202,10 @@ func TestJiraScopeAndCreate(t *testing.T) {
 			if r.URL.Query().Get("jql") != "project = 12 ORDER BY updated DESC" {
 				t.Fatal("search escaped project")
 			}
-			return ok(`{"issues":[{"id":"67","key":"APP-5","fields":{"project":{"id":"12","key":"APP"},"updated":"today","customfield_42":[{"id":1,"state":"active","name":"A"}],"summary":"Demo","status":{"name":"Open"},"assignee":{"accountId":"self","displayName":"Demo"}}}]}`)
+			if fields := strings.Split(r.URL.Query().Get("fields"), ","); !slices.Contains(fields, "labels") || !slices.Contains(fields, "components") {
+				t.Fatal("task sources cannot filter by label or component")
+			}
+			return ok(`{"issues":[{"id":"67","key":"APP-5","fields":{"project":{"id":"12","key":"APP"},"updated":"today","customfield_42":[{"id":1,"state":"active","name":"A"}],"summary":"Demo","status":{"name":"Open"},"labels":["web"],"components":[{"id":"21","name":"Web"}],"assignee":{"accountId":"self","displayName":"Demo"}}}]}`)
 		case "/rest/api/3/priority", "/rest/api/3/user/assignable/search":
 			return ok("[]")
 		case "/rest/api/3/issue":
@@ -225,8 +229,8 @@ func TestJiraScopeAndCreate(t *testing.T) {
 		t.Fatal(e)
 	}
 	i := result.View.(Page).Issues[0]
-	if i.Assignees[0] != "You" || i.Sprints[0].Name != "A" {
-		t.Fatal("missing sprint or identity")
+	if i.Assignees[0] != "You" || i.Sprints[0].Name != "A" || !slices.Equal(i.Components, []string{"Web"}) || !slices.Equal(i.Labels, []string{"web"}) {
+		t.Fatal("missing sprint, identity, label or component")
 	}
 	detail, e := execute(t, rt, stored, "issue.get", args{"id": "j.12.67.67"})
 	if e != nil {

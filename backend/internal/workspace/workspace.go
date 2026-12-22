@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -157,16 +158,17 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 	// on the authenticated desktop channel and never enters the run record.
 	type liveSummary struct {
 		summary
-		Messages           int  `json:"messages"`
-		AppAccessRequested bool `json:"appAccessRequested,omitempty"`
-		AccountMismatch    bool `json:"accountMismatch,omitempty"`
+		Messages           int       `json:"messages"`
+		Asked              time.Time `json:"asked,omitzero"`
+		AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
+		AccountMismatch    bool      `json:"accountMismatch,omitempty"`
 	}
 	list := []liveSummary{}
 	for _, r := range st.Runs {
 		t := turns[r.ID]
 		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
 		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
-		list = append(list, liveSummary{summary: r.summary, Messages: r.said(), AppAccessRequested: requested, AccountMismatch: mismatch})
+		list = append(list, liveSummary{summary: r.summary, Messages: r.said(), Asked: r.asked(), AppAccessRequested: requested, AccountMismatch: mismatch})
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }

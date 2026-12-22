@@ -59,9 +59,15 @@ export interface Work {
   readonly run: Run;
   /** The last activity in any of its runs. */
   readonly updated: number;
+  /** When the person last started or continued one of them. */
+  readonly asked: number;
 }
 
-/** One entry for each ticket with a run and for each chat. The latest activity comes first. */
+const latest = (times: readonly string[]) => Math.max(...times.map((t) => Date.parse(t) || 0));
+/**
+ * One entry for each ticket with a run and for each chat. What the person started or continued last
+ * comes first, so an agent at work does not move the rows.
+ */
 export function workOf(
   runs: readonly Run[],
   opened: ReadonlyMap<string, string> = new Map(),
@@ -78,10 +84,10 @@ export function workOf(
   for (const [id, group] of groups) {
     const run = listedRun(group, opened.get(id), status);
     if (!run) continue;
-    const updated = Math.max(...group.map((r) => Date.parse(r.updated) || 0));
-    list.push({ id, run, updated });
+    const updated = latest(group.map((r) => r.updated));
+    list.push({ id, run, updated, asked: latest(group.map((r) => r.asked || r.updated)) });
   }
-  return list.sort((a, b) => b.updated - a.updated);
+  return list.sort((a, b) => b.asked - a.asked);
 }
 
 /** How long ago something happened, in the space of a column. */

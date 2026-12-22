@@ -1,0 +1,269 @@
+<header class="gw-page-header">
+  <div class="gw-toolbar">
+    <h1 class="gw-page-header__title gw-wrap-anywhere">
+      <svg [class]="tint()" lucideIcon="folder"></svg>{{ project().name }}
+    </h1>
+    <div class="gw-toolbar__end">
+      <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="find()">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Add task
+      </button>
+      <button type="button" class="gw-btn gw-btn--primary" (click)="chat.emit()">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="square-pen"></svg>New chat
+      </button>
+    </div>
+  </div>
+  <div class="gw-card studio-project-map">
+    <section class="gw-card__body">
+      <div class="gw-toolbar">
+        <h2 class="gw-card__title">
+          Repositories <span class="gw-counter">{{ project().folders.length }}</span>
+        </h2>
+        <div class="gw-toolbar__end">
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            aria-haspopup="dialog"
+            aria-label="Edit project and repositories"
+            (click)="edit.emit()"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>Edit
+          </button>
+        </div>
+      </div>
+      <ul class="gw-stack gw-stack--sm">
+        @for (id of project().folders; track id) {
+          @let name = folders()[id] || 'Unavailable folder';
+          <li class="studio-meta">
+            <svg class="gw-icon gw-fg-muted" lucideIcon="folder-git-2"></svg
+            ><span class="gw-text-small gw-truncate" [title]="name">{{ name }}</span>
+            @if ($first) {
+              <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
+            }
+          </li>
+        }
+      </ul>
+    </section>
+    <section class="gw-card__body">
+      <div class="gw-toolbar">
+        <h2 class="gw-card__title">Task sources</h2>
+        <div class="gw-toolbar__end">
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            aria-haspopup="dialog"
+            aria-label="Manage task sources"
+            (click)="choosing.set(true)"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="settings-2"></svg>Manage
+          </button>
+        </div>
+      </div>
+      <div class="gw-stack gw-stack--sm">
+        @for (system of systems; track system[0]) {
+          <div class="studio-source-line" [attr.data-system]="system[1]">
+            @if (system[0] === 'jira') {
+              <svg class="gw-icon gw-fg-info" lucideIcon="layers"></svg>
+            } @else {
+              <svg class="gw-icon" lucideIcon="circle-dot"></svg>
+            }
+            <span class="gw-text-small">{{ system[1] }}</span>
+            @if (connected(system[0])) {
+              @if (sources()[system[0]]; as source) {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--link gw-btn--sm"
+                  aria-haspopup="dialog"
+                  [title]="source.hint"
+                  (click)="choosing.set(true)"
+                >
+                  <span class="gw-truncate">{{ source.label }}</span>
+                </button>
+              }
+            } @else if (store.ready()) {
+              <a class="gw-btn gw-btn--link gw-btn--sm" href="#settings">Connect {{ system[1] }}</a>
+            }
+          </div>
+        }
+      </div>
+    </section>
+  </div>
+</header>
+<div class="gw-toolbar">
+  <div
+    gwWorkSearch
+    [label]="'Search ' + project().name"
+    placeholder="Search tasks, chats or people…"
+    [(query)]="query"
+  ></div>
+  <fieldset class="gw-segmented" id="project-kind">
+    <legend class="gw-sr-only">Show project work</legend>
+    @for (name of kinds(); track name) {
+      <label class="gw-segmented__option"
+        ><input
+          type="radio"
+          class="gw-segmented__input"
+          name="project-kind"
+          [value]="name"
+          [checked]="kind() === name"
+          (change)="kind.set(name)"
+        /><span class="gw-segmented__label">{{ name }}</span></label
+      >
+    }
+  </fieldset>
+</div>
+@for (source of store.warnings(); track source.binding.id) {
+  <div class="gw-toolbar" role="status">
+    <span class="gw-text-small"
+      >{{ source.binding.host }} · {{ source.error || 'Some results are missing.' }}</span
+    ><button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      [disabled]="store.busy()"
+      (click)="store.refresh(source.binding.id)"
+    >
+      Retry
+    </button>
+  </div>
+}
+<div id="work-list">
+  @for (group of shown(); track group.title) {
+    <section class="studio-project-group" [attr.aria-label]="group.title">
+      <div class="gw-toolbar">
+        <h2 class="gw-card__title">
+          {{ group.title }} <span class="gw-counter">{{ group.rows.length }}</span>
+        </h2>
+        @if (group.hint) {
+          <p class="gw-text-caption gw-fg-muted">{{ group.hint }}</p>
+        }
+      </div>
+      @for (row of group.rows; track row.id) {
+        @if (group.hint) {
+          <div class="studio-project-match">
+            <a
+              gwWorkRow
+              detailed
+              [href]="'#' + row.path"
+              [issue]="row.issue"
+              [run]="row.run"
+              [status]="row.status"
+              [place]="row.place"
+            ></a
+            ><button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+              title="Add to project"
+              [attr.aria-label]="'Add ' + row.issue?.key + ' to this project'"
+              (click)="add(row.id)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>
+            </button>
+          </div>
+        } @else {
+          <a
+            gwWorkRow
+            detailed
+            [href]="'#' + row.path"
+            [issue]="row.issue"
+            [run]="row.run"
+            [status]="row.status"
+            [place]="row.place"
+          ></a>
+        }
+      }
+    </section>
+  } @empty {
+    <div class="gw-empty gw-empty--compact">
+      @if (filtered()) {
+        <p class="gw-empty__title">No matching work</p>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="clear()">Clear filters</button>
+      } @else if (loading()) {
+        <p class="gw-empty__title" role="status">Loading tasks…</p>
+      } @else {
+        <p class="gw-empty__title">No work yet</p>
+        <p>Choose which tickets to show, add a task directly or start a new chat.</p>
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          aria-haspopup="dialog"
+          (click)="choosing.set(true)"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="settings-2"></svg>Set up task sources
+        </button>
+      }
+    </div>
+  }
+</div>
+@if (store.more().length) {
+  <div class="gw-toolbar">
+    @for (binding of store.more(); track binding.id) {
+      <button
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--sm"
+        [title]="binding.host"
+        [disabled]="store.busy()"
+        (click)="store.loadMore(binding.id)"
+      >
+        Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
+      </button>
+    }
+  </div>
+}
+@if (choosing()) {
+  <gw-project-sources
+    [project]="project()"
+    [folders]="folders()"
+    [assignments]="assignments()"
+    (saved)="saved()"
+    (dismiss)="choosing.set(false)"
+  />
+}
+<dialog
+  #tasks="gwDialog"
+  class="gw-dialog gw-dialog--md"
+  gwDialog
+  gwDialogInShell
+  [attr.aria-label]="
+    store.bindings().length ? 'Add a task to ' + project().name : 'Connect Jira or GitHub'
+  "
+  (closed)="adding.set(false)"
+>
+  @if (adding()) {
+    <header class="gw-dialog__header">
+      <h2 class="gw-dialog__title">
+        {{ store.bindings().length ? 'Add a task to ' + project().name : 'Connect Jira or GitHub' }}
+      </h2>
+      @if (store.bindings().length) {
+        <p class="gw-dialog__description">
+          Choose any task without a work project. Move an assigned task from its issue tab.
+        </p>
+      }
+      <button
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+        aria-label="Close"
+        (click)="tasks.close()"
+      >
+        <svg class="gw-icon" lucideIcon="x"></svg>
+      </button>
+    </header>
+    <div class="gw-dialog__body">
+      <div class="studio-form">
+        @if (store.bindings().length) {
+          <gw-task-picker
+            unassigned
+            [projects]="projects()"
+            [assignments]="assignments()"
+            [project]="project().id"
+            (picked)="add($event.id)"
+            (create)="createTicket()"
+          />
+        } @else {
+          <a class="gw-btn gw-btn--sm" href="#settings">Connect a ticket system</a>
+        }
+      </div>
+    </div>
+    <footer class="gw-dialog__footer">
+      <button type="button" class="gw-btn" (click)="tasks.close()">Close</button>
+    </footer>
+  }
+</dialog>

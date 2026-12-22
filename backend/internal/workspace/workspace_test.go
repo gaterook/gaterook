@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/appversion"
@@ -163,15 +164,24 @@ func TestProjectFiltersAndOrigins(t *testing.T) {
 }
 
 func TestSnapshotCountsWhatWasSaid(t *testing.T) {
+	at := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
 	st := &state{Runs: []run{{Messages: []message{
-		{Role: "You", Text: "Fix the export."},
-		{Role: "codex", Text: "Done."},
-		{Role: "You", Files: []string{"notes.md"}},
-		{Role: "Status", Text: "The turn failed."},
-		{Role: "codex"},
+		{Role: "You", Text: "Fix the export.", Time: at},
+		{Role: "codex", Text: "Done.", Time: at.Add(time.Minute)},
+		{Role: "You", Files: []string{"notes.md"}, Time: at.Add(2 * time.Minute)},
+		{Role: "Status", Text: "The turn failed.", Time: at.Add(3 * time.Minute)},
+		{Role: "codex", Time: at.Add(4 * time.Minute)},
 	}}}}
 	raw := encodeRun(t, st.snapshot(t.TempDir(), nil))
 	if !bytes.Contains(raw, []byte(`"messages":3`)) || bytes.Contains(raw, []byte("Fix the export.")) {
+		t.Fatal(string(raw))
+	}
+	if !bytes.Contains(raw, []byte(`"asked":"2026-09-03T10:02:00Z"`)) {
+		t.Fatal("the last message of the developer has another time", string(raw))
+	}
+	// Messages of earlier versions have no time.
+	st.Runs[0].Messages = []message{{Role: "You", Text: "Fix the export."}}
+	if raw = encodeRun(t, st.snapshot(t.TempDir(), nil)); bytes.Contains(raw, []byte(`"asked"`)) {
 		t.Fatal(string(raw))
 	}
 }

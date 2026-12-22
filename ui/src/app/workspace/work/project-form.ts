@@ -1,0 +1,230 @@
+import {
+  Component,
+  OnInit,
+  afterNextRender,
+  booleanAttribute,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { GwDialog } from '../../kit/dialog';
+import { GwIcon } from '../../kit/icons';
+import { request } from '../client';
+import {
+  FOLDERS_ONLY,
+  MOST_FOLDERS,
+  Origins,
+  droppedFolders,
+  folderProblem,
+  pickFolder,
+  type Folder,
+  type FolderNames,
+} from '../folders';
+import { plain, type Project } from '../model';
+import { TicketsStore, failure, hasError } from '../tickets/tickets-store';
+import { repositoriesFor, scopesOf, sourcesOf } from './sources';
+
+/** The core takes no longer name. */
+const NAME = 80;
+
+/** The window for the name and the folders of a project. Without a project it creates one. */
+@Component({
+  selector: 'gw-project-form',
+  imports: [GwDialog, GwIcon],
+  templateUrl: './project-form.html',
+})
+export class ProjectForm implements OnInit {
+  readonly project = input<Project>();
+  readonly projects = input<readonly Project[]>([]);
+  /** The folders of all projects. */
+  readonly folders = input<FolderNames>({});
+  readonly simulated = input(false, { transform: booleanAttribute });
+  readonly saved = output<Project>();
+  readonly dismiss = output<void>();
+
+  private readonly store = inject(TicketsStore);
+  private readonly origins = inject(Origins);
+  private readonly dialog = viewChild.required(GwDialog);
+  protected readonly longest = NAME;
+  protected readonly name = signal('');
+  protected readonly rows = signal<readonly Folder[]>([]);
+  protected readonly memory = signal('');
+  protected readonly adding = signal(false);
+  protected readonly saving = signal(false);
+  protected readonly nameError = signal('');
+  protected readonly folderError = signal('');
+  protected readonly error = signal('');
+  private closed = false;
+
+  protected readonly known = computed(() =>
+    Object.entries(this.folders())
+      .map(([id, name]) => ({ id, name }))
+      .filter(({ id }) => !this.rows().some((row) => row.id === id)),
+  );
+
+  constructor() {
+    afterNextRender(() => this.dialog().open());
+  }
+  ngOnInit() {
+    const project = this.project();
+    if (!project) return;
+    this.name.set(project.name);
+    this.memory.set(project.memory);
+    this.rows.set(project.folders.map((id) => ({ id, name: this.folders()[id] ?? '' })));
+  }
+
+  protected choose() {
+    void this.adopt([pickFolder]);
+  }
+  protected drag(e: DragEvent) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+  protected drop(e: DragEvent) {
+    e.preventDefault();
+    if (!e.isTrusted || !e.dataTransfer) return;
+    const folders = droppedFolders(e);
+    if (folders) void this.adopt(folders);
+    else this.refuse(FOLDERS_ONLY);
+  }
+  protected add(folder: Folder) {
+    void this.adopt([async () => folder]);
+  }
+  /** Takes new folders one by one. A window that was closed meanwhile takes none of them. */
+  private async adopt(folders: readonly (() => Promise<Folder>)[]) {
+    if (this.adding()) return;
+    const before = this.rows().length;
+    this.folderError.set('');
+    this.adding.set(true);
+    try {
+      for (const find of folders) {
+        const folder = await find();
+        if (this.closed) return;
+        this.include(folder);
+      }
+      if (this.rows().length === before) this.refuse('This folder is already included.');
+    } catch (e) {
+      const problem = folderProblem(e);
+      if (problem) this.refuse(problem);
+    } finally {
+      this.adding.set(false);
+      this.focus('#repo-choose');
+    }
+  }
+  private include({ id, name }: Folder) {
+    if (this.rows().some((row) => row.id === id)) return;
+    if (this.rows().length >= MOST_FOLDERS)
+      throw Error(`A project can have up to ${MOST_FOLDERS} folders.`);
+    this.rows.update((rows) => [...rows, { id, name }]);
+    if (this.project() || this.name().trim()) return;
+    this.name.set(this.free(name));
+    this.nameError.set('');
+  }
+  /** The name of a folder, with a number when another project has it. */
+  private free(folder: string) {
+    const base = folder.trim().slice(0, NAME - 4);
+    let name = base;
+    for (let n = 2; this.taken(name); n++) name = base + ' ' + n;
+    return name;
+  }
+  private taken(name: string) {
+    const own = this.project()?.id;
+    return this.projects().some((p) => p.id !== own && plain(p.name) === plain(name));
+  }
+  protected first(id: string) {
+    this.rows.update((rows) => [
+      ...rows.filter((row) => row.id === id),
+      ...rows.filter((row) => row.id !== id),
+    ]);
+    this.changed();
+  }
+  protected remove(id: string) {
+    this.rows.update((rows) => rows.filter((row) => row.id !== id));
+    this.changed();
+  }
+  private changed() {
+    this.folderError.set('');
+    this.focus('#repo-choose');
+  }
+  protected rename(name: string) {
+    this.name.set(name);
+    this.nameError.set('');
+  }
+  private refuse(message: string) {
+    this.folderError.set(message);
+    this.focus('#repo-choose');
+  }
+  private refuseName(message: string) {
+    this.nameError.set(message);
+    this.focus('#project-name');
+  }
+
+  protected async save() {
+    if (this.saving() || this.adding()) return;
+    const name = this.name().trim();
+    this.error.set('');
+    if (!this.rows().length) return;
+    if (!name) return this.refuseName('Enter a project name.');
+    if (this.taken(name)) return this.refuseName(TAKEN);
+    this.saving.set(true);
+    try {
+      const sources = await this.sources();
+      if (this.closed) return;
+      const saved = await request<Project>('project.save', {
+        ...(this.project() ?? empty),
+        name,
+        folders: this.rows().map(({ id }) => id),
+        memory: this.memory(),
+        sources,
+      });
+      this.saved.emit(saved);
+      this.close();
+    } catch (e) {
+      if (hasError(e, 'CONFLICT')) this.refuseName(TAKEN);
+      else
+        this.error.set(
+          hasError(e, 'STALE') ? 'This project has just changed. Try saving again.' : failure(e),
+        );
+    } finally {
+      this.saving.set(false);
+    }
+  }
+  /**
+   * A new project suggests the issues of every connected repository among its folders. Later the person chooses
+   * them, and only the repository of a removed folder goes along with it.
+   */
+  private async sources() {
+    const project = this.project();
+    const ids = this.rows().map(({ id }) => id);
+    const gone = project?.folders.filter((id) => !ids.includes(id)) ?? [];
+    if (project && !gone.length) return project.sources;
+    await this.origins.load([...ids, ...gone]);
+    const names = Object.fromEntries(this.rows().map(({ id, name }) => [id, name]));
+    const origins = this.origins.known();
+    if (!project) {
+      const scopes = scopesOf(this.store.bindings(), 'github');
+      return repositoriesFor(ids, names, origins, scopes).map((scope) => 'github:' + scope);
+    }
+    const own = sourcesOf(project, 'github');
+    const kept = repositoriesFor(ids, names, origins, own);
+    const lost = repositoriesFor(gone, this.folders(), origins, own)
+      .filter((scope) => !kept.includes(scope))
+      .map((scope) => 'github:' + scope);
+    return project.sources.filter((source) => !lost.includes(source));
+  }
+  protected close() {
+    this.dialog().close();
+  }
+  protected finish() {
+    this.closed = true;
+    this.dismiss.emit();
+  }
+  private focus(selector: string) {
+    setTimeout(() => this.dialog().element.querySelector<HTMLElement>(selector)?.focus());
+  }
+}
+const TAKEN = 'Choose a different project name. This one is already in use.';
+const empty = { id: '', assignee: '', status: '', keyword: '', revision: 0 };

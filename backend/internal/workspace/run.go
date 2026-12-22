@@ -435,6 +435,17 @@ func (r *run) said() int {
 	return n
 }
 
+// asked tells when the developer started the run, or last wrote or answered in
+// it. Messages of earlier versions have no time.
+func (r *run) asked() time.Time {
+	for _, m := range slices.Backward(r.Messages) {
+		if m.Role == "You" {
+			return m.Time
+		}
+	}
+	return time.Time{}
+}
+
 // record applies one agent event to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {

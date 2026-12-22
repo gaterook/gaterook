@@ -2,7 +2,7 @@ import { Component, computed, input, output, signal, viewChild } from '@angular/
 import { GwIcon } from '../../kit/icons';
 import type { Run } from '../model';
 import { runPath } from '../run-view';
-import { found, placeOfRun, wordsOf, workOf } from './work';
+import { found, placeOfRun, wordsOf } from './work';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
 
@@ -21,8 +21,11 @@ export class Chats {
   protected readonly path = runPath;
   protected readonly place = (run: Run) => placeOfRun(run);
   protected readonly query = signal('');
+  /** New conversations come first. The core lists runs in the order they were started. */
   protected readonly chats = computed(() =>
-    workOf(this.runs().filter((run) => !run.ticket)).map(({ run }) => run),
+    this.runs()
+      .filter((run) => !run.ticket)
+      .reverse(),
   );
   protected readonly rows = computed(() =>
     this.chats().filter((run) => found(this.query(), wordsOf(run))),

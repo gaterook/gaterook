@@ -124,7 +124,12 @@
       <div class="gw-nav__group">
         <div class="gw-toolbar studio-project-heading"
           ><p class="gw-nav__group-label">Projects</p
-          ><button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" aria-label="New project" (click)="edit()"
+          ><button
+            type="button"
+            class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+            aria-label="New project"
+            aria-haspopup="dialog"
+            (click)="edit()"
             ><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg></button
         ></div>
         <ul class="gw-nav__list">
@@ -133,6 +138,7 @@
               ><a
                 class="gw-nav__item"
                 [href]="'#project/' + p.id"
+                [title]="p.name + ' · ' + repoNames(p)"
                 [attr.aria-label]="p.name"
                 [attr.aria-current]="project?.id === p.id ? 'page' : null"
               >
@@ -161,6 +167,7 @@
               <li
                 ><a
                   class="gw-nav__item"
+                  [title]="r.title"
                   [attr.aria-label]="r.title"
                   [attr.aria-current]="run?.id === r.id || (page === 'task' && r.ticket === id) ? 'page' : null"
                   [href]="r.href"
@@ -177,7 +184,6 @@
           <li>
             <a
               class="gw-nav__item"
-              id="grai"
               href="#grai"
               [attr.aria-current]="page === 'grai' ? 'page' : null"
               [attr.aria-label]="graiLabel"
@@ -256,6 +262,18 @@
           (dismiss)="creating = undefined"
           (settings)="creating = undefined; go('settings')"
           (created)="created($event)"
+        />
+      }
+    }
+    @defer (when editing; prefetch on idle) {
+      @if (editing; as form) {
+        <gw-project-form
+          [project]="form.project"
+          [projects]="state?.projects ?? []"
+          [folders]="state?.folders ?? {}"
+          [simulated]="!!state?.capabilities?.simulated"
+          (saved)="projectSaved($event)"
+          (dismiss)="editing = undefined"
         />
       }
     }
@@ -439,93 +457,20 @@
           />
         } @else if (page === 'chats') {
           <div gwChats [runs]="s.runs" (create)="go('new')"></div>
-        } @else if (page === 'project' && project) {
-          <div class="gw-page gw-page--narrow studio-catalog" [class.studio-project]="project">
-            <header class="gw-page-header"
-              ><div class="gw-toolbar"
-                ><h1 class="gw-page-header__title">{{ title() }}</h1
-                ><div class="gw-toolbar__end"
-                  ><button class="gw-btn gw-btn--primary" (click)="project ? newHere() : go('new')"
-                    ><svg lucideIcon="square-pen" class="gw-icon gw-icon--sm"></svg>New chat</button
-                  ></div
-                ></div
-              >
-              @if (!project) {
-                <div class="gw-toolbar"
-                  ><div class="gw-search"
-                    ><svg lucideIcon="search" class="gw-icon gw-search__icon"></svg
-                    ><input
-                      class="gw-search__input"
-                      id="query"
-                      type="search"
-                      placeholder="Search chats…"
-                      aria-label="Search Chats"
-                      [(ngModel)]="search"
-                    /><button class="gw-search__clear" aria-label="Clear search" (click)="search = ''"
-                      ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
-                    ><kbd class="gw-search__kbd">/</kbd></div
-                  ></div
-                >
-              }
-            </header>
-            @if (project; as p) {
-              <div class="studio-project-map">
-                <section class="gw-card"
-                  ><div class="gw-card__body gw-stack"
-                    ><div class="gw-toolbar"
-                      ><h2 class="gw-card__title">Repositories</h2
-                      ><button class="gw-btn gw-btn--sm" (click)="edit(p)">Edit</button></div
-                    >
-                    @for (f of p.folders; track f) {
-                      <p
-                        >{{ s.folders[f] }}
-                        @if ($first) {
-                          <span class="gw-badge">Primary</span>
-                        }
-                      </p>
-                    }
-                  </div></section
-                >
-                <section class="gw-card"
-                  ><div class="gw-card__body gw-stack"
-                    ><div class="gw-toolbar"
-                      ><h2 class="gw-card__title">Task sources</h2
-                      ><button class="gw-btn gw-btn--sm" (click)="edit(p)">Manage</button></div
-                    ><p>{{ p.sources.join(', ') || 'No sources selected' }}</p
-                    ><a class="gw-link" href="#settings">Ticket systems</a></div
-                  ></section
-                >
-              </div>
-              <input
-                class="gw-input"
-                type="search"
-                placeholder="Search work…"
-                aria-label="Search work"
-                [(ngModel)]="search"
-              />
-              @for (
-                group of [
-                  ['Project tasks', assigned],
-                  ['Suggested tasks', suggestions],
-                ];
-                track $index
-              ) {
-                @if (group[1].length) {
-                  <section
-                    ><h2 class="gw-text-h2">{{ group[0] }}</h2>
-                    @for (i of $first ? assigned : suggestions; track i.id) {
-                      <div class="gw-toolbar"
-                        ><button class="gw-btn gw-btn--ghost" (click)="ticket(i.id)">{{ i.key }} {{ i.title }}</button
-                        ><button class="gw-btn gw-btn--sm" (click)="assign(i.id, s.assignments[i.id] ? '' : id)">{{
-                          s.assignments[i.id] ? 'Unassign' : 'Assign'
-                        }}</button></div
-                      >
-                    }
-                  </section>
-                }
-              }
-            }
-            <section aria-label="Work"><ng-container *ngTemplateOutlet="runs"></ng-container></section
+        } @else if (page === 'project' && project; as p) {
+          <div
+            gwProjectPage
+            [project]="p"
+            [projects]="s.projects"
+            [folders]="s.folders"
+            [assignments]="s.assignments"
+            [runs]="s.runs"
+            [opened]="lastRun"
+            (chat)="newChat()"
+            (edit)="edit(p)"
+            (changed)="sourcesSaved()"
+            (assign)="assign($event, p.id)"
+            (create)="newTicket()"
           ></div>
         } @else if (page === 'grai') {
           <gw-grai-console [status]="hub" [checking]="connecting" (retry)="probe()" />
@@ -556,13 +501,20 @@
                     role="tab"
                     [attr.tabindex]="tab[0] === path ? 0 : -1"
                     [attr.aria-selected]="tab[0] === path"
+                    aria-controls="preferences"
+                    [id]="settingsTab(tab[0])"
                     [href]="'#' + tab[0]"
                     ><svg [lucideIcon]="tab[2]" class="gw-icon gw-icon--sm"></svg>{{ tab[1] }}</a
                   >
                 }
               </div></header
             >
-            <div id="preferences" class="gw-stack" role="tabpanel" [attr.aria-label]="title()">
+            <div
+              id="preferences"
+              class="gw-stack"
+              role="tabpanel"
+              [attr.aria-labelledby]="settingsTab(path)"
+            >
               @switch (id) {
                 @case ('') {
                   <gw-ticket-settings
@@ -930,8 +882,9 @@
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"
+      [class.gw-dialog--warning]="dialog === 'New chat'"
       #sheet
-      [attr.aria-label]="dialog"
+      [attr.aria-label]="dialogTitle"
       (cancel)="close()"
     >
       @if (dialog === 'Search workspace') {
@@ -991,21 +944,12 @@
         >
       } @else {
         <header class="gw-dialog__header">
-          @if (editing) {
-            <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
-              ><svg [lucideIcon]="editing.id ? 'folders' : 'folder-plus'" class="gw-icon"></svg
-            ></span>
-          } @else if (dialog === 'Task browsers are off') {
+          @if (dialog === 'Task browsers are off') {
             <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
               ><svg lucideIcon="globe" class="gw-icon"></svg
             ></span>
           }
-          <h2 class="gw-dialog__title">{{
-            dialog === 'Account' ? state?.identity?.name || 'Local workspace' : dialog
-          }}</h2>
-          @if (editing) {
-            <p class="gw-dialog__description">New runs use all project folders by default.</p>
-          }
+          <h2 class="gw-dialog__title">{{ dialogTitle }}</h2>
           <button class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()"
             ><svg lucideIcon="x" class="gw-icon"></svg></button
         ></header>
@@ -1014,197 +958,86 @@
             @if (error) {
               <p class="gw-field__error" role="alert">{{ error }}</p>
             }
-            @if (editing; as p) {
-              <div class="gw-field" id="project-title">
-                <label for="project-name" class="gw-field__label">Project name</label>
-                <input
-                  id="project-name"
-                  class="gw-input"
-                  [(ngModel)]="p.name"
-                  [placeholder]="p.id ? '' : 'Defaults to the folder name'"
-                  autocomplete="off"
-                  maxlength="80"
-                  required
-                  autofocus
-                />
-              </div>
-              <div class="gw-stack gw-stack--sm" id="repo-sources">
-                <div class="gw-stack gw-stack--sm">
-                  <div class="gw-toolbar"
-                    ><div class="studio-meta"
-                      ><span class="gw-text-h3" id="repo-heading">Source folders</span
-                      ><span class="gw-counter" role="status">{{ p.folders.length }}</span></div
-                    ></div
-                  >
-                  @if (p.folders.length) {
-                    <ul id="repo-list" aria-labelledby="repo-heading" class="gw-stack gw-stack--sm">
-                      @for (f of p.folders; track f) {
-                        <li class="gw-toolbar studio-repo-row">
-                          <div class="gw-toolbar__start"
-                            ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg
-                            ><span class="gw-text-small gw-wrap-anywhere">{{ names[f] }}</span></div
-                          >
-                          <div class="gw-toolbar__end">
-                            @if ($first) {
-                              <span class="gw-tag gw-tag--brand">Primary</span>
-                            } @else {
-                              <button
-                                class="gw-btn gw-btn--ghost gw-btn--sm"
-                                (click)="p.folders.splice($index, 1); p.folders.unshift(f)"
-                                >Make primary</button
-                              >
-                            }
-                            <button
-                              class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
-                              [attr.aria-label]="'Remove ' + names[f]"
-                              (click)="toggle(p.folders, f)"
-                              ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button></div
-                        ></li>
-                      }
-                    </ul>
+            @switch (dialog) {
+              @case ('Repository indexing') {
+                <ng-container *ngTemplateOutlet="grai"></ng-container>
+                <h3 class="gw-text-h3">{{ state?.folders?.[indexFolder] }}</h3>
+                <p class="gw-text-small gw-fg-secondary"
+                  >GateRook reads committed file names from Git and stores the index in the encrypted workspace
+                  database on this computer. File contents are excluded.</p
+                >
+                @if (state?.indexed?.[indexFolder]) {
+                  <input
+                    class="gw-input"
+                    type="search"
+                    placeholder="Find files…"
+                    aria-label="Find files"
+                    [(ngModel)]="query"
+                    (ngModelChange)="findNames()"
+                    maxlength="128"
+                  />
+                  @for (name of indexMatches; track name) {
+                    <p class="gw-text-code-sm gw-wrap-anywhere">{{ name }}</p>
                   }
-                </div>
+                  @if (indexResults && !indexMatches.length) {
+                    <p class="gw-text-small">No matching files</p>
+                  }
+                  <button class="gw-btn" (click)="toggleIndex(false)">Disable index</button>
+                } @else {
+                  <button class="gw-btn gw-btn--primary" (click)="toggleIndex(true)">Allow indexing</button>
+                }
+                <a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
+              }
+              @case ('Edit queued message') {
+                <textarea
+                  class="gw-textarea"
+                  maxlength="10000"
+                  [(ngModel)]="queueText"
+                  aria-label="Message"
+                  rows="4"
+                ></textarea>
                 <button
-                  class="gw-card gw-card--dashed"
-                  id="repo-choose"
-                  aria-label="Choose folder"
-                  (click)="addFolder()"
-                  (dragover)="$event.preventDefault()"
-                  (drop)="drop($event)"
-                >
-                  <span class="studio-meta gw-text-h3"
-                    ><svg lucideIcon="folder-open" class="gw-icon gw-icon--sm"></svg> Choose folder</span
-                  >
-                  <span class="gw-text-small gw-fg-muted">or drop folders here</span></button
-                >
-                @if (quickAdd.length) {
-                  <div class="gw-toolbar" id="repo-known"
-                    ><span class="gw-text-small gw-fg-muted">Quick add</span
-                    ><div class="gw-toolbar" id="repo-suggestions" role="group" aria-label="Available repositories">
-                      @for (f of quickAdd; track f) {
-                        <button class="gw-btn gw-btn--sm" (click)="addKnown(p, f, names[f])"
-                          ><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg
-                          ><span class="gw-truncate">{{ names[f] }}</span></button
-                        >
-                      }
-                    </div></div
-                  >
-                }
-              </div>
-              <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note"
-                ><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg>
-                {{
-                  state?.capabilities?.simulated
-                    ? 'Only the folder name is used. No files are uploaded.'
-                    : 'GateRook checks the local Git repository. No files are uploaded.'
-                }}</p
-              >
-              @if (p.id) {
-                <h3 class="gw-text-h3">Task sources</h3>
-                @for (scope of scopes; track scope) {
-                  <label
-                    ><input type="checkbox" [checked]="p.sources.includes(scope)" (change)="toggle(p.sources, scope)" />
-                    {{ scope }}</label
-                  >
-                } @empty {
-                  <button class="gw-btn" (click)="go('settings')">Connect a ticket system</button>
-                }
-                <label class="gw-field"
-                  >Keyword<input class="gw-input" [(ngModel)]="p.keyword" maxlength="200"
-                /></label>
-                <label class="gw-field"
-                  >Project instructions<textarea
-                    class="gw-textarea"
-                    rows="3"
-                    [(ngModel)]="p.memory"
-                    maxlength="4000"
-                  ></textarea
-                  ><span class="gw-text-caption">Included with each message to the selected agent.</span></label
+                  class="gw-btn gw-btn--primary"
+                  [disabled]="busy || !queueText.trim()"
+                  (click)="queue('edit', queueID, queueText)"
+                  >Save changes</button
                 >
               }
-            } @else {
-              @switch (dialog) {
-                @case ('Repository indexing') {
-                  <ng-container *ngTemplateOutlet="grai"></ng-container>
-                  <h3 class="gw-text-h3">{{ state?.folders?.[indexFolder] }}</h3>
-                  <p class="gw-text-small gw-fg-secondary"
-                    >GateRook reads committed file names from Git and stores the index in the encrypted workspace
-                    database on this computer. File contents are excluded.</p
-                  >
-                  @if (state?.indexed?.[indexFolder]) {
-                    <input
-                      class="gw-input"
-                      type="search"
-                      placeholder="Find files…"
-                      aria-label="Find files"
-                      [(ngModel)]="query"
-                      (ngModelChange)="findNames()"
-                      maxlength="128"
-                    />
-                    @for (name of indexMatches; track name) {
-                      <p class="gw-text-code-sm gw-wrap-anywhere">{{ name }}</p>
-                    }
-                    @if (indexResults && !indexMatches.length) {
-                      <p class="gw-text-small">No matching files</p>
-                    }
-                    <button class="gw-btn" (click)="toggleIndex(false)">Disable index</button>
-                  } @else {
-                    <button class="gw-btn gw-btn--primary" (click)="toggleIndex(true)">Allow indexing</button>
-                  }
-                  <a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
+              @case ('New chat') {
+                This replaces the current unsent chat draft.
+              }
+              @case ('Notifications') {
+                @for (r of waiting; track r.id) {
+                  <button class="gw-btn" (click)="go('chat/' + r.id)">{{ r.title }}</button>
+                } @empty {
+                  No tasks need you.
                 }
-                @case ('Edit queued message') {
-                  <textarea
-                    class="gw-textarea"
-                    maxlength="10000"
-                    [(ngModel)]="queueText"
-                    aria-label="Message"
-                    rows="4"
-                  ></textarea>
-                  <button
-                    class="gw-btn gw-btn--primary"
-                    [disabled]="busy || !queueText.trim()"
-                    (click)="queue('edit', queueID, queueText)"
-                    >Save changes</button
-                  >
+              }
+              @case ('Account') {
+                <dl class="gw-kv"
+                  ><div class="gw-kv__row"
+                    ><dt class="gw-kv__key">Workspace</dt
+                    ><dd class="gw-kv__value">{{ state?.identity?.workspace || 'This computer' }}</dd></div
+                  ><div class="gw-kv__row"
+                    ><dt class="gw-kv__key">Account</dt
+                    ><dd class="gw-kv__value">{{
+                      state?.identity?.account || 'Current operating system user'
+                    }}</dd></div
+                  ></dl
+                >
+                @for (b of tickets.bindings(); track b.id) {
+                  <p>{{ b.provider }} · {{ b.account }}</p>
                 }
-                @case ('Change project') {
-                  <p>Use {{ project?.name }} for your unsent message? The text and files will stay in the composer.</p
-                  ><button class="gw-btn" (click)="newHere()">Change project</button>
-                }
-                @case ('Notifications') {
-                  @for (r of waiting; track r.id) {
-                    <button class="gw-btn" (click)="go('chat/' + r.id)">{{ r.title }}</button>
-                  } @empty {
-                    No tasks need you.
-                  }
-                }
-                @case ('Account') {
-                  <dl class="gw-kv"
-                    ><div class="gw-kv__row"
-                      ><dt class="gw-kv__key">Workspace</dt
-                      ><dd class="gw-kv__value">{{ state?.identity?.workspace || 'This computer' }}</dd></div
-                    ><div class="gw-kv__row"
-                      ><dt class="gw-kv__key">Account</dt
-                      ><dd class="gw-kv__value">{{
-                        state?.identity?.account || 'Current operating system user'
-                      }}</dd></div
-                    ></dl
-                  >
-                  @for (b of tickets.bindings(); track b.id) {
-                    <p>{{ b.provider }} · {{ b.account }}</p>
-                  }
-                  <a class="gw-btn gw-btn--sm" href="#settings" (click)="close()">Workspace settings</a>
-                }
-                @case ('Task browsers are off') {
-                  <a href="#settings/browser" class="gw-btn" (click)="close()">Open browser settings</a>
-                }
-                @case ('Select a task') {
-                  <ng-container *ngTemplateOutlet="picker" />
-                }
-                @case ('Link a ticket') {
-                  <ng-container *ngTemplateOutlet="picker" />
-                }
+                <a class="gw-btn gw-btn--sm" href="#settings" (click)="close()">Workspace settings</a>
+              }
+              @case ('Task browsers are off') {
+                <a href="#settings/browser" class="gw-btn" (click)="close()">Open browser settings</a>
+              }
+              @case ('Select a task') {
+                <ng-container *ngTemplateOutlet="picker" />
+              }
+              @case ('Link a ticket') {
+                <ng-container *ngTemplateOutlet="picker" />
               }
             }</div
         ></div>
@@ -1215,21 +1048,17 @@
             ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
           >
         }
-        @if (editing; as p) {
+        @if (dialog === 'New chat') {
           <footer class="gw-dialog__footer"
-            ><button class="gw-btn" (click)="close()">Cancel</button
-            ><button
-              class="gw-btn gw-btn--primary"
-              [disabled]="!p.name.trim() || !p.folders.length"
-              (click)="saveProject()"
-              >{{ p.id ? 'Save changes' : 'Create project' }}</button
-            ></footer
+            ><button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button
+            ><button type="button" class="gw-btn gw-btn--primary" (click)="newChat(true)">Start new chat</button></footer
           >
         }
       }
     </dialog>
   </main>
 </div>
+<section gwToasts></section>
 <ng-template #picker>
   <gw-task-picker
     [projects]="state?.projects ?? []"
@@ -1432,48 +1261,6 @@
     </div
     ></div
   >
-</ng-template>
-<ng-template #runs>
-  @if (page === 'home') {
-    <div class="studio-filters"
-      ><div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Run status">
-        @for (f of filters; track f) {
-          <button class="gw-tabs__tab" role="tab" [attr.aria-selected]="filter === f" (click)="filter = f"
-            >{{ f === 'All' ? 'Recent work' : f }}
-            @if (f === 'Needs you' && waiting.length) {
-              <span class="gw-counter">{{ waiting.length }}</span>
-            }
-          </button>
-        }</div
-      ><a class="gw-btn gw-btn--ghost gw-btn--sm" href="#tasks"
-        >All tasks <svg lucideIcon="arrow-right" class="gw-icon gw-icon--sm"></svg></a
-    ></div>
-  }
-  <div id="work-list">
-    @for (r of visible; track r.id) {
-      <a class="studio-row" [href]="'#' + runPath(r)">
-        <svg [lucideIcon]="r.ticket ? 'square-check' : 'message-square'" class="gw-icon"></svg>
-        <span class="studio-subject"
-          ><span class="gw-truncate">{{ r.title }}</span
-          ><span class="gw-text-caption gw-fg-muted">{{ r.repository || 'No project' }}</span></span
-        >
-        <span class="studio-meta">{{ appLabel(r.agent) }} · {{ r.status }}</span
-        ><span class="studio-time gw-text-caption">{{ r.updated | date: 'shortDate' }}</span>
-        <svg lucideIcon="arrow-right" class="gw-icon"></svg
-      ></a>
-    } @empty {
-      <div class="gw-empty gw-empty--compact">
-        @if (page === 'home' && filter === 'All') {
-          <p class="gw-empty__title">No recent work</p><p>Chats and tasks you start will appear here.</p>
-        } @else if (page === 'chats' && !search) {
-          <p class="gw-empty__title">No chats yet</p><a class="gw-link" href="#new">Start a quick chat</a>
-        } @else {
-          <p class="gw-empty__title">No matching work</p
-          ><button class="gw-btn gw-btn--sm" (click)="filter = 'All'; search = ''">Clear filters</button>
-        }
-      </div>
-    }
-  </div>
 </ng-template>
 <ng-template #failure let-form>
   <div [class]="'gw-alert gw-alert--danger gw-alert--' + form" role="alert"

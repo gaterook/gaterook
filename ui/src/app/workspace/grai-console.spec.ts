@@ -64,10 +64,12 @@ describe('GRAI console', () => {
     f.detectChanges();
     resize();
     expect(call).toHaveBeenCalledTimes(1);
+    const sidebar = document.createElement('aside');
+    sidebar.id = 'gw-sidebar';
     const sidebarLink = document.createElement('a');
-    sidebarLink.id = 'grai';
     sidebarLink.href = '#grai';
-    document.body.append(sidebarLink);
+    sidebar.append(sidebarLink);
+    document.body.append(sidebar);
     try {
       const viewport = f.nativeElement.querySelector('#web-page');
       expect(f.nativeElement.querySelector('header, button, a')).toBeNull();
@@ -77,7 +79,7 @@ describe('GRAI console', () => {
       blur();
       expect(document.activeElement).toBe(sidebarLink);
     } finally {
-      sidebarLink.remove();
+      sidebar.remove();
     }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('close');

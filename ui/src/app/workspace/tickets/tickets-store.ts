@@ -34,6 +34,9 @@ export interface Binding {
   scopeNames?: Record<string, string>;
   truncated?: boolean;
 }
+/** An account as its ticket system writes it. */
+export const accountName = ({ provider, account }: Pick<Binding, 'provider' | 'account'>) =>
+  provider === 'github' ? '@' + account.replace(/^@/, '') : account;
 export interface Option {
   id: string;
   name: string;
@@ -362,8 +365,20 @@ export class TicketsStore {
   scopeName(issue: Issue) {
     return issue.project || this.source(issue)?.scopeNames?.[issue.scope] || issue.scope;
   }
+  /** The name that the ticket system of an issue has for somebody. */
   person(issue: Issue, name: string) {
     return name === 'You' ? this.source(issue)?.account || name : name;
+  }
+  /** The name of the person at this computer. Jira has the full one, GitHub only a login. */
+  readonly me = computed(() => {
+    const names = this.bindings()
+      .filter((b) => !b.pending && b.account)
+      .map((b) => b.account);
+    return names.find((name) => name.trim().includes(' ')) ?? names[0] ?? '';
+  });
+  /** The name that gives an avatar its letters. The person has the same ones everywhere. */
+  avatar(name: string) {
+    return name === 'You' ? this.me() || name : name;
   }
 
   draft(id: string) {

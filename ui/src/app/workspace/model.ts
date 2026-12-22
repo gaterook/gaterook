@@ -2,7 +2,11 @@ export interface Project {
   id: string;
   name: string;
   folders: string[];
+  /** Jira projects such as `jira:PAY` and repositories such as `github:acme/web` whose tasks to suggest. */
   sources: string[];
+  /** These narrow down the Jira tasks. An empty value takes any. */
+  assignee: string;
+  status: string;
   keyword: string;
   memory: string;
   revision: number;
@@ -64,6 +68,10 @@ export interface Run {
   repository: string;
   tokens: number;
   updated: string;
+  /** When the person started it, or last wrote or answered in it. */
+  asked?: string;
+  /** How many messages the person and the agent wrote. */
+  messages?: number;
 }
 export type TransferSection = 'services' | 'trackers' | 'history';
 export interface TransferCounts {
@@ -231,15 +239,31 @@ export function ticketCommand(text: string) {
   if (!command.test(input)) return undefined;
   return input.replace(command, '').replace(/^\s*[:,.!\u2013\u2014-]?\s*/, '');
 }
+/** Names and words are compared the way people read them. */
+export const plain = (text: string) => text.trim().normalize().toLowerCase();
+/** Whether the task sources of a project suggest an issue. The filters apply to Jira alone. */
 export function relevant(
-  issue: { source: string; scope: string; key: string; title: string; labels?: string[] },
-  project: Project,
+  issue: {
+    source: string;
+    scope: string;
+    key: string;
+    title: string;
+    status?: string;
+    assignees?: string[];
+    labels?: string[];
+    components?: string[];
+  },
+  project: Pick<Project, 'sources' | 'assignee' | 'status' | 'keyword'>,
 ) {
+  if (!project.sources.includes(issue.source + ':' + issue.scope)) return false;
+  if (issue.source !== 'jira') return true;
+  const owners = issue.assignees?.length ? issue.assignees : ['Unassigned'];
+  const word = plain(project.keyword);
   return (
-    project.sources.includes(issue.source + ':' + issue.scope) &&
-    [issue.key, issue.title, ...(issue.labels ?? [])]
-      .join(' ')
-      .toLowerCase()
-      .includes(project.keyword.trim().toLowerCase())
+    (!project.assignee || owners.includes(project.assignee)) &&
+    (!project.status || project.status === issue.status) &&
+    [issue.key, issue.title, ...(issue.labels ?? []), ...(issue.components ?? [])].some((text) =>
+      plain(text).includes(word),
+    )
   );
 }

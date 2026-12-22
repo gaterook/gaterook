@@ -11,15 +11,16 @@ import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
+import {
+  FOLDERS_ONLY,
+  MOST_FOLDERS,
+  droppedFolders,
+  folderProblem,
+  pickFolder,
+  type Folder,
+} from './folders';
 import type { Branches, Checkout, Project, Selection } from './model';
 import { plural } from './run-view';
-
-interface Folder {
-  readonly id: string;
-  readonly name: string;
-}
-/** The core takes no more in one run. */
-const MOST = 16;
 
 /**
  * Reads the repositories of a project for a new run. What the person set up before stays while the folder still
@@ -185,9 +186,8 @@ export class RunRepos {
     );
     this.focus('#repo-choose');
   }
-  /** The desktop shows its own folder window and registers what the person picks there. */
   protected choose() {
-    void this.adopt([() => request<Folder>('repository.pick')]);
+    void this.adopt([pickFolder]);
   }
   protected drag(e: DragEvent) {
     e.preventDefault();
@@ -196,13 +196,9 @@ export class RunRepos {
   protected drop(e: DragEvent) {
     e.preventDefault();
     if (!e.isTrusted || !e.dataTransfer) return;
-    const entries = Array.from(e.dataTransfer.items, (item) => item.webkitGetAsEntry());
-    const files = Array.from(e.dataTransfer.files);
-    if (!files.length || entries.some((entry) => !entry?.isDirectory)) {
-      this.refuse('Drop folders only. Remove any individual files and try again.');
-      return;
-    }
-    void this.adopt(files.map((file) => () => request<Folder>('repository.drop', { file })));
+    const folders = droppedFolders(e);
+    if (folders) void this.adopt(folders);
+    else this.refuse(FOLDERS_ONLY);
   }
   protected add(folder: Folder) {
     void this.adopt([async () => folder]);
@@ -222,14 +218,8 @@ export class RunRepos {
       }
       if (this.chosen().length === before) this.refuse('This folder is already included.');
     } catch (e) {
-      if (opening !== this.opening) return;
-      const code = e instanceof Error && 'code' in e ? e.code : '';
-      if (code === 'CANCELLED') return;
-      this.refuse(
-        code === 'DENIED' || !(e instanceof Error)
-          ? 'Could not open this folder as a Git repository. Choose another folder or drag it here.'
-          : e.message,
-      );
+      const problem = folderProblem(e);
+      if (problem && opening === this.opening) this.refuse(problem);
     } finally {
       if (opening === this.opening) {
         this.adding.set(false);
@@ -240,7 +230,8 @@ export class RunRepos {
   private async include({ id, name }: Folder, opening: number) {
     const row = this.editing().find((r) => r.id === id);
     if (row?.included) return;
-    if (this.chosen().length >= MOST) throw Error(`A run can use up to ${MOST} repositories.`);
+    if (this.chosen().length >= MOST_FOLDERS)
+      throw Error(`A run can use up to ${MOST_FOLDERS} repositories.`);
     if (row) {
       this.update((r) => (r.id === id ? { included: true } : {}));
       return;

@@ -357,7 +357,9 @@ describe('TaskPicker', () => {
   ];
   const remote = issue('web#7', { id: 'g.web#7', source: 'github', scope: 'acme/web' });
   const project = { id: 'p', name: 'Payments', folders: [], sources: ['jira:PAY'] };
-  const projects = [{ ...project, keyword: '', memory: '', revision: 1 }] satisfies Project[];
+  const projects = [
+    { ...project, assignee: '', status: '', keyword: '', memory: '', revision: 1 },
+  ] satisfies Project[];
 
   async function show(inputs: Record<string, unknown> = {}) {
     window.workspace = {
