@@ -386,7 +386,8 @@ func TestAntigravityReadsOnlyItsRecords(t *testing.T) {
 		file := filepath.Join(dir, "answer.json")
 		link := filepath.Join(b.profile, recordPath(main, "messages", fmt.Sprintf("0000009%d-0000-4000-8000-000000000000", i))+".json")
 		text := fmt.Sprintf(`{"recipient":%q,"sender":%q,"content":"secret","sourceMetadata":{"conversationId":%[2]q}}`, main, child)
-		if err := errors.Join(os.WriteFile(file, []byte(text), 0600), os.Symlink(file, link)); err != nil {
+		target, err := filepath.Rel(filepath.Dir(link), file)
+		if err := errors.Join(err, os.WriteFile(file, []byte(text), 0600), os.Symlink(target, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
