@@ -131,7 +131,7 @@ The optional cross-application test builds the receiver from a trusted GRAI chec
 
 ```sh
 cd backend
-GATEROOK_GENERATE_FIXTURE=1 go test ./internal/migration -run '^TestGenerateFixture$' -count=1 -v
+GATEROOK_GENERATE_FIXTURE=1 go test -trimpath=false ./internal/migration -run '^TestGenerateFixture$' -count=1 -v
 go run ./cmd/gaterook-rehearse /absolute/path/to/grai ../ai/synthetic-transfer-123456
 ```
 
@@ -152,14 +152,33 @@ For version 3.0.0 the local builder produces `GateRook-3.0.0-mac-arm64.dmg` and 
 
 ## Verify
 
+While you work, run only the tests of what you changed:
+
 ```sh
-npm run test:v3
-(cd backend && go vet ./... && go test -race ./...)
-npm test -w ui
-npm run build -w ui
-npm test -w desktop
-GATEROOK_TEST_CORE=1 node --test desktop/test/workspace-core.test.ts
+(cd backend && go vet ./internal/agents && go test ./internal/agents)
+npm test -w ui -- --include src/app/workspace/run-view.spec.ts
+(cd desktop && node --test test/run-window.test.ts)
 ```
+
+Run the whole set once before a merge. Its parts run at the same time:
+
+```sh
+npm test
+npm run build -w ui
+```
+
+Go repeats the result of a package whose code and inputs are unchanged, so a second run takes seconds. `-count=1` turns that off. Use it only when you doubt a result.
+
+Some checks belong to one area. Run them after a change there and before a release:
+
+| Command | After a change to |
+| --- | --- |
+| `npm run test:git` | `backend/internal/git`, `backend/internal/programs`, or the code in `backend/internal/workspace` that works with folders, runs, reviews and merges |
+| `npm run test:native` | `desktop/native`, `desktop/scripts/build-native-window.mjs` or `desktop/src/main/run-window.ts` |
+| `cd backend && go test -race ./internal/<package>` | Goroutines, locks or channels of that package |
+| `GATEROOK_TEST_CORE=1 node --test desktop/test/workspace-core.test.ts` | The start of the core, its keys or its profiles |
+
+At most ten tests that start Git belong to the usual run. A new one calls `gittest.Full(t)` first, or replaces one of the ten.
 
 The last command starts the Go binary with temporary test keys and checks restart, profile isolation and invalid input. It does not access a personal keychain.
 

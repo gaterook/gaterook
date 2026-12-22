@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildNativeWindow } from '../scripts/build-native-window.mjs';
 
 test('a process outside GateRook cannot enumerate apps, request access or use the packaged helper',
-  { skip: process.platform !== 'darwin' }, async t => {
+  { skip: process.platform !== 'darwin' || process.env.GATEROOK_TEST_NATIVE !== '1' && 'compiles Swift: npm run test:native' }, async t => {
     const dist = await mkdtemp(join(tmpdir(), 'gaterook-window-caller-'));
     t.after(() => rm(dist, { recursive: true, force: true }));
     buildNativeWindow({ root: fileURLToPath(new URL('../', import.meta.url)), dist, release: true });

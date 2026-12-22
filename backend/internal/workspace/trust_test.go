@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
@@ -53,6 +54,7 @@ func namedRepository(t *testing.T, name string) string {
 }
 
 func TestTheAnswerAboutAFolderIsKept(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	t.Setenv("HOME", filepath.Dir(s.Root))
 	root := namedRepository(t, "orders")
@@ -95,6 +97,7 @@ func TestTheAnswerAboutAFolderIsKept(t *testing.T) {
 }
 
 func TestSettingsListsFoldersOfProjectsAndThoseWithAnAnswer(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ids := map[string]string{}
 	for _, name := range []string{"web", "Orders", "cache", "drafts", "notes"} {
@@ -177,6 +180,7 @@ func TestPrivateAndReplacedFoldersAreNotTrusted(t *testing.T) {
 }
 
 func TestAFolderWithoutGitIsTrustedLikeAnyOther(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	home := realTemp(t)
 	t.Setenv("HOME", home)
@@ -229,6 +233,7 @@ func TestAFolderWithoutGitIsTrustedLikeAnyOther(t *testing.T) {
 }
 
 func TestTrustWithoutAnInstalledGit(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	known, _ := setupRepository(t)
 	added, _ := setupRepository(t)
@@ -250,6 +255,7 @@ func TestTrustWithoutAnInstalledGit(t *testing.T) {
 }
 
 func TestTrustedFoldersAreLimited(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	root, _ := setupRepository(t)
 	id := pickFolder(t, s, root)
@@ -267,6 +273,7 @@ func TestTrustedFoldersAreLimited(t *testing.T) {
 }
 
 func TestATurnReachesTrustedFoldersOutsideItsRun(t *testing.T) {
+	gittest.Full(t)
 	s := twoApps(t, run{Binding: "codex account", Session: "opaque", summary: summary{ID: "run", Agent: "codex", Revision: 1, Status: "Running", Mode: "auto"}})
 	own, other, declined, open := namedRepository(t, "web"), namedRepository(t, "web"), namedRepository(t, "notes"), namedRepository(t, "drafts")
 	ids := map[string]string{}

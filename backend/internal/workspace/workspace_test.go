@@ -14,6 +14,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/appversion"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -125,6 +126,7 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 }
 
 func TestProjectFiltersAndOrigins(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ctx := t.Context()
 	repository := func(origin string) string {

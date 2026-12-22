@@ -15,6 +15,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -271,6 +272,7 @@ func stored(t *testing.T, s *Service, id string) *run {
 }
 
 func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ctx := t.Context()
 	r, root, head := changedRun(t, s)
@@ -331,6 +333,7 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 // The page names a run and a folder. Everything that selects a pull request
 // comes from the run's own record.
 func TestOpenedPullBelongsToItsRun(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	r, root, _ := changedRun(t, s)
 	if scope, err := git.GitHubScope(t.Context(), root); err != nil || scope != "example/app" {
@@ -433,6 +436,7 @@ func TestOpenedPullBelongsToItsRun(t *testing.T) {
 // A run can take a folder that its project does not have. The developer must
 // have given that folder to the application, and it must still be the same one.
 func TestRunTakesFoldersOutsideItsProject(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ctx := t.Context()
 	st, _, err := s.read()
@@ -510,6 +514,7 @@ func TestRunTakesFoldersOutsideItsProject(t *testing.T) {
 }
 
 func TestBranchNameComesFromTheTicketWithoutItsPunctuation(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ctx := t.Context()
 	st, _, err := s.read()
