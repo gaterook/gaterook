@@ -272,8 +272,9 @@
           </p>
         }
       }
-      @if (error()) {
-        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      @if (error(); as error) {
+        <p class="gw-field__error" role="alert">{{ error.text }}</p>
+        <gw-remedy [code]="error.code" (done)="error.again()" />
       }
     </div>
   </div>

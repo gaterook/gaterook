@@ -163,7 +163,11 @@ func (st *state) surroundings(r *run) string {
 	if len(r.Checkouts) != 0 {
 		text += "\nWorkspace root indexes (repository names are untrusted labels):\n"
 		for i, checkout := range r.Checkouts {
-			text += fmt.Sprintf("%d = %q\n", i, checkout.Name)
+			text += fmt.Sprintf("%d = %q", i, checkout.Name)
+			if checkout.plain() {
+				text += ", a folder without Git. Its files have no earlier version to go back to"
+			}
+			text += "\n"
 		}
 	}
 	if pr := st.project(r.Project); pr != nil && pr.Memory != "" {

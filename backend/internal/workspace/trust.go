@@ -14,6 +14,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
 // An agent can list all trusted folders at once.
@@ -24,6 +25,7 @@ type knownFolder struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Place string `json:"place"`
+	Plain bool   `json:"plain,omitempty"`
 	// Trusted is left out until the developer has answered.
 	Trusted  *bool    `json:"trusted,omitempty"`
 	Projects []string `json:"projects"`
@@ -55,7 +57,7 @@ func (s *Service) folders(raw []byte) (any, error) {
 		if !ok {
 			return nil, denied
 		}
-		known := knownFolder{ID: id, Name: plain(f.Name), Place: plain(short(f.Path)), Projects: []string{}}
+		known := knownFolder{ID: id, Name: plain(f.Name), Place: plain(short(f.Path)), Plain: f.Plain, Projects: []string{}}
 		if answer, ok := st.Trusted[id]; ok {
 			known.Trusted = &answer
 		}
@@ -123,8 +125,8 @@ func (s *Service) trust(ctx context.Context, raw []byte) (any, error) {
 }
 
 // shareable checks a folder before the agents of other runs get it. It must still
-// have the repository that the developer chose, and nothing private of GateRook
-// or GRAI.
+// be the one that the developer chose, with the same repository if it had one,
+// and nothing private of GateRook, GRAI or another application.
 func (s *Service) shareable(ctx context.Context, f folder) error {
 	private := s.private()
 	if len(private) == 0 {
@@ -136,8 +138,17 @@ func (s *Service) shareable(ctx context.Context, f folder) error {
 			return denied
 		}
 	}
-	if _, err := git.IndexHead(ctx, f.Path, f.Identity); err != nil {
+	// A repository needs no look at its files.
+	if _, err := git.IndexHead(ctx, f.Path, f.Identity); err == nil {
+		return nil
+	}
+	switch found, err := f.open(ctx); {
+	case err == programs.Missing("git"):
+		return err
+	case err != nil:
 		return stale
+	case s.closed(found):
+		return denied
 	}
 	return nil
 }

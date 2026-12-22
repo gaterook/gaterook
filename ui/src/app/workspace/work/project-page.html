@@ -16,7 +16,8 @@
     <section class="gw-card__body">
       <div class="gw-toolbar">
         <h2 class="gw-card__title">
-          Repositories <span class="gw-counter">{{ project().folders.length }}</span>
+          {{ versioned() ? 'Repositories' : 'Folders' }}
+          <span class="gw-counter">{{ project().folders.length }}</span>
         </h2>
         <div class="gw-toolbar__end">
           <button
@@ -34,7 +35,7 @@
         @for (id of project().folders; track id) {
           @let name = folders()[id] || 'Unavailable folder';
           <li class="studio-meta">
-            <svg class="gw-icon gw-fg-muted" lucideIcon="folder-git-2"></svg
+            <svg class="gw-icon gw-fg-muted" [lucideIcon]="folderIcon(!branchless()[id])"></svg
             ><span class="gw-text-small gw-truncate" [title]="name">{{ name }}</span>
             @if ($first) {
               <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
@@ -119,20 +120,7 @@
     }
   </fieldset>
 </div>
-@for (source of store.warnings(); track source.binding.id) {
-  <div class="gw-toolbar" role="status">
-    <span class="gw-text-small"
-      >{{ source.binding.host }} · {{ source.error || 'Some results are missing.' }}</span
-    ><button
-      type="button"
-      class="gw-btn gw-btn--sm"
-      [disabled]="store.busy()"
-      (click)="store.refresh(source.binding.id)"
-    >
-      Retry
-    </button>
-  </div>
-}
+<gw-source-notes />
 <div id="work-list">
   @for (group of shown(); track group.title) {
     <section class="studio-project-group" [attr.aria-label]="group.title">
@@ -207,8 +195,8 @@
       <button
         type="button"
         class="gw-btn gw-btn--ghost gw-btn--sm"
-        [title]="binding.host"
-        [disabled]="store.busy()"
+        [title]="limitText(binding) || binding.host"
+        [disabled]="store.busy() || !!binding.limited"
         (click)="store.loadMore(binding.id)"
       >
         Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}

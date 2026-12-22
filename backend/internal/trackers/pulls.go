@@ -51,31 +51,33 @@ type PullRef struct {
 	Number                             int
 }
 
-// PreviewPull resolves the current GitHub binding and the base SHA if omitted.
+func (r PullRef) path() string { return "/repos/" + r.Scope + "/pulls/" + strconv.Itoa(r.Number) }
+
+// PreviewPull resolves the current GitHub account and the base SHA if omitted.
 // Number and URL identify an existing open PR for this exact pair of refs.
 func PreviewPull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).pull(bindings, target, false)
+	return publisher(ctx).pull(bindings, target, false)
 }
 
 // CreatePull is called only after desktop confirmation. It requires the binding
 // and both commit IDs from the preview. Never replay an uncertain POST.
 func CreatePull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).pull(bindings, target, true)
+	return publisher(ctx).pull(bindings, target, true)
 }
 
 // ReadPull returns what GitHub has now.
 func ReadPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).readPull(bindings, ref)
+	return publisher(ctx).readPull(bindings, ref)
 }
 
 // MergePull and DraftPull are called only after desktop confirmation. They act
 // on the confirmed commit alone. Never replay an uncertain answer.
 func MergePull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).mergePull(bindings, ref)
+	return publisher(ctx).mergePull(bindings, ref)
 }
 
 func DraftPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).draftPull(bindings, ref)
+	return publisher(ctx).draftPull(bindings, ref)
 }
 
 var (
@@ -119,12 +121,14 @@ func (c *client) matches(p pullResponse, t PullTarget) bool {
 		strings.EqualFold(p.Head.Repo.FullName, c.scope) && strings.EqualFold(p.Base.Repo.FullName, c.scope)
 }
 
+func refPath(scope, name string) string { return "/repos/" + scope + "/git/ref/heads/" + name }
+
 func (c *client) remoteRef(name, expected string) (string, error) {
 	var ref struct {
 		Ref    string
 		Object struct{ Type, SHA string }
 	}
-	err := c.call("GET", "/repos/"+c.scope+"/git/ref/heads/"+name, nil, &ref)
+	err := c.call("GET", refPath(c.scope, name), nil, &ref)
 	if err != nil {
 		return "", err
 	}
@@ -137,10 +141,15 @@ func (c *client) remoteRef(name, expected string) (string, error) {
 
 func (c *client) refs(t *PullTarget) error {
 	var err error
-	if t.BaseSHA, err = c.remoteRef(t.Base, t.BaseSHA); err != nil {
+	// The account sees the repository, so what it cannot find is not there.
+	if t.BaseSHA, err = c.remoteRef(t.Base, t.BaseSHA); err == denied {
+		return stale
+	} else if err != nil {
 		return err
 	}
-	if _, err = c.remoteRef(t.Head, t.HeadSHA); err != nil {
+	if _, err = c.remoteRef(t.Head, t.HeadSHA); err == denied {
+		return stale
+	} else if err != nil {
 		return err
 	}
 	if t.BaseSHA == t.HeadSHA {
@@ -173,15 +182,16 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 		return PullPreview{}, invalid
 	}
 	t.Scope = strings.ToLower(t.Scope)
-	if err := c.selectRepository(bindings, t.Scope, t.BindingID); err != nil {
-		return PullPreview{}, err
-	}
-	t.BindingID = c.ID
 	path := "/repos/" + t.Scope + "/pulls"
 	owner, _, _ := strings.Cut(t.Scope, "/")
 	params := url.Values{"state": {"open"}, "head": {owner + ":" + t.Head}, "base": {t.Base}, "per_page": {"2"}}
+	opened, refs := path+"?"+params.Encode(), []string{refPath(t.Scope, t.Base), refPath(t.Scope, t.Head)}
+	if err := c.selectRepository(bindings, t.Scope, t.BindingID, append(refs, opened)...); err != nil {
+		return PullPreview{}, err
+	}
+	t.BindingID = c.ID
 	var existing []pullResponse
-	if err := c.call("GET", path+"?"+params.Encode(), nil, &existing); err != nil {
+	if err := c.call("GET", opened, nil, &existing); err != nil {
 		return PullPreview{}, err
 	}
 	if existing == nil || len(existing) > 1 {
@@ -211,6 +221,7 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 		if !c.matches(p, t) {
 			return PullPreview{}, unknown
 		}
+		c.ahead(append(refs, path+"/"+strconv.Itoa(p.Number))...)
 	}
 	var current pullResponse
 	err := c.call("GET", path+"/"+strconv.Itoa(p.Number), nil, &current)
@@ -243,32 +254,11 @@ func (c *client) pullURL(number int) string {
 	return "https://github.com/" + c.scope + "/pull/" + strconv.Itoa(number)
 }
 
-// selectRepository takes the one verified account that has this repository.
-func (c *client) selectRepository(bindings []Binding, scope, binding string) error {
-	var id string
-	for _, b := range bindings {
-		if b.Provider != "github" || b.Pending || !slices.Contains(b.Scopes, scope) {
-			continue
-		}
-		if id != "" || binding != "" && b.ID != binding {
-			return denied
-		}
-		id = b.ID
-	}
-	if id == "" {
-		return denied
-	}
-	if err := c.bind(id, bindings); err != nil {
-		return err
-	}
-	return c.selectScope(scope, false)
-}
-
 // openedPull reads one pull request of this repository by its number. A number
 // that belongs to other work, or to a fork, is refused.
 func (c *client) openedPull(ref PullRef) (pullResponse, error) {
 	var p pullResponse
-	if err := c.call("GET", "/repos/"+c.scope+"/pulls/"+strconv.Itoa(ref.Number), nil, &p); err != nil {
+	if err := c.call("GET", ref.path(), nil, &p); err != nil {
 		return p, err
 	}
 	if p.Number != ref.Number || p.NodeID == "" || p.Draft == nil || p.Merged == nil || p.State != "closed" && (p.State != "open" || *p.Merged) ||
@@ -296,7 +286,7 @@ func (c *client) readPull(bindings []Binding, ref PullRef) (PullPreview, error) 
 	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || ref.Number <= 0 {
 		return PullPreview{}, invalid
 	}
-	if err := c.selectRepository(bindings, ref.Scope, ""); err != nil {
+	if err := c.selectRepository(bindings, ref.Scope, "", ref.path()); err != nil {
 		return PullPreview{}, err
 	}
 	p, err := c.openedPull(ref)
@@ -312,7 +302,7 @@ func (c *client) confirmedPull(bindings []Binding, ref PullRef) (pullResponse, e
 	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || !safeBranch(ref.Base) || !oid.MatchString(ref.HeadSHA) || ref.Number <= 0 {
 		return pullResponse{}, invalid
 	}
-	if err := c.selectRepository(bindings, ref.Scope, ""); err != nil {
+	if err := c.selectRepository(bindings, ref.Scope, "", ref.path()); err != nil {
 		return pullResponse{}, err
 	}
 	p, err := c.openedPull(ref)
@@ -344,7 +334,7 @@ func (c *client) mergePull(bindings []Binding, ref PullRef) (PullPreview, error)
 		return PullPreview{}, err
 	}
 	// GitHub merges only while the head is still this commit.
-	err := c.call("PUT", "/repos/"+c.scope+"/pulls/"+strconv.Itoa(ref.Number)+"/merge", map[string]any{"sha": ref.HeadSHA, "merge_method": ref.Method}, nil)
+	err := c.call("PUT", ref.path()+"/merge", map[string]any{"sha": ref.HeadSHA, "merge_method": ref.Method}, nil)
 	if err != nil && err != unknown {
 		return PullPreview{}, err
 	}

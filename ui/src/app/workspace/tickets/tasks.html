@@ -199,22 +199,7 @@
       </button>
     </div>
   } @else {
-    @for (w of store.warnings(); track w.binding.id) {
-      <div class="gw-toolbar" role="status">
-        {{ w.binding.host }} · {{ w.error || 'Some results are missing.' }}
-        @if (w.checked) {
-          Last sync {{ w.checked | date: 'short' }}
-        }
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm"
-          [disabled]="store.busy()"
-          (click)="store.refresh(w.binding.id)"
-        >
-          Retry
-        </button>
-      </div>
-    }
+    <gw-source-notes />
     <section #work aria-label="Work" tabindex="-1">
       <div class="studio-filters studio-task-status">
         <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
@@ -370,8 +355,8 @@
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
             [gwBusy]="loadingMore() === binding.id"
-            [disabled]="store.busy() && loadingMore() !== binding.id"
-            [title]="binding.host"
+            [disabled]="(store.busy() && loadingMore() !== binding.id) || !!binding.limited"
+            [title]="limitText(binding) || binding.host"
             (click)="loadMore(binding.id)"
           >
             Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}

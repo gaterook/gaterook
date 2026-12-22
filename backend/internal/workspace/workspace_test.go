@@ -74,7 +74,7 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := added.(map[string]string)["id"]
+	id := added.(picked).ID
 	project := Project{Name: " Sample ", Folders: []string{id}, Memory: "Use an isolated profile."}
 	result, err := s.Handle(ctx, "project.save", encodeRun(t, project))
 	if err != nil {
@@ -110,7 +110,7 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id = added.(map[string]string)["id"]
+	id = added.(picked).ID
 	if path, err := s.Handle(ctx, "private.repository.path", encodeRun(t, map[string]string{"id": id})); err != nil || path != loose {
 		t.Fatal(path, err)
 	}
@@ -143,7 +143,7 @@ func TestProjectFiltersAndOrigins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return added.(map[string]string)["id"]
+		return added.(picked).ID
 	}
 	local, remote := pick(""), pick("git@github.com:Example/Web.git")
 	project := Project{Name: "Web", Folders: []string{remote, local}, Sources: []string{"jira:WEB"}, Assignee: "You", Status: "In progress", Keyword: "checkout"}

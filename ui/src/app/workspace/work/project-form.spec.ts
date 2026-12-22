@@ -198,6 +198,36 @@ describe('Project form', () => {
     expect(get('#repo-error').textContent.trim()).toBe('This folder is already included.');
     expect(rows()).toEqual(['api']);
   });
+  it('takes any folder and shows which ones have no branches', async () => {
+    pick.mockResolvedValueOnce({ value: { id: 'f-notes', name: 'notes', plain: true } });
+    await show({ branchless: { 'f-api': true } });
+    await press(get('#repo-suggestions button[title="web"]'));
+    await press(get('#repo-suggestions button[title="api"]'));
+    await press(get('#repo-choose'));
+    expect(rows()).toEqual(['web', 'api', 'notes']);
+    const icons = Array.from(host.querySelectorAll('.studio-repo-row'), (row) =>
+      row.querySelector('.gw-toolbar__start svg')!.classList.contains('lucide-folder-git-2'),
+    );
+    expect(icons).toEqual([true, false, false]);
+    confirm().click();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0]).toMatchObject({
+      name: 'web',
+      folders: ['f-web', 'f-api', 'f-notes'],
+      sources: ['github:acme/web'],
+    });
+  });
+  it.each([
+    ['FOLDER_PRIVATE', 'This folder holds private data'],
+    ['INTEGRITY', 'The download was not the expected file'],
+    ['UNAVAILABLE', 'The download did not finish.'],
+  ])('says why a folder was refused with %s', async (error, reason) => {
+    await show();
+    pick.mockResolvedValueOnce({ error });
+    await press(get('#repo-choose'));
+    expect(get('#repo-error').textContent).toContain(reason);
+    expect(rows()).toEqual([]);
+  });
   it('keeps the window open when the project changed meanwhile', async () => {
     save.mockResolvedValueOnce({ error: 'STALE' }).mockResolvedValueOnce({ error: 'CONFLICT' });
     await show({ project, projects: [project] });
@@ -213,6 +243,20 @@ describe('Project form', () => {
     });
     expect(saved).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
+  });
+  it('shows that a folder is on its way', async () => {
+    let answer!: (reply: Reply) => void;
+    pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await show();
+    get('#repo-choose').click();
+    fixture.detectChanges();
+    // The desktop can download Git before it answers.
+    expect(get('#repo-choose').getAttribute('aria-busy')).toBe('true');
+    expect(get('#repo-choose .gw-spinner')).not.toBeNull();
+    answer({ value: { id: 'f-api', name: 'api' } });
+    await settled();
+    expect(get('#repo-choose .gw-spinner')).toBeNull();
+    expect(rows()).toEqual(['api']);
   });
   it('takes no folder that arrives after the window closed', async () => {
     let answer!: (reply: Reply) => void;

@@ -21,9 +21,13 @@
   <gw-loading width="calc(3 * var(--gw-space-12))" />
 } @else if (failed()) {
   <span class="gw-text-small gw-fg-danger gw-wrap-anywhere" role="alert">{{ failed() }}</span>
-  <button type="button" class="gw-btn gw-btn--sm" [disabled]="disabled()" (click)="read()">
-    Check repositories
-  </button>
+  @if (hasRemedy(lacking())) {
+    <gw-remedy [code]="lacking()" (done)="read()" />
+  } @else {
+    <button type="button" class="gw-btn gw-btn--sm" [disabled]="disabled()" (click)="read()">
+      Check repositories
+    </button>
+  }
 } @else {
   <span class="gw-text-small gw-fg-muted gw-wrap-anywhere" id="run-sources">
     @if (chosen()) {

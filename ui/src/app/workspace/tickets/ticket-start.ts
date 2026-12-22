@@ -10,9 +10,11 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
+import { codeOf } from '../client';
 import type { Project, Selection } from '../model';
 import { Loading } from '../parts';
 import { UNDECIDED } from '../project-picker';
+import { RemedyButton, hasRemedy } from '../remedy';
 import { RunRepos, placement, repositoriesOf } from '../run-repos';
 import { resolveProject } from '../run-view';
 import { failure, type Issue } from './tickets-store';
@@ -28,7 +30,7 @@ export interface StartSetup {
 /** Where the work on a new ticket starts. It is independent of where the ticket goes. */
 @Component({
   selector: 'div[gwTicketStart]',
-  imports: [FormsModule, GwIcon, Loading, RunRepos],
+  imports: [FormsModule, GwIcon, Loading, RemedyButton, RunRepos],
   templateUrl: './ticket-start.html',
   host: { id: 'ticket-workspace', class: 'gw-toolbar' },
 })
@@ -54,6 +56,9 @@ export class TicketStart {
   readonly rows = signal<readonly Selection[]>([]);
   protected readonly reading = signal(false);
   protected readonly failed = signal('');
+  /** The code of that failure. */
+  protected readonly lacking = signal('');
+  protected readonly hasRemedy = hasRemedy;
   protected readonly sources = computed(() =>
     this.rows()
       .filter((row) => row.included)
@@ -74,6 +79,7 @@ export class TicketStart {
     const setup = this.setup();
     this.rows.set([]);
     this.failed.set('');
+    this.lacking.set('');
     this.reading.set(!!project);
     if (!project) return;
     try {
@@ -81,7 +87,10 @@ export class TicketStart {
       const { rows } = await repositoriesOf(project, this.folders(), kept);
       if (read === this.reads) this.rows.set(rows);
     } catch (e) {
-      if (read === this.reads) this.failed.set(failure(e));
+      if (read === this.reads) {
+        this.failed.set(failure(e));
+        this.lacking.set(codeOf(e));
+      }
     } finally {
       if (read === this.reads) this.reading.set(false);
     }

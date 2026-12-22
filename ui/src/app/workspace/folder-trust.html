@@ -10,7 +10,7 @@
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
-      ><svg class="gw-icon" lucideIcon="folder-git-2"></svg
+      ><svg class="gw-icon" [lucideIcon]="folderIcon(!folder()?.plain)"></svg
     ></span>
     <h2 class="gw-dialog__title" id="trust-title">Trust this folder?</h2>
     <button
@@ -43,7 +43,7 @@
           <svg class="gw-icon gw-fg-muted" lucideIcon="chevron-right"></svg>
         </button>
         <button type="button" class="gw-btn" (click)="answer(false, $event)">
-          <svg class="gw-icon gw-fg-brand" lucideIcon="folder-git-2"></svg>
+          <svg class="gw-icon gw-fg-brand" [lucideIcon]="folderIcon(!folder()?.plain)"></svg>
           <span class="gw-card__heading"
             ><span class="gw-text-h3">Only where I add it</span
             ><span class="gw-text-small gw-fg-muted"

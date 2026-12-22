@@ -98,19 +98,14 @@
       <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.into ?? repo.base }}.</p>
     }
     @if (why) {
-      <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">
-        @if (why === 'connect') {
-          <a class="gw-link" href="#settings">Connect GitHub</a> to manage pull requests.
-        } @else {
-          {{ why }}
-        }
-      </p>
+      <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">{{ why }}</p>
     }
-    @if (errors()[key]; as text) {
-      <p class="gw-field__error" role="alert">{{ text }}</p>
+    @if (errors()[key]; as error) {
+      <p class="gw-field__error" role="alert">{{ error.text }}</p>
+      <gw-remedy [code]="error.code" (done)="error.again()" />
     }
     @if (number && !pull && !hidden().has(key)) {
-      @let failed = reviews.pullFailed(run(), repo.id);
+      @let failed = reviews.failure(run(), repo.id);
       <div class="studio-pr gw-toolbar" [attr.aria-busy]="!failed">
         <span class="studio-meta gw-text-small"
           ><svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg>#{{ number }}</span
@@ -118,7 +113,9 @@
           ><span class="gw-status__dot" aria-hidden="true"></span
           ><span class="gw-status__label">{{ failed ? 'Unavailable' : 'Checking…' }}</span></span
         >
-        @if (failed) {
+        @if (hasRemedy(failed)) {
+          <gw-remedy class="gw-toolbar__end" [code]="failed" (done)="reread()" />
+        } @else if (failed) {
           <button
             type="button"
             class="gw-btn gw-btn--sm gw-toolbar__end"

@@ -75,9 +75,24 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
     [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
     [['Cancel', 'Allow edits'], 0, 0],
   );
+  // A folder without Git has no branch to name, and no way back.
+  const plain = { ...run, checkouts: [{ ...run.checkouts![0]!, base: '', branch: '', direct: true }] };
+  const other = setup();
+  await confirmSettings(
+    other.confirm,
+    { id: 'run-1', revision: 3, mode: 'auto' },
+    new Map([[run.id, plain]]),
+  );
+  assert.match(
+    other.dialogs[0]!.detail!,
+    /\nOriginal folder: "orders-service" · no Git, so changes cannot be undone\n/,
+  );
   await confirmSettings(confirm, { id: 'run-2', revision: 3, mode: 'bypass' }, runs);
   assert.equal(dialogs[2]!.message, 'Allow commands without approval for this run?');
-  assert.match(dialogs[2]!.detail!, /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/);
+  assert.match(
+    dialogs[2]!.detail!,
+    /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/,
+  );
   assert.match(dialogs[2]!.detail!, /with your user rights, also outside the working folder/);
   assert.deepEqual(
     [dialogs[2]!.buttons, dialogs[2]!.defaultId, dialogs[2]!.cancelId],

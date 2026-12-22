@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -164,6 +165,149 @@ func known(o Option) []Option {
 	return []Option{o}
 }
 
+// One answer bounds the network work and leaves room for the IPC envelope.
+const (
+	maxRows = 1000
+	budget  = 720 << 10
+)
+
+// sprintColumn names the custom field that holds the sprints. A site can have
+// hundreds of fields, and each one counts against the quota.
+func (c *client) sprintColumn() (string, error) {
+	if c.Provider != "jira" {
+		return "", nil
+	}
+	if name, ok := c.memory.column(c.Binding); ok {
+		return name, nil
+	}
+	var fields []struct {
+		ID, Name string
+		Schema   struct{ Custom string }
+	}
+	if err := c.call("GET", "/rest/api/3/field", nil, &fields); err != nil {
+		return "", err
+	}
+	name := ""
+	for _, f := range fields {
+		if strings.HasSuffix(f.Schema.Custom, sprintField) && strings.HasPrefix(f.ID, "customfield_") {
+			name = f.ID
+			break
+		}
+	}
+	c.memory.setColumn(c.Binding, name)
+	return name, nil
+}
+
+// changes reads only the tickets that changed since a time. A window that keeps
+// its list asks for them again and again, so they must cost next to nothing.
+// It answers STALE when the window has to read the list anew.
+func (c *client) changes(since time.Time) (Page, error) {
+	elapsed := time.Since(since)
+	if elapsed < 0 || elapsed > 7*24*time.Hour {
+		return Page{}, stale
+	}
+	read := c.changedJira
+	if c.Provider == "github" {
+		read = c.changedGitHub
+	}
+	rows, err := read(elapsed)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(rows) > maxRows {
+		return Page{}, stale
+	}
+	p := Page{Issues: append([]Issue{}, rows...)}
+	if data, err := json.Marshal(p); err != nil || len(data) > budget {
+		return Page{}, stale
+	}
+	return p, nil
+}
+
+// The search of Jira covers all selected projects at once. Its index can be a
+// few minutes behind, and a relative date needs no time zone.
+func (c *client) changedJira(elapsed time.Duration) ([]Issue, error) {
+	sprint, err := c.sprintColumn()
+	if err != nil {
+		return nil, err
+	}
+	var projects []string
+	for _, scope := range c.Scopes {
+		if err := c.selectScope(scope, false); err != nil {
+			return nil, err
+		}
+		projects = append(projects, c.container)
+	}
+	minutes := int(elapsed/time.Minute) + 6
+	jql := "project in (" + strings.Join(projects, ", ") + `) AND updated >= "-` + strconv.Itoa(minutes) + `m" ORDER BY updated DESC`
+	var rows []Issue
+	token := ""
+	for range maxRows / 100 {
+		found, next, err := c.search(jql, token, sprint)
+		if err == invalid {
+			// Jira refuses a query for a project that the account cannot see any more.
+			return nil, stale
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, j := range found {
+			var project struct{ Key string }
+			if json.Unmarshal(j.Fields["project"], &project) != nil || !slices.Contains(c.Scopes, project.Key) {
+				return nil, denied
+			}
+			c.scope, c.container = project.Key, c.Containers[project.Key]
+			i, err := c.jira(j, true, sprint)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, i)
+		}
+		if next == "" {
+			return rows, nil
+		}
+		token = next
+	}
+	return nil, stale
+}
+
+// GitHub takes an exact time. An hour more covers a clock that is wrong.
+func (c *client) changedGitHub(elapsed time.Duration) ([]Issue, error) {
+	since := time.Now().Add(-elapsed - time.Hour)
+	found := make([][]Issue, len(c.Scopes))
+	failed := make([]error, len(c.Scopes))
+	var reads []func()
+	for n, scope := range c.Scopes {
+		one := *c
+		reads = append(reads, func() { found[n], failed[n] = one.changedIn(scope, since) })
+	}
+	together(reads...)
+	for _, err := range failed {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return slices.Concat(found...), nil
+}
+
+func (c *client) changedIn(repository string, since time.Time) ([]Issue, error) {
+	if err := c.selectScope(repository, false); err != nil {
+		return nil, err
+	}
+	var all []Issue
+	for at := (issuePosition{page: 1, since: since}); at.scope == 0; {
+		if at.page > maxRows/100 {
+			return nil, stale
+		}
+		rows, next, err := c.issueRows(at, "")
+		if err != nil {
+			return nil, err
+		}
+		all, at = append(all, rows...), next
+	}
+	return all, nil
+}
+
 func (c *client) list(cursor string) (Page, error) {
 	grant, err := c.issueGrant()
 	if err != nil {
@@ -174,30 +318,12 @@ func (c *client) list(cursor string) (Page, error) {
 		return Page{}, err
 	}
 	p := Page{Issues: []Issue{}}
-	sprint := ""
-	if c.Provider == "jira" {
-		var fields []struct {
-			ID, Name string
-			Schema   struct{ Custom string }
-		}
-		if err := c.call("GET", "/rest/api/3/field", nil, &fields); err == nil {
-			for _, f := range fields {
-				if strings.HasSuffix(f.Schema.Custom, sprintField) && strings.HasPrefix(f.ID, "customfield_") {
-					sprint = f.ID
-					break
-				}
-			}
-		} else {
-			p.Partial = true
-		}
-	}
-	// Bound network work and leave room for the IPC envelope. A position
-	// always points to the first result that the renderer has not received.
-	const budget = 720 << 10
+	sprint, err := c.sprintColumn()
+	p.Partial = err != nil
 	seen := map[string]bool{}
 	size := 0
 pages:
-	for n := 0; n < 12 && at.scope < len(c.Scopes) && len(p.Issues) < 1000; n++ {
+	for n := 0; n < 12 && at.scope < len(c.Scopes) && len(p.Issues) < maxRows; n++ {
 		if scope := c.Scopes[at.scope]; n == 0 || scope != c.scope {
 			if err := c.selectScope(scope, false); err != nil {
 				return Page{}, err
@@ -225,7 +351,7 @@ pages:
 				p.Partial = true
 				continue
 			}
-			if len(p.Issues) >= 1000 || size+len(data) > budget {
+			if len(p.Issues) >= maxRows || size+len(data) > budget {
 				at.first = row.ID
 				break pages
 			}
@@ -245,8 +371,12 @@ func (c *client) issueRows(at issuePosition, sprint string) ([]Issue, issuePosit
 	var rows []Issue
 	next := issuePosition{scope: at.scope + 1, page: 1}
 	if c.Provider == "github" {
+		path := "/repos/" + c.scope + "/issues?sort=updated&state=all&per_page=100&page=" + strconv.Itoa(at.page)
+		if !at.since.IsZero() {
+			path += "&since=" + at.since.UTC().Format(time.RFC3339)
+		}
 		var data []githubIssue
-		if err := c.call("GET", "/repos/"+c.scope+"/issues?sort=updated&state=all&per_page=100&page="+strconv.Itoa(at.page), nil, &data); err != nil {
+		if err := c.call("GET", path, nil, &data); err != nil {
 			return nil, next, err
 		}
 		for _, g := range data {
@@ -260,43 +390,53 @@ func (c *client) issueRows(at issuePosition, sprint string) ([]Issue, issuePosit
 			rows = append(rows, i)
 		}
 		if len(data) == 100 {
-			next = issuePosition{scope: at.scope, page: at.page + 1}
+			next = issuePosition{scope: at.scope, page: at.page + 1, since: at.since}
 		}
 		return rows, next, nil
 	}
 
-	params := url.Values{"jql": {"project = " + c.container + " ORDER BY updated DESC"}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels,components"}}
-	if sprint != "" {
-		params.Set("fields", params.Get("fields")+","+sprint)
-	}
-	if at.token != "" {
-		params.Set("nextPageToken", at.token)
-	}
-	var data struct {
-		Issues        []jiraIssue
-		NextPageToken string
-	}
-	if err := c.call("GET", "/rest/api/3/search/jql?"+params.Encode(), nil, &data); err != nil {
-		if at.token != "" && err == invalid {
-			// Jira may invalidate a previously accepted continuation.
-			return nil, next, stale
-		}
+	found, token, err := c.search("project = "+c.container+" ORDER BY updated DESC", at.token, sprint)
+	if err != nil {
 		return nil, next, err
 	}
-	for _, j := range data.Issues {
+	for _, j := range found {
 		i, err := c.jira(j, true, sprint)
 		if err != nil {
 			return nil, next, err
 		}
 		rows = append(rows, i)
 	}
-	if token := data.NextPageToken; token != "" {
-		if token == at.token || !visible(token, 8192) {
-			return nil, next, stale
-		}
+	if token != "" {
 		next = issuePosition{scope: at.scope, token: token}
 	}
 	return rows, next, nil
+}
+
+// search asks Jira for one page and returns the token of the next one. The
+// caller checks that each row belongs to a selected project.
+func (c *client) search(jql, token, sprint string) ([]jiraIssue, string, error) {
+	params := url.Values{"jql": {jql}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels,components"}}
+	if sprint != "" {
+		params.Set("fields", params.Get("fields")+","+sprint)
+	}
+	if token != "" {
+		params.Set("nextPageToken", token)
+	}
+	var data struct {
+		Issues        []jiraIssue
+		NextPageToken string
+	}
+	if err := c.call("GET", "/rest/api/3/search/jql?"+params.Encode(), nil, &data); err != nil {
+		if token != "" && err == invalid {
+			// Jira may invalidate a previously accepted continuation.
+			return nil, "", stale
+		}
+		return nil, "", err
+	}
+	if next := data.NextPageToken; next != "" && (next == token || !visible(next, 8192)) {
+		return nil, "", stale
+	}
+	return data.Issues, data.NextPageToken, nil
 }
 
 func (c *client) path() string {

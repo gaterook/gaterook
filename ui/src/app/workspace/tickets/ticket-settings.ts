@@ -24,6 +24,25 @@ import {
   providers,
 } from './tickets-store';
 
+/**
+ * The systems that GateRook signs in to through the browser. Everybody who does that with Jira shares one hourly limit
+ * of Atlassian, so a new Jira account takes an API token, which has none. To offer that sign-in again, put it back here.
+ */
+const SIGN_INS: readonly Provider[] = [
+  // 'jira',
+  'github',
+];
+
+/** People paste the address of their Jira, or type only the name of their site. */
+function siteOf(text: string) {
+  const host = text
+    .trim()
+    .toLowerCase()
+    .replace(/^https:\/\//, '')
+    .split(/[/?#]/)[0];
+  return !host || host.includes('.') ? host : host + '.atlassian.net';
+}
+
 @Component({
   selector: 'gw-ticket-settings',
   imports: [DatePipe, FormsModule, GwDialog, GwIcon],
@@ -38,11 +57,18 @@ export class TicketSettings {
   readonly simulated = input(false);
   readonly browserAuth = input(false);
   readonly unavailable = 'Browser sign-in is unavailable. Use a token instead.';
+  signIns = SIGN_INS;
   readonly permissions = {
     jira: 'Atlassian grants offline access to read and update Jira work and read users, projects, boards and sprints.',
     github:
       'GitHub grants profile access and full access to public and private repositories (repo). For narrower access, use a fine-grained token.',
   };
+  /** What a connection lets GateRook do in a system. */
+  access(provider: Provider) {
+    return this.signIns.includes(provider)
+      ? this.permissions[provider]
+      : 'An API token can do what your Atlassian account can. GateRook uses it only for the projects that you select.';
+  }
   readonly waiting = signal(false);
   private readonly lifetime = inject(DestroyRef);
   private readonly announcer = inject(Announcer);
@@ -137,7 +163,8 @@ export class TicketSettings {
 
   /** Lets the person choose how to connect, where there is a choice. */
   connect(provider: Provider) {
-    this.open(provider, this.browserAuth() ? 'choose' : 'connect');
+    const choice = this.browserAuth() && this.signIns.includes(provider);
+    this.open(provider, choice ? 'choose' : 'connect');
   }
   open(
     provider: Provider,
@@ -177,10 +204,11 @@ export class TicketSettings {
     try {
       if (this.mode === 'connect') {
         const provider = this.selected.id;
+        const jira = provider === 'jira';
         await this.store.configure('integration.begin', {
           provider,
-          host: this.host.trim().toLowerCase(),
-          scope: this.scope.trim(),
+          host: jira ? siteOf(this.host) : this.host.trim().toLowerCase(),
+          scope: jira ? this.scope.trim().toUpperCase() : this.scope.trim(),
           email: this.email.trim(),
         });
         this.current = this.store
@@ -204,10 +232,25 @@ export class TicketSettings {
         this.announcer.announce(news);
       }
     } catch (e) {
-      this.error.set(failure(e));
+      this.error.set(this.problem(e));
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** The general messages send a person with a refused token to this very window. */
+  private problem(e: unknown) {
+    if (this.mode !== 'connect') return failure(e);
+    const jira = this.selected.id === 'jira';
+    if (hasError(e, 'AUTH_REQUIRED'))
+      return jira
+        ? 'Atlassian did not accept this email and token. Enter the email of the account that has the token, and use a token without scopes.'
+        : 'GitHub did not accept this token. Check that it is complete and has not expired.';
+    if (jira && hasError(e, 'DENIED'))
+      return this.find('jira')
+        ? 'Access denied. Check the site and the project keys. To use another account, disconnect this one first.'
+        : 'Access denied. Check the site and the project keys.';
+    return failure(e);
   }
 
   /** What a person hears when the window closes. The page behind it shows the same. */
