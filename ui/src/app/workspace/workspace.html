@@ -1764,7 +1764,7 @@
           }
         </div>
         @if (page !== 'task' && !choosing) {
-          @if (tickets.bindings().length) {
+          @if (canTrack) {
             <button
               type="button"
               class="gw-btn gw-btn--ghost gw-btn--sm"

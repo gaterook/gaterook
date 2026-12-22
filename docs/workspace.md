@@ -32,6 +32,8 @@ The task list starts with your own tasks. **Filters** selects values in each fie
 
 A task opens at once with what the task list already knows. The description, comments and fields follow when the provider answers. The ticket and each of its runs are tabs of one page. **New run** prepares another run on the same page and keeps its message, app, model and approval mode until you send it. Every ticket and every conversation holds its own unsent text.
 
+**Home** and **New chat** share one unsent chat. **Select task** links it to a ticket only on the page where you choose it. Another page has the same text, files and earlier project without the ticket. A restart brings back the text, also without it.
+
 **Recent** in the sidebar starts with the tasks and chats that you opened last, also after a restart. GateRook keeps only their identifiers for this and reads the titles again.
 
 - **Edit ticket** changes the fields that the provider offers for this ticket. Only changed values are sent, and GateRook reads the ticket again before it reports them as saved. If somebody else changed the same value in the meantime, both versions appear and you decide. Descriptions and comments show the formatting that they have in Jira or GitHub. A picture appears as its name, and a link shows its address without opening it. You edit a Jira text without its formatting. An edit keeps lists, tables and panels, the formatting of every line that it leaves alone and the links beside a change in a line. Pictures always stay, because the text does not show them.

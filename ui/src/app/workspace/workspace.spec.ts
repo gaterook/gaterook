@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
-import { type Agent, blank, nextMatch, ticketCommand, type Run, type Snapshot } from './model';
+import { type Agent, blank, type Draft, nextMatch, ticketCommand, type Run, type Snapshot } from './model';
 import { UNDECIDED } from './project-picker';
 import { repositoriesOf } from './run-repos';
 import type { Issue } from './tickets/tickets-store';
@@ -1658,6 +1658,10 @@ describe('Workspace', () => {
       root.append(text);
       return root;
     }
+    function visit(root: Workspace, page: string) {
+      history.replaceState(null, '', '#' + page);
+      root.route();
+    }
     it('shows unsent words only to the window that opens next to them', async () => {
       const root = await ready('Private words');
       root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
@@ -1691,6 +1695,77 @@ describe('Workspace', () => {
       root.selectIssue(reply as Issue);
       expect(root.draft.project).toBe(UNDECIDED);
       expect(say).toHaveBeenLastCalledWith(issue.key + ' selected.');
+    });
+    it('leaves a chosen task on its page and takes the rest of the unsent chat along', async () => {
+      const save = vi.fn(async (_input: object) => ({ value: 1 }));
+      window.workspace!['draft.save'] = save;
+      const root = await ready('Look at this first');
+      root.attach([{ id: 'f1', name: 'trace.txt', size: 1 }]);
+      root.selectProject('web');
+      await root.branches;
+      root.setRepos(root.selections.map((row) => ({ ...row, direct: true })));
+      const chat = { ticket: '', project: 'web', text: 'Look at this first' };
+      for (const page of ['new', 'home', 'tasks', 'new']) {
+        root.selectIssue(reply as Issue);
+        expect(root.draft).toMatchObject({ ...chat, ticket: issue.id, project: 'api' });
+        visit(root, page);
+        expect(root.draft).toMatchObject(chat);
+        await vi.waitFor(() => expect(save.mock.lastCall?.[0]).toMatchObject({ id: 'launch', draft: chat }));
+      }
+      await root.branches;
+      expect(root.selections).toMatchObject([{ id: 'web', direct: true }]);
+      expect(root.files).toHaveLength(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('keeps the task of a message that is on its way when the person goes on to another page', async () => {
+      const root = await ready();
+      const reading = Promise.all([window.workspace!['repository.branches']({ id: 'api' })]);
+      let read = () => {};
+      window.workspace!['repository.branches'] = async () => {
+        await new Promise<void>((resolve) => (read = resolve));
+        return (await reading)[0];
+      };
+      root.selectIssue(reply as Issue);
+      const sent = root.send();
+      visit(root, 'tasks');
+      read();
+      await vi.waitFor(() => {
+        read();
+        expect(send).toHaveBeenCalledOnce();
+      });
+      await sent;
+      expect(send.mock.calls[0][0]).toMatchObject({ ticket: issue.id, project: 'api', checkouts: [{ id: 'api' }] });
+      visit(root, 'new');
+      expect(root.draft).toMatchObject({ ticket: '', project: 'api', text: '' });
+    });
+    it.each<[string, Partial<Draft>, Partial<Draft>]>([
+      ['a task', { ticket: issue.id, project: UNDECIDED }, { project: 'api', text: '' }],
+      ['a task and its project', { ticket: issue.id, project: 'web' }, { project: 'api', text: '' }],
+      ['a task with instructions', { ticket: issue.id, project: 'web', text: 'Tests first' }, { project: 'web', text: 'Tests first' }],
+      ['a chat in a project', { project: 'web' }, { project: 'web', text: '' }],
+      ['a chat without folders', { text: 'What is a webhook?' }, { project: '', text: 'What is a webhook?' }],
+    ])('never opens with the task of the last session: %s', async (_name, saved, kept) => {
+      snapshot.drafts['launch'] = { ...blank(), agent: 'codex', mode: 'auto', revision: 7, ...saved };
+      const root = await setup();
+      expect(root.draft).toMatchObject({ agent: 'codex', mode: 'auto', revision: 7, ...kept, ticket: '' });
+    });
+    it('offers the tasks at once, and to connect a ticket system only when there is none', async () => {
+      let answer = (_value: unknown[]) => {};
+      window.workspace!['integration.status'] = () =>
+        new Promise((resolve) => (answer = (value) => resolve({ value })));
+      const fixture = TestBed.createComponent(Workspace);
+      const root = fixture.componentInstance;
+      await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+      const scope = () => {
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector('.studio-scope').textContent;
+      };
+      expect(scope()).toContain('Select task');
+      expect(root.sendLabel).toBe('Choose how to start');
+      answer([]);
+      await vi.waitFor(() => expect(scope()).toContain('Connect a ticket system'));
+      expect(scope()).not.toContain('Select task');
+      expect(root.sendLabel).toBe('Send message');
     });
     it('links a chat to the ticket that its first message became', async () => {
       snapshot.runs = [{ ...blank(), id: 'r1', title: 'Webhooks', ticket: '', linked: '', project: 'api', agent: 'codex',
