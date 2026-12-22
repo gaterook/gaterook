@@ -69,8 +69,10 @@ type acpSession struct {
 	req     Request
 	emit    func(Event)
 	size    int
-	// Cursor's sessions of subagents and its to-do list.
+	// Cursor's sessions of subagents, the names of their tasks by the call that
+	// started them, and its to-do list.
 	children sync.Map
+	tasks    map[string]string
 	todos    []acpTodo
 	// Copilot's calls whose result isn't the end of the subagent they started.
 	apart   map[string]bool
@@ -100,7 +102,7 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 		in.Close()
 		return nil, unavailable
 	}
-	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}}
+	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}, tasks: map[string]string{}}
 	s.out.Buffer(make([]byte, 8192), 4<<20)
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
