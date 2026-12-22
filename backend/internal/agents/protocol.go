@@ -217,6 +217,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if req.Sites != nil {
 		instructions += SiteGuide + " If workspace_browser is missing in this thread, ask the developer to start a new run."
 	}
+	if req.Trusted != nil {
+		instructions += TrustedGuide + " If workspace_trusted is missing in this thread, ask the developer to start a new run."
+	}
 	if req.Once {
 		instructions = "Answer in text. There are no tools, project files or services. The process working directory is empty."
 	}
@@ -609,7 +612,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 	return s.send(response)
 }
 
-func tools(count int, personal, sites, commands bool) []fields {
+func tools(count int, personal, sites, commands, trusted bool) []fields {
 	var result []fields
 	add := func(name, desc string, props fields, required ...string) {
 		spec := fields{"type": "object", "properties": props, "additionalProperties": false}
@@ -634,6 +637,9 @@ func tools(count int, personal, sites, commands bool) []fields {
 	if sites {
 		name, description, properties := siteTool()
 		add(name, description, properties, "action")
+	}
+	if trusted {
+		trustedTool(add)
 	}
 	if personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -695,6 +701,7 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 	}
 	var text, jpeg string
 	var err error
+	step, shown := stepOf(tool, args)
 	if tool == "workspace_user_tab" || tool == "workspace_app_window" || tool == SiteTool && req.Sites == nil {
 		err = unavailable
 	} else if tool == SiteTool {
@@ -708,6 +715,9 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		}
 	} else if tool == CommandTool {
 		text, err = runCommand(ctx, req, args)
+	} else if tool == TrustedTool {
+		text, step, err = useTrusted(ctx, req, args)
+		shown = step.Kind != ""
 	} else if strings.HasPrefix(tool, "workspace_") {
 		text, err = files.invoke(ctx, req, tool, args)
 	} else if req.Services != nil {
@@ -723,7 +733,7 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		err = invalid
 	}
 	var begun SiteFailure
-	if step, ok := stepOf(tool, args); ok && (err == nil || errors.As(err, &begun)) && req.did != nil {
+	if shown && (err == nil || errors.As(err, &begun)) && req.did != nil {
 		req.did(step)
 	}
 	return BrowserResult{Text: text, JPEG: jpeg}, err

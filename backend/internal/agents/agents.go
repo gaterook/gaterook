@@ -83,6 +83,9 @@ type Question struct {
 // the subagent that wants it, as in a Question.
 type Edit struct {
 	By, Title, Before, After string
+	// Outside is true for a folder that the run does not have. Only the developer
+	// can admit such a change, whatever the run may do in its own folders.
+	Outside bool
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
@@ -136,7 +139,8 @@ type Step struct {
 	Kind string `json:"kind"`
 	// Name is a path inside the granted folder, the name of a service tool, or a command.
 	Name string `json:"name"`
-	// Root is the position of that folder among the granted ones.
+	// Root is the position of that folder among the granted ones. It is -1 when
+	// the name already begins with a folder outside the run.
 	Root int `json:"-"`
 }
 
@@ -189,6 +193,7 @@ type Request struct {
 	current                                                   func() bool
 	did                                                       func(Step)
 	team                                                      *team
+	opened                                                    *openedFolders
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
@@ -198,6 +203,9 @@ type Request struct {
 	// moment. Private lists the folders that no command may touch.
 	Commands func() bool
 	Private  []string
+	// Trusted lists the folders outside the run that the developer trusts at
+	// this moment. It lists none once the turn is over.
+	Trusted  func() []TrustedFolder
 	Services Services
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool
@@ -211,7 +219,7 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil)
+	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil, r.Trusted != nil)
 }
 
 var (
@@ -559,7 +567,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
@@ -567,6 +575,8 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
 	req.team = newTeam(emit)
+	req.opened = new(openedFolders)
+	defer req.opened.close()
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

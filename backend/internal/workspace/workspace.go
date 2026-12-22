@@ -1,5 +1,6 @@
-// Package workspace orchestrates the desktop use cases. Provider credentials,
-// native folder paths and agent resume handles have no renderer representation.
+// Package workspace orchestrates the desktop use cases. Provider credentials and
+// agent resume handles have no renderer representation. The renderer shows where
+// a folder is, but it names folders only by their identifiers.
 package workspace
 
 import (
@@ -81,9 +82,13 @@ type draft struct {
 	Revision int64  `json:"revision"`
 }
 type state struct {
-	Started     bool
-	Projects    []Project
-	Roots       map[string]folder
+	Started  bool
+	Projects []Project
+	Roots    map[string]folder
+	// Trusted holds the developer's answer about a folder. When it is true, the
+	// agents of every run can reach the folder. Without one the folder is asked
+	// about when it is chosen next.
+	Trusted     map[string]bool
 	Connected   map[string]bool
 	Bindings    map[string]string
 	Drafts      map[string]draft
@@ -92,7 +97,7 @@ type state struct {
 }
 
 func (s *Service) read() (*state, int64, error) {
-	st := &state{Projects: []Project{}, Roots: map[string]folder{}, Connected: map[string]bool{}, Bindings: map[string]string{}, Drafts: map[string]draft{}, Assignments: map[string]string{}, Runs: []run{}}
+	st := &state{Projects: []Project{}, Roots: map[string]folder{}, Trusted: map[string]bool{}, Connected: map[string]bool{}, Bindings: map[string]string{}, Drafts: map[string]draft{}, Assignments: map[string]string{}, Runs: []run{}}
 	n, e := s.DB.Get("state", st)
 	for id := range st.Connected {
 		if st.Bindings[id] == "" {
@@ -370,6 +375,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.index(ctx, m, b)
 	case "repository.origins":
 		return s.origins(ctx, b)
+	case "repository.folders":
+		return s.folders(b)
+	case "repository.trust":
+		return s.trust(ctx, b)
 	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
 	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
