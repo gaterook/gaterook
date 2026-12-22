@@ -1,12 +1,31 @@
 // Visual tests only. Read the kit's public synthetic records on the reference
 // origin and pass plain values to the app's simulated desktop API. Neither page
 // reads the other page's output, layout, screenshots or styles.
-export const populatedRoutes = [
-  "settings-populated",
-  "tasks-populated",
-  "ticket-populated",
-  "new-ticket-populated",
-];
+const views = {
+  "settings-populated": {
+    route: "settings",
+    ready: "[data-system] .gw-card__body",
+  },
+  "tasks-populated": { route: "tasks", ready: "#work-list .studio-row" },
+  "ticket-populated": {
+    task: "PAY-311",
+    tab: "issue",
+    ready: "#comments-heading",
+  },
+  "new-ticket-populated": { route: "tasks", ready: "#work-list .studio-row" },
+  // The remaining views need connected AI apps. In the first, the tracker never answers.
+  "ticket-loading-populated": {
+    task: "PAY-311",
+    tab: "issue",
+    query: "task=loading",
+    ready: ".studio-loading",
+  },
+  "new-run-populated": { task: "ORD-485", query: "", ready: "#prompt" },
+  "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
+  "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
+  "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
+};
+export const populatedRoutes = Object.keys(views);
 
 // Provider reports for the kit's fictional workspace. All values are independent
 // of the machine's account state. Amounts are in USD cents.
@@ -23,8 +42,15 @@ const usage = {
 };
 
 function snapshot(reports) {
-  const { issues, systems, assignees, member, chats, ticketPhase } =
-    window.gwStudioData;
+  const {
+    issues,
+    systems,
+    assignees,
+    member,
+    chats,
+    ticketPhase,
+    pullTargets,
+  } = window.gwStudioData;
   const sprints = window.gwTaskWorkspaceSprints;
   const now = Date.now();
   function revision(age) {
@@ -56,11 +82,17 @@ function snapshot(reports) {
         : {},
     };
   });
+  const folders = {};
+  const folder = (name) => {
+    const id = "folder-" + name;
+    folders[id] = name;
+    return id;
+  };
   const projects = window.gwStudioProjects.list.map(
-    ({ id, name, jira, github }) => ({
+    ({ id, name, repos, jira, github }) => ({
       id,
       name,
-      folders: [],
+      folders: repos.map(folder),
       sources: [
         ...jira.keys.map((key) => "jira:" + key),
         ...github.map((repo) => "github:" + repo),
@@ -123,33 +155,113 @@ function snapshot(reports) {
       })),
     };
   });
-  function run(i, n, ticket = "") {
+  const agentIDs = {
+    "Claude Desktop": "claude-desktop",
+    Codex: "codex",
+    Antigravity: "antigravity",
+    Cursor: "cursor",
+    "GitHub Copilot": "copilot",
+  };
+  // A patch with the kit's line counts. Its samples hold only the changed lines.
+  function patch({ path, before, after, added, removed }) {
+    const lines = (text, size, mark) =>
+      Array.from(
+        { length: size },
+        (_, n) => mark + (text.split("\n")[n] ?? ""),
+      );
+    return [
+      "diff --git a/" + path + " b/" + path,
+      ...(before
+        ? ["--- a/" + path, "+++ b/" + path]
+        : ["new file mode 100644", "--- /dev/null", "+++ b/" + path]),
+      `@@ -${removed ? 41 : 0},${removed} +${removed ? 41 : 1},${added} @@`,
+      ...lines(before || "", removed, "-"),
+      ...lines(after || "", added, "+"),
+      "",
+    ].join("\n");
+  }
+  const threads = {};
+  const changes = {};
+  function run(i, n, ticket = "", more = false) {
     const [tokens = 0, contextLeft, contextSize, cents, estimated] =
-      reports[i.key] ?? [];
+      (!more && reports[i.key]) || [];
+    const id = (ticket ? "run-" : "chat-") + n + (more ? "-more" : "");
+    const agent = agentIDs[i.agent];
+    const repos = i.repos?.length ? i.repos : [];
+    threads[id] = {
+      messages: i.messages.map((m) => ({
+        role: m.by === "you" ? "You" : agent,
+        text: m.text,
+        time: posted(m.time),
+      })),
+      questions: i.question
+        ? [
+            {
+              id: "ask-" + n,
+              title: i.question.title + "\n" + i.question.text,
+              options: i.question.choices,
+            },
+          ]
+        : null,
+      plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
+    };
+    changes[id] = {};
+    for (const file of i.files ?? []) {
+      const at = folder(file.repo || i.repo);
+      changes[id][at] = (changes[id][at] ?? "") + patch(file);
+    }
     return {
-      id: (ticket ? "run-" : "chat-") + n,
-      title: i.title,
+      id,
+      title: ticket ? i.key + " · " + i.title : i.title,
       ticket,
       linked: "",
       project: assignments[ticket] || "",
-      agent: i.agent,
+      agent,
+      checkouts: repos.map((name) => ({
+        id: folder(name),
+        name,
+        base: pullTargets[name]?.base ?? "main",
+        branch: i.branch,
+        direct: false,
+        merged: false,
+      })),
       model: i.model || "",
       status: i.stateLabel,
       mode: "manual",
-      effort: "",
+      effort: i.effort?.toLowerCase() || "",
       revision: 1,
       branch: i.branch || "",
       base: "main",
       repository: i.repo || "",
       tokens,
-      usage: { contextLeft, contextSize, cents, estimated },
+      ...(contextSize
+        ? { usage: { contextLeft, contextSize, cents, estimated } }
+        : {}),
       updated: revision(i.ago),
     };
   }
   const runs = [
     ...chats.map((i, n) => run(i, n)),
     ...issues.flatMap((i, n) =>
-      i.messages.length ? [run(i, n, rows[n].id)] : [],
+      i.messages.length
+        ? [
+            run(i, n, rows[n].id),
+            ...(i.otherRuns ?? []).map((other) =>
+              run(
+                {
+                  ...i,
+                  question: undefined,
+                  files: [],
+                  ...other,
+                  stateLabel: "Stopped",
+                },
+                n,
+                rows[n].id,
+                true,
+              ),
+            ),
+          ]
+        : [],
     ),
   ];
   return {
@@ -157,6 +269,8 @@ function snapshot(reports) {
     rows,
     systems,
     sprints,
+    threads,
+    changes,
     state: {
       started: true,
       capabilities: { browserAuth: true, simulated: true, serviceCount: 100 },
@@ -171,7 +285,7 @@ function snapshot(reports) {
       runs,
       projects,
       assignments,
-      folders: {},
+      folders,
       connected: {},
       drafts: {},
       indexed: {},
@@ -180,7 +294,17 @@ function snapshot(reports) {
   };
 }
 
-function install({ bindings, rows, state, systems, sprints }) {
+function install({
+  bindings,
+  rows,
+  state,
+  systems,
+  sprints,
+  threads,
+  changes,
+  connected,
+  waiting,
+}) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
   function fields(id, scope) {
@@ -220,22 +344,92 @@ function install({ bindings, rows, state, systems, sprints }) {
     "Cursor",
     "GitHub Copilot",
   ];
+  const ids = ["claude-desktop", "codex", "antigravity", "cursor", "copilot"];
+  // The first choice of the kit's model menu for each app.
+  const samples = {
+    "claude-desktop": ["Opus 5.5", "Sonnet 5.5"],
+    codex: ["gpt-6.2-sol", "gpt-5-codex"],
+    antigravity: ["Gemini 3 Pro"],
+    cursor: ["Composer 2"],
+    copilot: ["GPT-5.5"],
+  };
+  if (connected)
+    state.connected = Object.fromEntries(ids.map((id) => [id, true]));
+  const head = "0f3c9d2b7a6e4c1d8b5a90e2f7c3d6a1b4e8f905";
   window.workspace = {
     "workspace.snapshot": ok(state),
+    "run.items": async ({ id }) => ({
+      value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
+    }),
+    "review.diff": async ({ id, folder }) => {
+      const run = state.runs.find((r) => r.id === id);
+      if (run.status === "Running") return { error: "BUSY" };
+      const patches = changes[id];
+      return {
+        value: {
+          checkouts: run.checkouts.map((c) => ({
+            ...c,
+            head,
+            changed: !!patches[c.id],
+            dirty: false,
+          })),
+          branch: run.branch,
+          head,
+          dirty: false,
+          diff: {
+            digest: folder,
+            patch: patches[folder] ?? "",
+            truncated: false,
+          },
+          saved: {},
+          outdated: false,
+        },
+      };
+    },
+    "repository.branches": ok({
+      branch: "main",
+      head,
+      branches: ["main", "develop"],
+      heads: { main: head, develop: head },
+      dirty: false,
+    }),
+    "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
+    "issue.workProject.set": async ({ ticket, project }) => {
+      if (project) state.assignments[ticket] = project;
+      else delete state.assignments[ticket];
+      return { value: null };
+    },
     "agent.list": ok(
       agents.map((name, i) => ({
         name,
-        id: ["claude-desktop", "codex", "antigravity", "cursor", "copilot"][i],
-        installed: false,
-        ready: false,
+        id: ids[i],
+        installed: !!connected,
+        ready: !!connected,
+        ...(connected
+          ? {
+              connected: true,
+              desktop: ids[i] !== "codex",
+              runner: "1.0.0",
+              account: state.identity.name,
+              models: samples[ids[i]],
+              efforts: ["low", "medium", "high"],
+              modelsCheckedAt: Date.now(),
+            }
+          : {}),
       })),
     ),
-    "preferences.get": ok(null),
+    // The kit's list starts with everyone's tasks.
+    "preferences.get": async ({ id }) => ({
+      value: id === "tasksMine" ? false : null,
+    }),
     "integration.status": ok(bindings),
     "issue.list": async ({ id }) => ({
       value: { issues: rows.filter((i) => i.source === id), partial: false },
     }),
-    "issue.get": async ({ id }) => ({ value: rows.find((i) => i.id === id) }),
+    "issue.get": ({ id }) =>
+      waiting
+        ? new Promise(() => {})
+        : Promise.resolve({ value: rows.find((i) => i.id === id) }),
     "issue.fields": async ({ id, scope }) => ({ value: fields(id, scope) }),
     "issue.create": async ({ id, scope, title, description, preview }) => {
       if (!bindings.some((b) => b.id === id && b.scopes.includes(scope)))
@@ -270,21 +464,43 @@ function install({ bindings, rows, state, systems, sprints }) {
       rows.unshift(value);
       return { value };
     },
-    "services.status": ok({
-      state: "missing",
-      count: 0,
-      message:
-        "Installation failed. Check your connection and try again. You can still use chat.",
-    }),
+    "services.status": ok(
+      connected
+        ? { state: "ready", version: "0.7.1", count: 6, message: "" }
+        : {
+            state: "missing",
+            count: 0,
+            message:
+              "Installation failed. Check your connection and try again. You can still use chat.",
+          },
+    ),
   };
-  window.workspaceBrowser = ok({
+  const browser = {
     enabled: true,
     sites: [],
     excluded: [],
     profiles: [],
     computer: { control: false, screen: false },
     unavailable: null,
-  });
+  };
+  // One run has a page open. No run asks for access to this computer.
+  const page = {
+    current: "tab",
+    imported: false,
+    tabs: [{ id: "tab", title: "Refund RF-2048" }],
+    address: "https://dev.acme.example/refunds/RF-2048",
+    failed: false,
+    loading: false,
+    back: false,
+    forward: false,
+    selecting: false,
+  };
+  const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
+  window.workspaceBrowser = async (action, input) => {
+    if (action === "shareState") return { value: null };
+    if (action !== "status" && action !== "open") return { value: browser };
+    return { value: input?.runId === opened ? page : { closed: true } };
+  };
 }
 
 /** Both pages must have the caller's local-only request policy applied before navigation. */
@@ -298,24 +514,26 @@ export async function openPopulated(
   if (!populatedRoutes.includes(route))
     throw new Error("Unknown populated workspace view");
   const create = route === "new-ticket-populated";
-  const target = create ? "tasks" : route.split("-")[0];
-  const ticket = target === "ticket";
+  const view = views[route];
+  const connected = view.query !== undefined;
+  const path = (key) =>
+    view.route ??
+    "task/" + encodeURIComponent(key) + (view.tab ? "/" + view.tab : "");
   await reference.goto(
     referenceURL +
-      "/pages/workspace.html?apps=missing&grai=error#" +
-      (ticket ? "task/PAY-311/issue" : target),
+      "/pages/workspace.html?" +
+      (view.query ?? "apps=missing&grai=error") +
+      "#" +
+      path(view.task),
   );
   const data = await reference.evaluate(snapshot, usage);
-  await app.addInitScript(install, data);
-  await app.goto(appURL + "/#" + (ticket ? "task/jira.PAY-311" : target));
-  await app.waitForSelector(
-    ticket
-      ? "#issue-panel"
-      : target === "tasks"
-        ? "#work-list .studio-row"
-        : "[data-system] .gw-card__body",
-    { timeout: 6000 },
-  );
+  const waiting = route === "ticket-loading-populated";
+  await app.addInitScript(install, { ...data, connected, waiting });
+  // The kit opens the first run of a task and the app the latest one.
+  const ticket = "jira." + view.task;
+  const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
+  await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
+  await app.waitForSelector(view.ready, { timeout: 6000 });
   if (create) {
     await Promise.all(
       [reference, app].map(async (page) => {
