@@ -18,7 +18,9 @@ const (
 
 // publisher is the client for pull requests.
 func publisher(ctx context.Context) *client {
-	return &client{ctx: ctx, transport: direct, copies: github.Copies}
+	c := live(ctx)
+	c.copies = github.Copies
+	return c
 }
 
 // selectRepository takes the account that acts on this repository: the one that

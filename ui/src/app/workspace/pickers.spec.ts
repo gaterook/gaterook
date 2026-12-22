@@ -551,6 +551,56 @@ describe('TaskPicker', () => {
     expect(document.activeElement).toBe(field);
   });
 
+  it('holds "Load more" while the tracker limits requests, and says until when', async () => {
+    const { fixture, host, keys } = await show();
+    const store = TestBed.inject(TicketsStore);
+    let limited: { limited?: string } = {};
+    const list = vi.fn(async (input: object) => {
+      if (!('cursor' in input))
+        return {
+          value: { issues, partial: false, next: 'id' in input && input.id === 'j' && 'n' },
+        };
+      limited = { limited: new Date(Date.now() + 60_000).toISOString() };
+      return { error: 'RATE_LIMITED' };
+    });
+    window.workspace!['issue.list'] = list;
+    window.workspace!['integration.status'] = async () => ({
+      value: bindings.slice(0, 1).map((b) => ({ ...b, method: 'signin', ...limited })),
+    });
+    await store.refresh();
+    fixture.detectChanges();
+    const more = () =>
+      Array.from(host.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Load more from Jira'),
+      )!;
+    const before = keys();
+    expect(host.querySelector('gw-source-notes')!.textContent).toBe('');
+    more().click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(more().title).toContain('Jira limits requests until');
+    });
+    expect(more().disabled).toBe(true);
+    const note = host.querySelector('gw-source-notes [role="status"]')!;
+    expect(note.textContent).toContain('The list then updates by itself.');
+    // Neither a button that would fail nor a link that would leave the window with its choice.
+    expect(note.querySelector('a, button')).toBeNull();
+    expect(keys()).toEqual(before);
+    list.mockResolvedValue({
+      value: { issues: [issue('PAY-3', { revision: '2026-01-02' })], partial: false, next: false },
+    });
+    limited = {};
+    store.changed();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(more().disabled).toBe(false);
+    });
+    expect(keys()).toEqual(
+      [...before, 'PAY-3'].sort((a, b) => before.indexOf(a) - before.indexOf(b)),
+    );
+    expect(host.querySelector('gw-source-notes')!.textContent).toBe('');
+  });
+
   it('limits the list to one tracker', async () => {
     const { fixture, host, keys } = await show();
     host.querySelector<HTMLInputElement>('input[value="github"]')!.click();

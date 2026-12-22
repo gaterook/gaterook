@@ -349,7 +349,7 @@ export class NewTicket {
         ...this.fields(),
         ...(editor.pictures() ? { preview: { screenshots: editor.screenshots() } } : {}),
       });
-      this.store.changed();
+      this.store.saved(issue);
       const another = this.another;
       if (another) {
         this.notice.set('Created ' + issue.key);

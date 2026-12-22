@@ -21,7 +21,14 @@ import { relevant, type Project, type Run } from '../model';
 import { runPath } from '../run-view';
 import { TaskPicker } from '../task-picker';
 import { TicketSettings } from '../tickets/ticket-settings';
-import { TicketsStore, type Issue, type Provider } from '../tickets/tickets-store';
+import { SourceNotes } from '../tickets/source-notes';
+import {
+  TicketsStore,
+  hasError,
+  limitText,
+  type Issue,
+  type Provider,
+} from '../tickets/tickets-store';
 import { ProjectSources } from './project-sources';
 import { githubSummary, jiraSummary, repositoriesOf } from './sources';
 import { found, placeOfRun, wordsOf, workOf, type Place } from './work';
@@ -46,7 +53,16 @@ interface Row {
 /** The folders and the task sources of a project, and all the work that belongs to it. */
 @Component({
   selector: 'div[gwProjectPage]',
-  imports: [GwDialog, GwIcon, ProjectSources, TaskPicker, TicketSettings, WorkRow, WorkSearch],
+  imports: [
+    GwDialog,
+    GwIcon,
+    ProjectSources,
+    SourceNotes,
+    TaskPicker,
+    TicketSettings,
+    WorkRow,
+    WorkSearch,
+  ],
   templateUrl: './project-page.html',
   host: { class: 'gw-page gw-page--narrow studio-catalog studio-project' },
 })
@@ -95,6 +111,7 @@ export class ProjectPage {
   protected readonly query = linkedSignal({ source: this.id, computation: () => '' });
   protected readonly kind = linkedSignal({ source: this.id, computation: () => ALL });
   protected readonly filtered = computed(() => !!this.query().trim() || this.kind() !== ALL);
+  protected readonly limitText = limitText;
   protected readonly choosing = signal(false);
   protected readonly adding = signal(false);
 
@@ -211,17 +228,18 @@ export class ProjectPage {
       untracked(() => {
         for (const id of missing.slice(0, EXTRA - asked.size)) {
           asked.add(id);
-          if (this.store.binding(id)) void this.read(id);
+          if (this.store.binding(id)) void this.read(id, asked);
         }
       });
     });
   }
   /** A ticket that cannot be read shows as its run does, or not at all. */
-  private async read(id: string) {
+  private async read(id: string, asked: Set<string>) {
     try {
       this.store.keep(await this.store.load(id));
-    } catch {
-      // Its own page says what went wrong.
+    } catch (e) {
+      // Its own page says what went wrong. A limit passes, so the ticket comes with a later list.
+      if (hasError(e, 'RATE_LIMITED')) asked.delete(id);
     }
   }
 

@@ -37,6 +37,7 @@ import {
   type KnownRun,
   type NewPull,
 } from './review-actions.ts';
+import { openLink } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { isRunnerButton } from './runner-click.ts';
@@ -130,10 +131,12 @@ async function trackerToken(args: Record<string, unknown>) {
     throw new Error('DENIED');
   const script =
     'on run argv\nreturn text returned of (display dialog (item 1 of argv) with title "GateRook" default answer "" with hidden answer buttons {"Cancel", "Verify"} default button "Verify" cancel button "Cancel")\nend run';
+  // Tokens have scopes of their own.
+  const selection = provider === 'jira' ? 'Projects' : 'Repositories';
   try {
     const { stdout } = await promisify(execFile)(
       '/usr/bin/osascript',
-      ['-e', script, '--', 'Enter a token to verify ' + host + ' ' + email + '\nScopes: ' + scope],
+      ['-e', script, '--', `Enter a token to verify ${host} ${email}\n${selection}: ${scope}`],
       { timeout: 120000, maxBuffer: 8192 },
     );
     return { provider, host, scope, email, token: stdout.trim() };
@@ -212,7 +215,7 @@ async function launch() {
   let publication: { preview: string; pull: NewPull } | undefined;
   const controls = installBrowser(win, home, (id) => known.has(id), core);
   installGrai(win, core);
-  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.setWindowOpenHandler(openLink((address) => shell.openExternal(address)));
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());
   const fromPage = (event: IpcMainInvokeEvent) => () =>

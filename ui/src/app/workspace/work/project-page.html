@@ -120,20 +120,7 @@
     }
   </fieldset>
 </div>
-@for (source of store.warnings(); track source.binding.id) {
-  <div class="gw-toolbar" role="status">
-    <span class="gw-text-small"
-      >{{ source.binding.host }} · {{ source.error || 'Some results are missing.' }}</span
-    ><button
-      type="button"
-      class="gw-btn gw-btn--sm"
-      [disabled]="store.busy()"
-      (click)="store.refresh(source.binding.id)"
-    >
-      Retry
-    </button>
-  </div>
-}
+<gw-source-notes />
 <div id="work-list">
   @for (group of shown(); track group.title) {
     <section class="studio-project-group" [attr.aria-label]="group.title">
@@ -208,8 +195,8 @@
       <button
         type="button"
         class="gw-btn gw-btn--ghost gw-btn--sm"
-        [title]="binding.host"
-        [disabled]="store.busy()"
+        [title]="limitText(binding) || binding.host"
+        [disabled]="store.busy() || !!binding.limited"
         (click)="store.loadMore(binding.id)"
       >
         Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}

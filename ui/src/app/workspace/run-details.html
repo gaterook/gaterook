@@ -60,6 +60,10 @@
           }})
         </button>
       }
+    } @else if (limit()) {
+      <p class="gw-text-small gw-fg-muted" role="status">
+        {{ limit() }} The description then loads by itself.
+      </p>
     } @else if (waiting()) {
       <p class="gw-sr-only" role="status">Loading the description</p>
       <gw-loading [lines]="3" />

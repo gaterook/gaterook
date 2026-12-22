@@ -18,7 +18,7 @@ import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
 import { RunSubagents } from './run-subagents';
 import { active, briefOf, runPath } from './run-view';
-import { TicketsStore } from './tickets/tickets-store';
+import { TicketsStore, limitText } from './tickets/tickets-store';
 
 /** One folder of a run. A run that has not started has no branch of its own yet. */
 export interface RunRepository {
@@ -86,6 +86,11 @@ export class RunDetails {
   protected readonly waiting = computed(() =>
     this.task() ? this.reading() : this.own() === 'reading',
   );
+  /** Says until when the ticket system refuses to send the issue. */
+  protected readonly limit = computed(() => {
+    const binding = this.store.binding(this.issueID());
+    return binding ? limitText(binding) : '';
+  });
   protected readonly failed = computed(() =>
     this.task() ? this.unread() : this.own() === 'failed',
   );
@@ -118,7 +123,8 @@ export class RunDetails {
   constructor() {
     effect(() => {
       const id = this.issueID();
-      const linked = !!id && !this.task() && this.store.ready();
+      // The end of a limit reads the issue again.
+      const linked = !!id && !this.task() && this.store.ready() && !this.limit();
       untracked(() => {
         this.own.set('');
         if (linked) void this.read(id);

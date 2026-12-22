@@ -13,7 +13,8 @@ import { GwIcon } from '../kit/icons';
 import { relevant, type Project } from './model';
 import { SourceMark } from './parts';
 import { plural } from './run-view';
-import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
+import { SourceNotes } from './tickets/source-notes';
+import { TicketsStore, limitText, type Binding, type Issue } from './tickets/tickets-store';
 
 /** The address of an issue in its tracker, which people paste to find it. */
 export function issueURL(
@@ -41,7 +42,7 @@ const ROWS = 60;
 /** Finds the task for a message or a chat. */
 @Component({
   selector: 'gw-task-picker',
-  imports: [GwIcon, SourceMark],
+  imports: [GwIcon, SourceMark, SourceNotes],
   templateUrl: './task-picker.html',
 })
 export class TaskPicker implements OnInit {
@@ -63,6 +64,7 @@ export class TaskPicker implements OnInit {
   protected readonly query = signal('');
   protected readonly source = signal('');
   protected readonly plural = plural;
+  protected readonly limitText = limitText;
   protected readonly systems = [
     ['', 'All'],
     ['jira', 'Jira'],

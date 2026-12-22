@@ -94,7 +94,7 @@ func (g signedInCLI) repository(f *pullFixture) {
 func (f *pullFixture) viaCLI(target PullTarget, create bool) (PullPreview, error) {
 	f.t.Helper()
 	c := publisher(f.t.Context())
-	c.transport = transport(f.serve)
+	c.transport, c.memory = transport(f.serve), &memory{}
 	return c.pull(f.bindings, target, create)
 }
 
@@ -157,6 +157,7 @@ func TestWhoPublishes(t *testing.T) {
 		"another account, settings have it":   {copies: []string{"blind"}, settings: true, account: "verified"},
 		"no connection":                       {copies: []string{"offline", "sees"}, settings: true, err: "UNAVAILABLE"},
 		"an answer that names somebody twice": {copies: []string{"strange"}, err: "DENIED"},
+		"too many requests":                   {copies: []string{"limited", "sees"}, settings: true, err: "RATE_LIMITED"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := testPull(t)
@@ -179,6 +180,9 @@ func TestWhoPublishes(t *testing.T) {
 					g.answer("GET /user.status", "503 Service Unavailable")
 				case "blind":
 					os.Remove(filepath.Join(dir, "answers", "GET _repos_example_app"))
+				case "limited":
+					// GitHub refuses with the same status when an account may not see a repository.
+					g.answer("GET /repos/example/app.status", "403 Forbidden\r\nX-Ratelimit-Remaining: 0")
 				case "strange":
 					g.answer("GET /user", `{"id":5,"login":"dev\u202eeloper"}`)
 				}

@@ -77,6 +77,7 @@
     <p class="gw-menu__note">Showing the first {{ rows().length }}. Search to narrow the list.</p>
   }
 </div>
+<gw-source-notes short />
 <div class="gw-toolbar">
   <button type="button" class="gw-btn gw-btn--sm" (click)="create.emit()">
     <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Create ticket
@@ -85,8 +86,8 @@
     <button
       type="button"
       class="gw-btn gw-btn--ghost gw-btn--sm"
-      [title]="binding.host"
-      [disabled]="store.busy()"
+      [title]="limitText(binding) || binding.host"
+      [disabled]="store.busy() || !!binding.limited"
       (click)="store.loadMore(binding.id)"
     >
       Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
