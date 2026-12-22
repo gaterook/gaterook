@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addDropped, FileDrop } from '../src/workspace/context.ts';
+import { addDropped, addFolders, FileDrop, SENT_FOLDERS } from '../src/workspace/context.ts';
 
 function dropped(names: readonly string[], change: Partial<DragEvent> = {}) {
   const files = names.map((name) => new File(['text'], name));
@@ -38,6 +38,40 @@ test('a large drop reaches the core with one file too many, which refuses it', (
   const drops = new FileDrop();
   drops.capture(dropped(Array.from({ length: 5000 }, (_, i) => i + '.txt')));
   assert.equal(drops.take().length, 11);
+  drops.capture(dropped(Array.from({ length: 5000 }, (_, i) => 'folder' + i)));
+  assert.equal(drops.take(SENT_FOLDERS).length, 17);
+});
+
+test('dropped folders need the current page, and one that is no repository refuses the drop', async () => {
+  const calls: object[] = [];
+  const core = {
+    call: async (method: string, input: object) => {
+      assert.equal(method, 'repository.pick');
+      const { path } = input as { path: string };
+      if (path.endsWith('.txt')) throw new Error('DENIED');
+      calls.push(input);
+      return { id: 'id of ' + path };
+    },
+  };
+  await assert.rejects(
+    addFolders(['/work/api'], () => false, core),
+    /^Error: DENIED$/,
+  );
+  for (const bad of [undefined, {}, '/work/api', [], [''], ['/work/api', ''], [7]])
+    await assert.rejects(
+      addFolders(bad, () => true, core),
+      /^Error: DENIED$/,
+      JSON.stringify(bad),
+    );
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await addFolders(['/work/api', '/work/web'], () => true, core), [
+    { id: 'id of /work/api' },
+    { id: 'id of /work/web' },
+  ]);
+  await assert.rejects(
+    addFolders(['/work/docs', '/work/notes.txt'], () => true, core),
+    /^Error: DENIED$/,
+  );
 });
 
 test('dropped files need the current page and a file on this computer', async () => {

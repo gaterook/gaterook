@@ -7,7 +7,18 @@ import { RunRepos } from './run-repos';
 import { TaskPicker, issueIn, issueURL } from './task-picker';
 import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 
+/** The person has decided about every folder before. */
+const decided = async (input: object) => ({
+  value: (input as { ids: string[] }).ids.map((id) => ({
+    id,
+    name: id,
+    place: '~/' + id,
+    trusted: false,
+    projects: [],
+  })),
+});
 beforeEach(() => {
+  window.workspace = { 'repository.folders': decided };
   TestBed.configureTestingModule({ providers: [workspaceIcons()] });
 });
 afterEach(() => {
@@ -168,6 +179,7 @@ describe('RunRepos', () => {
       },
     }));
     window.workspace = {
+      'repository.folders': decided,
       'repository.branches': branches,
       'repository.pick': async () => ({ value: { id: 'picked', name: 'infra' } }),
     };
@@ -204,6 +216,7 @@ describe('RunRepos', () => {
   it('says why a folder was not added and lets the person close the folder window', async () => {
     const { get, open, names, settled, add } = show([row('api')], { folders: { gone: 'gone' } });
     window.workspace = {
+      'repository.folders': decided,
       'repository.pick': async () => ({ value: { id: 'api', name: 'api' } }),
       'repository.branches': refused('DENIED'),
     };
@@ -230,11 +243,12 @@ describe('RunRepos', () => {
       return drop as unknown as DragEvent;
     };
     let answer = (_: unknown) => {};
-    const dropped = vi.fn(async (input: object) => {
-      const { name } = (input as { file: File }).file;
-      return { value: { id: name, name } };
-    });
+    // The desktop knows the files of the drop. The page names none.
+    const dropped = vi.fn(async (_: object) => ({
+      value: files.map(({ name }) => ({ id: name, name })),
+    }));
     window.workspace = {
+      'repository.folders': decided,
       'repository.drop': dropped,
       'repository.branches': async () => ({ value: row('x').repo }),
     };
@@ -245,6 +259,8 @@ describe('RunRepos', () => {
     act(() => component['drop'](event(false)));
     expect(get('#repo-error').textContent).toContain('Drop folders only.');
     component['drop'](event(true));
+    // Only while it handles the drop can the page ask for the folders.
+    expect(dropped.mock.calls).toEqual([[{}]]);
     await settled();
     expect(names()).toEqual(['api', 'one', 'two']);
     window.workspace['repository.branches'] = () =>

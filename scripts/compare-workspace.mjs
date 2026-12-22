@@ -90,6 +90,7 @@ const pages = (
         'chats',
         'settings',
         'settings/apps',
+        'settings/folders',
         'settings/general',
         'settings/grai',
         'settings/browser',
@@ -161,6 +162,7 @@ try {
             })),
           ),
           'preferences.get': ok(null),
+          'repository.folders': ok([]),
           'integration.status': ok([]),
           'services.status': ok({
             state: 'missing',

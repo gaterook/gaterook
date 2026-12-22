@@ -201,6 +201,9 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	if req.Sites != nil {
 		instructions += SiteGuide
 	}
+	if req.Trusted != nil {
+		instructions += TrustedGuide
+	}
 	builtin := "Agent"
 	if req.Ultra {
 		builtin = "Agent,Workflow"

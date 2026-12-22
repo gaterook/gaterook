@@ -797,6 +797,9 @@
                     />
                   }
                 }
+                @case ('folders') {
+                  <gw-folder-settings />
+                }
                 @case ('browser') {
                   <gw-browser-settings />
                 }
@@ -888,6 +891,7 @@
         (failed)="error = $event"
       />
     }
+    <gw-folder-trust />
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"
