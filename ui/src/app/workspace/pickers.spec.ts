@@ -228,7 +228,7 @@ describe('RunRepos', () => {
     expect(problem()).toBe('This folder is already included.');
     expect(get('#repo-choose').getAttribute('aria-invalid')).toBe('true');
     await add('gone');
-    expect(problem()).toContain('Could not open gone as a Git repository.');
+    expect(problem()).toContain('Could not open gone.');
     window.workspace['repository.pick'] = refused('CANCELLED');
     get('#repo-choose').click();
     await settled();
@@ -302,6 +302,103 @@ describe('RunRepos', () => {
     await new Promise((resolve) => setTimeout(resolve));
     act(() => {});
     expect(names()).toEqual(['api']);
+  });
+
+  describe('with a folder that has no branches', () => {
+    const plain = (id: string, why = 'none', over: Partial<Selection> = {}) =>
+      row(id, {
+        base: '',
+        direct: true,
+        repo: { branch: '', head: '', heads: {}, branches: [], dirty: false, plain: why },
+        ...over,
+      });
+    const summary = (get: (selector: string) => HTMLElement) =>
+      get('.studio-run-picker').textContent!.replace(/\s+/g, ' ').trim();
+
+    it('uses it as it is', async () => {
+      const { host, get, act, open, applied } = show([row('api'), plain('notes'), row('web')]);
+      expect(summary(get)).toContain('3 folders');
+      expect(summary(get)).toContain('main');
+      expect(get('.studio-run-picker .gw-counter')).toBeNull();
+      expect(get('.studio-run-picker').title).toContain('notes · No branch · Local');
+      await open();
+      const line = host.querySelectorAll('#repo-list > li')[1];
+      expect(line.textContent).toContain('No Git');
+      expect(line.querySelector('[data-branch-control]')).toBeNull();
+      const worktree = get<HTMLInputElement>('[aria-label="Use a worktree for notes"]');
+      expect([worktree.checked, worktree.disabled]).toEqual([false, true]);
+      expect(get('#repo-policy').textContent).toContain('The agent edits notes directly.');
+      act(() => get('#repo-toggle-all').click());
+      expect(get('#repo-policy').textContent).toContain('Direct edits in api, web.');
+      act(() => get('#repo-toggle-all').click());
+      act(() => get('#repo-restore').click());
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['api', 'main', false],
+        ['notes', '', true],
+        ['web', 'main', false],
+      ]);
+    });
+
+    it('takes one for this run and needs no branch at all', async () => {
+      window.workspace = {
+        'repository.folders': decided,
+        'repository.pick': async () => ({ value: { id: 'drafts', name: 'drafts', plain: true } }),
+        'repository.branches': async () => ({ value: plain('x').repo }),
+      };
+      const { get, act, open, applied, names, settled } = show([plain('notes')]);
+      expect(summary(get)).toContain('1 folder');
+      expect(get('.studio-run-picker .lucide-git-branch')).toBeNull();
+      await open();
+      get('#repo-choose').click();
+      await settled();
+      expect(names()).toEqual(['notes', 'drafts']);
+      expect(get('#repo-same-branch')).toBeNull();
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['notes', '', true],
+        ['drafts', '', true],
+      ]);
+    });
+
+    it('uses its branches once Git is there', async () => {
+      const install = vi.fn(async (_input: object) => ({ value: true }));
+      const branches = vi.fn(async (_input: object) => ({ value: row('x').repo }));
+      window.workspace = { 'program.install': install, 'repository.branches': branches };
+      const { host, get, act, open, applied } = show([row('api'), plain('web', 'missing')]);
+      await open();
+      const line = () => host.querySelectorAll('#repo-list > li')[1];
+      expect(line().textContent).toContain('Git not installed');
+      line().querySelector<HTMLButtonElement>('gw-remedy button')!.click();
+      await vi.waitFor(() => {
+        act(() => {});
+        expect(line().querySelector('[data-branch-control]')?.textContent?.trim()).toBe('main');
+      });
+      expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'git' });
+      expect(branches).toHaveBeenCalledExactlyOnceWith({ id: 'web' });
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['api', 'main', false],
+        ['web', 'main', false],
+      ]);
+    });
+
+    it('says so for a started run', async () => {
+      const api = { id: 'api', name: 'api', base: 'main', branch: 'update/r1' };
+      const notes = { id: 'notes', name: 'notes', base: '', branch: '', direct: true };
+      const checkouts = [
+        { ...notes, merged: false },
+        { ...api, direct: false, merged: false },
+      ];
+      const { host, get, open } = show([], {
+        run: { id: 'r1', status: 'In review', revision: 1, checkouts } as Run,
+      });
+      expect(summary(get)).toContain('2 folders');
+      expect(summary(get)).toContain('update/r1');
+      await open();
+      expect(host.querySelector('#repo-list > li')?.textContent).toContain('No branch');
+      expect(get('#repo-policy').textContent).toContain('The agent edits notes directly.');
+    });
   });
 
   describe('of a started run', () => {
@@ -436,13 +533,18 @@ describe('RunRepos', () => {
       act(() => get('#repo-restore').click());
       await settled();
       expect(names()).toEqual(['api', 'web']);
-      expect(get('#repo-error').textContent).toContain('Could not open docs as a Git repository.');
+      expect(get('#repo-error').textContent).toContain('Could not open docs.');
     });
 
     it('asks about a folder that the person chooses for the first time, and not about the project', async () => {
       const { act, get, names, open, settled, save } = showRun({}, ['api', 'docs']);
       const lookups = vi.fn(async (input: object) => ({
-        value: (input as { ids: string[] }).ids.map((id) => ({ id, name: id, place: '~/' + id, projects: [] })),
+        value: (input as { ids: string[] }).ids.map((id) => ({
+          id,
+          name: id,
+          place: '~/' + id,
+          projects: [],
+        })),
       }));
       window.workspace!['repository.folders'] = lookups;
       const trust = TestBed.inject(FolderTrust);
@@ -482,7 +584,7 @@ describe('RunRepos', () => {
     it.each([
       ['STALE', /^Could not add infra, docs\. Something has changed .* apply again\.$/],
       ['BUSY', /^Could not add infra, docs\. Something else is working/],
-      ['DENIED', /^Could not add infra, docs\. Each folder has to be a Git repository/],
+      ['DENIED', /^Could not add infra, docs\. Each folder has to be apart from the others/],
       ['WORKTREE_CHANGED', /^Could not add infra\. The worktree is on another branch/],
       ['OUTCOME_UNKNOWN', /^This took too long\. Check the repositories of the run/],
       ['UNAVAILABLE', /^Could not add infra, docs\. Unavailable\.$/],
@@ -735,6 +837,56 @@ describe('TaskPicker', () => {
     expect(document.activeElement).toBe(rows.at(-1));
     press(rows[0], 'ArrowUp');
     expect(document.activeElement).toBe(field);
+  });
+
+  it('holds "Load more" while the tracker limits requests, and says until when', async () => {
+    const { fixture, host, keys } = await show();
+    const store = TestBed.inject(TicketsStore);
+    let limited: { limited?: string } = {};
+    const list = vi.fn(async (input: object) => {
+      if (!('cursor' in input))
+        return {
+          value: { issues, partial: false, next: 'id' in input && input.id === 'j' && 'n' },
+        };
+      limited = { limited: new Date(Date.now() + 60_000).toISOString() };
+      return { error: 'RATE_LIMITED' };
+    });
+    window.workspace!['issue.list'] = list;
+    window.workspace!['integration.status'] = async () => ({
+      value: bindings.slice(0, 1).map((b) => ({ ...b, method: 'signin', ...limited })),
+    });
+    await store.refresh();
+    fixture.detectChanges();
+    const more = () =>
+      Array.from(host.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Load more from Jira'),
+      )!;
+    const before = keys();
+    expect(host.querySelector('gw-source-notes')!.textContent).toBe('');
+    more().click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(more().title).toContain('Jira limits requests until');
+    });
+    expect(more().disabled).toBe(true);
+    const note = host.querySelector('gw-source-notes [role="status"]')!;
+    expect(note.textContent).toContain('The list then updates by itself.');
+    // Neither a button that would fail nor a link that would leave the window with its choice.
+    expect(note.querySelector('a, button')).toBeNull();
+    expect(keys()).toEqual(before);
+    list.mockResolvedValue({
+      value: { issues: [issue('PAY-3', { revision: '2026-01-02' })], partial: false, next: false },
+    });
+    limited = {};
+    store.changed();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(more().disabled).toBe(false);
+    });
+    expect(keys()).toEqual(
+      [...before, 'PAY-3'].sort((a, b) => before.indexOf(a) - before.indexOf(b)),
+    );
+    expect(host.querySelector('gw-source-notes')!.textContent).toBe('');
   });
 
   it('limits the list to one tracker', async () => {

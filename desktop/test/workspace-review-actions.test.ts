@@ -118,9 +118,24 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
     [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
     [['Cancel', 'Allow edits'], 0, 0],
   );
+  // A folder without Git has no branch to name, and no way back.
+  const plain = { ...run, checkouts: [{ ...run.checkouts![0]!, base: '', branch: '', direct: true }] };
+  const other = setup();
+  await confirmSettings(
+    other.confirm,
+    { id: 'run-1', revision: 3, mode: 'auto' },
+    new Map([[run.id, plain]]),
+  );
+  assert.match(
+    other.dialogs[0]!.detail!,
+    /\nOriginal folder: "orders-service" · no Git, so changes cannot be undone\n/,
+  );
   await confirmSettings(confirm, { id: 'run-2', revision: 3, mode: 'bypass' }, runs);
   assert.equal(dialogs[2]!.message, 'Allow commands without approval for this run?');
-  assert.match(dialogs[2]!.detail!, /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/);
+  assert.match(
+    dialogs[2]!.detail!,
+    /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/,
+  );
   assert.match(dialogs[2]!.detail!, /with your user rights, also outside the working folder/);
   assert.deepEqual(
     [dialogs[2]!.buttons, dialogs[2]!.defaultId, dialogs[2]!.cancelId],
@@ -187,6 +202,14 @@ test('only an original folder that a run does not have yet needs consent', async
     '"/example/docs" · "main"\nThe agent can edit text without asking again during this run.',
   );
   await assert.rejects(change('run-1', [row('orders'), row('docs', true)], {}, 0).sent, /CANCELLED/);
+
+  // A folder without Git has no earlier version, and the question says so.
+  const plain = change('run-1', [row('orders'), { id: 'notes', base: '', head: '', direct: true }]);
+  assert.deepEqual((await plain.sent).confirmed, ['notes']);
+  assert.equal(
+    plain.dialogs[0]!.detail,
+    '"/example/notes" · no Git, so changes cannot be undone\nEach edit requires your approval.',
+  );
 
   // A run with commands asks for them again for a new original folder, and only for that.
   runs.set('run-4', { ...run, id: 'run-4', mode: 'bypass' });

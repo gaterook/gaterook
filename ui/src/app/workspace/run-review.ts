@@ -19,11 +19,12 @@ import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
 import { BranchMenu } from './branch-menu';
-import { request } from './client';
+import { codeOf, request } from './client';
 import { DiffLines } from './diff-lines';
 import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, BusyButton, agentName } from './parts';
+import { RemedyButton, hasRemedy } from './remedy';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
 import {
   finished,
@@ -189,8 +190,6 @@ export class DiffStats {
 })
 export class ReviewActions {
   readonly run = input.required<Run>();
-  /** Pull requests need a connected GitHub account. */
-  readonly github = input(false);
   readonly show = output<ReviewStep>();
   /** Draft a request for a code review. */
   readonly ask = output<void>();
@@ -214,7 +213,9 @@ export class ReviewActions {
   );
   protected readonly pull = computed(() => {
     if (this.existing().length) return this.repos().length === 1 ? 'View PR' : 'Pull requests';
-    return this.github() && this.ready().length && !away(this.repos()) ? 'Create PR' : '';
+    return this.ready().some((r) => this.reviews.hosted(r.id)) && !away(this.repos())
+      ? 'Create PR'
+      : '';
   });
   protected publish() {
     const [first] = this.existing();
@@ -227,13 +228,12 @@ export class ReviewActions {
 /** The Changes section of Details: every changed file, with a pull request for each repository. */
 @Component({
   selector: 'section[gwRunChanges]',
-  imports: [BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger],
+  imports: [BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
   templateUrl: './run-changes.html',
   host: { class: 'gw-section', id: 'studio-changes' },
 })
 export class RunChanges {
   readonly run = input.required<Run>();
-  readonly github = input(false);
   /** The description of a new pull request. */
   readonly body = input<() => string>(() => '');
   readonly show = output<ReviewStep>();
@@ -250,7 +250,8 @@ export class RunChanges {
   protected readonly busy = signal('');
   /** What happens to an open pull request now. */
   protected readonly doing = signal('');
-  protected readonly errors = signal<Readonly<Record<string, string>>>({});
+  protected readonly errors = signal<Readonly<Record<string, Problem | undefined>>>({});
+  protected readonly hasRemedy = hasRemedy;
   protected readonly look = pullLook;
   protected readonly unread = computed(() => this.reviews.unread(this.run()));
   protected readonly repos = computed(() => this.reviews.repos(this.run()));
@@ -268,7 +269,7 @@ export class RunChanges {
   }
   /** Why a pull request cannot be created now. */
   protected reason(repo: RepoChanges) {
-    if (!this.github()) return 'connect';
+    if (!this.reviews.hosted(repo.id)) return 'This repository has no remote on GitHub.';
     if (repo.direct) return 'Choose a source branch different from the PR target.';
     if (repo.removed) return 'Add this repository back to the run to create a PR.';
     if (repo.truncated)
@@ -280,7 +281,6 @@ export class RunChanges {
   /** Why an open pull request cannot be merged or turned into a draft from here. */
   protected held(repo: RepoChanges, pull: Pull) {
     if (pull.state !== 'open' || pull.draft) return '';
-    if (!this.github()) return 'connect';
     if (repo.removed) return 'Add this repository back to the run to change this PR.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
     if (this.run().status === 'Running') return 'Change this PR when the agent finishes.';
@@ -340,9 +340,11 @@ export class RunChanges {
   protected async change(repo: RepoChanges, method: 'pull.merge' | 'pull.draft') {
     if (this.busy()) return;
     const key = this.key(repo);
-    this.doing.set(method === 'pull.merge' ? 'Merging…' : 'Converting…');
-    await this.act(key, () => this.reviews.changePull(this.run(), repo.id, method));
-    this.doing.set('');
+    const run = this.run();
+    await this.act(key, async () => {
+      this.doing.set(method === 'pull.merge' ? 'Merging…' : 'Converting…');
+      await this.reviews.changePull(run, repo.id, method).finally(() => this.doing.set(''));
+    });
     this.focus(key, 'more');
   }
   protected reread() {
@@ -350,12 +352,14 @@ export class RunChanges {
   }
   private async act(key: string, action: () => Promise<void>) {
     this.busy.set(key);
-    this.errors.update((all) => ({ ...all, [key]: '' }));
+    this.errors.update((all) => ({ ...all, [key]: undefined }));
     try {
       await action();
     } catch (e) {
-      const message = problem(e);
-      this.errors.update((all) => ({ ...all, [key]: message }));
+      const found = problem(e, () => {
+        if (!this.busy()) void this.act(key, action);
+      });
+      this.errors.update((all) => ({ ...all, [key]: found }));
     } finally {
       this.busy.set('');
     }
@@ -366,10 +370,17 @@ export class RunChanges {
 const createdPull = ({ draft, number }: Pull, { name }: RepoChanges) =>
   `${draft ? 'Draft PR' : 'PR'} #${number} created in ${name}`;
 
+/** Why an action failed, and how to do it again once the person has what it lacks. */
+interface Problem {
+  readonly text: string;
+  readonly code: string;
+  readonly again: () => void;
+}
 /** The person closed the system's confirmation, which needs no message. */
-function problem(e: unknown) {
-  if (e instanceof Error) return 'code' in e && e.code === 'CANCELLED' ? '' : e.message;
-  return 'Unavailable. Try again.';
+function problem(e: unknown, again: () => void): Problem | undefined {
+  const code = codeOf(e);
+  if (code === 'CANCELLED') return undefined;
+  return { text: e instanceof Error ? e.message : 'Unavailable. Try again.', code, again };
 }
 
 /** The windows of a run: the full diff, merging, pull requests and test checklists. */
@@ -385,6 +396,7 @@ function problem(e: unknown) {
     GwDialog,
     GwIcon,
     NgTemplateOutlet,
+    RemedyButton,
   ],
   templateUrl: './run-dialogs.html',
 })
@@ -411,7 +423,7 @@ export class RunDialogs {
   /** The runs that an action works on. It goes on when the person opens another run. */
   private readonly working = signal<ReadonlySet<string>>(new Set());
   protected readonly busy = computed(() => this.working().has(this.run().id));
-  protected readonly error = signal('');
+  protected readonly error = signal<Problem | undefined>(undefined);
   protected readonly message = signal('');
   protected readonly text = signal('');
   protected readonly excluded = signal<ReadonlySet<string>>(new Set());
@@ -438,10 +450,12 @@ export class RunDialogs {
   });
   protected readonly files = computed(() => this.shown().flatMap((r) => r.files));
   protected readonly targets = computed(() => {
-    const merging = this.step().kind === 'merge';
+    const { kind } = this.step();
+    const merging = kind === 'merge';
     return open(this.repos()).filter(
       (r) =>
         (!this.folder() || r.id === this.folder()) &&
+        (kind !== 'pull' || this.reviews.hosted(r.id)) &&
         // The branch that was chosen here can have the work by now, as when another one refused it.
         (!merging || (apart(r) && !(r.merged && r.into === this.into()[r.id]))),
     );
@@ -543,7 +557,7 @@ export class RunDialogs {
 
   open(step: ReviewStep, opener?: HTMLElement | null) {
     this.step.set(step);
-    this.error.set('');
+    this.error.set(undefined);
     this.draft.set(step.kind === 'pull' && step.mode === 'draft');
     this.excluded.set(new Set());
     this.into.set({});
@@ -603,7 +617,7 @@ export class RunDialogs {
     const step = this.step();
     const shown = () => this.step() === step && this.dialog().isOpen();
     this.work(run.id, true);
-    this.error.set('');
+    this.error.set(undefined);
     try {
       let finished = true;
       let news = '';
@@ -622,9 +636,9 @@ export class RunDialogs {
       if (finished && shown()) this.close();
       if (news) this.announcer.announce(news);
     } catch (e) {
-      const message = problem(e);
-      if (shown()) this.error.set(message);
-      else if (message && !this.destroyRef.destroyed) this.failed.emit(`${run.title}: ${message}`);
+      const found = problem(e, () => void this.apply());
+      if (shown()) this.error.set(found);
+      else if (found && !this.destroyRef.destroyed) this.failed.emit(`${run.title}: ${found.text}`);
     } finally {
       this.work(run.id, false);
       if (!this.destroyRef.destroyed) this.changed.emit();

@@ -62,11 +62,11 @@ export class ProjectPicker {
   ]);
   protected hint(p: Project) {
     const names = p.folders.map((id) => this.folders()[id]).filter(Boolean);
-    return (p === this.home() ? 'Assigned · ' : '') + (names.join(', ') || 'No repositories');
+    return (p === this.home() ? 'Assigned · ' : '') + (names.join(', ') || 'No folders');
   }
   protected size(p: Project) {
     const n = p.folders.length;
-    return n ? n + (n === 1 ? ' repo' : ' repos') : 'No repositories';
+    return n ? n + (n === 1 ? ' folder' : ' folders') : 'No folders';
   }
   protected pick({ role, value }: MenuPick) {
     if (role === 'menuitem') this.create.emit();

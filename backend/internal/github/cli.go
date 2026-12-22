@@ -1,0 +1,170 @@
+// Package github sends requests with the GitHub CLI. The CLI keeps the sign-in
+// of the person, and GateRook never reads it.
+package github
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"iter"
+	"net/http"
+	"net/textproto"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/programs"
+)
+
+var (
+	// SignedOut says that the GitHub CLI has no account that GitHub accepts.
+	SignedOut   = errors.New("GITHUB_SIGN_IN")
+	unavailable = errors.New("UNAVAILABLE")
+
+	// Nothing asks, looks for updates or reports the use of the program.
+	quiet = []string{"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "GH_SPINNER_DISABLED=1", "NO_COLOR=1"}
+)
+
+const maxAnswer = 9 << 20
+
+// CLI sends requests to the API of github.com with one copy of the GitHub CLI.
+type CLI struct {
+	program programs.Program
+	mu      sync.Mutex
+	started map[string]chan answer
+}
+
+type answer struct {
+	response *http.Response
+	err      error
+}
+
+// Copies yields the copies that are on this computer, those of the person first.
+func Copies(ctx context.Context) iter.Seq[*CLI] {
+	return func(yield func(*CLI) bool) {
+		for p := range programs.All(ctx, "gh") {
+			if !yield(&CLI{program: p, started: map[string]chan answer{}}) {
+				return
+			}
+		}
+	}
+}
+
+func command(ctx context.Context, p programs.Program, args ...string) *exec.Cmd {
+	cmd := p.Command(ctx, args...)
+	cmd.Env = append(cmd.Env, quiet...)
+	return cmd
+}
+
+// Ahead starts reads that the caller needs one after another. The GitHub CLI
+// opens a connection for each request, so side by side they take as long as one.
+// Each answer counts once.
+func (c *CLI) Ahead(ctx context.Context, paths ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, path := range paths {
+		got := make(chan answer, 1)
+		c.started[path] = got
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			response, err := c.send(ctx, http.MethodGet, path, http.Header{"Accept": {"application/json"}}, nil)
+			got <- answer{response, err}
+		}()
+	}
+}
+
+// RoundTrip leaves out the authorization of a request. The GitHub CLI adds its own.
+func (c *CLI) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
+		return nil, unavailable
+	}
+	path := r.URL.RequestURI()
+	if r.Method == http.MethodGet {
+		c.mu.Lock()
+		got := c.started[path]
+		delete(c.started, path)
+		c.mu.Unlock()
+		if got != nil {
+			select {
+			case a := <-got:
+				return a.response, a.err
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+	}
+	return c.send(r.Context(), r.Method, path, r.Header, r.Body)
+}
+
+func (c *CLI) send(ctx context.Context, method, path string, header http.Header, body io.Reader) (*http.Response, error) {
+	args := []string{"api", "--hostname", "github.com", "--include", "--method", method}
+	for name, values := range header {
+		for _, v := range values {
+			if name != "Authorization" {
+				args = append(args, "--header", name+": "+v)
+			}
+		}
+	}
+	if body != nil {
+		args = append(args, "--input", "-")
+	}
+	cmd := command(ctx, c.program, append(args, path)...)
+	cmd.Stdin = body
+	out := &limited{}
+	cmd.Stdout = out
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case out.full:
+		return nil, unavailable
+	case err == nil:
+	case errors.As(err, &exit) && exit.ExitCode() == 4:
+		return nil, SignedOut
+	case !errors.As(err, &exit) || exit.ExitCode() != 1:
+		return nil, unavailable
+	}
+	// An answer that is an error ends the program with 1, but is printed too.
+	response, ok := parse(out.buf.Bytes())
+	if !ok {
+		return nil, unavailable
+	}
+	return response, nil
+}
+
+type limited struct {
+	buf  bytes.Buffer
+	full bool
+}
+
+func (b *limited) Write(p []byte) (int, error) {
+	if len(p) > maxAnswer-b.buf.Len() {
+		b.full = true
+		return 0, unavailable
+	}
+	return b.buf.Write(p)
+}
+
+// parse reads the status, the header and the body that the GitHub CLI prints. The
+// header does not have to tell the length of the body, so this is no HTTP stream.
+func parse(data []byte) (*http.Response, bool) {
+	lines := bufio.NewReader(bytes.NewReader(data))
+	first, err := lines.ReadString('\n')
+	proto, rest, _ := strings.Cut(strings.TrimSpace(first), " ")
+	number, _, _ := strings.Cut(rest, " ")
+	status, e := strconv.Atoi(number)
+	if err != nil || !strings.HasPrefix(proto, "HTTP/") || e != nil || status < 100 || status > 599 {
+		return nil, false
+	}
+	header, err := textproto.NewReader(lines).ReadMIMEHeader()
+	if err != nil {
+		return nil, false
+	}
+	return &http.Response{Status: rest, StatusCode: status, Proto: proto, Header: http.Header(header), Body: io.NopCloser(lines), ContentLength: -1}, true
+}

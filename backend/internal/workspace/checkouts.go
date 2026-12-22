@@ -162,7 +162,7 @@ func (s *Service) rearrange(ctx context.Context, st *state, r *run, rows []selec
 				return nil, 0, 0, err
 			}
 			delete(wanted, c.ID)
-		} else if !c.Direct && st.given(c, g) && g.exists() {
+		} else if !c.Direct && st.gives(c, g) && g.exists() {
 			// Somebody works on something else in this worktree, and the run would
 			// lose sight of its own work. Without a worktree, or in an original folder
 			// that has moved on, the repository starts from its base again.

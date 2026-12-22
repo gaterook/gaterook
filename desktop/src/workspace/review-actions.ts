@@ -116,9 +116,7 @@ export async function confirmEdits(
   const bypass = mode === 'bypass';
   const automatic = mode === 'auto';
   if (!direct.length && !automatic && !bypass) return;
-  const folders = await Promise.all(
-    direct.map(async (c) => JSON.stringify(await path(c.id)) + ' · ' + JSON.stringify(c.base)),
-  );
+  const folders = await Promise.all(direct.map(async (c) => directFolder(await path(c.id), c.base)));
   await ask(
     confirm,
     bypass
@@ -149,6 +147,11 @@ export const bypassDetail = [
   'Commands run with your user rights, also outside the working folder and on the network. They can change or delete your files and read keys and sign-ins of other tools.',
   'The private data of GateRook and GRAI stays closed to them. Services still follow their approvals in GRAI.',
 ];
+
+/** A folder that an agent changes directly, for a native question. Without Git there is no way back. */
+export function directFolder(name: unknown, base: string) {
+  return JSON.stringify(name) + ' · ' + (base ? JSON.stringify(base) : 'no Git, so changes cannot be undone');
+}
 
 /**
  * Checks a change of a run's repositories. An original folder that the run does not have yet
@@ -187,7 +190,7 @@ export async function confirmSettings(
       run.title,
       ...(run.checkouts ?? [])
         .filter((c) => c.direct)
-        .map((c) => 'Original folder: ' + JSON.stringify(c.name) + ' · ' + JSON.stringify(c.base)),
+        .map((c) => 'Original folder: ' + directFolder(c.name, c.base)),
       ...(bypass ? bypassDetail : ['From now on the agent can edit text in this run without asking again.']),
     ],
     bypass ? 'Allow commands' : 'Allow edits',

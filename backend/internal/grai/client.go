@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +32,10 @@ type Status struct {
 	Message string `json:"message"`
 }
 
-const version = "0.7.1"
+// The oldest GRAI that the workspace can use: the first release with the
+// embedded console. Every later release is accepted. What it supports comes
+// from the capabilities that it reports, never from its version number.
+const minimum = "0.7.2"
 const protocol = "2025-11-25"
 
 var (
@@ -41,28 +46,37 @@ var (
 
 type dict = map[string]any
 
-// Only the trusted application probe may attempt first registration.
-// A probe without a workspace profile stays read-only.
-func Probe(ctx context.Context, profile ...string) Status {
-	dir := location(profile)
-	return status(ctx, dir != "", dir)
-}
-func location(selected []string) string {
-	if len(selected) == 1 {
-		return selected[0]
+// Probe reads the status of an existing connection. It installs, starts and
+// registers nothing.
+func Probe(ctx context.Context) Status { return status(ctx, "") }
+
+// Connect is for the trusted application alone. It installs a missing GRAI,
+// updates one below the minimum, starts it and registers the workspace once.
+// It reports a download, which can take a while.
+func Connect(ctx context.Context, profile string, report func(Status)) Status {
+	s := status(ctx, profile)
+	step := ""
+	switch s.State {
+	case "missing":
+		step = "Installing GRAI…"
+	case "outdated":
+		step = "Updating GRAI…"
+	default:
+		return s
 	}
-	return ""
+	report(Status{State: "checking", Version: s.Version, Message: step})
+	if err := install(ctx, profile); err != nil {
+		s.Message = err.Error()
+		return s
+	}
+	return status(ctx, profile)
 }
 
-func status(ctx context.Context, connect bool, profile string) Status {
-	if profile != "" {
-		if err := ensure(ctx, profile); err != nil {
-			return Status{State: "missing", Message: err.Error()}
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+func status(ctx context.Context, profile string) Status {
+	// GRAI gives a new daemon 20 seconds to answer.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	p, state := open(ctx, connect, profile)
+	p, state := open(ctx, profile != "", profile)
 	if p == nil {
 		return state
 	}
@@ -110,44 +124,68 @@ func authorized(grants []grant) bool {
 
 type cliVersion struct {
 	Version         string
-	ProtocolVersion int
 	ExtraUpdateKeys bool
 	GateRookImport  string
-	GateRookConsole int
+}
+
+// A transition build with the protected import is as good as a later release.
+func (v cliVersion) outdated() bool {
+	return older(v.Version, minimum) && !v.supportsImport()
 }
 
 func (v cliVersion) supportsImport() bool {
-	return v.Version == version && v.ProtocolVersion == 1 && !v.ExtraUpdateKeys && v.GateRookImport == upgrade.Revision
+	return !v.ExtraUpdateKeys && v.GateRookImport == upgrade.Revision
 }
 
-// A matching version alone does not prove that GRAI understands the protected
-// collection. Check before opening the legacy vault. Never start a daemon here.
-func SupportsImport(ctx context.Context, profile string) bool {
+var releaseNumber = regexp.MustCompile(`^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][0-9A-Za-z.+-]+)?$`)
+
+// older compares release numbers. A local build counts as the release that it
+// is based on. Anything else counts as older than every release.
+func older(v, than string) bool {
+	a, b := releaseNumber.FindStringSubmatch(v), releaseNumber.FindStringSubmatch(than)
+	if a == nil || b == nil {
+		return a == nil
+	}
+	for i := 1; i < 4; i++ {
+		x, _ := strconv.Atoi(a[i])
+		y, _ := strconv.Atoi(b[i])
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// SupportsImport reports whether GRAI understands the protected collection.
+// Check before opening the legacy vault. Never start a daemon here.
+func SupportsImport(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, _, info, state := inspectCLI(ctx, profile)
+	_, _, info, state := inspectCLI(ctx)
 	return state.State == "" && info.supportsImport()
 }
 
-func inspectCLI(ctx context.Context, profile string) (string, string, cliVersion, Status) {
+// command is the place where GRAI's own installers put the CLI.
+func command(home string) string { return filepath.Join(home, ".local", "bin", "grai") }
+
+func inspectCLI(ctx context.Context) (string, string, cliVersion, Status) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", "", cliVersion{}, Status{State: "unavailable", Message: unavailable.Error()}
 	}
-	exe := filepath.Join(home, ".local", "bin", "grai")
-	if _, err := os.Lstat(exe); os.IsNotExist(err) {
-		exe = privateCLI(profile)
-		pin, ok := installPin()
-		if !ok || exe == "" || !matches(exe, pin) {
-			return "", "", cliVersion{}, Status{State: "missing", Message: "Install the signed GRAI CLI or retry setup."}
-		}
+	exe := command(home)
+	if absent(exe) {
+		return "", "", cliVersion{}, Status{State: "missing", Message: "GRAI is not installed."}
 	}
 	if !verified(ctx, exe) {
-		return "", "", cliVersion{}, Status{State: "unverified", Message: "The GRAI CLI identity could not be verified. Install the signed release."}
+		return "", "", cliVersion{}, Status{State: "unverified", Message: "GateRook could not verify the GRAI CLI in ~/.local/bin. Delete that file, then retry to install the signed release."}
 	}
 	var info cliVersion
-	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || !supportedBuild(info.Version, info.GateRookConsole) || info.ProtocolVersion != 1 || info.ExtraUpdateKeys {
-		return "", "", cliVersion{}, Status{State: "incompatible", Message: "Install a signed GRAI " + version + " build with embedded console support and restart GRAI."}
+	if !readCLI(cli(ctx, exe, home, "version", "--json"), &info) || info.ExtraUpdateKeys {
+		return "", "", cliVersion{}, Status{State: "unverified", Message: "GateRook cannot use this GRAI build. Install a signed release and retry."}
+	}
+	if info.outdated() {
+		return "", "", info, Status{State: "outdated", Version: info.Version, Message: "GRAI " + info.Version + " is too old. GateRook needs " + minimum + " or later."}
 	}
 	return exe, home, info, Status{}
 }
@@ -174,10 +212,10 @@ func PauseStartup(ctx context.Context) (func(), bool) {
 
 func installation(ctx context.Context, profile string, connect bool) (string, string, daemonInfo, string, Status) {
 	if !startup.TryRLock() {
-		return "", "", daemonInfo{}, "", Status{State: "offline", Version: version, Message: "GRAI is transferring services. Discovery will resume automatically."}
+		return "", "", daemonInfo{}, "", Status{State: "offline", Message: "GRAI is transferring services. Discovery will resume automatically."}
 	}
 	defer startup.RUnlock()
-	exe, home, info, state := inspectCLI(ctx, profile)
+	exe, home, info, state := inspectCLI(ctx)
 	if state.State != "" {
 		return "", "", daemonInfo{}, "", state
 	}
@@ -190,7 +228,7 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 	if state.State != "" {
 		return nil, state
 	}
-	offline := Status{State: "offline", Version: meta.Version, Message: "Start the matching GRAI daemon and retry."}
+	offline := Status{State: "offline", Version: meta.Version, Message: offlineMessage}
 	authorization := Status{State: "authorization", Version: meta.Version, Message: "Check GateRook access and the default endpoint in GRAI. Restore revoked access there."}
 	check := func(first bool) bool {
 		var grants []grant
@@ -199,6 +237,9 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 		}
 		live, ok := validMetadata(filepath.Join(home, ".grai", "run"))
 		return ok && live == meta && registrationAllowed(profile, filepath.Join(home, ".grai"), vaultID, grants, first)
+	}
+	if connect {
+		forgetReplaced(profile, vaultID)
 	}
 	// On first contact check the endpoint before reserving registration.
 	// This local catalog lookup verifies enablement without calling a service
@@ -331,7 +372,7 @@ func (p *peer) call(tool string, args dict) (json.RawMessage, error) {
 }
 
 // find_tools is the authorized projection. list_connections also returns
-// disabled records and host details on 0.7.1 and must not be sent to agents.
+// disabled records and host details and must not be sent to agents.
 type connection struct {
 	ID          string `json:"connectionId"`
 	Name        string `json:"connectionName"`

@@ -60,6 +60,10 @@
           }})
         </button>
       }
+    } @else if (limit()) {
+      <p class="gw-text-small gw-fg-muted" role="status">
+        {{ limit() }} The description then loads by itself.
+      </p>
     } @else if (waiting()) {
       <p class="gw-sr-only" role="status">Loading the description</p>
       <gw-loading [lines]="3" />
@@ -127,22 +131,37 @@
     <section
       gwRunChanges
       [run]="r"
-      [github]="github()"
       [body]="body()"
       (show)="show.emit($event)"
       (changed)="changed.emit()"
     ></section>
-  } @else if (changesFailed()) {
+  } @else if (changesFailed(); as code) {
     <section class="gw-section">
       <h2 class="gw-text-h3">Changes</h2>
-      <p class="gw-text-small gw-fg-muted">
-        The changes did not load. Check that the run’s folder and branch are still there.
+      @if (hasRemedy(code)) {
+        <p class="gw-text-small gw-fg-muted">The changes did not load. They need Git.</p>
+        <gw-remedy [code]="code" (done)="reread()" />
+      } @else {
+        <p class="gw-text-small gw-fg-muted">
+          The changes did not load. Check that the run’s folder and branch are still there.
+        </p>
+        <div>
+          <button type="button" class="gw-btn gw-btn--sm" (click)="reread()">
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
+          </button>
+        </div>
+      }
+    </section>
+  }
+  @if (unlisted(); as names) {
+    <section class="gw-section" id="unlisted-changes">
+      @if (!hasChanges() && !changesFailed()) {
+        <h2 class="gw-text-h3">Changes</h2>
+      }
+      <p class="gw-text-small gw-fg-muted gw-wrap-anywhere">
+        GateRook cannot list changes in {{ names }}. Without a Git branch there is nothing to
+        compare with.
       </p>
-      <div>
-        <button type="button" class="gw-btn gw-btn--sm" (click)="reread()">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
-        </button>
-      </div>
     </section>
   }
 }
@@ -162,7 +181,7 @@
     @for (repo of repositories(); track $index) {
       <div class="gw-card__heading">
         <div class="gw-toolbar">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+          <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!!repo.base)"></svg
           ><span class="gw-text-small gw-wrap-anywhere">{{ repo.name }}</span
           ><span
             class="gw-toolbar__end gw-text-caption"
@@ -171,10 +190,14 @@
             >{{ repo.direct ? 'Local' : 'Worktree' }}</span
           >
         </div>
-        <span class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
-          ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ repo.base
-          }}{{ repo.branch && repo.branch !== repo.base ? ' → ' + repo.branch : '' }}</span
-        >
+        @if (repo.base) {
+          <span class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
+            ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ repo.base
+            }}{{ repo.branch && repo.branch !== repo.base ? ' → ' + repo.branch : '' }}</span
+          >
+        } @else {
+          <span class="gw-text-caption gw-fg-muted">No branch</span>
+        }
       </div>
     }
   } @else {
@@ -182,7 +205,10 @@
   }
   @if (mode()) {
     <span class="studio-meta gw-text-small gw-fg-secondary"
-      ><svg class="gw-icon gw-icon--sm" [lucideIcon]="mode() === 'Bypass' ? 'shield-off' : 'shield-check'"></svg
+      ><svg
+        class="gw-icon gw-icon--sm"
+        [lucideIcon]="mode() === 'Bypass' ? 'shield-off' : 'shield-check'"
+      ></svg
       >{{ mode() }}</span
     >
   }

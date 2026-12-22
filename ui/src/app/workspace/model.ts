@@ -161,6 +161,8 @@ export interface Snapshot {
   projects: Project[];
   assignments: Record<string, string>;
   folders: Record<string, string>;
+  /** The folders without branches, by id. */
+  plain?: Record<string, boolean>;
   drafts: Record<string, Draft>;
   connected: Record<string, boolean>;
   /** The effort last chosen on each connected account, by app. */
@@ -265,6 +267,8 @@ export interface Branches {
   heads: Record<string, string>;
   branches: string[];
   dirty: boolean;
+  /** Why the folder has no branches to use. Agents then work in the folder itself. */
+  plain?: string;
 }
 export interface Review {
   checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean; removed?: boolean })[];

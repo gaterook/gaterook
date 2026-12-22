@@ -458,5 +458,24 @@ describe('New ticket', () => {
       await t.press('Create and start');
       expect(create).not.toHaveBeenCalled();
     });
+
+    it('reads the repositories again after a download that they needed', async () => {
+      const read = window.workspace!['repository.branches'];
+      window.workspace!['repository.branches'] = async () => ({ error: 'GIT_REQUIRED' });
+      window.workspace!['program.install'] = async () => {
+        window.workspace!['repository.branches'] = read;
+        return { value: true };
+      };
+      const t = await open(start, projects);
+      await vi.waitFor(async () => {
+        await t.settle();
+        expect(t.find('#ticket-workspace [role="alert"]').textContent).toContain('needs Git');
+      });
+      expect(t.find('#ticket-workspace').textContent).not.toContain('Check repositories');
+      const download = t.find('#ticket-workspace gw-remedy button');
+      expect(download.textContent.trim()).toBe('Download Git');
+      download.click();
+      expect(await sources(t)).toEqual(['api · main · Worktree', 'web · main · Worktree']);
+    });
   });
 });

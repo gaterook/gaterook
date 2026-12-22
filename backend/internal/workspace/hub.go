@@ -32,7 +32,7 @@ func (m *serviceMonitor) start(ctx context.Context, jobs *sync.WaitGroup, probe 
 			defer jobs.Done()
 			backoff := 10 * time.Second
 			for ctx.Err() == nil {
-				check, cancel := context.WithTimeout(ctx, 45*time.Second)
+				check, cancel := context.WithTimeout(ctx, 5*time.Minute) // A slow download of GRAI.
 				status := probe(check)
 				cancel()
 				m.mu.Lock()
@@ -50,7 +50,7 @@ func (m *serviceMonitor) start(ctx context.Context, jobs *sync.WaitGroup, probe 
 				m.mu.Unlock()
 				delay := time.Minute
 				switch status.State {
-				case "offline", "unavailable", "missing":
+				case "offline", "unavailable", "missing", "outdated":
 					delay = backoff
 					backoff = min(time.Minute*2, backoff*2)
 				default:
@@ -65,6 +65,17 @@ func (m *serviceMonitor) start(ctx context.Context, jobs *sync.WaitGroup, probe 
 			}
 		}()
 	})
+}
+
+// report shows a step of a check that takes longer, such as a download.
+func (m *serviceMonitor) report(status grai.Status) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.last = status
+	if m.pending != nil {
+		close(m.pending)
+		m.pending = nil
+	}
 }
 
 func (m *serviceMonitor) read(ctx context.Context, refresh bool) (grai.Status, error) {

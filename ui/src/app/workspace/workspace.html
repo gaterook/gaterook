@@ -282,6 +282,7 @@
           [project]="form.project"
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
+          [branchless]="state?.plain ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
           (saved)="projectSaved($event)"
           (dismiss)="editing = undefined"
@@ -333,7 +334,9 @@
                     @if (connecting) {
                       <span class="gw-status gw-status--checking"
                         ><span class="gw-spinner gw-spinner--sm"></span
-                        ><span class="gw-status__label">Checking installation…</span></span
+                        ><span class="gw-status__label">{{
+                            hub.state === 'checking' ? hub.message : 'Checking installation…'
+                          }}</span></span
                       >
                     } @else if (installed) {
                       <span class="gw-badge gw-badge--success">Installed</span>
@@ -486,6 +489,7 @@
             [project]="p"
             [projects]="s.projects"
             [folders]="s.folders"
+            [branchless]="s.plain ?? {}"
             [assignments]="s.assignments"
             [runs]="s.runs"
             [opened]="lastRun"
@@ -740,7 +744,9 @@
                             [class.gw-status--success]="!connecting"
                             ><span class="gw-status__dot"></span
                             ><span class="gw-status__label">{{
-                              connecting ? (hub.version ? 'Checking…' : 'Installing…') : 'Ready'
+                              !connecting
+                                ? 'Ready'
+                                : !hub.version ? 'Installing…' : hub.state === 'checking' ? 'Updating…' : 'Checking…'
                             }}</span></span
                           >
                         } @else if (hub.state === 'authorization') {
@@ -756,7 +762,7 @@
                       s.capabilities?.simulated
                         ? 'GateRook installs the CLI automatically. This preview simulates installation and indexing locally.'
                         : connecting
-                          ? 'GateRook installs the CLI automatically.'
+                          ? 'GateRook installs and updates the CLI automatically.'
                           : hub.message
                     }}</p>
                   </section>
@@ -1186,7 +1192,6 @@
         @if (finished(r)) {
           <gw-review-actions
             [run]="r"
-            [github]="github"
             (show)="show($event)"
             (ask)="askReview()"
             (pulls)="showChanges()"
@@ -1275,8 +1280,7 @@
         } @else {
           @for (repo of repositories; track $index) {
             <p class="studio-meta gw-text-small gw-fg-secondary gw-wrap-anywhere"
-              ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ repo.name }} · {{ repo.base }} ·
-              {{ repo.direct ? 'Local' : 'Worktree' }}</p
+              ><svg [lucideIcon]="folderIcon(!!repo.base)" class="gw-icon gw-icon--sm"></svg>{{ placement(repo) }}</p
             >
           }
           @if (isolated) {
@@ -1323,7 +1327,6 @@
       [project]="projectName"
       [repositories]="repositories"
       [mode]="modeLabel"
-      [github]="github"
       [body]="pullBody"
       (dismiss)="showDetails(false)"
       (comments)="showComments()"
@@ -1337,7 +1340,7 @@
 </ng-template>
 <ng-template #grai>
   <div class="gw-stack gw-stack--sm" role="status">
-    <p class="gw-text-small">{{ connecting ? 'Checking GRAI…' : hub.message }}</p>
+    <p class="gw-text-small">{{ connecting ? graiLabel : hub.message }}</p>
     <div class="gw-toolbar"
       ><span class="gw-badge">{{
         hub.state === 'ready'
@@ -1362,7 +1365,12 @@
     ><svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg
     ><div class="gw-alert__content"><p class="gw-alert__title">{{ error }}</p></div
     ><div class="gw-alert__actions"
-      ><button type="button" class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
+      ><gw-remedy [code]="lacking" (done)="error = ''; loadBranches()" /><button
+        type="button"
+        class="gw-btn gw-btn--sm"
+        (click)="error = ''"
+        >Dismiss</button
+      ></div
     ></div
   >
 </ng-template>

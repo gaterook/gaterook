@@ -134,6 +134,7 @@ describe('Task page', () => {
       'issue.list': ok({ issues: [row], partial: false }),
       'issue.get': issue,
       'draft.save': saved,
+      'repository.origins': ok({ api: 'acme/api' }),
       'repository.branches': ok({
         branch: 'main',
         head: 'aaa',
@@ -383,6 +384,77 @@ describe('Task page', () => {
     expect(get('#issue-panel [role="alert"]')).toBeNull();
   });
 
+  it.each([
+    ['signin', '#settings'],
+    ['token', undefined],
+  ])(
+    'waits for the end of a limit of an account with a %s and loads the task by itself',
+    async (method, settings) => {
+      const account = {
+        id: 'b',
+        provider: 'jira',
+        method,
+        host: 'example.atlassian.net',
+        account: 'demo',
+        scopes: ['PAY'],
+        checked: '2026-01-01T00:00:00Z',
+        pending: false,
+      };
+      let limited: { limited?: string } = {};
+      window.workspace!['integration.status'] = async () => ({
+        value: [{ ...account, ...limited }],
+      });
+      issue.mockImplementation(async () => {
+        limited = { limited: new Date(Date.now() + 20 * 60_000).toISOString() };
+        return { error: 'RATE_LIMITED' };
+      });
+      const { root, get, settled } = await open('#task/b.10001/issue');
+      await settled(() => expect(get('#ticket-limit')).toBeTruthy());
+      const note = get('#ticket-limit').textContent!.replace(/\s+/g, ' ');
+      expect(note).toMatch(/Jira limits requests until \d+:\d\d\s[AP]M\./);
+      expect(note).toContain(
+        'PAY-318 then loads by itself. Runs and their messages are still here.',
+      );
+      expect(note.includes('shares this limit')).toBe(!!settings);
+      expect(get('#ticket-limit a')?.getAttribute('href')).toBe(settings);
+      expect(get('#issue-panel [role="alert"]')).toBeNull();
+      expect(get('#issue-panel').getAttribute('aria-busy')).toBe('false');
+      // What the list knows stays on the page.
+      expect(get('#issue-panel .studio-facts').textContent).toContain('Story');
+      root.tickets.changed();
+      await settled(() => expect(root.tickets.busy()).toBe(false));
+      expect(issue).toHaveBeenCalledOnce();
+      limited = {};
+      issue.mockResolvedValue({ value: full });
+      root.tickets.changed();
+      await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+      expect(get('#ticket-limit')).toBeNull();
+      expect(issue).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('asks for a new token when the tracker accepts the old one no longer', async () => {
+    snapshot.runs = [started('r1')];
+    issue.mockResolvedValue({ error: 'AUTH_REQUIRED' });
+    const lists = window.workspace!['issue.list'];
+    // The answer about the ticket concerns the whole account, so the list goes too.
+    const { root, get, settled } = await open('#task/b.10001/issue', 0);
+    const alert = '#issue-panel [role="alert"]';
+    window.workspace!['issue.list'] = async () => ({ error: 'AUTH_REQUIRED' });
+    await settled(() =>
+      expect(get(alert)?.textContent).toContain('Jira no longer accepts your API token.'),
+    );
+    expect(get(alert).textContent).toContain('Runs and their messages are still here.');
+    expect(get(alert + ' a').getAttribute('href')).toBe('#settings');
+    expect(get(alert + ' button')).toBeNull();
+    // The task comes back with the new token, without another click.
+    window.workspace!['issue.list'] = lists;
+    issue.mockResolvedValue({ value: full });
+    await root.tickets.refresh();
+    await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+    expect(get(alert)).toBeNull();
+  });
+
   it('removes the text and the unsent comment as soon as the task is out of reach', async () => {
     snapshot.runs = [started('r1')];
     const { root, get, go, settled } = await open('#task/b.10001/issue');
@@ -542,6 +614,41 @@ describe('Task page', () => {
     sent();
     await settled(() => expect(get('#send').getAttribute('aria-busy')).toBeNull());
     expect([status(), get('#send').disabled]).toEqual(['', false]);
+  });
+
+  it('starts in a folder without Git, after the download that another one needs', async () => {
+    snapshot.projects[0].folders = ['api', 'notes'];
+    snapshot.folders = { api: 'API', notes: 'Notes' };
+    snapshot.plain = { notes: true };
+    const plain = { branch: '', head: '', heads: {}, branches: [], dirty: false, plain: 'none' };
+    const tracked = { ...plain, branch: 'main', branches: ['main'], heads: { main: 'aaa' } };
+    window.workspace!['repository.branches'] = async (input) => ({
+      value: 'id' in input && input.id === 'notes' ? plain : { ...tracked, plain: undefined },
+    });
+    const install = vi.fn(async (_input: object) => ({ value: true }));
+    window.workspace!['program.install'] = install;
+    const start = vi.fn(async (_input: object): Promise<Reply> => ({ error: 'GIT_REQUIRED' }));
+    window.workspace!['run.start'] = start;
+    const { root, get, settled } = await open('#task/b.10001/new');
+    const card = () => get('.studio-messages, #thread').textContent!.replace(/\s+/g, ' ');
+    await settled(() => expect(card()).toContain('Notes · No branch · Local'));
+    expect(card()).toContain('API · main · Worktree');
+    expect(root.folders).toEqual(['api']);
+    await root.send();
+    await settled(() => expect(get('#composer [role="alert"]').textContent).toContain('needs Git'));
+    get('#composer gw-remedy button').click();
+    await settled(() => expect(root.error).toBe(''));
+    expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'git' });
+    await settled(() => expect(root.selections).toHaveLength(2));
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    start.mockResolvedValueOnce({ value: snapshot.runs[0] });
+    await root.send();
+    expect(start.mock.calls[1][0]).toMatchObject({
+      checkouts: [
+        { id: 'api', base: 'main', direct: false, head: 'aaa' },
+        { id: 'notes', base: '', direct: true, head: '' },
+      ],
+    });
   });
 
   it('names the branch before the start and keeps the repositories of an unsent run', async () => {
@@ -930,7 +1037,7 @@ describe('Task page', () => {
     // The question comes first: nothing acts on the changes yet.
     expect(host.querySelector('#questions')?.textContent).toContain('How many?');
     expect(host.querySelector('#review-actions')).toBeNull();
-    expect(get('#studio-changes').textContent).toContain('Connect GitHub');
+    expect(get('#studio-changes').textContent).toContain('Answer the agent first');
   });
 
   it.each([

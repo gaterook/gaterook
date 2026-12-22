@@ -50,6 +50,8 @@
     @let active = find(p.id);
     @let signin = active?.method === 'signin';
     @let brand = p.id === 'jira' ? 'Atlassian' : 'GitHub';
+    @let browser = signIns.includes(p.id);
+    @let refused = !!active && store.refused().includes(active.id);
     <section class="gw-card" [attr.data-system]="p.name" [attr.aria-label]="p.label">
       <header class="gw-card__header">
         <div class="studio-account">
@@ -65,10 +67,13 @@
               <span
                 class="gw-status"
                 [class.gw-status--neutral]="!active"
-                [class.gw-status--success]="active"
+                [class.gw-status--success]="active && !refused"
+                [class.gw-status--danger]="refused"
               >
                 <span class="gw-status__dot"></span
-                ><span class="gw-status__label">{{ active ? 'Connected' : 'Disconnected' }}</span>
+                ><span class="gw-status__label">{{
+                  refused ? 'Token refused' : active ? 'Connected' : 'Disconnected'
+                }}</span>
               </span>
             </div>
             <p class="gw-card__description">
@@ -81,7 +86,7 @@
           </div>
         </div>
         <div class="gw-card__actions">
-          @if (!active || signin) {
+          @if (browser && (!active || signin)) {
             <button
               type="button"
               class="gw-btn gw-btn--sm"
@@ -98,16 +103,17 @@
               >{{ active ? 'Sign in again' : 'Sign in with ' + brand }}
             </button>
           }
-          @if (!signin) {
+          @if (!signin || !browser) {
             <button
               type="button"
               class="gw-btn gw-btn--sm"
+              [class.gw-btn--primary]="refused || (!browser && (!active || signin))"
               aria-haspopup="dialog"
               [disabled]="busy()"
               (click)="open(p.id, 'connect', active)"
             >
               <svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg
-              >{{ active ? 'Replace token' : 'Use token' }}
+              >{{ active && !signin ? 'Replace token' : browser ? 'Use token' : 'Use ' + p.token }}
             </button>
           }
           @if (active) {
@@ -123,9 +129,24 @@
           }
         </div>
       </header>
-      @if (browserAuth() && !simulated()) {
+      @if (refused) {
         <div class="gw-card__body">
-          <p class="gw-text-small gw-fg-muted">{{ permissions[p.id] }}</p>
+          <p class="gw-text-small" role="status">
+            {{ p.name }} no longer accepts this token. It may have expired or been revoked. Create a
+            new one and replace it here. Your tasks and chats stay linked.
+          </p>
+        </div>
+      } @else if (signin && !browser) {
+        <div class="gw-card__body">
+          <p class="gw-text-small" id="shared-limit">
+            Everybody who signs in with Atlassian shares one hourly limit, so Jira can refuse your
+            requests although you have made only a few. An API token has no such limit. Your tasks
+            and chats stay linked.
+          </p>
+        </div>
+      } @else if (browserAuth() && !simulated()) {
+        <div class="gw-card__body">
+          <p class="gw-text-small gw-fg-muted">{{ access(p.id) }}</p>
         </div>
       }
       @for (pending of store.pending(); track pending.id) {
@@ -174,7 +195,7 @@
             {{ signin ? brand + ' sign-in' : p.token }} · Checked
             {{ checked(active.checked) }}</span
           >
-          @if (signin) {
+          @if (browser && signin) {
             <button
               type="button"
               class="gw-btn gw-btn--sm gw-btn--ghost"
@@ -184,7 +205,7 @@
             >
               <svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>Use token instead
             </button>
-          } @else {
+          } @else if (browser) {
             <button
               type="button"
               class="gw-btn gw-btn--sm gw-btn--ghost"
@@ -258,7 +279,14 @@
       }}{{ selected.label }}
     </h2>
     @if (mode === 'connect') {
-      <p class="gw-dialog__description">Choose a service and sign in with a token.</p>
+      <p class="gw-dialog__description">
+        Sign in with
+        {{
+          selected.id === 'jira'
+            ? 'an API token of your Atlassian account.'
+            : 'a personal access token.'
+        }}
+      </p>
     }
     @if (mode === 'choose' && !waiting()) {
       <p class="gw-dialog__description">
@@ -342,6 +370,21 @@
         }
       } @else if (mode === 'connect') {
         @if (selected.id === 'jira') {
+          <div class="gw-field">
+            <!-- The desktop opens this address in the browser of the system, and no other. -->
+            <a
+              class="gw-btn"
+              href="https://id.atlassian.com/manage-profile/security/api-tokens"
+              target="_blank"
+              rel="noreferrer"
+              aria-describedby="token-page"
+              ><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg>Create an API token</a
+            >
+            <p class="gw-field__hint" id="token-page">
+              This opens your Atlassian account in the browser. Choose “Create API token”, not the
+              one with scopes, and copy the token.
+            </p>
+          </div>
           <label
             >Jira Cloud site<input
               class="gw-input"
@@ -363,8 +406,9 @@
             required
         /></label>
         <p class="gw-text-small gw-fg-muted">
-          Separate {{ selected.noun }} with commas. Enter your {{ selected.token.toLowerCase() }} in
-          the system prompt. GateRook will check your account and access before you confirm.
+          Separate {{ selected.noun }} with commas. The next window asks for the token. GateRook
+          sends it only to {{ selected.id === 'jira' ? 'your site' : 'GitHub' }}, keeps it encrypted
+          on this computer and checks your access before you confirm.
         </p>
       } @else if (current; as account) {
         @if (
@@ -402,7 +446,7 @@
             }
           } @else {
             <p>
-              Select at least one scope. Only selected {{ selected.noun }} will appear in GateRook.
+              Only the selected {{ selected.noun }} will appear in GateRook. Select at least one.
             </p>
           }
           @for (s of account.scopes; track s) {
@@ -423,10 +467,13 @@
           }
           @if (account.method !== 'signin' || simulated()) {
             <p class="gw-field__hint">
-              To add another scope, replace the token and verify the full list.
+              To add other {{ selected.noun }}, replace the token and enter the full list.
             </p>
           } @else if (!account.pending) {
-            <p class="gw-field__hint">Sign in again to choose other {{ selected.noun }}.</p>
+            <p class="gw-field__hint">
+              {{ signIns.includes(selected.id) ? 'Sign in again' : 'Use an API token' }} to choose
+              other {{ selected.noun }}.
+            </p>
           }
         } @else {
           <p>

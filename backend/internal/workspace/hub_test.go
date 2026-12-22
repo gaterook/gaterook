@@ -123,6 +123,41 @@ func TestHubReaderCancellationDoesNotInterruptStartup(t *testing.T) {
 	})
 }
 
+// An installation takes longer than a reader waits. Readers see the step and
+// then the result, and a retry in the meantime starts nothing twice.
+func TestHubReportsInstallation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var jobs sync.WaitGroup
+		var m serviceMonitor
+		var count atomic.Int32
+		m.start(ctx, &jobs, func(ctx context.Context) grai.Status {
+			count.Add(1)
+			m.report(grai.Status{State: "checking", Message: "Installing"})
+			select {
+			case <-ctx.Done():
+				return grai.Status{State: "missing"}
+			case <-time.After(2 * time.Minute):
+				return grai.Status{State: "ready"}
+			}
+		})
+		started := time.Now()
+		if s, err := m.read(ctx, false); err != nil || s.State != "checking" || time.Since(started) != 0 {
+			t.Fatal(s, err, time.Since(started))
+		}
+		if s, err := m.read(ctx, true); err != nil || s.State != "ready" || time.Since(started) != 2*time.Minute {
+			t.Fatal(s, err, time.Since(started))
+		}
+		time.Sleep(30 * time.Second)
+		if count.Load() != 1 {
+			t.Fatal("repeated the installation", count.Load())
+		}
+		cancel()
+		jobs.Wait()
+	})
+}
+
 func TestPrivateAppInspectionRejectsInjectedTargets(t *testing.T) {
 	s := runWorkspace(t)
 	for _, raw := range []string{`{}`, `{"id":"unknown"}`, `{"id":"copilot","path":"/ignored"}`, `{"id":"cursor","url":"https://example.invalid"}`} {

@@ -281,6 +281,26 @@ describe('Workspace', () => {
     expect(say).toHaveBeenCalledExactlyOnceWith('GRAI CLI ready');
     host.remove();
   });
+  it('follows an update of the GRAI CLI until it is ready', async () => {
+    let hub: object = { state: 'checking', version: '0.7.1', count: 0, message: 'Updating GRAI…' };
+    const status = vi.fn(async () => ({ value: hub }));
+    window.workspace!['services.status'] = status;
+    history.replaceState(null, '', '#settings/grai');
+    const fixture = TestBed.createComponent(Workspace);
+    const host = fixture.nativeElement as HTMLElement;
+    const section = () => host.querySelector('#preferences .gw-section')!;
+    const settled = (check: () => void) =>
+      vi.waitFor(() => { fixture.detectChanges(); check(); }, { timeout: 4000 });
+    await settled(() => expect(section().querySelector('.gw-status--info')?.textContent).toBe('Updating…'));
+    expect(host.querySelector('.gw-nav a[href="#grai"]')?.textContent).toContain('Updating GRAI…');
+    expect(section().querySelector('button')).toBeNull();
+    hub = { state: 'ready', version: '0.8.0', count: 3, message: 'Enabled services are available.' };
+    await settled(() => expect(section().querySelector('.gw-status--success')?.textContent).toBe('Ready'));
+    const asked = status.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    expect(status).toHaveBeenCalledTimes(asked);
+    fixture.destroy();
+  });
   it('turns the index of a repository on and off in its window, whatever the state of GRAI', async () => {
     snapshot.folders = { api: 'orders-service', web: 'web-app', old: 'Not in a project' };
     snapshot.projects = [

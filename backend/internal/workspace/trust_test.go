@@ -13,16 +13,13 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
-// pickFolder adds a repository the way the desktop does and returns its ID.
+// pickFolder adds a folder the way the desktop does and returns its ID.
 func pickFolder(t *testing.T, s *Service, root string) string {
 	t.Helper()
-	added, err := s.Handle(t.Context(), "repository.pick", encodeRun(t, map[string]string{"path": root}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return added.(map[string]string)["id"]
+	return addFolder(t, s, root).ID
 }
 
 func answerTrust(t *testing.T, s *Service, id string, trusted bool) error {
@@ -175,6 +172,79 @@ func TestPrivateAndReplacedFoldersAreNotTrusted(t *testing.T) {
 	}
 	// The trust can still be ended.
 	if err := answerTrust(t, s, id, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFolderWithoutGitIsTrustedLikeAnyOther(t *testing.T) {
+	s := runWorkspace(t)
+	home := realTemp(t)
+	t.Setenv("HOME", home)
+	notes, drafts := folderAt(t, home, "notes"), folderAt(t, home, "drafts")
+	ids := map[string]string{}
+	for _, dir := range []string{notes, drafts} {
+		ids[dir] = pickFolder(t, s, dir)
+		if err := answerTrust(t, s, ids[dir], true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(dir string, want error, plain bool) {
+		t.Helper()
+		st, _, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.shareable(t.Context(), st.Roots[ids[dir]]); err != want {
+			t.Fatal(dir, err)
+		}
+		if got := knownFolders(t, s, ids[dir]); got[0].Plain != plain || !*got[0].Trusted {
+			t.Fatalf("%+v", got)
+		}
+	}
+	check(notes, nil, true)
+	// With a repository in it, it is still the same folder.
+	gitIn(t, notes, "init", "-b", "main")
+	gitIn(t, notes, "commit", "--allow-empty", "-m", "Start")
+	check(notes, nil, true)
+	readBranches(t, s, ids[notes])
+	check(notes, nil, false)
+
+	// Another folder in the same place is not.
+	if err := errors.Join(os.Rename(drafts, drafts+" before"), os.Mkdir(drafts, 0700)); err != nil {
+		t.Fatal(err)
+	}
+	check(drafts, stale, true)
+	if err := answerTrust(t, s, ids[drafts], true); !errors.Is(err, stale) {
+		t.Fatal(err)
+	}
+
+	// What applications keep in the library stays with them.
+	library := folderAt(t, home, "Library", "Example")
+	t.Setenv("HOME", realTemp(t))
+	id := pickFolder(t, s, library)
+	t.Setenv("HOME", home)
+	if err := answerTrust(t, s, id, true); !errors.Is(err, denied) {
+		t.Fatal("trusted a folder of an application", err)
+	}
+}
+
+func TestTrustWithoutAnInstalledGit(t *testing.T) {
+	s := runWorkspace(t)
+	known, _ := setupRepository(t)
+	added, _ := setupRepository(t)
+	id := pickFolder(t, s, known)
+	places := programs.Places
+	programs.Places = func() []string { return nil }
+	t.Cleanup(func() { programs.Places = places })
+	// Nothing says without Git whether this is still the same repository.
+	if err := answerTrust(t, s, id, true); err != programs.Missing("git") {
+		t.Fatal(err)
+	}
+	v, err := s.Handle(t.Context(), "repository.pick", encodeRun(t, map[string]any{"path": added, "withoutGit": true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := answerTrust(t, s, v.(picked).ID, true); err != nil {
 		t.Fatal(err)
 	}
 }

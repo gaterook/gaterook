@@ -19,7 +19,6 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/appversion"
-	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/migration"
@@ -52,6 +51,7 @@ type Service struct {
 	turns        map[string]*turn
 	files        map[string]attachment
 	sites        siteDesk
+	tools        tools
 	serves       func(context.Context, int) (bool, error)
 	jobs         sync.WaitGroup
 }
@@ -68,7 +68,11 @@ type Project struct {
 	Memory   string `json:"memory"`
 	Revision int64  `json:"revision"`
 }
-type folder struct{ Path, Name, Identity string }
+type folder struct {
+	Path, Name, Identity string
+	// Plain is what the last look at the folder said. Lists show it.
+	Plain bool
+}
 type draft struct {
 	Text     string `json:"text"`
 	Project  string `json:"project"`
@@ -140,7 +144,7 @@ func (s *Service) Recover() error {
 	}
 	return nil
 }
-func (s *Service) Wait() { s.jobs.Wait() }
+func (s *Service) Wait() { s.tools.end(); s.jobs.Wait() }
 func (st *state) project(id string) *Project {
 	for i := range st.Projects {
 		if st.Projects[i].ID == id {
@@ -214,17 +218,20 @@ func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string
 	return v
 }
 func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[string]string) map[string]any {
-	folders := map[string]string{}
+	folders, plain := map[string]string{}, map[string]bool{}
 	for _, p := range st.Projects {
 		for _, id := range p.Folders {
 			folders[id] = st.Roots[id].Name
+			if st.Roots[id].Plain {
+				plain[id] = true
+			}
 		}
 	}
 	list := []runView{}
 	for i := range st.Runs {
 		list = append(list, st.view(&st.Runs[i], turns, accounts))
 	}
-	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
+	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "plain": plain, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
 func (s *Service) binding(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	s.trackersMu.Lock()
@@ -341,8 +348,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return agents.InspectApp(ctx, req.ID, s.agentProfile()), nil
-	case "migration.transfer", "agent.install", "agent.open", "agent.cancel", "agent.switch":
+	case "migration.transfer", "agent.install", "agent.open", "agent.cancel", "agent.switch", "program.install", "github.signin":
 		return nil, denied
+	case "private.program.offer", "private.program.install", "private.github.begin", "private.github.finish", "private.github.cancel":
+		return s.program(ctx, m, b)
 	case "private.agent.install":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || req.ID != "copilot" {
@@ -440,7 +449,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		switch m {
 		case "private.services.start":
 			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
-				return grai.Probe(ctx, s.Root)
+				return grai.Connect(ctx, s.Root, s.hub.report)
 			})
 			return true, nil
 		case "migration.inspect":
@@ -503,48 +512,11 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	if strings.HasPrefix(m, "integration.") || strings.HasPrefix(m, "issue.") || strings.HasPrefix(m, "comment.") {
 		return s.binding(ctx, m, b)
 	}
-	if m == "repository.branches" {
-		var p struct{ ID string }
-		if ipc.Decode(b, &p) != nil {
-			return nil, invalid
-		}
-		st, _, e := s.read()
-		if e != nil {
-			return nil, e
-		}
-		if st.Roots[p.ID].Path == "" {
-			return nil, denied
-		}
-		repo, err := git.Inspect(ctx, st.Roots[p.ID].Path)
-		if err != nil || repo.Identity() != st.Roots[p.ID].Identity {
-			return nil, denied
-		}
-		return repo, nil
-	}
-	if m == "repository.pick" {
-		var p struct{ Path string }
-		if ipc.Decode(b, &p) != nil {
-			return nil, invalid
-		}
-		repo, e := git.Inspect(ctx, p.Path)
-		if e != nil {
-			return nil, denied
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		st, n, e := s.read()
-		if e != nil {
-			return nil, e
-		}
-		id := rand.Text()
-		for k, r := range st.Roots {
-			if r.Path == repo.Root && r.Identity == repo.Identity() {
-				id = k
-			}
-		}
-		name := filepath.Base(repo.Root)
-		st.Roots[id] = folder{Path: repo.Root, Name: name, Identity: repo.Identity()}
-		return map[string]string{"id": id, "name": name}, s.DB.Put("state", n, st)
+	switch m {
+	case "repository.branches":
+		return s.folderBranches(ctx, b)
+	case "repository.pick":
+		return s.addFolder(ctx, b)
 	}
 	var app string
 	var target agents.App

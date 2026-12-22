@@ -61,9 +61,12 @@ const pull: Pull = {
 class Reviews {
   readonly rows = signal<readonly RepoChanges[]>([]);
   readonly open = signal<Readonly<Record<string, Pull>>>({});
-  /** Pull requests that GitHub did not describe yet, and the ones it could not describe. */
+  /** Pull requests that GitHub did not describe yet, and why it could not describe them. */
   readonly numbers = signal<Readonly<Record<string, number>>>({});
-  readonly failing = signal<readonly string[]>([]);
+  /** Why the run, or a folder of it, could not be read. */
+  readonly failures = signal<Readonly<Record<string, string>>>({});
+  /** Repositories without a remote on GitHub. */
+  readonly local = signal<readonly string[]>([]);
   /** Repositories that left the run and whose worktree cannot be read. */
   readonly lost = signal<readonly string[]>([]);
   readonly steps = signal<readonly string[]>([]);
@@ -72,7 +75,8 @@ class Reviews {
   readonly pull = (_run: Run, folder: string) => this.open()[folder];
   readonly pullNumber = (_run: Run, folder: string) =>
     this.open()[folder]?.number ?? this.numbers()[folder];
-  readonly pullFailed = (_run: Run, folder: string) => this.failing().includes(folder);
+  readonly failure = (_run: Run, folder = '') => this.failures()[folder] ?? '';
+  readonly hosted = (folder: string) => !this.local().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
   readonly done = () => this.steps();
@@ -114,12 +118,12 @@ describe('Finished run', () => {
     TestBed.inject(Toasts)
       .all()
       .map(({ title }) => title);
+  const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
 
   describe('quick actions', () => {
-    function show(github: boolean) {
+    function show() {
       const fixture = TestBed.createComponent(ReviewActions);
       fixture.componentRef.setInput('run', run);
-      fixture.componentRef.setInput('github', github);
       const steps: ReviewStep[] = [];
       const pulls = vi.fn();
       fixture.componentInstance.show.subscribe((step) => steps.push(step));
@@ -130,7 +134,7 @@ describe('Finished run', () => {
 
     it('offers only what can be done with these changes', () => {
       reviews.rows.set([repo('api', { direct: true })]);
-      const { fixture, host } = show(true);
+      const { fixture, host } = show();
       // Direct edits are on the branch already.
       expect(buttons(host).slice(0, 2)).toEqual(['Review changes +2−1', 'Code review']);
       reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
@@ -144,13 +148,16 @@ describe('Finished run', () => {
       expect(host.querySelector('[role="status"]')?.textContent).toContain(
         'Merged · api → develop',
       );
-      fixture.componentRef.setInput('github', false);
+      reviews.local.set(['api']);
+      fixture.detectChanges();
+      expect(buttons(host)).toContain('Create PR');
+      reviews.local.set(['api', 'web']);
       fixture.detectChanges();
       expect(buttons(host)).not.toContain('Create PR');
     });
 
     it('waits for a repository that left the run with its changes', () => {
-      const { fixture, host } = show(true);
+      const { fixture, host } = show();
       const offered = (...rows: RepoChanges[]) => {
         reviews.rows.set(rows);
         fixture.detectChanges();
@@ -162,7 +169,7 @@ describe('Finished run', () => {
     });
 
     it('keeps the rest at hand after a merge', () => {
-      const { fixture, host } = show(true);
+      const { fixture, host } = show();
       const after = (into?: string) => {
         reviews.rows.set([repo('api', { merged: true, into })]);
         fixture.detectChanges();
@@ -184,7 +191,7 @@ describe('Finished run', () => {
     it('leads to an open pull request, or to the list of several', () => {
       reviews.rows.set([repo('api')]);
       reviews.open.set({ api: pull });
-      const { fixture, host, steps, pulls } = show(true);
+      const { fixture, host, steps, pulls } = show();
       named(host, 'View PR').click();
       expect(steps).toEqual([{ kind: 'view', folder: 'api' }]);
       reviews.rows.set([repo('api'), repo('web')]);
@@ -196,7 +203,7 @@ describe('Finished run', () => {
     it('shows how far the checks are', () => {
       reviews.rows.set([repo('api')]);
       reviews.steps.set(['revision', 'behavior']);
-      const { fixture, host, steps } = show(false);
+      const { fixture, host, steps } = show();
       const dev = host.querySelector<HTMLButtonElement>('.studio-test')!;
       expect(dev.textContent).toContain('2/3');
       dev.click();
@@ -208,10 +215,9 @@ describe('Finished run', () => {
   });
 
   describe('changes in Details', () => {
-    function show(over: Partial<Run> = {}, github = true) {
+    function show(over: Partial<Run> = {}) {
       const fixture = TestBed.createComponent(RunChanges);
       fixture.componentRef.setInput('run', { ...run, ...over });
-      fixture.componentRef.setInput('github', github);
       fixture.componentRef.setInput('body', () => 'The last answer');
       const steps: ReviewStep[] = [];
       const changed = vi.fn();
@@ -228,15 +234,16 @@ describe('Finished run', () => {
     };
 
     it.each([
-      ['GitHub is not connected', {}, false, {}, 'Connect GitHub to manage pull requests.'],
-      ['the agent asks', { status: 'Needs you' }, true, {}, 'Answer the agent first'],
-      ['the agent works', { status: 'Running' }, true, {}, 'when the agent finishes'],
-      ['the edits are direct', {}, true, { direct: true }, 'Choose a source branch different'],
-      ['the change was cut', {}, true, { truncated: true }, 'too large to check here'],
-      ['the repository left', {}, true, { removed: true }, 'Add this repository back to the run'],
-    ])('says why there is no pull request when %s', (_when, over, github, change, reason) => {
+      ['it is not on GitHub', {}, ['api'], {}, 'This repository has no remote on GitHub.'],
+      ['the agent asks', { status: 'Needs you' }, [], {}, 'Answer the agent first'],
+      ['the agent works', { status: 'Running' }, [], {}, 'when the agent finishes'],
+      ['the edits are direct', {}, [], { direct: true }, 'Choose a source branch different'],
+      ['the change was cut', {}, [], { truncated: true }, 'too large to check here'],
+      ['the repository left', {}, [], { removed: true }, 'Add this repository back to the run'],
+    ])('says why there is no pull request when %s', (_when, over, local, change, reason) => {
       reviews.rows.set([repo('api', change)]);
-      const { host, steps } = show(over, github);
+      reviews.local.set(local);
+      const { host, steps } = show(over);
       const button = create(host);
       expect(button.getAttribute('aria-disabled')).toBe('true');
       const note = host.querySelector('#' + button.getAttribute('aria-describedby'));
@@ -362,17 +369,16 @@ describe('Finished run', () => {
     });
 
     it.each([
-      ['GitHub is not connected', {}, false, {}, 'Connect GitHub to manage pull requests.'],
-      ['the agent asks', { status: 'Needs you' }, true, {}, 'Answer the agent first'],
-      ['the agent works', { status: 'Running' }, true, {}, 'when the agent finishes'],
-      ['the run was stopped', { status: 'Stopped' }, true, {}, 'Change this PR on GitHub.'],
-      ['there is newer work', {}, true, { head: 'another' }, 'has changed since this PR'],
-      ['a file changed', {}, true, { dirty: true }, 'has changed since this PR'],
-      ['the repository left', {}, true, { removed: true }, 'back to the run to change this PR'],
-    ])('leaves an open pull request alone when %s', (_when, over, github, change, reason) => {
+      ['the agent asks', { status: 'Needs you' }, {}, 'Answer the agent first'],
+      ['the agent works', { status: 'Running' }, {}, 'when the agent finishes'],
+      ['the run was stopped', { status: 'Stopped' }, {}, 'Change this PR on GitHub.'],
+      ['there is newer work', {}, { head: 'another' }, 'has changed since this PR'],
+      ['a file changed', {}, { dirty: true }, 'has changed since this PR'],
+      ['the repository left', {}, { removed: true }, 'back to the run to change this PR'],
+    ])('leaves an open pull request alone when %s', (_when, over, change, reason) => {
       reviews.rows.set([repo('api', change)]);
       reviews.open.set({ api: pull });
-      const { host } = show(over, github);
+      const { host } = show(over);
       expect(host.querySelector('.studio-repo-changes > p')?.textContent).toContain(reason);
       expect(items(host)).not.toContain('Merge PR');
       expect(items(host)).not.toContain('Convert to draft');
@@ -461,11 +467,44 @@ describe('Finished run', () => {
       expect(host.querySelector('.studio-pr')?.textContent).toContain('#7');
       expect(status(host)).toBe('Checking…');
       expect(host.querySelector('.gw-btn-group')).toBeNull();
-      reviews.failing.set(['api']);
+      reviews.failures.set({ api: 'OFFLINE' });
       fixture.detectChanges();
       expect(status(host)).toBe('Unavailable');
       named(host, 'Try again').click();
       expect(reviews.readPulls).toHaveBeenCalledExactlyOnceWith(run, 0);
+    });
+
+    it('creates the pull request after the sign-in that it lacked', async () => {
+      const signIn = vi.fn(async (_input: object) => ({ value: true }));
+      window.workspace = { 'github.signin': signIn };
+      reviews.rows.set([repo('api')]);
+      reviews.publish.mockRejectedValueOnce(refusal('Sign in first.', 'GITHUB_SIGN_IN'));
+      const { fixture, host, changed } = show();
+      create(host).click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe('Sign in first.');
+      });
+      named(host, 'Sign in to GitHub').click();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      fixture.detectChanges();
+      expect(signIn).toHaveBeenCalledExactlyOnceWith({});
+      expect(reviews.publish).toHaveBeenCalledTimes(2);
+      expect(reviews.publish.mock.calls[1]).toEqual(reviews.publish.mock.calls[0]);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(named(host, 'Sign in to GitHub')).toBeUndefined();
+    });
+
+    it('reads a pull request again with another account', async () => {
+      window.workspace = { 'github.signin': async () => ({ value: true }) };
+      reviews.rows.set([repo('api')]);
+      reviews.numbers.set({ api: 7 });
+      reviews.failures.set({ api: 'GITHUB_ACCESS' });
+      const { host } = show();
+      expect(status(host)).toBe('Unavailable');
+      expect(named(host, 'Try again')).toBeUndefined();
+      named(host, 'Use another account').click();
+      await vi.waitFor(() => expect(reviews.readPulls).toHaveBeenCalledExactlyOnceWith(run, 0));
     });
   });
 
@@ -681,6 +720,25 @@ describe('Finished run', () => {
         draft: false,
       });
       expect(toasts()).toEqual(['Created 1 PR']);
+    });
+
+    it('offers pull requests only for repositories on GitHub and goes on after a download', async () => {
+      const install = vi.fn(async (_input: object) => ({ value: true }));
+      window.workspace = { 'program.install': install };
+      reviews.rows.set([repo('api'), repo('web')]);
+      reviews.local.set(['web']);
+      reviews.publish.mockRejectedValueOnce(refusal('It is not here.', 'GITHUB_CLI_REQUIRED'));
+      const { dialog, confirm, send, changed } = await show({ kind: 'pull' });
+      expect(confirm().textContent?.trim()).toBe('Create PR');
+      expect(dialog.querySelector('fieldset')?.textContent).not.toContain('web');
+      await send();
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('It is not here.');
+      changed.mockClear();
+      named(dialog, 'Download GitHub CLI').click();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'gh' });
+      expect(reviews.publish.mock.calls.map(([, { id }]) => id)).toEqual(['api', 'api']);
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
     });
 
     it('says how many pull requests are new, and nothing about the ones that were open', async () => {

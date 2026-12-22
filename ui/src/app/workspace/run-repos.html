@@ -13,10 +13,12 @@
     @if (run()) {
       <span class="gw-truncate studio-picker-name">{{ project() }} ·</span>
     }
-    <span>{{ plural(used().length, 'repo') }}</span
-    ><span class="gw-divider gw-divider--vertical"></span
-    ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-    ><span class="gw-truncate">{{ branch() }}</span>
+    <span>{{ plural(used().length, unit()) }}</span
+    ><span class="gw-divider gw-divider--vertical"></span>
+    @if (branch()) {
+      <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+      ><span class="gw-truncate">{{ branch() }}</span>
+    }
     @if (others()) {
       <span class="gw-counter">+{{ others() }}</span>
     }
@@ -92,13 +94,28 @@
               @for (repo of chosen(); track repo.id) {
                 <li class="studio-checkout-grid">
                   <div class="studio-meta studio-repo-name">
-                    <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                    <svg
+                      class="gw-icon gw-icon--sm"
+                      [lucideIcon]="folderIcon(repo.fixed ? !!repo.base : !repo.repo.plain)"
+                    ></svg
                     ><span class="gw-text-h3 gw-wrap-anywhere">{{ repo.name }}</span>
                     @if ($first) {
                       <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
                     }
                   </div>
-                  @if (repo.fixed || repo.direct) {
+                  @if (!repo.fixed && repo.repo.plain) {
+                    @let why = withoutBranches(repo.repo.plain);
+                    <div class="studio-meta">
+                      <span class="gw-text-small gw-fg-muted" [title]="why.hint">{{
+                        why.label
+                      }}</span>
+                      @if (repo.repo.plain === 'missing') {
+                        <gw-remedy code="GIT_REQUIRED" (done)="reread(repo.id)" />
+                      }
+                    </div>
+                  } @else if (!repo.base && (repo.fixed || repo.direct)) {
+                    <span class="gw-text-small gw-fg-muted">No branch</span>
+                  } @else if (repo.fixed || repo.direct) {
                     <span
                       class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
                       [title]="
@@ -124,9 +141,11 @@
                     [title]="
                       repo.fixed
                         ? 'Already started'
-                        : repo.repo.dirty
-                          ? 'This folder has uncommitted changes, so the run needs its own worktree'
-                          : 'Create a separate worktree for ' + repo.name
+                        : repo.repo.plain
+                          ? 'A folder without branches cannot have a worktree'
+                          : repo.repo.dirty
+                            ? 'This folder has uncommitted changes, so the run needs its own worktree'
+                            : 'Create a separate worktree for ' + repo.name
                     "
                     ><input
                       type="checkbox"
@@ -135,7 +154,7 @@
                       #worktree
                       [attr.aria-label]="'Use a worktree for ' + repo.name"
                       [checked]="!repo.direct"
-                      [disabled]="repo.fixed || repo.repo.dirty"
+                      [disabled]="repo.fixed || repo.repo.dirty || !!repo.repo.plain"
                       (change)="isolate(repo.id, worktree.checked)"
                     /><span class="gw-switch__control" aria-hidden="true"></span
                     ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
@@ -158,19 +177,17 @@
           <div class="studio-setup-note">
             <div
               class="studio-meta gw-text-small"
-              [class.gw-fg-warning]="direct()"
-              [class.gw-fg-secondary]="!direct()"
+              [class.gw-fg-warning]="policy()"
+              [class.gw-fg-secondary]="!policy()"
               id="repo-policy"
               role="status"
             >
               <svg
                 class="gw-icon gw-icon--sm"
-                [lucideIcon]="direct() ? 'triangle-alert' : 'shield-check'"
+                [lucideIcon]="policy() ? 'triangle-alert' : 'shield-check'"
               ></svg
               ><span>{{
-                direct()
-                  ? 'Direct edits in ' + direct() + '. Local changes may be affected.'
-                  : 'Separate worktrees keep your local folders untouched.'
+                policy() || 'Separate worktrees keep your local folders untouched.'
               }}</span>
             </div>
             @if (changeable().length > 1) {
@@ -191,6 +208,7 @@
             autofocus
             aria-label="Choose folder"
             aria-describedby="repo-drop-hint repo-note repo-error"
+            [gwBusy]="adding()"
             [attr.aria-disabled]="adding() ? true : null"
             [attr.aria-invalid]="error() ? true : null"
             (click)="choose()"
@@ -209,7 +227,7 @@
                 class="gw-toolbar"
                 id="repo-suggestions"
                 role="group"
-                aria-label="Available repositories"
+                aria-label="Available folders"
               >
                 @for (folder of known(); track folder.id) {
                   <button

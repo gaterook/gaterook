@@ -1,10 +1,13 @@
 import { Injectable, signal } from '@angular/core';
-import { request } from './client';
+import { codeOf, request } from './client';
+import { downloadProblem } from './remedy';
 
-/** A Git folder that the person gave to the workspace. */
+/** A folder that the person gave to the workspace. */
 export interface Folder {
   readonly id: string;
   readonly name: string;
+  /** It has no branches to use. */
+  readonly plain?: boolean;
 }
 export type FolderNames = Readonly<Record<string, string>>;
 /** The core takes no more in one project or one run. */
@@ -27,10 +30,32 @@ export const FOLDERS_ONLY = 'Drop folders only. Remove any individual files and 
 
 /** Why a folder did not open. Closing the folder window is an answer, not a problem. */
 export function folderProblem(e: unknown, name = 'this folder') {
-  const code = e instanceof Error && 'code' in e ? e.code : '';
+  const code = codeOf(e);
   if (code === 'CANCELLED') return '';
-  if (code !== 'DENIED' && e instanceof Error) return e.message;
-  return `Could not open ${name} as a Git repository. Choose another folder.`;
+  if (code !== 'DENIED' && e instanceof Error) return downloadProblem(code) ?? e.message;
+  return `Could not open ${name}. Check that it is still there and that you can read it.`;
+}
+
+export const folderIcon = (branches: boolean) => (branches ? 'folder-git-2' : 'folder');
+
+/** Why a run cannot use branches in a folder: in a few words, and in a sentence. */
+const reasons: Readonly<Record<string, readonly [string, string]>> = {
+  none: ['No Git', 'This folder is not a Git repository.'],
+  inside: [
+    'Part of a repository',
+    'This folder belongs to a Git repository above it. Add that one to use its branches.',
+  ],
+  empty: ['No commits yet', 'This Git repository needs a first commit before it has branches.'],
+  settings: [
+    'Special Git setup',
+    'The settings of this Git repository can start other programs, so GateRook leaves its branches alone.',
+  ],
+  missing: ['Git not installed', 'This Git repository needs a recent version of Git.'],
+  other: ['Special Git setup', 'GateRook cannot use the branches of this Git repository.'],
+};
+export function withoutBranches(plain: string) {
+  const [label, hint] = reasons[plain] ?? reasons['other'];
+  return { label, hint };
 }
 
 /** The github.com repositories that the folders come from. */

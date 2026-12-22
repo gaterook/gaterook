@@ -235,7 +235,7 @@ func TestARunTakesOnlyVerifiedRepositories(t *testing.T) {
 		"a replaced repository": {denied, map[string]any{"checkouts": w.rows("one", "replaced")}},
 		"an unknown folder":     {denied, map[string]any{"checkouts": append(w.rows("one"), many[1])}},
 		"an old commit":         {stale, map[string]any{"checkouts": with(func(c *selection) { c.Head = strings.Repeat("a", 40) }, "one", "docs")}},
-		"no base":               {denied, map[string]any{"checkouts": with(func(c *selection) { c.Base = "" }, "one", "docs")}},
+		"no base":               {stale, map[string]any{"checkouts": with(func(c *selection) { c.Base = "" }, "one", "docs")}},
 		"another base":          {denied, map[string]any{"checkouts": with(func(c *selection) { c.Base = "alias" }, "one", "two")}},
 		"another place":         {denied, map[string]any{"checkouts": with(func(c *selection) { c.Direct = true }, "one", "two"), "confirmed": []string{"two"}}},
 		"no consent":            {denied, map[string]any{"checkouts": w.rows("one", "local")}},
@@ -573,5 +573,84 @@ func TestAFailedChangeLeavesNothingBehind(t *testing.T) {
 	delete(w.s.turns, "OTHER")
 	if v := w.must(w.rows("one", "two", "docs")); v.Checkouts[2].Branch != "update/pay-318" {
 		t.Fatal(v.Checkouts)
+	}
+}
+
+// A folder without Git has no worktree and no history, so it joins a started run
+// only as an original folder that the person confirmed.
+func TestAFolderWithoutGitCanJoinAStartedRun(t *testing.T) {
+	w := startedRun(t)
+	path := realTemp(t)
+	plain := addFolder(t, w.s, path)
+	join := func(row selection, confirmed ...string) error {
+		t.Helper()
+		_, err := w.set(map[string]any{"checkouts": append(w.rows("one", "two"), row), "confirmed": confirmed})
+		return err
+	}
+	here := selection{ID: plain.ID, Direct: true}
+	for title, test := range map[string]struct {
+		row       selection
+		confirmed []string
+		want      error
+	}{
+		"nobody confirmed it":       {here, nil, denied},
+		"as if it had branches":     {selection{ID: plain.ID}, []string{plain.ID}, denied},
+		"with a branch of its own":  {selection{ID: plain.ID, Direct: true, Base: "main", Head: w.row("one", true).Head}, []string{plain.ID}, stale},
+		"another folder's approval": {here, []string{"docs"}, denied},
+	} {
+		if err := join(test.row, test.confirmed...); !errors.Is(err, test.want) {
+			t.Fatal(title, err)
+		}
+	}
+	if r := w.run(); r.Revision != 5 || r.Session != "session" || names(r.Checkouts) != "one two" {
+		t.Fatal("a refused change left something", r.summary, r.Checkouts)
+	}
+	if err := join(here, plain.ID); err != nil {
+		t.Fatal(err)
+	}
+	r := w.run()
+	added := r.Checkouts[2]
+	if added.ID != plain.ID || added.Base != "" || added.Branch != "" || !added.Direct || r.Grants[2].Directory != path || r.Session != "" || r.Since != r.Revision {
+		t.Fatal(added, r.Grants[2], r.summary)
+	}
+	shown, err := w.review(plain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := shown["checkouts"].([]reviewed); len(rows) != 3 || rows[2].Changed || shown["folder"] != plain.ID {
+		t.Fatal(shown)
+	}
+	if err := w.act("review.commit", plain.ID); !errors.Is(err, stale) {
+		t.Fatal(err)
+	}
+	// It is the person's own again once removed, so the review leaves it out.
+	w.must(w.rows("one", "two"))
+	if shown, err = w.review(""); err != nil || len(shown["checkouts"].([]reviewed)) != 2 {
+		t.Fatal(shown, err)
+	}
+	if _, err := w.review(plain.ID); !errors.Is(err, denied) {
+		t.Fatal("a removed folder is still read", err)
+	}
+	// It keeps its place of work when it has become a repository in the meantime,
+	// and coming back needs the same consent as joining.
+	gitIn(t, path, "init", "-b", "main")
+	gitIn(t, path, "commit", "--allow-empty", "-m", "base")
+	if err := join(here); !errors.Is(err, denied) {
+		t.Fatal("it came back without consent", err)
+	}
+	if err := join(here, plain.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r = w.run(); names(r.Checkouts) != "one two "+plain.ID || r.Checkouts[2].Base != "" || len(r.Removed) != 0 {
+		t.Fatal(r.Checkouts, r.Removed)
+	}
+	// Another folder at this path is not the one that the person confirmed.
+	w.must(w.rows("one", "two"))
+	if err := os.Rename(path, path+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	folderAt(t, path)
+	if err := join(here, plain.ID); !errors.Is(err, denied) {
+		t.Fatal("another folder took its place", err)
 	}
 }

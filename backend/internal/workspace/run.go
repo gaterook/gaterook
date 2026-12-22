@@ -668,28 +668,34 @@ func (r *run) freeBranch(heads map[string]string) string {
 	return branch
 }
 
-// admit adds a repository to a run once its grant and its refs are checked. It
+// admit adds a folder to a run once its grant and its refs are checked. It
 // creates nothing yet. A worktree gets a directory and a branch of its own. The
 // developer may have read the name of the branch, which is never replaced then.
 func (s *Service) admit(ctx context.Context, st *state, r *run, c selection, branch, suffix string) error {
 	f, ok := st.granted(c.ID)
-	if !ok || c.Base == "" || c.Head == "" {
+	if !ok {
 		return denied
 	}
-	repo, err := git.Inspect(ctx, f.Path)
-	if err != nil || repo.Heads[c.Base] != c.Head {
+	found, err := f.open(ctx)
+	if err != nil {
+		return explained(err)
+	}
+	// The developer chose what this folder was a moment ago.
+	repo := found.Repository
+	if plain := repo == nil; plain != (c.Base == "") || plain != (c.Head == "") || !plain && repo.Heads[c.Base] != c.Head {
 		return stale
 	}
-	key := repo.Identity()
-	if key == "" || key != f.Identity {
+	if found.Identity == "" {
 		return denied
 	}
-	g := grant{Folder: c.ID, Directory: filepath.Join(s.Root, "checkouts", r.ID+"-"+suffix), Root: f.Path, BaseSHA: c.Head, Identity: key}
-	if c.Direct {
-		if overlaps(f.Path, s.Root) {
+	st.Roots[c.ID] = f.known(found)
+	g := grant{Folder: c.ID, Directory: filepath.Join(s.Root, "checkouts", r.ID+"-"+suffix), Root: f.Path, BaseSHA: c.Head, Identity: found.Identity}
+	if c.Direct || repo == nil {
+		// Without branches there is nowhere else to work.
+		if !c.Direct || s.closed(found) || repo != nil && overlaps(f.Path, s.Root) {
 			return denied
 		}
-		if repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head {
+		if repo != nil && (repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head) {
 			return stale
 		}
 		g.Directory, branch = f.Path, c.Base
@@ -736,6 +742,12 @@ func (r *run) create(ctx context.Context, from int) error {
 // create makes the worktree of a repository. An original folder only has to be
 // as it was when it was checked.
 func (c checkout) create(ctx context.Context, g grant) error {
+	if c.plain() {
+		if !g.here(ctx) {
+			return stale
+		}
+		return nil
+	}
 	if c.Direct {
 		repo, e := git.Inspect(ctx, g.Root)
 		if e != nil || repo.Dirty || repo.Head != g.BaseSHA || repo.Branch != c.Base || repo.Identity() != g.Identity {
@@ -763,17 +775,16 @@ func (r *run) discard(ctx context.Context, from, to int) {
 	}
 }
 
-// given tells whether the folder of a repository is still the one that the
-// developer gave to the application.
-func (st *state) given(c checkout, g grant) bool {
-	f := st.Roots[c.ID]
-	return g.Folder == c.ID && f.Path == g.Root && (g.Identity == "" || f.Identity == g.Identity)
-}
-
 // intact tells whether a repository of a run is still as the run needs it.
 func (st *state) intact(ctx context.Context, c checkout, g grant) error {
-	if !st.given(c, g) {
+	if !st.gives(c, g) {
 		return denied
+	}
+	if c.plain() {
+		if !g.here(ctx) {
+			return stale
+		}
+		return nil
 	}
 	repo, e := git.Inspect(ctx, g.Directory)
 	if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
@@ -793,7 +804,8 @@ func (r *run) settle(ctx context.Context, from int) {
 	folders.Wait()
 }
 
-// Resolve all grants and refs before creating the first worktree. Native
+// Resolve all grants and refs before creating the first worktree. A folder
+// without branches has none, and only the developer can let an agent into it. Native
 // consent is a separate trusted desktop field, never supplied by an agent.
 // The run always works in the first folder of its project. The others are
 // folders that the developer gave to the application, for this run alone or

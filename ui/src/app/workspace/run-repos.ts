@@ -15,20 +15,23 @@ import {
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { BranchMenu } from './branch-menu';
-import { request } from './client';
+import { codeOf, request } from './client';
 import { FolderTrust } from './folder-trust';
 import {
   FOLDERS_ONLY,
   MOST_FOLDERS,
   droppedFolders,
+  folderIcon,
   folderProblem,
   onlyFolders,
   pickFolder,
+  withoutBranches,
   type Folder,
   type FolderNames,
 } from './folders';
 import type { Branches, Checkout, Project, Run, Selection } from './model';
 import { BusyButton } from './parts';
+import { RemedyButton } from './remedy';
 import { active, plural } from './run-view';
 
 /** Stands in for the branches of a folder that was not read. */
@@ -37,7 +40,7 @@ const UNREAD: Branches = { branch: '', head: '', heads: {}, branches: [], dirty:
 /** What the person set up for a repository, as far as its folder still allows it. */
 function still(row: Selection, repo: Branches): Selection {
   if (row.fixed) return { ...row, repo };
-  const direct = row.direct && !repo.dirty && row.base === repo.branch;
+  const direct = !!repo.plain || (row.direct && !repo.dirty && row.base === repo.branch);
   const base = repo.branches.includes(row.base) ? row.base : repo.branch;
   return { ...row, repo, base, direct };
 }
@@ -85,25 +88,24 @@ export async function repositoriesOf(
   return { rows: rows.flat(), lost };
 }
 
-/** How a run uses a repository, in one line. */
+/** How a run uses a folder, in one line. */
 export const placement = (r: Pick<Checkout, 'name' | 'base' | 'direct'>) =>
-  `${r.name} · ${r.base} · ${r.direct ? 'Local' : 'Worktree'}`;
+  `${r.name} · ${r.base || 'No branch'} · ${r.direct ? 'Local' : 'Worktree'}`;
 
 const refusals: Readonly<Record<string, string>> = {
-  DENIED: 'Each folder has to be a Git repository of its own that is still in its place.',
+  DENIED: 'Each folder has to be apart from the others and still in its place.',
   STALE: 'Something has changed in the meantime. Check the branches and apply again.',
   BUSY: 'Something else is working in one of these repositories. Try again when it has finished.',
   WORKTREE_CHANGED:
     'The worktree is on another branch or cannot be read. Switch it back to the branch of this run and apply again.',
   OUTCOME_UNKNOWN: 'This took too long. Check the repositories of the run before you try again.',
 };
-const codeOf = (e: unknown) => (e instanceof Error && 'code' in e ? String(e.code) : '');
 /** Why a run kept its repositories. It names the ones that could not join. */
 function refusal(e: unknown, joining: readonly Selection[]) {
   const code = codeOf(e);
   const rows = code === 'WORKTREE_CHANGED' ? joining.filter((row) => row.fixed) : joining;
   const names = code === 'OUTCOME_UNKNOWN' ? '' : rows.map((row) => row.name).join(', ');
-  const local = code === 'STALE' && rows.some((row) => row.direct);
+  const local = code === 'STALE' && rows.some((row) => row.direct && row.base);
   return (
     (names && `Could not add ${names}. `) +
     (refusals[code] ?? (e instanceof Error ? e.message : 'Try again.')) +
@@ -139,7 +141,7 @@ export type SaveRepos = (run: Run, checkouts: readonly object[]) => Promise<void
 /** The repositories of a run with their branches, and the dialog that sets them. */
 @Component({
   selector: 'gw-run-repos',
-  imports: [BranchMenu, BusyButton, GwDialog, GwIcon],
+  imports: [BranchMenu, BusyButton, GwDialog, GwIcon, RemedyButton],
   templateUrl: './run-repos.html',
 })
 export class RunRepos {
@@ -163,6 +165,8 @@ export class RunRepos {
   private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly plural = plural;
+  protected readonly folderIcon = folderIcon;
+  protected readonly withoutBranches = withoutBranches;
   protected readonly shown = signal(false);
   protected readonly editing = signal<readonly Selection[]>([]);
   /** Folders to offer again: the ones of all projects, and those that this run had. */
@@ -184,11 +188,15 @@ export class RunRepos {
     return run ? (run.checkouts ?? []) : this.rows().filter((r) => r.included);
   });
   protected readonly summary = computed(() => this.used().map(placement).join('\n'));
+  private readonly tracked = computed(() => this.used().filter((r) => r.base));
+  protected readonly unit = computed(() =>
+    this.tracked().length === this.used().length ? 'repo' : 'folder',
+  );
   protected readonly branch = computed(
-    () => this.run()?.checkouts?.[0]?.branch || this.used()[0]?.base || '',
+    () => this.run()?.checkouts?.find((c) => c.branch)?.branch || this.tracked()[0]?.base || '',
   );
   protected readonly others = computed(
-    () => this.used().filter((r) => r.base !== this.used()[0].base).length,
+    () => this.tracked().filter((r) => r.base !== this.tracked()[0].base).length,
   );
   protected readonly local = computed(() => this.used().filter((r) => r.direct).length);
 
@@ -199,17 +207,31 @@ export class RunRepos {
       .filter(([id]) => !used.includes(id))
       .map(([id, name]) => ({ id, name }));
   });
-  /** Local changes stay out of a run, so an unclean folder always gets its own worktree. */
+  /**
+   * Local changes stay out of a run, so an unclean folder always gets its own worktree. A folder without
+   * branches never has one.
+   */
   protected readonly changeable = computed(() =>
-    this.chosen().filter((r) => !r.fixed && !r.repo.dirty),
+    this.chosen().filter((r) => !r.fixed && !r.repo.dirty && !r.repo.plain),
   );
   protected readonly isolated = computed(() => this.changeable().every((r) => !r.direct));
-  protected readonly direct = computed(() =>
-    this.chosen()
-      .filter((r) => r.direct)
-      .map((r) => r.name)
-      .join(', '),
-  );
+  /** What the agent does to the person's own folders. */
+  protected readonly policy = computed(() => {
+    const direct = this.chosen().filter((r) => r.direct);
+    const names = (tracked: boolean) =>
+      direct
+        .filter((r) => !!r.base === tracked)
+        .map((r) => r.name)
+        .join(', ');
+    const [repos, plain] = [names(true), names(false)];
+    return [
+      repos && `Direct edits in ${repos}. Local changes may be affected.`,
+      plain &&
+        `The agent edits ${plain} directly. Without Git, changes there have no review and no undo.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  });
   protected readonly same = computed(() => {
     const base = this.shared();
     const rows = this.chosen().filter((r) => !r.fixed && !r.direct);
@@ -295,8 +317,8 @@ export class RunRepos {
     this.update((row) => (row.included && !row.direct && !row.fixed ? { base } : {}));
     this.focus('[data-branch-control]');
   }
-  private fresh(row: Selection) {
-    return { direct: false, base: row.repo.branch };
+  private fresh({ repo }: Selection) {
+    return { direct: !!repo.plain, base: repo.branch };
   }
   /** Direct work happens on the branch that is checked out. */
   private place(row: Selection, worktree: boolean): Partial<Selection> {
@@ -389,9 +411,21 @@ export class RunRepos {
     const had = here ?? removed?.find((c) => c.id === id);
     const added = had
       ? started(had, repo)
-      : { id, name, repo, base: repo.branch, direct: false, included: true, extra: true };
+      : { id, name, repo, base: repo.branch, direct: !!repo.plain, included: true, extra: true };
     this.names.update((names) => ({ ...names, [id]: name }));
     this.editing.update((rows) => [...rows, added]);
+  }
+  /** Git is there now, so the folder has branches. */
+  protected async reread(id: string) {
+    const opening = this.opening;
+    try {
+      const repo = await request<Branches>('repository.branches', { id });
+      if (opening !== this.opening) return;
+      this.update((row) => (row.id === id ? { repo, ...this.fresh({ ...row, repo }) } : {}));
+      this.focus('[data-branch-control]');
+    } catch (e) {
+      if (opening === this.opening) this.refuse(folderProblem(e));
+    }
   }
   private refuse(message: string) {
     this.error.set(message);
@@ -438,7 +472,7 @@ export class RunRepos {
     } catch (e) {
       // The person closed the system's confirmation, which needs no message.
       if (codeOf(e) === 'CANCELLED') return;
-      if (codeOf(e) === 'STALE') await this.reread(joining);
+      if (codeOf(e) === 'STALE') await this.readAgain(joining);
       const problem = refusal(e, joining);
       if (here()) this.refuse(problem);
       else report?.(`${run.title}: ${problem}`);
@@ -447,7 +481,7 @@ export class RunRepos {
     }
   }
   /** Reads the branches again of the folders that would join the run. */
-  private async reread(joining: readonly Selection[]) {
+  private async readAgain(joining: readonly Selection[]) {
     for (const { id } of joining) {
       const repo = await request<Branches>('repository.branches', { id }).catch(() => undefined);
       if (repo) this.update((row) => (row.id === id ? still(row, repo) : {}));

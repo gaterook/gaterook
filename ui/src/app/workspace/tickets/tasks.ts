@@ -1,5 +1,5 @@
 import { ticketIcons, initials, personTone } from './ticket-icons';
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -18,8 +18,9 @@ import { BusyButton } from '../parts';
 import { placeOf } from '../work/work';
 import { WorkRow } from '../work/work-row';
 import { SavedFilters } from './saved-filters';
+import { SourceNotes } from './source-notes';
 import { TaskFilter } from './task-filter';
-import { TicketsStore, providers } from './tickets-store';
+import { RECENT, TicketsStore, limitText, providers } from './tickets-store';
 import {
   TaskRun,
   TaskView,
@@ -43,11 +44,11 @@ import {
   templateUrl: './tasks.html',
   imports: [
     BusyButton,
-    DatePipe,
     FormsModule,
     GwIcon,
     NgTemplateOutlet,
     SavedFilters,
+    SourceNotes,
     TaskFilter,
     WorkRow,
   ],
@@ -103,6 +104,7 @@ export class Tasks {
   /** The window over the list. */
   readonly window = signal<'' | 'filter' | 'saved'>('');
   readonly providers = providers;
+  readonly limitText = limitText;
   readonly tabs = tabs;
   readonly filter = this.view.current;
   readonly results = computed(() =>
@@ -178,7 +180,7 @@ export class Tasks {
 
   ngOnInit() {
     void this.view.load();
-    void this.store.refresh();
+    void this.store.renew(RECENT);
   }
   available(source: string) {
     return this.store.bindings().some((b) => b.provider === source);

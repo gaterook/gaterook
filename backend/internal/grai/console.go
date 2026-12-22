@@ -37,19 +37,19 @@ func Console(ctx context.Context, profile, pairing string) (ConsolePage, error) 
 	if pairing != "" && !pairingCode.MatchString(pairing) {
 		return ConsolePage{}, ipc.Invalid
 	}
-	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-	exe, _, meta, _, state := installation(probe, profile, false)
+	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
+	_, _, meta, _, state := installation(probe, profile, false)
 	cancel()
-	if state.State == "incompatible" {
+	if state.State == "outdated" {
 		return ConsolePage{}, incompatible
 	}
 	if state.State != "" {
 		return ConsolePage{}, unavailable
 	}
-	return openConsole(ctx, exe, meta, pairing)
+	return openConsole(ctx, meta, pairing)
 }
 
-func openConsole(ctx context.Context, exe string, meta daemonInfo, pairing string) (ConsolePage, error) {
+func openConsole(ctx context.Context, meta daemonInfo, pairing string) (ConsolePage, error) {
 	if meta.GateRookConsole != 1 {
 		return ConsolePage{}, incompatible
 	}
@@ -74,7 +74,7 @@ func openConsole(ctx context.Context, exe string, meta daemonInfo, pairing strin
 		return ok && current == meta && privatePath(meta.Address, os.ModeSocket) &&
 			absent(filepath.Join(dir, "uninstalling")) &&
 			(pairing != "" || trustedDesktopParent()) &&
-			trustedDaemon(meta.PID, exe) && alive()
+			trustedDaemon(meta.PID) && alive()
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	v1 "github.com/gaterook/gaterook/backend/contracts/desktop/v1"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/workspace"
 	"os"
@@ -28,7 +29,7 @@ func code(e error) string {
 		return ""
 	}
 	switch e.Error() {
-	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "TARGET_BEHIND", "TARGET_DIRTY", "TARGET_OPEN", "WORKTREE_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED":
+	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "TARGET_BEHIND", "TARGET_DIRTY", "TARGET_OPEN", "WORKTREE_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED", "GIT_REQUIRED", "GITHUB_CLI_REQUIRED", "GITHUB_SIGN_IN", "FOLDER_PRIVATE":
 		return e.Error()
 	}
 	if errors.Is(e, context.Canceled) {
@@ -58,6 +59,7 @@ func main() {
 	}
 	defer db.Close()
 	ctx, cancel := context.WithCancel(context.Background())
+	programs.Dir = filepath.Join(root, "tools")
 	service := workspace.Service{DB: db, Root: root, Legacy: init.Home, Ctx: ctx}
 	if service.Recover() != nil {
 		c.Send("workspace.ready", nil, "INTEGRITY")
@@ -70,6 +72,7 @@ func main() {
 	var active sync.Map
 	slots := make(chan struct{}, 12)
 	defer func() { cancel(); jobs.Wait(); service.Wait() }()
+	jobs.Go(func() { programs.Refresh(ctx) })
 	seen := map[string]bool{}
 	for {
 		req, err := c.Receive()

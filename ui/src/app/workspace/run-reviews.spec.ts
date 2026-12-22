@@ -41,6 +41,8 @@ describe('RunReviews', () => {
   let found: typeof pull;
   /** The numbers that the backend keeps for a run, by folder. */
   let opened: Record<string, number>;
+  /** The repositories on GitHub, by folder. */
+  let origins: Record<string, string>;
   let reviews: RunReviews;
 
   const run = (): Run => ({
@@ -97,6 +99,7 @@ describe('RunReviews', () => {
     failing = {};
     found = { ...pull };
     opened = {};
+    origins = { api: 'acme/api', web: 'acme/web' };
     repos = {
       api: {
         name: 'API',
@@ -127,6 +130,12 @@ describe('RunReviews', () => {
         return { value: act(input) };
       };
     window.workspace = {
+      'repository.origins': async (raw: object) => {
+        const { ids } = raw as { ids: string[] };
+        calls.push('read origins ' + ids);
+        const known = ids.flatMap((id) => (origins[id] ? [[id, origins[id]]] : []));
+        return { value: Object.fromEntries(known) };
+      },
       'review.diff': on(
         'diff',
         ({ folder }) => {
@@ -216,14 +225,14 @@ describe('RunReviews', () => {
     await reviews.load(run());
     await reviews.load(run());
     // The first repository answers for all of them, so the unchanged one is not read.
-    expect(calls).toEqual(['read api', 'read web']);
+    expect(calls).toEqual(['read api', 'read origins api,docs,web', 'read web']);
     expect(reviews.repos(run()).map((r) => [r.name, r.base, r.files[0].path])).toEqual([
       ['API', 'main', 'retry.ts'],
       ['Web', 'master', 'app.ts'],
     ]);
     revision++;
     await reviews.load(run());
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(6);
     expect(reviews.repos(undefined)).toEqual([]);
   });
 
@@ -251,7 +260,11 @@ describe('RunReviews', () => {
       return reply;
     };
     await reviews.load(run());
-    expect(calls).toEqual(['read api', 'read app', 'read cli']);
+    expect(calls.filter((call) => !call.includes('origins'))).toEqual([
+      'read api',
+      'read app',
+      'read cli',
+    ]);
     expect(most).toBe(1);
     expect(reviews.repos(run()).map((r) => r.id)).toEqual(['api', 'web', 'app', 'cli']);
     expect(reviews.repos(run()).every((r) => r.digest === digest(r.id))).toBe(true);
@@ -260,16 +273,29 @@ describe('RunReviews', () => {
   it('asks again after a turn that kept the files busy and remembers a failure', async () => {
     failing = { 'diff api': 'BUSY' };
     await reviews.load(run());
-    expect(reviews.failed(run())).toBe(false);
-    failing = { 'diff api': 'UNAVAILABLE' };
+    expect(reviews.failure(run())).toBe('');
+    failing = { 'diff api': 'GIT_REQUIRED' };
     await reviews.load(run());
-    expect(reviews.failed(run())).toBe(true);
+    expect(reviews.failure(run())).toBe('GIT_REQUIRED');
     failing = {};
     await reviews.load(run());
     expect(reviews.repos(run())).toEqual([]);
     await reviews.load(run(), true);
-    expect(reviews.failed(run())).toBe(false);
+    expect(reviews.failure(run())).toBe('');
     expect(reviews.repos(run())).toHaveLength(2);
+  });
+
+  it('knows which repositories are on GitHub, also after a remote was added', async () => {
+    origins = { api: 'acme/api' };
+    await reviews.load(run());
+    expect(['api', 'web', 'docs'].map((id) => reviews.hosted(id))).toEqual([true, false, false]);
+    origins = { web: 'acme/web' };
+    await reviews.readOrigins(run());
+    expect(calls.at(-1)).toBe('read origins web');
+    expect(['api', 'web'].map((id) => reviews.hosted(id))).toEqual([true, true]);
+    const read = calls.length;
+    await reviews.readOrigins(run());
+    expect(calls).toHaveLength(read);
   });
 
   it('commits what is open and merges each repository into the branch it started from', async () => {
@@ -351,12 +377,27 @@ describe('RunReviews', () => {
     expect(await reviews.publish(run(), web, text)).toBeUndefined();
     expect(actions().at(-1)).toBe('preview web');
     expect(reviews.pull(run(), 'web')?.number).toBe(3);
-    failing = { 'preview web': 'DENIED' };
+    failing = { 'preview web': 'STALE' };
     await expect(reviews.publish(run(), web, text)).rejects.toThrow(
       'GitHub does not have this commit on update/r1. Push the branch',
     );
     failing = { 'preview web': 'RATE_LIMITED' };
     await expect(reviews.publish(run(), web, text)).rejects.toThrow('rate limiting');
+    failing = { 'preview web': 'GITHUB_SIGN_IN' };
+    await expect(reviews.publish(run(), web, text)).rejects.toMatchObject({
+      code: 'GITHUB_SIGN_IN',
+      message: expect.stringContaining('Sign in to GitHub'),
+    });
+  });
+
+  it.each(['preview', 'create'])('asks for another account when %s is refused', async (step) => {
+    await reviews.load(run());
+    failing = { [step + ' api']: 'DENIED' };
+    const text = { title: 'Retry refunds', body: '', draft: false };
+    await expect(reviews.publish(run(), reviews.repos(run())[0], text)).rejects.toMatchObject({
+      code: 'GITHUB_ACCESS',
+      message: 'Your GitHub account has no access to pull requests in acme/api.',
+    });
   });
 
   it('reads the pull requests of a run once for each revision, and again when time passed', async () => {
@@ -405,15 +446,18 @@ describe('RunReviews', () => {
     opened = { api: 7 };
     failing = { 'pull api': 'OFFLINE' };
     await reviews.readPulls(run());
-    expect(reviews.pullFailed(run(), 'api')).toBe(true);
-    expect(reviews.failed(run())).toBe(false);
+    expect(reviews.failure(run(), 'api')).toBe('OFFLINE');
+    expect(reviews.failure(run())).toBe('');
     expect(reviews.pullNumber(run(), 'api')).toBe(7);
+    failing = { 'pull api': 'DENIED' };
+    await reviews.readPulls(run(), 0);
+    expect(reviews.failure(run(), 'api')).toBe('GITHUB_ACCESS');
     failing = {};
     await reviews.readPulls(run(), 0);
-    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    expect(reviews.failure(run(), 'api')).toBe('');
     failing = { 'pull api': 'OFFLINE' };
     await reviews.readPulls(run(), 0);
-    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    expect(reviews.failure(run(), 'api')).toBe('');
     expect(reviews.pull(run(), 'api')?.state).toBe('open');
   });
 
@@ -436,6 +480,11 @@ describe('RunReviews', () => {
       message: expect.stringContaining('required checks'),
     });
     expect(calls.at(-1)).toBe('read pull api');
+    failing = { 'merge pull api': 'DENIED' };
+    await expect(reviews.changePull(run(), 'api', 'pull.merge')).rejects.toMatchObject({
+      code: 'GITHUB_ACCESS',
+      message: expect.stringContaining('Your GitHub account cannot change this pull request.'),
+    });
   });
 
   it('lets work whose pull request does not stand for it anymore have another one', async () => {

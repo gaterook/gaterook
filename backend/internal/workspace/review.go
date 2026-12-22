@@ -109,7 +109,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	}
 	found := make([]part, 0, len(r.Checkouts)+len(r.Removed))
 	for i, c := range r.Checkouts {
-		if !st.given(c, r.Grants[i]) {
+		if !st.gives(c, r.Grants[i]) {
 			return set, denied
 		}
 		found = append(found, part{checkout: c, grant: r.Grants[i]})
@@ -117,7 +117,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	// The work in a repository that left the run stays in sight until it is merged.
 	// An original folder belongs to the developer alone again.
 	for _, v := range r.Removed {
-		if !v.Checkout.Direct && st.given(v.Checkout, v.Grant) {
+		if !v.Checkout.Direct && st.gives(v.Checkout, v.Grant) {
 			found = append(found, part{checkout: v.Checkout, grant: v.Grant})
 		}
 	}
@@ -126,6 +126,12 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	for i := range found {
 		jobs.Go(func() {
 			v := &found[i]
+			if v.plain() {
+				if !v.grant.here(ctx) {
+					v.err = stale
+				}
+				return
+			}
 			if v.repo, v.err = git.Inspect(ctx, v.grant.Directory); v.err != nil {
 				return
 			}
@@ -142,6 +148,19 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	for i, v := range found {
 		c, g, repo, d, base := v.checkout, v.grant, v.repo, v.diff, v.base
 		away := i >= len(r.Checkouts)
+		// Removed folders without branches are original folders, and are not read.
+		if c.plain() {
+			if v.err != nil {
+				return set, stale
+			}
+			// Nothing tells what changed there. A check counts until the next turn.
+			fmt.Fprintf(hash, "plain/%q/%s/%d\n", c.ID, g.Identity, r.rounds())
+			if c.ID == folder {
+				set.selected = len(set.rows)
+			}
+			set.rows = append(set.rows, reviewed{checkout: c, grant: g})
+			continue
+		}
 		if v.err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			if !away {
 				return set, stale
@@ -187,6 +206,16 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		}
 	}
 	return set, nil
+}
+
+// rounds counts the turns of a run. Each of them starts with words of the developer.
+func (r *run) rounds() (n int) {
+	for _, m := range r.Messages {
+		if m.Role == "You" {
+			n++
+		}
+	}
+	return n
 }
 
 // held tells whether the branch that the run started from has the work.

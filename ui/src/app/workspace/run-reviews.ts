@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
-import { request } from './client';
+import { Injectable, inject, signal } from '@angular/core';
+import { codeOf, request } from './client';
+import { Origins } from './folders';
 import { steps, type Review, type Run } from './model';
 import { repoChanges, type RepoChanges } from './run-view';
 
@@ -37,16 +38,9 @@ const NONE: readonly never[] = [];
 /** Every repository that the run has or had. A pull request stays with its repository. */
 const checkoutsOf = (run: Run) => [...(run.checkouts ?? []), ...(run.removed ?? [])];
 
-function codeOf(e: unknown) {
-  return e instanceof Error && 'code' in e ? e.code : undefined;
-}
+const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
 const outdated = () =>
-  Object.assign(
-    new Error('These changes are out of date. Close this window and review them again.'),
-    {
-      code: 'STALE',
-    },
-  );
+  refusal('These changes are out of date. Close this window and review them again.', 'STALE');
 
 /** Why a branch did not take the work. The backend changed nothing then. */
 const refusals: Readonly<Record<string, (branch: string) => string>> = {
@@ -71,6 +65,8 @@ const pullRefusals: Readonly<Record<string, string>> = {
   OUTCOME_UNKNOWN:
     'GitHub did not confirm the change. Check the pull request before you try again.',
 };
+/** Another account can have the access that this one lacks. */
+const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 
 /**
  * What each run changed, and the actions on it. The backend accepts an action only for the exact
@@ -78,10 +74,11 @@ const pullRefusals: Readonly<Record<string, string>> = {
  */
 @Injectable({ providedIn: 'root' })
 export class RunReviews {
+  private readonly origins = inject(Origins);
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
-  /** Runs, and pull requests that were never read, whose last reading failed. */
-  private readonly failures = signal<ReadonlySet<string>>(new Set());
+  /** Why the last reading failed, by run and by pull request that was never read. */
+  private readonly failures = signal<ReadonlyMap<string, string>>(new Map());
   /** The run revision that was asked for last, by run. */
   private readonly asked = new Map<string, number>();
   private readonly pullsAsked = new Map<string, PullReading>();
@@ -101,8 +98,9 @@ export class RunReviews {
   ready(run: Run) {
     return this.readings().has(run.id);
   }
-  failed(run: Run) {
-    return this.failures().has(run.id);
+  /** Why the changes of a run, or its pull request in one folder, could not be read. */
+  failure(run: Run, folder = '') {
+    return this.failures().get(folder ? run.id + '/' + folder : run.id) ?? '';
   }
   pull(run: Run, folder: string) {
     const pull = this.pulls().get(run.id + '/' + folder);
@@ -114,8 +112,14 @@ export class RunReviews {
   pullNumber(run: Run, folder: string) {
     return this.pull(run, folder)?.number ?? checkoutsOf(run).find((c) => c.id === folder)?.pull;
   }
-  pullFailed(run: Run, folder: string) {
-    return this.failures().has(run.id + '/' + folder);
+  /** Whether a repository comes from GitHub, where its pull requests are. */
+  hosted(folder: string) {
+    return !!this.origins.known().get(folder);
+  }
+  /** The person can add a remote at any time. */
+  async readOrigins(run: Run) {
+    const ids = this.repos(run).flatMap(({ id }) => (this.hosted(id) ? [] : id));
+    await this.origins.load(ids);
   }
   /**
    * Whether a pull request stands for these changes. One that was closed, or that was merged
@@ -142,17 +146,17 @@ export class RunReviews {
   }
   private async readPull(run: Run, folder: string) {
     const key = run.id + '/' + folder;
-    this.fail(key, false);
+    this.fail(key, '');
     try {
       this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }));
-    } catch {
+    } catch (e) {
       // What GitHub said last stays useful without a connection.
-      this.fail(key, !this.pulls().has(key));
+      if (!this.pulls().has(key)) this.fail(key, access(codeOf(e)) || 'UNAVAILABLE');
     }
   }
   private keepPull(key: string, pull: Pull) {
     this.pulls.update((all) => new Map(all).set(key, pull));
-    this.fail(key, false);
+    this.fail(key, '');
   }
   /**
    * Merges an open pull request on GitHub, or turns it back into a draft. The system asks the
@@ -162,9 +166,9 @@ export class RunReviews {
     try {
       this.keepPull(run.id + '/' + folder, await request<Pull>(method, { id: run.id, folder }));
     } catch (e) {
-      const code = String(codeOf(e));
+      const code = codeOf(e);
       if (code !== 'CANCELLED') void this.readPull(run, folder);
-      throw pullRefusals[code] ? Object.assign(new Error(pullRefusals[code]), { code }) : e;
+      throw pullRefusals[code] ? refusal(pullRefusals[code], access(code)) : e;
     }
   }
 
@@ -178,7 +182,8 @@ export class RunReviews {
     this.asked.set(run.id, run.revision);
     const current = () => this.asked.get(run.id) === run.revision;
     try {
-      const main = await this.read(run, first);
+      const folders = (run.checkouts ?? []).flatMap((c) => (c.base ? c.id : []));
+      const [main] = await Promise.all([this.read(run, first), this.origins.load(folders)]);
       const reviews = [main];
       const ids = [first];
       for (const { id, changed } of main.checkouts ?? []) {
@@ -196,13 +201,13 @@ export class RunReviews {
         folder: first,
         digest: main.diff.digest,
       });
-      this.fail(run.id, false);
+      this.fail(run.id, '');
       return true;
     } catch (e) {
       if (!current()) return false;
       // A turn can start in the meantime. Its end changes the revision, which asks again.
       if (codeOf(e) === 'BUSY') this.asked.delete(run.id);
-      else this.fail(run.id, true);
+      else this.fail(run.id, codeOf(e) || 'UNAVAILABLE');
       return false;
     }
   }
@@ -243,8 +248,8 @@ export class RunReviews {
         try {
           await request('review.execute', { id: run.id, folder: repo.id, digest, target });
         } catch (e) {
-          const reason = refusals[String(codeOf(e))]?.(target);
-          throw reason ? Object.assign(new Error(reason), { code: codeOf(e) }) : e;
+          const reason = refusals[codeOf(e)]?.(target);
+          throw reason ? refusal(reason, codeOf(e)) : e;
         }
         writes++;
         merged.push(repo.name + ' → ' + target);
@@ -252,7 +257,7 @@ export class RunReviews {
     } catch (e) {
       if (!merged.length || !(e instanceof Error)) throw e;
       const message = 'Merged ' + merged.join(', ') + '. The rest stopped: ' + e.message;
-      throw Object.assign(new Error(message), { code: codeOf(e) });
+      throw refusal(message, codeOf(e));
     } finally {
       await this.reread(run, writes);
     }
@@ -265,18 +270,26 @@ export class RunReviews {
   ) {
     const { digest } = (await this.unchanged(run, repo)).diff;
     const target = { id: run.id, folder: repo.id, digest };
+    const refused = (e: unknown) => {
+      if (codeOf(e) !== 'DENIED') return e;
+      const scope = this.origins.known().get(repo.id) || 'this repository';
+      const reason = `Your GitHub account has no access to pull requests in ${scope}.`;
+      return refusal(reason, access('DENIED'));
+    };
     let found: { preview: string; pull: Pull };
     try {
       found = await request('pull.preview', { ...target, ...text });
     } catch (e) {
-      if (codeOf(e) !== 'DENIED' && codeOf(e) !== 'STALE') throw e;
+      if (codeOf(e) !== 'STALE') throw refused(e);
       throw new Error(
-        `GitHub does not have this commit on ${repo.branch}. Push the branch, and check that Settings includes this repository.`,
+        `GitHub does not have this commit on ${repo.branch}. Push the branch, then try again.`,
       );
     }
     const pull = found.pull.number
       ? found.pull
-      : await request<Pull>('pull.create', { ...target, preview: found.preview });
+      : await request<Pull>('pull.create', { ...target, preview: found.preview }).catch((e) => {
+          throw refused(e);
+        });
     this.keepPull(run.id + '/' + repo.id, pull);
     return found.pull.number ? undefined : pull;
   }
@@ -334,11 +347,12 @@ export class RunReviews {
       return next;
     });
   }
-  private fail(id: string, failed: boolean) {
-    if (this.failures().has(id) === failed) return;
+  /** Without a code the reading has not failed. */
+  private fail(id: string, code: string) {
+    if ((this.failures().get(id) ?? '') === code) return;
     this.failures.update((all) => {
-      const next = new Set(all);
-      if (failed) next.add(id);
+      const next = new Map(all);
+      if (code) next.set(id, code);
       else next.delete(id);
       return next;
     });
