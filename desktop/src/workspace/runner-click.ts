@@ -20,10 +20,17 @@ export class RunnerClick {
       return;
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
-    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId, web } =
+    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
+    const { web, importProfile } = button.dataset;
     if (web === 'import') {
       this.pending = { event, method: 'browser.profiles', id: '' };
+      return;
+    }
+    if (importProfile) {
+      // The answer counts only under the list of sites that it copies.
+      if (button.closest('dialog[open]')?.querySelector('#signin-review'))
+        this.pending = { event, method: 'browser.import', id: importProfile };
       return;
     }
     if (excludeSite) {
@@ -62,6 +69,7 @@ export class RunnerClick {
       return false;
     if (method === 'browser.profiles') return true;
     const args = input as Record<string, unknown>;
+    if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
     if (method === 'integration.begin') return args['provider'] === p.id && args['method'] === 'signin';

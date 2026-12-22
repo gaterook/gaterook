@@ -722,6 +722,11 @@ export class BrowserSettings implements OnInit {
       modal.querySelector<HTMLElement>(value ? '#signin-cancel' : '#signin-profile')?.focus();
     });
   }
+  /** Import takes the place of Review, so the second click of a double click must not answer for the list. */
+  proceed(event: MouseEvent) {
+    if (!this.review()) this.setReview(true);
+    else if (event.detail < 2) void this.act('import');
+  }
   domain = '';
   ngOnInit() {
     if (!this.bare()) void this.act('settings');
