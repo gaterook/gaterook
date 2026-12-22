@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
@@ -37,6 +38,7 @@ type reviewed struct {
 	Head    string `json:"head"`
 	Dirty   bool   `json:"dirty"`
 	Changed bool   `json:"changed"`
+	base    string
 }
 
 type reviewSet struct {
@@ -46,6 +48,33 @@ type reviewSet struct {
 	localDigest string
 	digest      string
 	incomplete  bool
+	// others has the patches of the remaining repositories that fit into the
+	// same answer, by folder.
+	others map[string]git.Diff
+}
+
+// answerRoom is how much of an answer all patches of a run may take together.
+const answerRoom = 320000
+
+// part finds the work to review: the commit that it starts from, and whether a
+// merge covers all of it. The base branch has what was merged into it, so later
+// work is reviewed on its own, or from where the agent rewrote that commit.
+func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base string, merged bool, err error) {
+	switch {
+	case !c.Merged:
+		return g.BaseSHA, false, nil
+	case g.Merged == "":
+		return g.BaseSHA, true, nil
+	case repo.Head == g.Merged && !repo.Dirty:
+		return g.From, true, nil
+	case !git.Holds(ctx, g.Directory, repo.Head, g.BaseSHA):
+		return "", false, stale
+	case c.held():
+		base, err = git.Fork(ctx, g.Directory, repo.Head, g.Merged)
+	default:
+		base, err = git.Fork(ctx, g.Directory, repo.Head, g.From)
+	}
+	return base, false, err
 }
 
 // A displayed patch authorizes only the selected repository. Both manual
@@ -59,25 +88,49 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	if folder == "" {
 		folder = r.Checkouts[0].ID
 	}
-	hash := sha256.New()
-	fmt.Fprintf(hash, "v1/%s/%d\n", r.ID, len(r.Checkouts))
-	set.selected = -1
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
 		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity {
 			return set, denied
 		}
-		repo, e := git.Inspect(ctx, g.Directory)
-		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
+	}
+	// Each repository takes a dozen Git commands, so they are read side by side.
+	found := make([]struct {
+		repo   git.Repository
+		diff   git.Diff
+		base   string
+		merged bool
+		err    error
+	}, len(r.Grants))
+	var jobs sync.WaitGroup
+	for i, g := range r.Grants {
+		jobs.Go(func() {
+			v := &found[i]
+			if v.repo, v.err = git.Inspect(ctx, g.Directory); v.err != nil {
+				return
+			}
+			if v.base, v.merged, v.err = g.part(ctx, r.Checkouts[i], v.repo); v.err != nil {
+				return
+			}
+			v.diff, v.err = v.repo.Changes(ctx, v.base)
+		})
+	}
+	jobs.Wait()
+	hash := sha256.New()
+	fmt.Fprintf(hash, "v1/%s/%d\n", r.ID, len(r.Checkouts))
+	set.selected = -1
+	for i, c := range r.Checkouts {
+		g, repo, d := r.Grants[i], found[i].repo, found[i].diff
+		if found[i].err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return set, stale
 		}
-		d, e := git.Review(ctx, g.Directory, g.BaseSHA)
-		if e != nil {
-			return set, stale
+		if !found[i].merged {
+			c.Merged, c.Into = false, ""
 		}
-		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, g.BaseSHA, d.Digest)
+		base := found[i].base
+		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
 		set.incomplete = set.incomplete || d.Truncated
-		set.rows = append(set.rows, reviewed{c, repo.Head, repo.Dirty, d.Patch != ""})
+		set.rows = append(set.rows, reviewed{c, repo.Head, repo.Dirty, d.Patch != "", base})
 		if c.ID == folder {
 			set.selected = i
 			set.diff = d
@@ -88,9 +141,122 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		return set, denied
 	}
 	set.digest = hex.EncodeToString(hash.Sum(nil))
-	token := sha256.Sum256([]byte(fmt.Sprintf("%s/%q/%d", set.digest, folder, r.Revision)))
-	set.diff.Digest = hex.EncodeToString(token[:])
+	sign := func(d git.Diff, folder string) git.Diff {
+		token := sha256.Sum256([]byte(fmt.Sprintf("%s/%q/%d", set.digest, folder, r.Revision)))
+		d.Digest = hex.EncodeToString(token[:])
+		return d
+	}
+	set.diff = sign(set.diff, folder)
+	set.others = map[string]git.Diff{}
+	room := answerRoom - ipc.Size(set.diff.Patch)
+	for i, c := range r.Checkouts {
+		d := found[i].diff
+		if size := ipc.Size(d.Patch); i != set.selected && d.Patch != "" && size <= room {
+			room -= size
+			set.others[c.ID] = sign(d, c.ID)
+		}
+	}
 	return set, nil
+}
+
+// held tells whether the branch that the run started from has the work.
+func (c checkout) held() bool {
+	return c.Merged && (c.Into == "" || c.Into == c.Base)
+}
+
+// finished tells whether the agent is done, so that a person can review its
+// work, merge it and publish it. Merged work can still go to other places.
+func (r *run) finished() bool {
+	return r.Status == "In review" || r.Status == "Merged"
+}
+
+// status is that of a finished run. It is merged once merges have all of its work.
+func (set reviewSet) status() string {
+	merged := false
+	for _, v := range set.rows {
+		if v.Changed && !v.Merged {
+			return "In review"
+		}
+		merged = merged || v.Merged
+	}
+	if merged {
+		return "Merged"
+	}
+	return "In review"
+}
+
+// outcome is the status after a turn. One that changes nothing leaves the work
+// merged, as when a person only asks about it.
+func (s *Service) outcome(ctx context.Context, id string) string {
+	s.mu.Lock()
+	st, _, e := s.read()
+	s.mu.Unlock()
+	if e == nil {
+		r := st.find(id)
+		if r != nil && slices.ContainsFunc(r.Checkouts, func(c checkout) bool { return c.Merged }) {
+			if set, e := inspectSet(ctx, st, r, ""); e == nil {
+				return set.status()
+			}
+		}
+	}
+	return "In review"
+}
+
+// answer is what the page shows of the changes and of the checks saved for them.
+func (set reviewSet) answer(r *run) map[string]any {
+	row := set.rows[set.selected]
+	saved := map[string]checklist{}
+	for _, env := range []string{"Dev", "Production"} {
+		if v, ok := r.Checks[env+"/v1/"+set.digest]; ok {
+			saved[env] = v
+		}
+	}
+	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}
+}
+
+// reviewable finds a run that no turn or publication holds. The work so far can
+// be read while the agent waits for an answer. Acting on it cannot.
+func (s *Service) reviewable(id string, reading bool) (*state, int64, *run, error) {
+	st, n, e := s.read()
+	if e != nil {
+		return nil, 0, nil, e
+	}
+	r := st.find(id)
+	waiting := reading && r != nil && r.Status == "Needs you"
+	if s.publishing[id] || s.turns[id] != nil && !waiting {
+		return nil, 0, nil, busy
+	}
+	if r == nil {
+		return nil, 0, nil, denied
+	}
+	return st, n, r, nil
+}
+
+// readReview only shows the changes, and that takes seconds in large
+// repositories. Nothing else waits for it: each action inspects them again.
+func (s *Service) readReview(ctx context.Context, id, folder string, inspect func(context.Context, *state, *run, string) (reviewSet, error)) (any, error) {
+	find := func() (*state, *run, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st, _, r, e := s.reviewable(id, true)
+		return st, r, e
+	}
+	st, r, e := find()
+	if e != nil {
+		return nil, e
+	}
+	set, failed := inspect(ctx, st, r, folder)
+	_, now, e := find()
+	switch {
+	case e != nil:
+		return nil, e
+	case now.Revision != r.Revision:
+		// The run moved on in the meantime. The page reads it again.
+		return nil, busy
+	case failed != nil:
+		return nil, failed
+	}
+	return set.answer(now), nil
 }
 
 func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error) {
@@ -103,20 +269,14 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
+	if m == "review.diff" {
+		return s.readReview(ctx, p.ID, p.Folder, inspectSet)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, n, e := s.read()
+	st, n, r, e := s.reviewable(p.ID, false)
 	if e != nil {
 		return nil, e
-	}
-	r := st.find(p.ID)
-	// The work so far can be read while the agent waits for an answer. Acting on it cannot.
-	reading := m == "review.diff" && r != nil && r.Status == "Needs you"
-	if s.publishing[p.ID] || s.turns[p.ID] != nil && !reading {
-		return nil, busy
-	}
-	if r == nil {
-		return nil, denied
 	}
 	set, e := inspectSet(ctx, st, r, p.Folder)
 	if e != nil {
@@ -124,7 +284,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	}
 	g, row := r.Grants[set.selected], set.rows[set.selected]
 	if m == "review.commit" || m == "review.execute" {
-		if r.Status != "In review" || row.Direct || row.Merged || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
+		if !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
 			return nil, stale
 		}
 		var head string
@@ -132,7 +292,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			if !row.Dirty {
 				return nil, stale
 			}
-			head, e = git.Commit(ctx, g.Directory, g.BaseSHA, set.localDigest, p.Title)
+			head, e = git.Commit(ctx, g.Directory, row.base, set.localDigest, p.Title)
 		} else {
 			if row.Dirty {
 				return nil, stale
@@ -141,19 +301,18 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			if s.reserved(st, r.ID, g.Root) {
 				return nil, busy
 			}
-			head, e = git.Merge(ctx, g.Root, g.Directory, g.BaseSHA, set.localDigest, p.Target)
+			head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
 			if e == nil {
-				r.Checkouts[set.selected].Merged = true
-				r.Checkouts[set.selected].Into = p.Target
+				c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
+				c.Merged, c.Into = true, p.Target
+				g.From, g.Merged = row.base, row.Head
 				set.rows[set.selected].Merged = true
-				if !slices.ContainsFunc(set.rows, func(v reviewed) bool { return v.Changed && !v.Merged }) {
-					r.Status = "Merged"
-				}
 			}
 		}
 		if e != nil {
 			return nil, e
 		}
+		r.Status = set.status()
 		r.Revision++
 		r.Updated = time.Now().UTC()
 		if e = s.DB.Put("state", n, st); e != nil {
@@ -162,7 +321,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return head, nil
 	}
 	if m == "checklist.save" {
-		if set.incomplete || r.Status != "In review" || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
+		if set.incomplete || !r.finished() || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
 			return nil, invalid
 		}
 		key := p.Environment + "/v1/" + set.digest
@@ -177,11 +336,5 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			return nil, e
 		}
 	}
-	saved := map[string]checklist{}
-	for _, env := range []string{"Dev", "Production"} {
-		if v, ok := r.Checks[env+"/v1/"+set.digest]; ok {
-			saved[env] = v
-		}
-	}
-	return map[string]any{"diff": set.diff, "checkouts": set.rows, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}, nil
+	return set.answer(r), nil
 }

@@ -14,7 +14,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { type Project, relevant } from '../model';
-import { runStates } from '../parts';
+import { BusyButton, runStates } from '../parts';
 import { SavedFilters } from './saved-filters';
 import { TaskFilter } from './task-filter';
 import { TicketsStore, providers } from './tickets-store';
@@ -39,7 +39,7 @@ import {
   selector: 'gw-tasks',
   providers: [ticketIcons],
   templateUrl: './tasks.html',
-  imports: [DatePipe, FormsModule, GwIcon, NgTemplateOutlet, SavedFilters, TaskFilter],
+  imports: [BusyButton, DatePipe, FormsModule, GwIcon, NgTemplateOutlet, SavedFilters, TaskFilter],
   host: { '(window:keydown)': 'shortcut($event)' },
 })
 export class Tasks {

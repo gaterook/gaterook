@@ -32,7 +32,12 @@ type checkout struct {
 	// The number of the pull request that this run opened. GitHub holds its state.
 	Pull int `json:"pull,omitempty"`
 }
-type grant struct{ Folder, Directory, Root, BaseSHA, Identity string }
+type grant struct {
+	Folder, Directory, Root, BaseSHA, Identity string
+	// The commit that the last merge brought to another branch, and the one that
+	// its part of the work starts from.
+	Merged, From string
+}
 type selection struct {
 	ID, Base, Head string
 	Direct         bool
@@ -290,7 +295,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			st.Assignments[r.Ticket] = r.Project
 		}
 	} else {
-		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] || r.Status == "Merged" {
+		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] {
 			return nil, stale
 		}
 		r.Binding = binding
@@ -364,7 +369,7 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 	}
 	current := func(st *state) (*run, error) {
 		r := st.find(p.ID)
-		if r == nil || r.Revision != p.Revision || r.Status == "Merged" {
+		if r == nil || r.Revision != p.Revision {
 			return nil, stale
 		}
 		if s.turns[r.ID] != nil || s.publishing[r.ID] {
@@ -538,6 +543,15 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		answer, e := ask(ctx, []agents.Question{{ID: id, Title: "Review file change: " + title + "\nBefore\n" + before + "\nAfter\n" + after, Options: []string{"Deny", "Approve"}}}, true)
 		return e == nil && answer[id] == "Approve" && ctx.Err() == nil
 	}
+	if r.Session == "" {
+		var folders sync.WaitGroup
+		for i, c := range r.Checkouts {
+			if !c.Direct {
+				folders.Go(func() { git.Settle(ctx, r.Grants[i].Directory) })
+			}
+		}
+		folders.Wait()
+	}
 	for {
 		var err error
 		if req.Session == "" && r.Agent != "codex" {
@@ -570,6 +584,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				continue
 			}
 		}
+		result := ""
+		if err == nil && ctx.Err() == nil {
+			result = s.outcome(ctx, r.ID)
+		}
 		edit(func(entry *run) {
 			entry.Questions = nil
 			switch {
@@ -579,7 +597,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				entry.Status = "Failed"
 				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: time.Now().UTC()})
 			default:
-				entry.Status = "In review"
+				entry.Status = result
 			}
 		})
 		break
@@ -593,7 +611,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 // baseline revisions live in the encrypted record, never in the run summary.
 func (r *run) normalize() {
 	if len(r.Grants) == 0 && len(r.Checkouts) == 0 && r.Directory != "" {
-		r.Grants = []grant{{r.Folder, r.Directory, r.Root, r.BaseSHA, ""}}
+		r.Grants = []grant{{Folder: r.Folder, Directory: r.Directory, Root: r.Root, BaseSHA: r.BaseSHA}}
 		r.Checkouts = []checkout{{ID: r.Folder, Name: r.Repository, Branch: r.Branch, Base: r.Base}}
 	}
 }
@@ -712,7 +730,7 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 			}
 		}
 		r.Checkouts = append(r.Checkouts, checkout{ID: c.ID, Name: f.Name, Base: c.Base, Branch: branch, Direct: c.Direct})
-		r.Grants = append(r.Grants, grant{c.ID, dir, f.Path, c.Head, key})
+		r.Grants = append(r.Grants, grant{Folder: c.ID, Directory: dir, Root: f.Path, BaseSHA: c.Head, Identity: key})
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
@@ -744,12 +762,17 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
-		if c.Merged || g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
+		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
 		repo, e := git.Inspect(ctx, g.Directory)
 		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return stale
+		}
+		// Merges from before a run could go on after them left no commit to compare
+		// with. The next review shows all of the work again.
+		if g.Merged == "" {
+			r.Checkouts[i].Merged, r.Checkouts[i].Into = false, ""
 		}
 	}
 	return nil

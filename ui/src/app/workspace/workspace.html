@@ -232,11 +232,8 @@
     ></div>
   </div>
   <main class="gw-shell__main" #main id="main" tabindex="-1">
-    @if (error && !dialog) {
-      <div class="gw-toolbar" role="alert"
-        ><span class="gw-field__error">{{ error }}</span
-        ><button class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
-      >
+    @if (error && !dialog && !composing) {
+      <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'banner' }" />
     }
     <!-- The form of an open ticket uses the same ids. The dialog comes first, so its labels find its own fields. -->
     @defer (when attaching; prefetch on idle) {
@@ -872,7 +869,7 @@
                       >
                     }
                     <span class="gw-text-caption gw-fg-muted">Quick chat</span>
-                    @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (r.status === 'In review' && changed)) {
+                    @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (finished(r) && changed)) {
                       <gw-run-state [status]="r.status" />
                     }
                     <div class="gw-toolbar__end">
@@ -1252,12 +1249,12 @@
         <p class="gw-text-small gw-fg-danger" role="alert">The conversation did not load. Restart GateRook.</p>
       }
       @if (!browser) {
-        <gw-web-peek [runId]="r.id" [revision]="r.revision" (show)="showBrowser(true)" />
+        <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
       } @else if (changed) {
-        @if (r.status === 'In review') {
+        @if (finished(r)) {
           <gw-review-actions
             [run]="r"
             [github]="github"
@@ -1468,6 +1465,15 @@
     }
   </div>
 </ng-template>
+<ng-template #failure let-form>
+  <div [class]="'gw-alert gw-alert--danger gw-alert--' + form" role="alert"
+    ><svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg
+    ><div class="gw-alert__content"><p class="gw-alert__title">{{ error }}</p></div
+    ><div class="gw-alert__actions"
+      ><button type="button" class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
+    ></div
+  >
+</ng-template>
 <ng-template #composer>
   @let provider = pickerApp;
   @if (run; as conversation) {
@@ -1490,7 +1496,9 @@
     }
   }
   <div class="gw-composer" id="composer" role="group" [attr.aria-label]="sendLabel"
-    ><div class="gw-card gw-composer__box">
+    >@if (error && !dialog && composing) {
+      <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'compact' }" />
+    }<div class="gw-card gw-composer__box">
       @if (!run && pickerNotice; as pendingApp) {
         @let pending = appActions.get(pendingApp.id);
         @let working = connectingApp(pendingApp.id);
@@ -1549,16 +1557,36 @@
                   >{{ i.source === 'github' ? 'GitHub' : 'Jira' }} · {{ i.status }} · {{ scopeName(i) }}</span
                 >
               }
-              @if (ticketDetail) {
-                <p class="studio-copy">{{ brief.text || 'No description yet.' }}</p>
-              }
-              @if (brief.criteria.length) {
-                <p class="gw-text-h3">Acceptance criteria</p>
-                <ul class="studio-bullets gw-text-small">
-                  @for (item of brief.criteria; track $index) {
-                    <li>{{ item }}</li>
-                  }
-                </ul>
+              @if (ticketDetail; as detail) {
+                <gw-formatted
+                  part="text"
+                  size=""
+                  [source]="detail.source"
+                  [text]="detail.description || ''"
+                  [rich]="detail.rich"
+                  [lines]="words"
+                />
+                <ng-template #words
+                  ><p class="studio-copy">{{ brief.text || 'No description yet.' }}</p></ng-template
+                >
+                @if (brief.criteria.length) {
+                  <p class="gw-text-h3">Acceptance criteria</p>
+                  <gw-formatted
+                    part="criteria"
+                    size="gw-text-small"
+                    [source]="detail.source"
+                    [text]="detail.description || ''"
+                    [rich]="detail.rich"
+                    [lines]="bullets"
+                  />
+                  <ng-template #bullets
+                    ><ul class="studio-bullets gw-text-small">
+                      @for (item of brief.criteria; track $index) {
+                        <li>{{ item }}</li>
+                      }
+                    </ul></ng-template
+                  >
+                }
               }
             </div>
           </details>
@@ -1752,17 +1780,19 @@
               id="send"
               class="gw-btn gw-btn--primary"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!app || busy || (run?.status === 'Running' && files.length > 0)"
+              [disabled]="!app || occupied || (run?.status === 'Running' && files.length > 0)"
+              [attr.aria-busy]="busy && !occupied ? 'true' : null"
               [attr.aria-label]="sendLabel"
               [title]="sendLabel + ' (Enter)'"
               [attr.aria-describedby]="app ? null : 'app-needed'"
               (click)="send()"
-              >{{ starting ? sendLabel : ''
-              }}<svg
+              >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{
+                starting ? sendLabel : ''
+              }}@if (!sending) {<svg
                 [lucideIcon]="starting && draft.project === undecided ? 'chevron-down' : 'arrow-up'"
                 class="gw-icon gw-icon--lg"
-              ></svg
-            ></button>
+              ></svg>}</button
+            >
           }
         </div>
       </div>
@@ -1776,13 +1806,21 @@
             <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="open('Link a ticket')"
               ><svg lucideIcon="link-2" class="gw-icon gw-icon--sm"></svg>Link ticket</button
             >
-            <button type="button" class="gw-btn gw-btn--primary" id="continue" [disabled]="!app || busy" (click)="send()"
-              >Continue without a ticket <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg
-            ></button>
+            <button
+              type="button"
+              class="gw-btn gw-btn--primary"
+              id="continue"
+              [disabled]="!app || occupied"
+              [attr.aria-busy]="busy && !occupied ? 'true' : null"
+              (click)="send()"
+              >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Continue without a ticket
+              @if (!sending) {<svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg>}</button
+            >
           </div>
         </div>
       }
     </div>
+    <p class="gw-sr-only" role="status">{{ sending ? (starting ? 'Starting the agent' : 'Sending your message') : '' }}</p>
     <div class="gw-toolbar studio-scope">
       @if (run; as r) {
         <div class="gw-toolbar__start gw-fg-muted gw-text-caption">

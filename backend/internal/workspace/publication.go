@@ -31,7 +31,7 @@ func (s *Service) reservePull(id string) (*state, *run, error) {
 		return nil, nil, err
 	}
 	r := st.find(id)
-	if r == nil || r.Status != "In review" || len(r.Queued) > 0 {
+	if r == nil || !r.finished() || len(r.Queued) > 0 {
 		return nil, nil, denied
 	}
 	if s.publishing == nil {
@@ -70,7 +70,7 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		return nil, err
 	}
 	g, row := r.Grants[set.selected], set.rows[set.selected]
-	if row.Direct || row.Merged || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
+	if row.Direct || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
 		return nil, stale
 	}
 	scope, err := git.GitHubScope(ctx, g.Root)
@@ -84,6 +84,12 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 			return nil, e
 		}
 		s.recordPull(r.ID, row.ID, v.Number)
+		// GitHub can lack work that the review starts from, as when nobody has
+		// pushed an earlier merge. The person has to know that it goes along. A
+		// shallow clone cannot tell.
+		if v.Number == 0 {
+			v.Earlier, _ = git.Missing(ctx, g.Directory, row.base, v.Shared)
+		}
 		id := rand.Text()
 		s.pending = publication{ID: id, Run: r.ID, Folder: row.ID, Digest: set.diff.Digest, Expiry: time.Now().Add(2 * time.Minute), BindingRevision: rev, RunRevision: r.Revision, Target: v.PullTarget}
 		return map[string]any{"preview": id, "pull": v}, nil

@@ -36,12 +36,12 @@ func TestIsolationAndReview(t *testing.T) {
 	root, head, _ := sample(t)
 	ctx := t.Context()
 	dest := filepath.Join(filepath.Dir(root), "run")
-	repo, err := Prepare(ctx, root, "main", head, "update/test", dest)
-	if err != nil {
+	if _, err := Prepare(ctx, root, "main", head, "update/test", dest); err != nil {
 		t.Fatal(err)
 	}
-	if repo.Branch != "update/test" || repo.Dirty {
-		t.Fatalf("unexpected checkout: %+v", repo)
+	repo, err := Inspect(ctx, dest)
+	if err != nil || repo.Branch != "update/test" || repo.Dirty {
+		t.Fatalf("unexpected checkout: %+v %v", repo, err)
 	}
 	initial, err := Review(ctx, dest, head)
 	if err != nil {
@@ -75,6 +75,79 @@ func TestIsolationAndReview(t *testing.T) {
 		t.Fatal(merged, err)
 	}
 }
+
+// Git trusts the recorded state of a file only when its index is newer.
+func TestASettledWorktreeIsOlderThanItsIndex(t *testing.T) {
+	root, _, run := sample(t)
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "file")
+	run("commit", "-m", "file")
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(t.Context(), root, "main", run("rev-parse", "HEAD"), "update/test", dest); err != nil {
+		t.Fatal(err)
+	}
+	second := func(path string) int64 {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime().Unix()
+	}
+	Settle(t.Context(), dest)
+	if file, index := second(filepath.Join(dest, "file")), second(filepath.Join(root, ".git/worktrees/run/index")); index <= file {
+		t.Fatal("each command compares the content again", file, index)
+	}
+	if r, err := Inspect(t.Context(), dest); err != nil || r.Dirty {
+		t.Fatal(r, err)
+	}
+	// A stop does not wait for it.
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	before := second(filepath.Join(root, ".git/worktrees/run/index"))
+	Settle(stopped, dest)
+	if second(filepath.Join(root, ".git/worktrees/run/index")) != before {
+		t.Fatal("a stopped run changed its index")
+	}
+}
+
+func TestWhatTwoHistoriesShare(t *testing.T) {
+	root, base, run := sample(t)
+	ctx := t.Context()
+	commit := func(message string) string {
+		run("commit", "--allow-empty", "-m", message)
+		return run("rev-parse", "HEAD")
+	}
+	commit("one")
+	two := commit("two")
+	run("switch", "-c", "other", base)
+	other := commit("other")
+	if fork, err := Fork(ctx, root, two, other); err != nil || fork != base {
+		t.Fatal(fork, err)
+	}
+	for _, tc := range []struct {
+		tip, other string
+		missing    int
+	}{{two, base, 2}, {two, other, 2}, {other, two, 1}, {base, two, 0}, {two, two, 0}} {
+		if n, err := Missing(ctx, root, tc.tip, tc.other); err != nil || n != tc.missing {
+			t.Fatal(tc, n, err)
+		}
+		if Holds(ctx, root, tc.other, tc.tip) != (tc.missing == 0) {
+			t.Fatal(tc)
+		}
+	}
+	for _, name := range []string{"", "main", "--all", strings.Repeat("a", 40)} {
+		if _, err := Missing(ctx, root, two, name); err == nil || Holds(ctx, root, two, name) || Holds(ctx, root, name, two) {
+			t.Fatal("accepted", name)
+		}
+		if _, err := Fork(ctx, root, two, name); err == nil {
+			t.Fatal("accepted", name)
+		}
+	}
+}
+
 func TestNoImplicitRepositoryOrExecutable(t *testing.T) {
 	root, head, run := sample(t)
 	ctx := t.Context()

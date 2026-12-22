@@ -1,5 +1,8 @@
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import type { Token } from 'marked';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Formatted } from './formatted';
 import { workspaceIcons } from './icons';
 import type { Message, Run } from './model';
 import { MessageText, Transcript } from './transcript';
@@ -138,5 +141,105 @@ describe('MessageText', () => {
     const host = show('>'.repeat(60) + ' deep');
     expect(host.textContent).toContain('deep');
     expect(host.querySelectorAll('blockquote').length).toBeLessThan(30);
+  });
+});
+
+describe('Formatted', () => {
+  @Component({
+    imports: [Formatted],
+    template: `<gw-formatted
+        [source]="source"
+        [text]="text"
+        [rich]="rich"
+        [part]="part"
+        [lines]="lines"
+      /><ng-template #lines let-text
+        ><p class="lines">{{ text }}</p></ng-template
+      >`,
+  })
+  class Host {
+    source: 'jira' | 'github' = 'github';
+    text = '';
+    rich?: Token[];
+    part: 'all' | 'text' | 'criteria' = 'text';
+  }
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [Host], providers: [workspaceIcons()] });
+  });
+  afterEach(() => TestBed.resetTestingModule());
+
+  async function show(values: Partial<Host>) {
+    const fixture = TestBed.createComponent(Host);
+    Object.assign(fixture.componentInstance, values);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const host = fixture.nativeElement as HTMLElement;
+    const shown = host.querySelector('.studio-description');
+    expect(!!host.querySelector('.lines')).toBe(!shown);
+    return shown;
+  }
+  const word = (text: string) => ({ type: 'text', text }) as Token;
+  const node = (type: string, ...tokens: Token[]) => ({ type, tokens }) as Token;
+
+  it('shows the Markdown of GitHub and keeps the criteria apart', async () => {
+    const text =
+      'A **bold** word\r\n\r\n![Error](https://example.org/e.png)\r\n\r\n## Acceptance criteria\r\n\r\n- [x] Uses `retries`\r\n- [ ] Stays short';
+    const brief = (await show({ text }))!;
+    expect(brief.querySelector('strong')?.textContent).toBe('bold');
+    expect(brief.querySelector('[title="https://example.org/e.png"]')?.textContent).toBe(
+      'Picture: Error',
+    );
+    expect(brief.textContent).not.toContain('criteria');
+    const criteria = (await show({ text, part: 'criteria' }))!;
+    expect(Array.from(criteria.querySelectorAll('li'), (li) => li.textContent)).toEqual([
+      'Done: Uses retries',
+      'To do: Stays short',
+    ]);
+    expect(criteria.querySelector('code')?.textContent).toBe('retries');
+    expect((await show({ text, part: 'all' }))!.querySelectorAll('[role="heading"]')).toHaveLength(
+      1,
+    );
+  });
+
+  it('shows what Jira formats, and the lines when only they keep the criteria apart', async () => {
+    const text = 'Read it\nAcceptance criteria\n- Shows it';
+    const list = {
+      type: 'list',
+      items: [node('list_item', node('text', word('Shows it')))],
+    } as unknown as Token;
+    const heading = node('heading', word('Acceptance criteria'));
+    const rich = [node('paragraph', node('strong', word('Read it'))), heading, list];
+    const brief = (await show({ source: 'jira', text, rich }))!;
+    expect(brief.querySelector('strong')?.textContent).toBe('Read it');
+    expect(brief.textContent).toBe('Read it');
+    // A plain list looks as it always does.
+    expect(await show({ source: 'jira', text, rich, part: 'criteria' })).toBeNull();
+    const joined = [
+      node('paragraph', word('Read it'), node('br'), word('Acceptance criteria')),
+      list,
+    ];
+    expect(await show({ source: 'jira', text, rich: joined })).toBeNull();
+    expect(await show({ source: 'jira', text })).toBeNull();
+  });
+
+  it('gives each task of a list its box instead of a bullet, also with space between them', async () => {
+    for (const text of ['- [ ] One\n- [x] Two', '- [ ] One\n\n- [x] Two']) {
+      const items = (await show({ text, part: 'all' }))!.querySelectorAll('li');
+      expect(Array.from(items, (li) => li.style.listStyleType)).toEqual(['none', 'none']);
+      expect(Array.from(items, (li) => li.textContent)).toEqual(['To do: One', 'Done: Two']);
+    }
+  });
+
+  it('keeps the words that Markdown would hide and the criteria with other marks', async () => {
+    expect(await show({ text: '[WIP]: retries' })).toBeNull();
+    const text = 'Read it\n\nAcceptance criteria\n• Shows it\n• Stays short';
+    expect(await show({ text, part: 'criteria' })).toBeNull();
+    expect(await show({ text: text + ' and `fast`', part: 'criteria' })).not.toBeNull();
+  });
+
+  it('leaves a text without formatting to the page', async () => {
+    expect(await show({ text: 'One line\nand another\n\nThe end' })).toBeNull();
+    expect(await show({ text: 'See https://example.org' })).not.toBeNull();
+    expect(await show({ source: 'jira', text: 'a **b**' })).toBeNull();
   });
 });

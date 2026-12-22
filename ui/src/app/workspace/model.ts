@@ -177,6 +177,8 @@ export interface Branches {
 export interface Review {
   checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean })[];
   diff: { digest: string; patch: string; truncated: boolean };
+  /** The other changed repositories that fit into the same answer, by folder. */
+  others?: Record<string, Review['diff']>;
   head: string;
   branch: string;
   dirty: boolean;

@@ -19,8 +19,9 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
+import { Formatted } from '../formatted';
 import type { Project } from '../model';
-import { AgentMark, Loading, RunState, SourceMark, agentName } from '../parts';
+import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
 import { ProjectPicker } from '../project-picker';
 import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
@@ -49,6 +50,8 @@ const known = {
     GwMenuTrigger,
     GwIcon,
     AgentMark,
+    BusyButton,
+    Formatted,
     Loading,
     ProjectPicker,
     RunState,
@@ -359,7 +362,7 @@ export class Ticket {
     const { visit } = this;
     const edit = draft.issue;
     if (!edit || !this.form()?.validate()) return;
-    if (edit.changes() && !(await this.write(id, () => this.saveEdit(edit)))) return;
+    if (edit.changes() && !(await this.write(id, 'fields', () => this.saveEdit(edit)))) return;
     if (draft.issue === edit) delete draft.issue;
     this.focus('#edit-issue', visit);
   }
@@ -397,7 +400,8 @@ export class Ticket {
     const body = draft.editing?.text ?? draft.comment;
     if (!body.trim()) return;
     if (!comment) {
-      if (!(await this.write(i.id, () => this.send(i, 'comment.create', { body })))) return;
+      const add = () => this.send(i, 'comment.create', { body });
+      if (!(await this.write(i.id, 'comment', add))) return;
       if (draft.comment === body) draft.comment = '';
       this.focus('#comment', visit);
       return;
@@ -406,14 +410,16 @@ export class Ticket {
     const input = { comment: id, commentRevision: revision, body };
     const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
     const change = () => this.send(i, 'comment.edit', input, same);
-    if (body === comment.body || (await this.write(i.id, change))) this.closeComment(i, visit);
+    if (body === comment.body || (await this.write(i.id, 'comment', change)))
+      this.closeComment(i, visit);
   }
   async transition(i: Issue, status: string) {
     const name = i.transitions?.find((t) => t.id === status)?.name;
     if (!name) return;
     const same = (now: Issue) =>
       now.status === i.status && !!now.transitions?.some((t) => t.id === status);
-    await this.write(i.id, () => this.send(i, 'issue.transition', { status }, same), name);
+    const move = () => this.send(i, 'issue.transition', { status }, same);
+    await this.write(i.id, 'status', move, name);
   }
   /**
    * Sends a change of the version that the person saw. If somebody else has changed the ticket since then, the
@@ -431,10 +437,15 @@ export class Ticket {
     }
   }
   /** Runs one change of a ticket at a time. It resolves to true once the tracker has confirmed it. */
-  private async write(id: string, act: () => Promise<Issue | undefined>, pending = '') {
+  private async write(
+    id: string,
+    part: 'fields' | 'comment' | 'status',
+    act: () => Promise<Issue | undefined>,
+    pending = '',
+  ) {
     const { busy, unknown } = this.store.change(id);
     if (busy || unknown) return false;
-    this.store.mark(id, { busy: true, error: '', pending });
+    this.store.mark(id, { busy: true, part, error: '', pending });
     try {
       const result = await act();
       if (!result || !this.store.visible(result)) return false;
@@ -450,7 +461,7 @@ export class Ticket {
       if (lostAccess(e)) await this.check(id);
       return false;
     } finally {
-      this.store.mark(id, { busy: false, pending: '' });
+      this.store.mark(id, { busy: false, part: '', pending: '' });
     }
   }
   private async check(id: string) {

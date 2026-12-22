@@ -31,20 +31,28 @@
       </div>
     }
     @if (full(); as i) {
-      @for (line of brief().text.split('\n'); track $index) {
-        <p class="gw-text-body-read">{{ line }}</p>
-      }
-      @if (!brief().text && !brief().criteria.length) {
+      @if (brief().text || (i.rich && !brief().criteria.length)) {
+        <gw-formatted
+          part="text"
+          [source]="i.source"
+          [text]="i.description || ''"
+          [rich]="i.rich"
+          [lines]="lines"
+        />
+      } @else if (!brief().criteria.length) {
         <p class="gw-text-small gw-fg-muted">No description yet.</p>
       }
       @if (brief().criteria.length) {
         <details class="studio-disclosure">
           <summary>Acceptance criteria ({{ brief().criteria.length }})</summary>
-          <ul class="studio-bullets gw-text-small">
-            @for (item of brief().criteria; track $index) {
-              <li>{{ item }}</li>
-            }
-          </ul>
+          <gw-formatted
+            part="criteria"
+            size="gw-text-small"
+            [source]="i.source"
+            [text]="i.description || ''"
+            [rich]="i.rich"
+            [lines]="bullets"
+          />
         </details>
       }
       @if (task()) {
@@ -175,3 +183,16 @@
     >
   }
 </section>
+
+<ng-template #lines>
+  @for (line of brief().text.split('\n'); track $index) {
+    <p class="gw-text-body-read">{{ line }}</p>
+  }
+</ng-template>
+<ng-template #bullets>
+  <ul class="studio-bullets gw-text-small">
+    @for (item of brief().criteria; track $index) {
+      <li>{{ item }}</li>
+    }
+  </ul>
+</ng-template>

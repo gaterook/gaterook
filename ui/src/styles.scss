@@ -166,11 +166,17 @@ gw-schema-fields,
 gw-schema-field,
 gw-transcript,
 gw-message-text,
+gw-formatted,
+gw-rich-text,
 gw-run-dialogs,
 gw-run-repos,
 gw-run-usage,
 gw-task-picker {
   display: contents; // raw: structural, no token for a layout-transparent host
+}
+// A description keeps its spaces. Those between the parts of a code block are not its text.
+gw-message-text gw-code-block {
+  white-space: normal;
 }
 
 // The kit draws a rule between consecutive form sections (`.gw-form__section + .gw-form__section`); a section the

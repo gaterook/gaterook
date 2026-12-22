@@ -19,6 +19,8 @@ describe('RunReviews', () => {
   let revision: number;
   let saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
   let calls: string[];
+  /** The repositories that fit into the answer about another one. */
+  let fitting: string[];
   /** Errors to answer with, by method and folder. */
   let failing: Record<string, string>;
   const pull = {
@@ -88,6 +90,7 @@ describe('RunReviews', () => {
     revision = 4;
     saved = {};
     calls = [];
+    fitting = [];
     failing = {};
     found = { ...pull };
     opened = {};
@@ -125,10 +128,16 @@ describe('RunReviews', () => {
         'diff',
         ({ folder }) => {
           calls.push('read ' + folder);
-          const { head, dirty, patch } = repos[folder];
+          const { head, dirty } = repos[folder];
+          const diff = (id: string) => ({
+            digest: digest(id),
+            patch: repos[id].patch,
+            truncated: false,
+          });
           return {
             checkouts: rows(),
-            diff: { digest: digest(folder), patch, truncated: false },
+            diff: diff(folder),
+            others: Object.fromEntries(fitting.map((id) => [id, diff(id)])),
             head,
             branch: 'update/r1',
             dirty,
@@ -212,6 +221,25 @@ describe('RunReviews', () => {
     await reviews.load(run());
     expect(calls).toHaveLength(4);
     expect(reviews.repos(undefined)).toEqual([]);
+  });
+
+  it('takes what fits from one answer and reads the rest one at a time', async () => {
+    for (const id of ['app', 'cli']) repos[id] = { ...repos['web'], name: id };
+    fitting = ['web'];
+    const read = window.workspace!['review.diff'];
+    let open = 0;
+    let most = 0;
+    window.workspace!['review.diff'] = async (input) => {
+      most = Math.max(most, ++open);
+      const reply = await read(input);
+      open--;
+      return reply;
+    };
+    await reviews.load(run());
+    expect(calls).toEqual(['read api', 'read app', 'read cli']);
+    expect(most).toBe(1);
+    expect(reviews.repos(run()).map((r) => r.id)).toEqual(['api', 'web', 'app', 'cli']);
+    expect(reviews.repos(run()).every((r) => r.digest === digest(r.id))).toBe(true);
   });
 
   it('asks again after a turn that kept the files busy and remembers a failure', async () => {

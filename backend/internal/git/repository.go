@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -181,7 +182,7 @@ func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, e
 func Prepare(ctx context.Context, root, base, expectedHead, branch, destination string) (Repository, error) {
 	writers.Lock()
 	defer writers.Unlock()
-	r, err := Inspect(ctx, root)
+	r, err := inspect(ctx, root, false)
 	if err != nil {
 		return Repository{}, err
 	}
@@ -197,14 +198,27 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 	if _, err := command(ctx, root, "check-ref-format", "--branch", branch); err != nil {
 		return Repository{}, invalid
 	}
-	if _, err := command(ctx, root, "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
+	// One worker for each processor writes the files of a large repository.
+	if _, err := command(ctx, root, "-c", "checkout.workers=0", "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
 		return Repository{}, err
 	}
-	result, err := Inspect(ctx, destination)
+	result, err := inspect(ctx, destination, false)
 	if err != nil || result.Head != expectedHead || result.Branch != branch || result.common != r.common {
 		return Repository{}, stale
 	}
 	return result, nil
+}
+
+// Settle makes later commands in a new worktree faster. Git reads every file
+// that is as new as its index, to the second, again in each of them.
+func Settle(ctx context.Context, worktree string) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Until(time.Now().Truncate(time.Second).Add(time.Second))):
+	}
+	// A command that is stopped halfway would leave the index locked.
+	command(context.WithoutCancel(ctx), worktree, "update-index", "-q", "--refresh")
 }
 
 // added writes a file Git does not track yet as its own patch. Every content line
@@ -272,10 +286,47 @@ func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
 	if err != nil {
 		return Diff{}, err
 	}
+	return r.Changes(ctx, baseSHA)
+}
+
+// Holds tells whether a commit is a part of the history that ends with tip.
+func Holds(ctx context.Context, root, tip, commit string) bool {
+	if !object.MatchString(tip) || !object.MatchString(commit) {
+		return false
+	}
+	_, err := command(ctx, root, "merge-base", "--is-ancestor", commit, tip)
+	return err == nil
+}
+
+// Fork returns the newest commit that two histories have in common.
+func Fork(ctx context.Context, root, one, two string) (string, error) {
+	if !object.MatchString(one) || !object.MatchString(two) {
+		return "", invalid
+	}
+	commit, err := command(ctx, root, "merge-base", one, two)
+	return strings.TrimSpace(commit), err
+}
+
+// Missing counts the commits up to tip that the history of another commit does
+// not have.
+func Missing(ctx context.Context, root, tip, other string) (int, error) {
+	if !object.MatchString(tip) || !object.MatchString(other) {
+		return 0, invalid
+	}
+	count, err := command(ctx, root, "rev-list", "--count", tip, "^"+other)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(count))
+}
+
+// Changes is the review of a repository whose state is known already.
+func (r Repository) Changes(ctx context.Context, baseSHA string) (Diff, error) {
+	root := r.Root
 	if !object.MatchString(baseSHA) {
 		return Diff{}, invalid
 	}
-	if _, err := command(ctx, root, "merge-base", "--is-ancestor", baseSHA, r.Head); err != nil {
+	if !Holds(ctx, root, r.Head, baseSHA) {
 		return Diff{}, stale
 	}
 	h := sha256.New()
@@ -371,14 +422,10 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	if err != nil || diff.Truncated || diff.Digest != expectedDigest {
 		return "", stale
 	}
-	holds := func(tip, commit string) bool {
-		_, err := command(ctx, targetRoot, "merge-base", "--is-ancestor", commit, tip)
-		return err == nil
-	}
-	if !holds(previous, baseSHA) {
+	if !Holds(ctx, targetRoot, previous, baseSHA) {
 		return "", behind
 	}
-	if holds(previous, source.Head) {
+	if Holds(ctx, targetRoot, previous, source.Head) {
 		return previous, nil
 	}
 	// A checkout of the branch has to move with it. Only the registered one may.
@@ -390,7 +437,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 		return "", open
 	}
 	result := source.Head
-	if !holds(source.Head, previous) {
+	if !Holds(ctx, targetRoot, source.Head, previous) {
 		if result, err = combine(ctx, targetRoot, previous, source, branch); err != nil {
 			return "", err
 		}

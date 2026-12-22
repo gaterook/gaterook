@@ -110,9 +110,11 @@ describe('Changes of a ticket', () => {
     };
   };
   const sent = () => send.mock.calls.map(([input]) => input);
+  const working = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('button[aria-busy="true"]'), (b) => b.textContent!.trim());
 
   it('saves an edit into its own ticket although another one is open by then', async () => {
-    const { one, settled, go, type, press, store } = await open();
+    const { host, one, settled, go, type, press, store } = await open();
     one('#edit-issue').click();
     await settled(() => expect(one('#summary')).toBeTruthy());
     type('Renamed', '#summary');
@@ -123,7 +125,9 @@ describe('Changes of a ticket', () => {
       .mockReturnValueOnce(refusal.reply)
       .mockResolvedValueOnce({ value: { ...now['j.1'], revision: 'r3', title: 'Renamed' } });
     press('Save changes');
+    await settled(() => expect(working(host)).toEqual(['Save changes']));
     await go('j.2');
+    expect(working(host)).toEqual([]);
     refusal.answer({ error: 'STALE' });
     await settled(() => expect(store.detail('j.1')?.title).toBe('Renamed'));
     expect(sent()).toEqual([
@@ -135,11 +139,12 @@ describe('Changes of a ticket', () => {
   });
 
   it('posts a comment once, whatever the person looks at in the meantime', async () => {
-    const { f, one, settled, go, type, press, box, store } = await open();
+    const { f, host, one, settled, go, type, press, box, store } = await open();
     const posting = later();
     send.mockReturnValueOnce(posting.reply);
     type('Second');
     press('Add comment');
+    await settled(() => expect(working(host)).toEqual(['Add comment']));
     await go('j.2');
     expect(box().value).toBe('');
     expect(box().disabled).toBe(false);

@@ -35,6 +35,22 @@ const full: Issue = {
   ],
   transitions: [{ id: '11', name: 'In progress' }],
 };
+const checkouts = [
+  { id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false, merged: false },
+];
+const changes = {
+  checkouts: [{ ...checkouts[0], head: 'aaa', changed: true, dirty: true }],
+  diff: {
+    digest: 'd',
+    patch: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n',
+    truncated: false,
+  },
+  head: 'aaa',
+  branch: 'update/r1',
+  dirty: true,
+  saved: {},
+  outdated: false,
+};
 const started = (id: string, over: Partial<Run> = {}): Run => ({
   id,
   title: 'PAY-318 · Show the refund reason',
@@ -385,7 +401,9 @@ describe('Task page', () => {
         revision: 3,
       },
     };
+    let prepared!: () => void;
     const start = vi.fn(async (_input: object) => {
+      await new Promise<void>((resolve) => (prepared = resolve));
       snapshot.runs = [...snapshot.runs, started('r2', { status: 'Running' })];
       return { value: snapshot.runs[1] };
     });
@@ -420,7 +438,16 @@ describe('Task page', () => {
       expect(get<HTMLTextAreaElement>(prompt).value).toBe('Start with the tests'),
     );
     await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
-    await root.send();
+    expect(get('#composer > [role="status"]').textContent).toBe('');
+    // Preparing the folders takes a while. The button says so and takes no second press.
+    get('#send').click();
+    await settled(() => expect(get('#send .gw-spinner')).not.toBeNull());
+    expect(get('#send').getAttribute('aria-busy')).toBe('true');
+    expect(get('#send').textContent?.trim()).toBe('Start agent');
+    expect(get('#composer > [role="status"]').textContent).toBe('Starting the agent');
+    get('#send').click();
+    prepared();
+    await settled(() => expect(root.busy).toBe(false));
     expect(start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         draftID: 'task/b.10001',
@@ -439,6 +466,68 @@ describe('Task page', () => {
     expect(root.panel).toBe(true);
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
     expect(snapshot.drafts['launch'].text).toBe('Something else');
+  });
+
+  it('shows an error above the message box, or above a page that has none', async () => {
+    const refused = async () => ({ error: 'BUSY' });
+    Object.assign(window.workspace!, { 'run.start': refused, 'issue.workProject.set': refused });
+    const { root, get, go, settled } = await open('#task/b.10001/new');
+    await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
+    get('#send').click();
+    await settled(() => expect(get('#composer > [role="alert"]').textContent).toContain('is busy'));
+    expect(get('#main > [role="alert"]')).toBeNull();
+    get('#composer > [role="alert"] button').click();
+    await settled(() => expect(get('#composer > [role="alert"]')).toBeNull());
+    await go('task/b.10001/issue');
+    await root.assign(row.id, '');
+    await settled(() => expect(get('#main > [role="alert"]').textContent).toContain('is busy'));
+  });
+
+  it('shows an error above the page while Details covers the message box', async () => {
+    window.workspace!['issue.workProject.set'] = async () => ({ error: 'BUSY' });
+    snapshot.runs = [started('r1')];
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    // In a narrow window, Details takes the place of the conversation.
+    Object.assign(get(prompt), { checkVisibility: () => !root.panel });
+    await root.assign(row.id, '');
+    await settled(() => expect(get('#composer > [role="alert"]')).not.toBeNull());
+    get('#details-toggle').click();
+    await settled(() => expect(get('#main > [role="alert"]')?.textContent).toContain('is busy'));
+    expect(get('#composer > [role="alert"]')).toBeNull();
+    get('#details-toggle').click();
+    await settled(() => expect(get('#composer > [role="alert"]')).not.toBeNull());
+    expect(get('#main > [role="alert"]')).toBeNull();
+  });
+
+  it('shows that a message is on its way only in its own conversation', async () => {
+    snapshot.runs = [started('r1'), started('r2')];
+    let sent!: () => void;
+    window.workspace!['run.send'] = async () => {
+      await new Promise<void>((resolve) => (sent = resolve));
+      return { value: snapshot.runs[0] };
+    };
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    const status = () => get('#composer > [role="status"]').textContent;
+    const box = get<HTMLTextAreaElement>(prompt);
+    box.value = 'Go on';
+    box.dispatchEvent(new Event('input'));
+    get('#send').click();
+    await settled(() => expect(status()).toBe('Sending your message'));
+    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([
+      false,
+      'true',
+    ]);
+    get('#run-tab-1').click();
+    await settled(() => expect(root.run?.id).toBe('r2'));
+    // This conversation waits for the other one, but nothing of its own is on its way.
+    expect(status()).toBe('');
+    expect(get('#send .gw-spinner')).toBeNull();
+    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([true, null]);
+    get('#run-tab-0').click();
+    await settled(() => expect(status()).toBe('Sending your message'));
+    sent();
+    await settled(() => expect(get('#send').getAttribute('aria-busy')).toBeNull());
+    expect([status(), get('#send').disabled]).toEqual(['', false]);
   });
 
   it('names the branch before the start and keeps the repositories of an unsent run', async () => {
@@ -602,23 +691,147 @@ describe('Task page', () => {
     expect(get('#web-pane')).toBeNull();
   });
 
-  it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
-    const checkouts = [
-      { id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false, merged: false },
-    ];
-    snapshot.runs = [started('r1', { status: 'Running', checkouts })];
-    const patch = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n';
-    const review = vi.fn(async () => ({
-      value: {
-        checkouts: [{ ...checkouts[0], head: 'aaa', changed: true, dirty: true }],
-        diff: { digest: 'd', patch, truncated: false },
-        head: 'aaa',
-        branch: 'update/r1',
-        dirty: true,
-        saved: {},
-        outdated: false,
+  it('shows the end of the conversation after an answer, wherever the person was', async () => {
+    let run = started('r1', { status: 'Needs you' });
+    const question = { id: 'a', title: 'Which one?', options: ['First', 'Second'] };
+    snapshot.runs = [run];
+    Object.assign(window.workspace!, {
+      'run.items': async () => ({
+        value: {
+          run,
+          messages: [{ role: 'codex', text: 'Reading.' }],
+          questions: run.status === 'Needs you' ? [question] : null,
+          plan: null,
+        },
+      }),
+      'run.answer': async () => {
+        await new Promise<void>((resolve) => (answered = resolve));
+        snapshot.runs = [(run = started('r1', { status: 'Running', revision: 2 }))];
+        return { value: null };
       },
-    }));
+    });
+    let answered: (() => void) | undefined;
+    const { get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('#questions li button').textContent).toContain('First'));
+    const thread = get('#thread');
+    Object.defineProperties(thread, {
+      scrollHeight: { value: 900 },
+      clientHeight: { value: 300 },
+    });
+    thread.scrollTop = 0;
+    get('#questions li button').click();
+    // The message box waits for the answer from the card.
+    await settled(() => expect(get('#send').disabled).toBe(true));
+    answered!();
+    await settled(() => expect(thread.scrollTop).toBe(900));
+    expect(get('#send').disabled).toBe(false);
+  });
+
+  it('keeps the buttons for the changes in sight, unless the person reads older messages', async () => {
+    let answer: ((reply: { value: object }) => void) | undefined;
+    window.workspace!['review.diff'] = () => new Promise((resolve) => (answer = resolve));
+    snapshot.runs = [started('r1', { checkouts })];
+    const { fixture, root, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(answer).toBeTruthy());
+    const thread = get('#thread');
+    let height = 900;
+    Object.defineProperties(thread, {
+      scrollHeight: { get: () => height + (get('#review-actions') ? 100 : 0) },
+      clientHeight: { value: 300 },
+    });
+    thread.scrollTop = 600;
+    answer!({ value: changes });
+    await settled(() => expect(get('#review-actions')).toBeTruthy());
+    await settled(() => expect(thread.scrollTop).toBe(1000));
+
+    // The second time, a long answer has come in and the person has gone on to read it.
+    for (const [revision, at] of [
+      [2, 100],
+      [3, 1800],
+    ]) {
+      thread.scrollTop = at;
+      answer = undefined;
+      snapshot.runs = [started('r1', { checkouts, revision })];
+      await root.poll();
+      height = 2900;
+      const head = 'head-' + revision;
+      answer!({ value: { ...changes, checkouts: [{ ...changes.checkouts[0], head }] } });
+      await vi.waitFor(() => expect(root.reviews.repos(root.run)[0].head).toBe(head));
+      await fixture.whenStable();
+      expect(thread.scrollTop).toBe(at);
+    }
+  });
+
+  it('keeps the end of the conversation in sight when something takes room from it', async () => {
+    const resized = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly changed: () => void) {}
+        observe(element: Element) {
+          resized.set(element, this.changed);
+        }
+        disconnect() {}
+      },
+    );
+    snapshot.runs = [started('r1')];
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    const thread = get('#thread');
+    let [top, room] = [0, 300];
+    Object.defineProperties(thread, {
+      scrollHeight: { value: 900 },
+      clientHeight: { get: () => room },
+      scrollTop: { get: () => top, set: (to: number) => (top = Math.min(to, 900 - room)) },
+    });
+    root.toEnd();
+    root.error = 'GateRook is busy.';
+    await settled(() => expect(top).toBe(600));
+    const resize = (height: number) => {
+      room = height;
+      resized.get(thread)!();
+      return top;
+    };
+    expect(resize(100)).toBe(800);
+    // Details covers it in a narrow window.
+    expect(resize(0)).toBe(800);
+    // The person reads older messages.
+    top = 100;
+    expect(resize(200)).toBe(100);
+  });
+
+  it('keeps the quick actions and the focus after a merge', async () => {
+    let merged = false;
+    const [checkout] = changes.checkouts;
+    window.workspace!['review.diff'] = async () => ({
+      value: { ...changes, dirty: false, checkouts: [{ ...checkout, dirty: false, merged }] },
+    });
+    window.workspace!['review.execute'] = async () => {
+      merged = true;
+      snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts })];
+      return { value: 'aaa' };
+    };
+    snapshot.runs = [started('r1', { checkouts })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    const action = (name: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
+        b.textContent!.trim().startsWith(name),
+      );
+    await settled(() => expect(action('Merge to…')).toBeTruthy());
+    action('Merge to…')!.focus();
+    action('Merge to…')!.click();
+    await settled(() => expect(get('dialog[open] .gw-btn--primary')).toBeTruthy());
+    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(root.run?.status).toBe('Merged'));
+    await settled(() => expect(document.activeElement).toBe(action('Review changes')));
+    // The branch that the run started from has the work, so no merge is left.
+    expect(action('Merge to…')).toBeUndefined();
+    expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
+    expect(host.querySelectorAll('#review-actions .studio-test')).toHaveLength(2);
+  });
+
+  it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
+    snapshot.runs = [started('r1', { status: 'Running', checkouts })];
+    const review = vi.fn(async () => ({ value: changes }));
     window.workspace!['review.diff'] = review;
     const { root, host, get, settled } = await open('#task/b.10001/r1');
     await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));

@@ -39,20 +39,22 @@
         @case ('table') {
           <div class="gw-table-wrap" role="region" tabindex="0" aria-label="Table in message">
             <table class="gw-table">
-              <thead>
-                <tr>
-                  @for (cell of t.header; track $index) {
-                    <th scope="col">
-                      <ng-container
-                        *ngTemplateOutlet="
-                          inline;
-                          context: { $implicit: cell.tokens, depth: depth + 1 }
-                        "
-                      />
-                    </th>
-                  }
-                </tr>
-              </thead>
+              @if (t.header?.length) {
+                <thead>
+                  <tr>
+                    @for (cell of t.header; track $index) {
+                      <th scope="col">
+                        <ng-container
+                          *ngTemplateOutlet="
+                            inline;
+                            context: { $implicit: cell.tokens, depth: depth + 1 }
+                          "
+                        />
+                      </th>
+                    }
+                  </tr>
+                </thead>
+              }
               <tbody>
                 @for (row of t.rows; track $index) {
                   <tr>
@@ -75,6 +77,9 @@
         @case ('hr') {
           <hr class="gw-divider" />
         }
+        @case ('checkbox') {
+          <ng-container *ngTemplateOutlet="box; context: { $implicit: t }" />
+        }
         @case ('space') {}
         @case ('def') {}
         @default {
@@ -86,7 +91,8 @@
 </ng-template>
 <ng-template #entries let-items let-depth="depth">
   @for (t of items; track $index) {
-    <li>
+    <!-- The box of a task stands in for the marker of the list. -->
+    <li [style.list-style-type]="t.task || t.tokens?.[0]?.type === 'checkbox' ? 'none' : null">
       <ng-container
         *ngTemplateOutlet="blocks; context: { $implicit: t.tokens, depth: depth + 1 }"
       />
@@ -118,6 +124,14 @@
         @case ('link') {
           <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
         }
+        @case ('image') {
+          <span class="gw-fg-muted" [title]="t.href || ''"
+            >Picture{{ t.text ? ': ' + t.text : '' }}</span
+          >
+        }
+        @case ('checkbox') {
+          <ng-container *ngTemplateOutlet="box; context: { $implicit: t }" />
+        }
         @case ('text') {
           @if (t.tokens) {
             <ng-container *ngTemplateOutlet="inline; context: inner" />
@@ -134,4 +148,9 @@
       }
     }
   }
+</ng-template>
+<ng-template #box let-t>
+  <svg class="gw-icon gw-icon--sm" [lucideIcon]="t.checked ? 'square-check' : 'square'"></svg
+  ><span class="gw-sr-only">{{ t.checked ? 'Done:' : 'To do:' }}</span
+  ><ng-container>{{ ' ' }}</ng-container>
 </ng-template>

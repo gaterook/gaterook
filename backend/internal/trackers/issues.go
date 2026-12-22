@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 type person struct {
@@ -119,7 +121,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
 	}
 	if !summary {
-		i.Description, i.text = f.Description.plain(), f.Description
+		i.Description, i.Rich, i.text = f.Description.plain(), f.Description.rich(), f.Description
 		i.Due = f.DueDate
 		for _, component := range f.Components {
 			i.Components = append(i.Components, component.Name)
@@ -381,7 +383,7 @@ func (c *client) comments(i *Issue) error {
 		}
 		i.Incomplete = len(rows) == 100
 	}
-	size := len(i.Description)
+	size := ipc.Size(i.Description)
 	for _, row := range rows {
 		var body string
 		var doc adf
@@ -398,16 +400,17 @@ func (c *client) comments(i *Issue) error {
 			row.Updated = row.UpdatedAt
 			row.Created = row.CreatedAt
 		}
-		size += len(body)
-		if size > 400<<10 {
+		size += ipc.Size(body)
+		if size > textRoom {
 			i.Incomplete = true
 			break
 		}
 		if !number.MatchString(row.ID.String()) || row.Updated == "" {
 			return unavailable
 		}
-		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc})
+		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc.rich(), doc})
 	}
+	i.fit()
 	return nil
 }
 

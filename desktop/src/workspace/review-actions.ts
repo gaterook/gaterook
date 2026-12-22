@@ -22,6 +22,20 @@ interface OpenedPull {
   base: string;
   method?: string;
 }
+/** A pull request that the core prepared from the reviewed commit. */
+export interface NewPull {
+  scope: string;
+  account: string;
+  title: string;
+  body: string;
+  draft: boolean;
+  head: string;
+  headSHA: string;
+  base: string;
+  baseSHA: string;
+  /** Commits from before the reviewed ones that the base branch on GitHub does not have. */
+  earlier?: number;
+}
 const results: Record<string, string> = {
   merge: 'GitHub adds a merge commit to that branch.',
   squash: 'GitHub squashes the commits into one on that branch.',
@@ -59,6 +73,31 @@ export async function confirmMerge(
       'A branch with newer work gets a merge commit. Nothing is pushed.',
     ],
     'Merge',
+  );
+}
+
+/** Asks before a pull request appears on GitHub. The review does not show its earlier commits. */
+export async function confirmNewPull(confirm: Confirm, pull: NewPull) {
+  const { earlier } = pull;
+  await ask(
+    confirm,
+    'Open a ' + (pull.draft ? 'draft ' : '') + 'pull request as ' + pull.account + '?',
+    [
+      pull.scope,
+      pull.head + ' (' + pull.headSHA + ') → ' + pull.base + ' (' + pull.baseSHA + ')',
+      ...(earlier
+        ? [
+            'It also has ' +
+              (earlier === 1 ? '1 earlier commit' : earlier + ' earlier commits') +
+              ' that ' +
+              JSON.stringify(pull.base) +
+              ' on GitHub does not have.',
+          ]
+        : []),
+      pull.title,
+      pull.body,
+    ],
+    'Create pull request',
   );
 }
 

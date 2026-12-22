@@ -1,4 +1,5 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import type { Token } from 'marked';
 import { request } from '../client';
 import type { TicketEdit } from './ticket-edit';
 
@@ -51,6 +52,7 @@ export interface Comment {
   body: string;
   own: boolean;
   edited: boolean;
+  rich?: readonly Token[];
 }
 export interface Issue {
   id: string;
@@ -66,6 +68,8 @@ export interface Issue {
   milestone?: string;
   title: string;
   description?: string;
+  /** A Jira description with its formatting, when its lines do not show it. GitHub has Markdown. */
+  rich?: readonly Token[];
   status: string;
   phase: 'todo' | 'active' | 'done';
   type: string;
@@ -97,14 +101,18 @@ interface Draft {
   editing?: { comment: Comment; text: string; theirs?: string };
   issue?: TicketEdit;
 }
-/** The last change of a ticket. The status that it will have is `pending`. */
+/**
+ * The last change of a ticket. While it is on its way, `part` says what it is about and `pending`
+ * which status the ticket will have.
+ */
 interface Change {
   busy: boolean;
+  part: '' | 'fields' | 'comment' | 'status';
   pending: string;
   error: string;
   unknown: boolean;
 }
-const settled: Change = { busy: false, pending: '', error: '', unknown: false };
+const settled: Change = { busy: false, part: '', pending: '', error: '', unknown: false };
 
 export function hasError(e: unknown, ...codes: string[]) {
   return e instanceof Error && 'code' in e && typeof e.code === 'string' && codes.includes(e.code);

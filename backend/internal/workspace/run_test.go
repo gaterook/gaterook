@@ -314,8 +314,17 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
 		t.Fatal(repo, err)
 	}
-	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
-		t.Fatal("merged twice", err)
+	// The base branch does not have the work yet. Once it does, no merge is left.
+	if _, err := act("review.execute", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if done := stored(t, s, r.ID); done.Status != "Merged" || done.Checkouts[0].Into != "main" {
+		t.Fatal(done.summary)
+	}
+	for _, target := range []string{"main", "develop"} {
+		if _, err := act("review.execute", target); !errors.Is(err, stale) {
+			t.Fatal("merged twice", target, err)
+		}
 	}
 }
 
@@ -780,7 +789,6 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		`{"id":"run","revision":3,"agent":"cursor","mode":"auto"}`,
 		`{"id":"run","revision":2,"mode":"auto"}`,
 		`{"id":"missing","revision":3,"mode":"auto"}`,
-		`{"id":"merged","revision":1,"mode":"auto"}`,
 		`{"id":"foreign","revision":1,"mode":"auto"}`,
 		`{"id":"offline","revision":1,"mode":"auto"}`,
 		`{"id":"run","revision":3,"model":"three","effort":""}`,
@@ -789,6 +797,9 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		if _, err := set(input); err == nil {
 			t.Fatal("accepted", input)
 		}
+	}
+	if _, err := set(`{"id":"merged","revision":1,"mode":"auto"}`); err != nil {
+		t.Fatal("the next message of a merged run cannot change", err)
 	}
 	s.turns["run"] = &turn{}
 	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, busy) {

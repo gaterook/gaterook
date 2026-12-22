@@ -139,7 +139,8 @@
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm gw-btn--primary"
-                  [disabled]="disabled"
+                  [gwBusy]="state.part === 'fields'"
+                  [disabled]="disabled && state.part !== 'fields'"
                   (click)="save()"
                 >
                   Save changes
@@ -384,7 +385,12 @@
                                 *ngTemplateOutlet="commentBox; context: { $implicit: full }"
                               />
                             } @else {
-                              <p class="studio-copy gw-text-body-read">{{ c.body }}</p>
+                              <gw-formatted
+                                [source]="source() || 'jira'"
+                                [text]="c.body"
+                                [rich]="c.rich"
+                                [lines]="body"
+                              />
                             }
                           </div>
                         </li>
@@ -482,20 +488,46 @@
 </div>
 
 <ng-template #text>
-  @if (brief().text) {
-    @for (line of brief().text.split('\n'); track $index) {
-      <p class="gw-text-body-read">{{ line }}</p>
+  @if (issue(); as i) {
+    @if (brief().text || (i.rich && !brief().criteria.length)) {
+      <gw-formatted
+        part="text"
+        [source]="i.source"
+        [text]="i.description || ''"
+        [rich]="i.rich"
+        [lines]="lines"
+      />
+    } @else {
+      <p class="gw-text-small gw-fg-muted">No description yet.</p>
     }
-  } @else {
-    <p class="gw-text-small gw-fg-muted">No description yet.</p>
+  }
+</ng-template>
+<ng-template #lines>
+  @for (line of brief().text.split('\n'); track $index) {
+    <p class="gw-text-body-read">{{ line }}</p>
   }
 </ng-template>
 <ng-template #criteria>
+  @if (issue(); as i) {
+    <gw-formatted
+      part="criteria"
+      size="gw-text-small"
+      [source]="i.source"
+      [text]="i.description || ''"
+      [rich]="i.rich"
+      [lines]="bullets"
+    />
+  }
+</ng-template>
+<ng-template #bullets>
   <ul class="studio-bullets gw-text-small">
     @for (item of brief().criteria; track $index) {
       <li>{{ item }}</li>
     }
   </ul>
+</ng-template>
+<ng-template #body let-text>
+  <p class="studio-copy gw-text-body-read">{{ text }}</p>
 </ng-template>
 <ng-template #problem>
   <div class="gw-alert gw-alert--danger" role="alert">
@@ -604,7 +636,10 @@
           title="Submit (⌘/Ctrl+Enter)"
           class="gw-btn gw-btn--sm gw-btn--primary"
           aria-keyshortcuts="Control+Enter Meta+Enter"
-          [disabled]="disabled || !(draft.editing?.text ?? draft.comment).trim()"
+          [gwBusy]="state.part === 'comment'"
+          [disabled]="
+            state.part !== 'comment' && (disabled || !(draft.editing?.text ?? draft.comment).trim())
+          "
         >
           {{ draft.editing ? 'Save comment' : 'Add comment' }}
         </button>

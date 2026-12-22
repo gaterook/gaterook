@@ -32,8 +32,9 @@ export class TicketText {
   readonly text = model.required<string>();
   readonly disabled = input(false);
   readonly simulated = input(false);
-  /** The ticket exists, so its Jira description can have formatting that this editor does not show. */
   readonly existing = input(false, { transform: booleanAttribute });
+  /** The Jira description has formatting that this editor does not show. */
+  readonly kept = input(false);
 
   readonly limit = TEXT_LIMIT;
   readonly formats = formats;
@@ -47,7 +48,7 @@ export class TicketText {
         ? 'Add screenshots on GitHub.'
         : 'Add screenshots on GitHub after creating the ticket.';
     if (this.simulated()) return 'Paste or drop screenshots into the description.';
-    return this.existing()
+    return this.kept()
       ? 'Paragraphs that you change lose their formatting. The others keep it.'
       : 'Enter plain text. Only lists keep their formatting in Jira.';
   });

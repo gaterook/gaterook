@@ -7,6 +7,7 @@
   [class.gw-dialog--md]="!frame.wide"
   [gwDialogStatic]="kind === 'manual' || kind === 'check'"
   [attr.aria-label]="frame.title"
+  (closed)="settle()"
 >
   <header class="gw-dialog__header">
     @if (frame.agent; as agent) {
@@ -223,7 +224,7 @@
         @case ('view') {
           @if (pull(); as pr) {
             <h3 class="gw-text-h3">{{ pr.title }}</h3>
-            <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ pr.body }}</p>
+            <gw-formatted source="github" [text]="pr.body" [lines]="plain" />
             <dl class="gw-kv">
               <div class="gw-kv__row">
                 <dt class="gw-kv__key">Repository</dt>
@@ -298,12 +299,21 @@
       {{ frame.confirm ? 'Cancel' : 'Close' }}
     </button>
     @if (frame.confirm; as label) {
-      <button type="button" class="gw-btn gw-btn--primary" [disabled]="blocked()" (click)="apply()">
-        {{ busy() ? 'Working…' : label }}
+      <button
+        type="button"
+        class="gw-btn gw-btn--primary"
+        [gwBusy]="busy()"
+        [disabled]="!busy() && blocked()"
+        (click)="apply()"
+      >
+        {{ label }}
       </button>
     }
   </footer>
 </dialog>
+<ng-template #plain let-text>
+  <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ text }}</p>
+</ng-template>
 <ng-template #revision let-repo>
   <span class="gw-mono gw-wrap-anywhere"
     >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 12) }}</span

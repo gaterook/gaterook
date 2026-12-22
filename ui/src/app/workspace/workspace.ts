@@ -1,5 +1,6 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
+  afterEveryRender,
   afterNextRender,
   afterRenderEffect,
   ChangeDetectorRef,
@@ -30,6 +31,7 @@ import { request } from './client';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
+import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
@@ -39,6 +41,7 @@ import { RunReviews, type Environment } from './run-reviews';
 import { RunUsage } from './run-usage';
 import {
   briefOf,
+  finished,
   plural,
   resolveProject,
   runPath,
@@ -118,6 +121,7 @@ const permissions = [
     AddContext,
     AgentMark,
     DiffStats,
+    Formatted,
     GwMenu,
     GwMenuTrigger,
     GwModelPicker,
@@ -169,6 +173,7 @@ export class Workspace {
   readonly undecided = UNDECIDED;
   readonly agentName = agentName;
   readonly runPath = runPath;
+  readonly finished = finished;
   readonly plural = plural;
   readonly fileIcon = fileIcon;
   readonly encode = encodeURIComponent;
@@ -189,6 +194,12 @@ export class Workspace {
   search = '';
   error = '';
   busy = false;
+  /** The draft whose message is on its way. The person can open another conversation meanwhile. */
+  private outgoing = '';
+  /** That takes a moment, as when a run prepares its folders. */
+  private slow = false;
+  /** The browser or Details covers the message box, and an error above it with that. */
+  private covered = false;
   scanFailed = false;
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
@@ -260,6 +271,8 @@ export class Workspace {
   private loads = 0;
   private loaded = 0;
   private checkingHub = false;
+  /** Where the conversation stood when it last showed its end. */
+  private end = 0;
   constructor() {
     // Keep an open picker on screen as more providers arrive.
     const menus = inject(MenuService);
@@ -269,6 +282,29 @@ export class Workspace {
       const observer = new ResizeObserver(() => { if (menus.current?.panel === panel) menus.place(); });
       observer.observe(panel);
       onCleanup(() => observer.disconnect());
+    });
+    // An error or a longer message takes room from the conversation. Its end stays in sight.
+    let thread: HTMLElement | null = null;
+    const room =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => {
+            if (thread?.clientHeight && this.atEnd) this.showEnd();
+          });
+    afterEveryRender({
+      read: () => {
+        const shown = document.getElementById('thread');
+        if (shown !== thread) {
+          room?.disconnect();
+          thread = shown;
+          if (shown) room?.observe(shown);
+        }
+        const box = this.error ? document.getElementById('prompt') : null;
+        const covered = box?.checkVisibility?.() === false;
+        if (covered === this.covered) return;
+        this.covered = covered;
+        this.change.markForCheck();
+      },
     });
     effect(() => {
       this.tickets.issues();
@@ -289,6 +325,7 @@ export class Workspace {
       window.clearInterval(refresh);
       window.clearInterval(status);
       window.clearTimeout(this.timer);
+      room?.disconnect();
     });
   }
   private async boot() {
@@ -806,7 +843,7 @@ export class Workspace {
   }
   /** A run takes new settings between its turns. */
   get configurable() {
-    return !!this.run && !this.active(this.run) && this.run.status !== 'Merged' && !!this.app;
+    return !!this.run && !this.active(this.run) && !!this.app;
   }
   private configureRun(settings: { mode: string } | { model: string; effort: string }) {
     const run = this.run;
@@ -1112,13 +1149,25 @@ export class Workspace {
   }
   /** Shows the latest messages of a run. */
   toEnd() {
-    afterNextRender(
-      () => {
-        const thread = document.getElementById('thread');
-        if (thread && this.run) thread.scrollTop = thread.scrollHeight;
-      },
-      { injector: this.injector },
-    );
+    afterNextRender(() => this.showEnd(), { injector: this.injector });
+  }
+  private showEnd() {
+    const thread = document.getElementById('thread');
+    if (!thread || !this.run) return;
+    thread.scrollTop = thread.scrollHeight;
+    this.end = thread.scrollTop;
+  }
+  /** Whether the person reads the latest messages, also when more has appeared below them since. */
+  private get atEnd() {
+    const thread = document.getElementById('thread');
+    if (!thread) return true;
+    const last = thread.scrollHeight - thread.clientHeight;
+    // Between the two, the person has gone on to read what is new.
+    return [last, Math.min(this.end, last)].some((end) => Math.abs(thread.scrollTop - end) < 80);
+  }
+  /** Something is about to appear after the messages. It has to be in sight, unless the person reads older ones. */
+  follow() {
+    if (this.atEnd) this.toEnd();
   }
   /** A new run starts with the settings of the run on this task that was open last. */
   private prepared(ticket: string): Draft {
@@ -1231,8 +1280,7 @@ export class Workspace {
           const t = await request<Thread>('run.items', { id });
           this.keepThread(t);
           if (id === this.run?.id) {
-            const page = document.getElementById('thread');
-            const end = !this.thread || !page || page.scrollHeight - page.scrollTop - page.clientHeight < 80;
+            const end = !this.thread || this.atEnd;
             this.thread = t;
             this.threadFailed = '';
             if (end) this.toEnd();
@@ -1240,7 +1288,9 @@ export class Workspace {
         }
         // Each part of an answer raises the revision, so both wait for the end of the turn.
         if (run.status !== 'Running' && run.checkouts?.length) {
-          void this.reviews.load(run);
+          void this.reviews.load(run).then((fresh) => {
+            if (fresh && id === this.run?.id) this.follow();
+          });
           void this.reviews.readPulls(run);
         }
       }
@@ -1688,12 +1738,13 @@ export class Workspace {
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
     this.edited();
-    this.busy = true;
-    // The branch gets its name from the ticket.
-    await Promise.all([this.readTicket(ticket), this.loadBranches()]);
-    this.busy = false;
-    this.change.markForCheck();
-    if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
+    await this.underway(id, async () => {
+      this.busy = true;
+      // The branch gets its name from the ticket.
+      await Promise.all([this.readTicket(ticket), this.loadBranches()]);
+      this.busy = false;
+      if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
+    });
   }
   paste(e: ClipboardEvent) {
     if (this.run || this.draftID !== 'launch') return;
@@ -1752,7 +1803,7 @@ export class Workspace {
         document.querySelector<HTMLElement>('#questions button, #questions input')?.focus();
         return;
       }
-      if (await this.answer({ [question.id]: d.text })) {
+      if (await this.underway(id, () => this.answer({ [question.id]: d.text }))) {
         d.text = '';
         this.save(id, d);
         this.focus();
@@ -1775,27 +1826,59 @@ export class Workspace {
       setTimeout(() => document.getElementById('continue')?.focus());
       return;
     }
-    if (!r && this.branches) {
+    await this.underway(id, async () => {
       this.busy = true;
+      try {
+        await this.deliver(id, d, r);
+      } finally {
+        this.busy = false;
+      }
+    });
+  }
+  /** The message box shows that its own message is on its way. Other work only keeps it from sending. */
+  private async underway<T>(id: string, work: () => Promise<T>) {
+    this.outgoing = id;
+    const timer = window.setTimeout(() => {
+      this.slow = true;
+      this.change.markForCheck();
+    }, 300);
+    try {
+      return await work();
+    } finally {
+      window.clearTimeout(timer);
+      this.outgoing = '';
+      this.slow = false;
+      this.change.markForCheck();
+    }
+  }
+  get sending() {
+    return this.slow && this.outgoing === this.draftID;
+  }
+  /** Something else works, such as new settings or a message from another conversation. */
+  get occupied() {
+    return this.busy && this.outgoing !== this.draftID;
+  }
+  private async deliver(id: string, d: Draft, r?: Run) {
+    if (!r && this.branches) {
       await this.branches;
-      this.busy = false;
       if (id !== this.draftID) return;
     }
+    const agent = this.app;
+    if (!agent) return;
     if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
       this.error = 'Check the repository and selected branch.';
       return;
     }
-    if (!r && (d.model || d.effort) && modelAge(this.app) >= MODEL_TTL_MS) {
+    if (!r && (d.model || d.effort) && modelAge(agent) >= MODEL_TTL_MS) {
       this.error = 'The model list expired. Open the model picker to refresh your selection.';
       return;
     }
-    const model = r ? r.model : this.offeredModel(this.app, d.model);
-    if (!r && ((model && !this.app.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
+    const model = r ? r.model : this.offeredModel(agent, d.model);
+    if (!r && ((model && !agent.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
       this.error = 'This app no longer offers the selected model or effort. Review your selection.';
       return;
     }
-    const app = this.app.id;
-    this.busy = true;
+    const app = agent.id;
     const command = {
       id: r?.id || '',
       revision: r?.revision || 0,
@@ -1859,8 +1942,6 @@ export class Workspace {
         }
       }
     });
-    this.busy = false;
-    this.change.markForCheck();
   }
   stop() {
     const run = this.run;
@@ -1880,6 +1961,7 @@ export class Workspace {
       await request('run.answer', { id: run.id, revision: run.revision, answers });
       sent = true;
       await this.poll();
+      this.toEnd();
     });
     this.busy = false;
     this.change.markForCheck();
@@ -1892,6 +1974,11 @@ export class Workspace {
   get question() {
     const [question, ...more] = this.questions;
     return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
+  }
+  /** The page has a message box in sight. An error shows above it instead of moving the page. */
+  get composing() {
+    if (this.covered) return false;
+    return ['home', 'new'].includes(this.page) || (this.page === 'chat' && !!this.run) || (this.page === 'task' && this.tab !== 'issue');
   }
   /** The first message of a run on a ticket. */
   get starting() {

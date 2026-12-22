@@ -209,9 +209,20 @@ describe('New ticket', () => {
     document.body.append(t.host);
     t.find('.gw-dialog__footer input').click();
     await t.type('#summary', 'Retry refund webhooks');
-    t.find('.gw-dialog__footer .gw-btn--primary').focus();
+    const confirm = t.find('.gw-dialog__footer .gw-btn--primary');
+    confirm.focus();
+    let answer = () => {};
+    const value = { id: 'j.1.1.1', key: 'PAY-400', source: 'jira', scope: 'PAY', title: 'T' };
+    create.mockReturnValueOnce(new Promise((done) => (answer = () => done({ value }))));
     await t.press('Create ticket');
-    expect(t.created).toMatchObject([{ issue: { key: 'PAY-400' }, another: true }]);
+    expect(confirm.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(confirm);
+    confirm.click();
+    expect(create).toHaveBeenCalledOnce();
+    answer();
+    await vi.waitFor(() =>
+      expect(t.created).toMatchObject([{ issue: { key: 'PAY-400' }, another: true }]),
+    );
     await vi.waitFor(async () => {
       await t.settle();
       expect(document.activeElement).toBe(t.find('#summary'));

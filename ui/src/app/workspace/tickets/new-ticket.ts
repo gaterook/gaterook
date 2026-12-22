@@ -19,7 +19,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
 import type { Project, Selection } from '../model';
-import { AgentMark } from '../parts';
+import { AgentMark, BusyButton } from '../parts';
 import { REQUEST_LIMIT, TicketDraft, type Proposal } from './ticket-draft';
 import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
@@ -64,6 +64,7 @@ type Step = 'compose' | 'prepare' | 'ask' | 'form';
   selector: 'gw-new-ticket',
   imports: [
     AgentMark,
+    BusyButton,
     FormsModule,
     GwDialog,
     GwIcon,

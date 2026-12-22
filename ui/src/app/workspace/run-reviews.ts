@@ -49,7 +49,7 @@ const refusals: Readonly<Record<string, (branch: string) => string>> = {
   CONFLICT: (branch) =>
     `The changes conflict with ${branch}. Ask the agent to merge ${branch} into its branch, then review the result.`,
   TARGET_BEHIND: (branch) =>
-    `${branch} does not have the commit that this run started from. Update it first, or choose another branch.`,
+    `${branch} does not have the commit that these changes start from. Update it first, or choose another branch.`,
   TARGET_DIRTY: (branch) =>
     `The project folder has ${branch} open with uncommitted changes. Commit them first, or choose another branch.`,
   TARGET_OPEN: (branch) =>
@@ -157,30 +157,41 @@ export class RunReviews {
     }
   }
 
-  /** Reads the changes once for each revision of the run. They cannot be read while the agent works. */
+  /**
+   * Reads the changes once for each revision of the run, and tells whether there is a new reading.
+   * They cannot be read while the agent works.
+   */
   async load(run: Run, again = false) {
     const first = run.checkouts?.[0]?.id;
-    if (!first || (!again && this.asked.get(run.id) === run.revision)) return;
+    if (!first || (!again && this.asked.get(run.id) === run.revision)) return false;
     this.asked.set(run.id, run.revision);
     const current = () => this.asked.get(run.id) === run.revision;
     try {
       const main = await this.read(run, first);
-      const others = (main.checkouts ?? []).filter((c) => c.changed && c.id !== first);
-      const ids = others.map((c) => c.id);
-      const rest = await Promise.all(ids.map((id) => this.read(run, id)));
-      if (!current()) return;
+      const reviews = [main];
+      const ids = [first];
+      for (const { id, changed } of main.checkouts ?? []) {
+        if (!changed || id === first) continue;
+        // What does not fit follows one by one: the backend takes few requests at a time.
+        const diff = main.others?.[id];
+        reviews.push(diff ? { ...main, diff } : await this.read(run, id));
+        ids.push(id);
+      }
+      if (!current()) return false;
       this.keep(run.id, {
-        repos: repoChanges([main, ...rest], [first, ...ids]),
+        repos: repoChanges(reviews, ids),
         saved: main.saved,
         folder: first,
         digest: main.diff.digest,
       });
       this.fail(run.id, false);
+      return true;
     } catch (e) {
-      if (!current()) return;
+      if (!current()) return false;
       // A turn can start in the meantime. Its end changes the revision, which asks again.
       if (codeOf(e) === 'BUSY') this.asked.delete(run.id);
       else this.fail(run.id, true);
+      return false;
     }
   }
 
