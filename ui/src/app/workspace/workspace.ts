@@ -1,5 +1,6 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
+  afterEveryRender,
   afterNextRender,
   afterRenderEffect,
   ChangeDetectorRef,
@@ -193,8 +194,12 @@ export class Workspace {
   search = '';
   error = '';
   busy = false;
-  /** Sending the message takes a moment, as when a run prepares its folders. */
-  sending = false;
+  /** The draft whose message is on its way. The person can open another conversation meanwhile. */
+  private outgoing = '';
+  /** That takes a moment, as when a run prepares its folders. */
+  private slow = false;
+  /** The browser or Details covers the message box, and an error above it with that. */
+  private covered = false;
   scanFailed = false;
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
@@ -278,6 +283,29 @@ export class Workspace {
       observer.observe(panel);
       onCleanup(() => observer.disconnect());
     });
+    // An error or a longer message takes room from the conversation. Its end stays in sight.
+    let thread: HTMLElement | null = null;
+    const room =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => {
+            if (thread?.clientHeight && this.atEnd) this.showEnd();
+          });
+    afterEveryRender({
+      read: () => {
+        const shown = document.getElementById('thread');
+        if (shown !== thread) {
+          room?.disconnect();
+          thread = shown;
+          if (shown) room?.observe(shown);
+        }
+        const box = this.error ? document.getElementById('prompt') : null;
+        const covered = box?.checkVisibility?.() === false;
+        if (covered === this.covered) return;
+        this.covered = covered;
+        this.change.markForCheck();
+      },
+    });
     effect(() => {
       this.tickets.issues();
       this.tickets.detail(this.id);
@@ -297,6 +325,7 @@ export class Workspace {
       window.clearInterval(refresh);
       window.clearInterval(status);
       window.clearTimeout(this.timer);
+      room?.disconnect();
     });
   }
   private async boot() {
@@ -1120,20 +1149,21 @@ export class Workspace {
   }
   /** Shows the latest messages of a run. */
   toEnd() {
-    afterNextRender(
-      () => {
-        const thread = document.getElementById('thread');
-        if (!thread || !this.run) return;
-        thread.scrollTop = thread.scrollHeight;
-        this.end = thread.scrollTop;
-      },
-      { injector: this.injector },
-    );
+    afterNextRender(() => this.showEnd(), { injector: this.injector });
+  }
+  private showEnd() {
+    const thread = document.getElementById('thread');
+    if (!thread || !this.run) return;
+    thread.scrollTop = thread.scrollHeight;
+    this.end = thread.scrollTop;
   }
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
   private get atEnd() {
     const thread = document.getElementById('thread');
-    return !thread || thread.scrollTop > Math.min(this.end, thread.scrollHeight - thread.clientHeight) - 80;
+    if (!thread) return true;
+    const last = thread.scrollHeight - thread.clientHeight;
+    // Between the two, the person has gone on to read what is new.
+    return [last, Math.min(this.end, last)].some((end) => Math.abs(thread.scrollTop - end) < 80);
   }
   /** Something is about to appear after the messages. It has to be in sight, unless the person reads older ones. */
   follow() {
@@ -1708,12 +1738,13 @@ export class Workspace {
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
     this.edited();
-    this.busy = true;
-    // The branch gets its name from the ticket.
-    await Promise.all([this.readTicket(ticket), this.loadBranches()]);
-    this.busy = false;
-    this.change.markForCheck();
-    if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
+    await this.underway(id, async () => {
+      this.busy = true;
+      // The branch gets its name from the ticket.
+      await Promise.all([this.readTicket(ticket), this.loadBranches()]);
+      this.busy = false;
+      if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
+    });
   }
   paste(e: ClipboardEvent) {
     if (this.run || this.draftID !== 'launch') return;
@@ -1772,7 +1803,7 @@ export class Workspace {
         document.querySelector<HTMLElement>('#questions button, #questions input')?.focus();
         return;
       }
-      if (await this.answer({ [question.id]: d.text })) {
+      if (await this.underway(id, () => this.answer({ [question.id]: d.text }))) {
         d.text = '';
         this.save(id, d);
         this.focus();
@@ -1795,18 +1826,37 @@ export class Workspace {
       setTimeout(() => document.getElementById('continue')?.focus());
       return;
     }
-    this.busy = true;
-    const slow = window.setTimeout(() => {
-      this.sending = true;
+    await this.underway(id, async () => {
+      this.busy = true;
+      try {
+        await this.deliver(id, d, r);
+      } finally {
+        this.busy = false;
+      }
+    });
+  }
+  /** The message box shows that its own message is on its way. Other work only keeps it from sending. */
+  private async underway<T>(id: string, work: () => Promise<T>) {
+    this.outgoing = id;
+    const timer = window.setTimeout(() => {
+      this.slow = true;
       this.change.markForCheck();
     }, 300);
     try {
-      await this.deliver(id, d, r);
+      return await work();
     } finally {
-      window.clearTimeout(slow);
-      this.busy = this.sending = false;
+      window.clearTimeout(timer);
+      this.outgoing = '';
+      this.slow = false;
       this.change.markForCheck();
     }
+  }
+  get sending() {
+    return this.slow && this.outgoing === this.draftID;
+  }
+  /** Something else works, such as new settings or a message from another conversation. */
+  get occupied() {
+    return this.busy && this.outgoing !== this.draftID;
   }
   private async deliver(id: string, d: Draft, r?: Run) {
     if (!r && this.branches) {
@@ -1925,8 +1975,9 @@ export class Workspace {
     const [question, ...more] = this.questions;
     return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
   }
-  /** The page has a message box. An error shows above it instead of moving the page. */
+  /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
+    if (this.covered) return false;
     return ['home', 'new'].includes(this.page) || (this.page === 'chat' && !!this.run) || (this.page === 'task' && this.tab !== 'issue');
   }
   /** The first message of a run on a ticket. */

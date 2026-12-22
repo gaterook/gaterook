@@ -1496,7 +1496,7 @@
     }
   }
   <div class="gw-composer" id="composer" role="group" [attr.aria-label]="sendLabel"
-    >@if (error && !dialog) {
+    >@if (error && !dialog && composing) {
       <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'compact' }" />
     }<div class="gw-card gw-composer__box">
       @if (!run && pickerNotice; as pendingApp) {
@@ -1780,8 +1780,8 @@
               id="send"
               class="gw-btn gw-btn--primary"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!app || (run?.status === 'Running' && files.length > 0)"
-              [attr.aria-busy]="busy ? 'true' : null"
+              [disabled]="!app || occupied || (run?.status === 'Running' && files.length > 0)"
+              [attr.aria-busy]="busy && !occupied ? 'true' : null"
               [attr.aria-label]="sendLabel"
               [title]="sendLabel + ' (Enter)'"
               [attr.aria-describedby]="app ? null : 'app-needed'"
@@ -1810,8 +1810,8 @@
               type="button"
               class="gw-btn gw-btn--primary"
               id="continue"
-              [disabled]="!app"
-              [attr.aria-busy]="busy ? 'true' : null"
+              [disabled]="!app || occupied"
+              [attr.aria-busy]="busy && !occupied ? 'true' : null"
               (click)="send()"
               >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Continue without a ticket
               @if (!sending) {<svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg>}</button

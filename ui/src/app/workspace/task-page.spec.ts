@@ -483,6 +483,53 @@ describe('Task page', () => {
     await settled(() => expect(get('#main > [role="alert"]').textContent).toContain('is busy'));
   });
 
+  it('shows an error above the page while Details covers the message box', async () => {
+    window.workspace!['issue.workProject.set'] = async () => ({ error: 'BUSY' });
+    snapshot.runs = [started('r1')];
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    // In a narrow window, Details takes the place of the conversation.
+    Object.assign(get(prompt), { checkVisibility: () => !root.panel });
+    await root.assign(row.id, '');
+    await settled(() => expect(get('#composer > [role="alert"]')).not.toBeNull());
+    get('#details-toggle').click();
+    await settled(() => expect(get('#main > [role="alert"]')?.textContent).toContain('is busy'));
+    expect(get('#composer > [role="alert"]')).toBeNull();
+    get('#details-toggle').click();
+    await settled(() => expect(get('#composer > [role="alert"]')).not.toBeNull());
+    expect(get('#main > [role="alert"]')).toBeNull();
+  });
+
+  it('shows that a message is on its way only in its own conversation', async () => {
+    snapshot.runs = [started('r1'), started('r2')];
+    let sent!: () => void;
+    window.workspace!['run.send'] = async () => {
+      await new Promise<void>((resolve) => (sent = resolve));
+      return { value: snapshot.runs[0] };
+    };
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    const status = () => get('#composer > [role="status"]').textContent;
+    const box = get<HTMLTextAreaElement>(prompt);
+    box.value = 'Go on';
+    box.dispatchEvent(new Event('input'));
+    get('#send').click();
+    await settled(() => expect(status()).toBe('Sending your message'));
+    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([
+      false,
+      'true',
+    ]);
+    get('#run-tab-1').click();
+    await settled(() => expect(root.run?.id).toBe('r2'));
+    // This conversation waits for the other one, but nothing of its own is on its way.
+    expect(status()).toBe('');
+    expect(get('#send .gw-spinner')).toBeNull();
+    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([true, null]);
+    get('#run-tab-0').click();
+    await settled(() => expect(status()).toBe('Sending your message'));
+    sent();
+    await settled(() => expect(get('#send').getAttribute('aria-busy')).toBeNull());
+    expect([status(), get('#send').disabled]).toEqual(['', false]);
+  });
+
   it('names the branch before the start and keeps the repositories of an unsent run', async () => {
     snapshot.projects = [
       snapshot.projects[0],
@@ -658,10 +705,12 @@ describe('Task page', () => {
         },
       }),
       'run.answer': async () => {
+        await new Promise<void>((resolve) => (answered = resolve));
         snapshot.runs = [(run = started('r1', { status: 'Running', revision: 2 }))];
         return { value: null };
       },
     });
+    let answered: (() => void) | undefined;
     const { get, settled } = await open('#task/b.10001/r1');
     await settled(() => expect(get('#questions li button').textContent).toContain('First'));
     const thread = get('#thread');
@@ -671,7 +720,11 @@ describe('Task page', () => {
     });
     thread.scrollTop = 0;
     get('#questions li button').click();
+    // The message box waits for the answer from the card.
+    await settled(() => expect(get('#send').disabled).toBe(true));
+    answered!();
     await settled(() => expect(thread.scrollTop).toBe(900));
+    expect(get('#send').disabled).toBe(false);
   });
 
   it('keeps the buttons for the changes in sight, unless the person reads older messages', async () => {
@@ -681,8 +734,9 @@ describe('Task page', () => {
     const { fixture, root, get, settled } = await open('#task/b.10001/r1');
     await settled(() => expect(answer).toBeTruthy());
     const thread = get('#thread');
+    let height = 900;
     Object.defineProperties(thread, {
-      scrollHeight: { get: () => (get('#review-actions') ? 1000 : 900) },
+      scrollHeight: { get: () => height + (get('#review-actions') ? 100 : 0) },
       clientHeight: { value: 300 },
     });
     thread.scrollTop = 600;
@@ -690,14 +744,59 @@ describe('Task page', () => {
     await settled(() => expect(get('#review-actions')).toBeTruthy());
     await settled(() => expect(thread.scrollTop).toBe(1000));
 
-    thread.scrollTop = 100;
-    answer = undefined;
-    snapshot.runs = [started('r1', { checkouts, revision: 2 })];
-    await root.poll();
-    answer!({ value: { ...changes, checkouts: [{ ...changes.checkouts[0], head: 'bbb' }] } });
-    await vi.waitFor(() => expect(root.reviews.repos(root.run)[0].head).toBe('bbb'));
-    await fixture.whenStable();
-    expect(thread.scrollTop).toBe(100);
+    // The second time, a long answer has come in and the person has gone on to read it.
+    for (const [revision, at] of [
+      [2, 100],
+      [3, 1800],
+    ]) {
+      thread.scrollTop = at;
+      answer = undefined;
+      snapshot.runs = [started('r1', { checkouts, revision })];
+      await root.poll();
+      height = 2900;
+      const head = 'head-' + revision;
+      answer!({ value: { ...changes, checkouts: [{ ...changes.checkouts[0], head }] } });
+      await vi.waitFor(() => expect(root.reviews.repos(root.run)[0].head).toBe(head));
+      await fixture.whenStable();
+      expect(thread.scrollTop).toBe(at);
+    }
+  });
+
+  it('keeps the end of the conversation in sight when something takes room from it', async () => {
+    const resized = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly changed: () => void) {}
+        observe(element: Element) {
+          resized.set(element, this.changed);
+        }
+        disconnect() {}
+      },
+    );
+    snapshot.runs = [started('r1')];
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    const thread = get('#thread');
+    let [top, room] = [0, 300];
+    Object.defineProperties(thread, {
+      scrollHeight: { value: 900 },
+      clientHeight: { get: () => room },
+      scrollTop: { get: () => top, set: (to: number) => (top = Math.min(to, 900 - room)) },
+    });
+    root.toEnd();
+    root.error = 'GateRook is busy.';
+    await settled(() => expect(top).toBe(600));
+    const resize = (height: number) => {
+      room = height;
+      resized.get(thread)!();
+      return top;
+    };
+    expect(resize(100)).toBe(800);
+    // Details covers it in a narrow window.
+    expect(resize(0)).toBe(800);
+    // The person reads older messages.
+    top = 100;
+    expect(resize(200)).toBe(100);
   });
 
   it('keeps the quick actions and the focus after a merge', async () => {
