@@ -25,7 +25,8 @@ type turnBridge struct {
 	req           Request
 	files         roots
 	address, path string
-	listed        chan struct{}
+	// Closed once the app has opened this channel and once it knows the tools.
+	opened, listed chan struct{}
 	// Subagents call at the same time. A call above the limit waits.
 	slots       chan struct{}
 	mu          sync.Mutex
@@ -50,7 +51,7 @@ func openBridge(ctx context.Context, req Request, files roots) (*turnBridge, int
 	if err != nil {
 		return nil, 0, unavailable
 	}
-	b := &turnBridge{ctx: ctx, req: req, files: files, address: l.Addr().String(), path: "/mcp/" + rand.Text() + rand.Text(), listed: make(chan struct{}), slots: make(chan struct{}, 16), calls: map[string]context.CancelFunc{}}
+	b := &turnBridge{ctx: ctx, req: req, files: files, address: l.Addr().String(), path: "/mcp/" + rand.Text() + rand.Text(), opened: make(chan struct{}), listed: make(chan struct{}), slots: make(chan struct{}, 16), calls: map[string]context.CancelFunc{}}
 	srv := &http.Server{Handler: b, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192}
 	go srv.Serve(l)
 	context.AfterFunc(ctx, func() { srv.Close() })
@@ -81,8 +82,11 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if q.Method == "notifications/cancelled" {
+		switch q.Method {
+		case "notifications/cancelled":
 			b.withdraw(q.Params)
+		case "notifications/initialized":
+			b.reach(b.opened)
 		}
 		w.WriteHeader(202)
 		return
@@ -113,17 +117,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		response["result"] = fields{}
 	case "tools/list":
-		b.mu.Lock()
-		ready := b.initialized
-		if ready {
-			select {
-			case <-b.listed:
-			default:
-				close(b.listed)
-			}
-		}
-		b.mu.Unlock()
-		if !ready {
+		if !b.reach(b.listed) {
 			failed()
 			break
 		}
@@ -194,6 +188,29 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json.NewEncoder(w).Encode(response)
+}
+
+// ready is closed once a prompt can follow. Cursor lists the tools only with it.
+func (b *turnBridge) ready(agent string) chan struct{} {
+	if agent == "cursor" {
+		return b.opened
+	}
+	return b.listed
+}
+
+// reach closes one of the signals. It is false before the app introduced itself.
+func (b *turnBridge) reach(signal chan struct{}) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.initialized {
+		return false
+	}
+	select {
+	case <-signal:
+	default:
+		close(signal)
+	}
+	return true
 }
 
 // accept takes each call number once.

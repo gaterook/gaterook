@@ -20,7 +20,7 @@ import (
 
 func acpTranscript(id string, frames ...string) (*acpSession, *output) {
 	out := new(output)
-	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, cancel: func() {}, seen: map[string]bool{}, apart: map[string]bool{}}
+	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, cancel: func() {}, seen: map[string]bool{}, apart: map[string]bool{}, tasks: map[string]string{}}
 	return s, out
 }
 
@@ -157,11 +157,24 @@ func TestACPSafePermissionAndStructuredInput(t *testing.T) {
 			t.Fatal("native action allowed", got)
 		}
 	}
-	got := ask("session/request_permission", `{"sessionId":"scope","toolCall":{"kind":"other","toolCallId":"id","title":"gaterook/list_connections"},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"once","kind":"allow_once"}]}`)
-	if got["outcome"].(fields)["optionId"] != "once" {
-		t.Fatal(got)
+	for _, tc := range []struct {
+		kind, title string
+		allowed     bool
+	}{
+		{"other", "gaterook/list_connections", true},
+		{"other", "gaterook-list_connections: list_connections", true},
+		{"execute", "gaterook-list_connections: list_connections", false},
+		{"other", "gaterook-list_connections: run_shell", false},
+		{"other", "gaterook-run_shell: run_shell", false},
+		{"other", "another-list_connections: list_connections", false},
+		{"other", "gaterook-list_connections", false},
+	} {
+		got := ask("session/request_permission", `{"sessionId":"scope","toolCall":{"kind":"`+tc.kind+`","toolCallId":"id","title":"`+tc.title+`","status":"pending"},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"once","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)["outcome"].(fields)
+		if tc.allowed && got["optionId"] != "once" || !tc.allowed && got["outcome"] != "cancelled" {
+			t.Error(tc.kind, tc.title, got)
+		}
 	}
-	got = ask("cursor/ask_question", `{"sessionId":"scope","questions":[{"id":"question","prompt":"Select one","options":[{"label":"Yes","id":"opt"}]}]}`)
+	got := ask("cursor/ask_question", `{"sessionId":"scope","questions":[{"id":"question","prompt":"Select one","options":[{"label":"Yes","id":"opt"}]}]}`)
 	if got["outcome"].(fields)["outcome"] != "answered" {
 		t.Fatal(got)
 	}
@@ -248,6 +261,42 @@ func TestTurnBridgeRechecksRecipientAndDeniesReplay(t *testing.T) {
 	cancel()
 	if code, _ := call(initialize, false); code != 404 {
 		t.Fatal("bridge stayed active")
+	}
+}
+
+func TestPromptWaitsForTheToolChannel(t *testing.T) {
+	b, _, err := openBridge(t.Context(), Request{current: func() bool { return true }}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := func(agent string) bool {
+		select {
+		case <-b.ready(agent):
+			return true
+		default:
+			return false
+		}
+	}
+	for i, step := range []struct {
+		method         string
+		cursor, others bool
+	}{
+		{"notifications/initialized", false, false},
+		{"tools/list", false, false},
+		{"initialize", false, false},
+		{"notifications/initialized", true, false},
+		{"tools/list", true, true},
+		{"notifications/initialized", true, true},
+		{"tools/list", true, true},
+	} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","method":%q,"params":{"protocolVersion":"2025-06-18"}`, step.method)
+		if !strings.HasPrefix(step.method, "notifications/") {
+			body += fmt.Sprintf(`,"id":%d`, i)
+		}
+		b.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", b.endpoint(), strings.NewReader(body+"}")))
+		if ready("cursor") != step.cursor || ready("antigravity") != step.others || ready("copilot") != step.others {
+			t.Fatal(i, step.method, "Cursor", ready("cursor"), "Antigravity", ready("antigravity"), "Copilot", ready("copilot"))
+		}
 	}
 }
 

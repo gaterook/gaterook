@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,6 +79,29 @@ func fileStates(paths ...string) string {
 		all += state + "\n"
 	}
 	return all
+}
+
+// contentState sums up what a file in a profile says, or only one field of it.
+// A runner that writes the same again changes nothing here. It is empty for a
+// file that cannot be read.
+func contentState(dir, name, field string) string {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	text, state, _, err := readText(root, name)
+	if err != nil || state == "new" {
+		return ""
+	}
+	if field != "" {
+		var all map[string]json.RawMessage
+		if json.Unmarshal([]byte(text), &all) != nil {
+			return ""
+		}
+		state = fmt.Sprintf("%x", sha256.Sum256(all[field]))
+	}
+	return state
 }
 
 // verifiedCode reports whether the program at path carries this signature.

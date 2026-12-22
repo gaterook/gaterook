@@ -27,9 +27,12 @@ var antigravityACP = []string{"acp", "--process-per-session", "--disable-telemet
 var providers = map[string]providerSpec{
 	"cursor": {
 		id: "cursor", name: "Cursor", runner: "Cursor Agent CLI", version: "2026.12.15-99da7c2", binary: "cursor-agent",
-		apps:  []desktopSpec{{"Cursor.app", "com.todesktop.230313mzl4w4u92"}},
-		hosts: []string{"api2.cursor.sh", "api3.cursor.sh", "api4.cursor.sh", "api.cursor.com", "cursor.com", "authenticator.cursor.sh", "api.gcpp.cursor.sh"},
-		args:  []string{"--disable-auto-update", "acp"}, login: []string{"--disable-auto-update", "login"},
+		apps: []desktopSpec{{"Cursor.app", "com.todesktop.230313mzl4w4u92"}},
+		// The service names one of the api5 hosts for the messages of an account.
+		hosts: []string{"api2.cursor.sh", "api3.cursor.sh", "api4.cursor.sh", "api.cursor.com", "cursor.com", "authenticator.cursor.sh", "api.gcpp.cursor.sh",
+			"api5.cursor.sh", "agent.api5.cursor.sh", "agentn.api5.cursor.sh", "agent.us.api5.cursor.sh", "agentn.us.api5.cursor.sh", "agent.global.api5.cursor.sh", "agentn.global.api5.cursor.sh"},
+		// Trust covers the folder it starts in, which is always a new empty one.
+		args: []string{"--disable-auto-update", "--trust", "acp"}, login: []string{"--disable-auto-update", "login"},
 	},
 	"antigravity": {
 		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", binary: "agy",

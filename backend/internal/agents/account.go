@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func safeACPProfile(dir string) error {
 			return unavailable
 		}
 	}
-	for _, credential := range []string{".cursor/auth.json", antigravityAuth} {
+	for _, credential := range []string{".cursor/auth.json", ".copilot/config.json", antigravityAuth} {
 		if usesCLIAccount(dir) && filepath.Base(dir) == "antigravity" && credential == antigravityAuth {
 			continue // checkProfile already verified the exact mapped credential.
 		}
@@ -108,7 +109,7 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 	}
 	// Only this explicit, native-confirmed operation can invoke a browser.
 	// Provider-owned sign-in never inherits the developer's shell or tokens.
-	if !p.currentExecutable(ctx, exe) || safeACPProfile(dir) != nil {
+	if !p.currentExecutable(ctx, exe) || safeACPProfile(dir) != nil || p.id == "copilot" && keepCopilotLogin(dir) != nil {
 		return unavailable
 	}
 	args, env := p.prepare(exe, dir, p.login)
@@ -135,11 +136,11 @@ func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
 
 // Reuse the verified handshake when discovering a connected account's models.
 func (p providerSpec) probe(ctx context.Context, exe, dir string, inspect func(*acpSession, string)) error {
-	scratch, err := p.scratch(dir)
+	scratch, remove, err := p.scratch(dir)
 	if err != nil {
 		return unavailable
 	}
-	defer os.RemoveAll(scratch)
+	defer remove()
 	version := []string{"--version"}
 	if p.id == "cursor" {
 		version = []string{"--disable-auto-update", "--version"}
@@ -268,20 +269,23 @@ func (p providerSpec) loginState(dir string, now time.Time) string {
 	if safeACPProfile(dir) != nil {
 		return ""
 	}
-	login := ""
+	var login []string
 	switch p.id {
 	case "cursor":
 		auth := filepath.Join(dir, ".cursor/auth.json")
 		if usesCLIAccount(dir) {
 			auth, _, _ = cursorKeychain(dir)
 		}
-		login = fileStates(auth, filepath.Join(dir, ".cursor/cli-config.json"))
+		// Each start of a session also writes the settings, with new times.
+		login = []string{fileStates(auth), contentState(dir, ".cursor/cli-config.json", "authInfo")}
 	case "copilot":
-		login = fileStates(filepath.Join(dir, ".copilot/config.json"))
+		// Each start writes this file again, also one that only asks.
+		login = []string{contentState(dir, ".copilot/config.json", "")}
 	case "antigravity":
-		login, _ = agyGeneration(dir)
+		generation, _ := agyGeneration(dir)
+		login = []string{generation}
 	}
-	if login == "" {
+	if len(login) == 0 || slices.Contains(login, "") {
 		return ""
 	}
 	return fmt.Sprint(login, now.Unix()/300)
@@ -309,11 +313,11 @@ func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	scratch, err := p.scratch(dir)
+	scratch, remove, err := p.scratch(dir)
 	if err != nil {
 		return "", unavailable
 	}
-	defer os.RemoveAll(scratch)
+	defer remove()
 	var args []string
 	switch p.id {
 	case "cursor":
@@ -464,9 +468,22 @@ func parseCopilotStatus(data []byte) (string, error) {
 
 // Long temporary paths make Cursor fall back to a shared /tmp/.cursor
 // socket. A private short path keeps its socket inside the sandbox.
-func (p providerSpec) scratch(dir string) (string, error) {
-	if p.id == "cursor" {
-		return os.MkdirTemp("/private/tmp", "gr-acp-")
+func (p providerSpec) scratch(dir string) (path string, remove func(), err error) {
+	if p.id != "cursor" {
+		path, err = os.MkdirTemp(dir, "session-")
+		return path, func() { os.RemoveAll(path) }, err
 	}
-	return os.MkdirTemp(dir, "session-")
+	path, err = os.MkdirTemp("/private/tmp", "gr-acp-")
+	return path, func() {
+		os.RemoveAll(path)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return
+		}
+		defer root.Close()
+		// Cursor marks every folder it trusts. What else it keeps stays.
+		mark := ".cursor/projects/" + strings.ReplaceAll(path[1:], "/", "-")
+		root.Remove(mark + "/.workspace-trusted")
+		root.Remove(mark)
+	}, err
 }

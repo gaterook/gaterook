@@ -83,7 +83,7 @@ An agent can give parts of its work to subagents. They appear in **Details** bes
 | --- | --- | --- |
 | Codex | Name, steps, answer and result | Yes |
 | Claude Desktop | Description, steps, answer and result. A workflow of Ultracode is one entry with the steps of all its helpers | Yes |
-| Cursor | Task, steps, answer and result | No |
+| Cursor | Description, steps, answer and result | No |
 | Antigravity | Role, steps, answer and result | No |
 | GitHub Copilot | Description, steps, answer and result | No |
 
@@ -99,14 +99,17 @@ The app receives only the words of your request and your answer. It gets no proj
 
 - GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.
 - Codex and Antigravity can use their standard, owner-only CLI credential files through read-only links. The original CLI owns credential refresh. Cursor uses its default login Keychain through the system security helper, with workspace-specific configuration and project data. Claude Code and Copilot use verified workspace profiles.
+- Copilot CLI saves its sign-in in the system Keychain, which a workspace profile does not have. **Sign in** therefore sets the CLI to use a file in that profile. Like the sign-ins of Cursor and Antigravity in their workspace profiles, the file holds the token as plain text. Only your macOS user can read it, and GateRook does not use a profile whose file is open to others.
 - When Antigravity omits an email address, GateRook shows a short profile label. The signed CLI must return a successful authenticated usage report with a stable credential file generation. Replacing or updating that credential invalidates the binding and may require reconnecting and starting a new chat.
 
 ## Access and recovery
 
 - A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. A different app or account never resumes it. It needs your choice and starts its own session. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
-- Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and enumerate the private tool channel before a prompt is sent. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
+- Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and connect to the private tool channel before a prompt is sent. Antigravity and Copilot must also have listed its tools by then. Cursor lists them with each prompt. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
+- Cursor works only in a folder that it trusts. GateRook gives it this trust for the new empty folder in which each run starts, never for a project.
+- If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
-- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
+- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
 ## Let an agent use a site

@@ -23,7 +23,7 @@ type acpUpdate struct {
 	SubagentSessionID, Task, State string
 	Meta                           struct {
 		Copilot struct{ AgentID string } `json:"github.com/copilot"`
-		Cursor  struct{ AgentID string }
+		Cursor  struct{ AgentID, ToolCallID string }
 	} `json:"_meta"`
 }
 
@@ -92,7 +92,8 @@ func (s *acpSession) followCursor(session string, u acpUpdate) {
 		}
 		s.children.Store(u.SubagentSessionID, true)
 		team.acts(u.SubagentSessionID, handle)
-		team.start(handle, cmp.Or(u.Task, u.Name))
+		// The task itself is only the first line of what the subagent is told.
+		team.start(handle, cmp.Or(s.tasks[u.Meta.Cursor.ToolCallID], u.Task, u.Name))
 	case "subagent_state_update":
 		if state := cursorStates[u.State]; state != "" {
 			team.end(handle, state, "")
@@ -109,10 +110,17 @@ func (s *acpSession) followCursor(session string, u acpUpdate) {
 			team.goesOn(session)
 		}
 		var call struct {
-			ToolName string
-			Args     json.RawMessage
+			ToolName, Description string
+			Own                   string `json:"_toolName"`
+			Args                  json.RawMessage
 		}
-		if json.Unmarshal(u.RawInput, &call) == nil && call.ToolName != "" {
+		if json.Unmarshal(u.RawInput, &call) != nil {
+			return
+		}
+		if call.Own == "task" && len(s.tasks) < maxSubagents {
+			s.tasks[u.ToolCallID] = call.Description
+		}
+		if call.ToolName != "" {
 			team.opens(u.ToolCallID, call.ToolName, call.Args)
 		}
 	}

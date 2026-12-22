@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -70,8 +69,10 @@ type acpSession struct {
 	req     Request
 	emit    func(Event)
 	size    int
-	// Cursor's sessions of subagents and its to-do list.
+	// Cursor's sessions of subagents, the names of their tasks by the call that
+	// started them, and its to-do list.
 	children sync.Map
+	tasks    map[string]string
 	todos    []acpTodo
 	// Copilot's calls whose result isn't the end of the subagent they started.
 	apart   map[string]bool
@@ -101,7 +102,7 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 		in.Close()
 		return nil, unavailable
 	}
-	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}}
+	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}, tasks: map[string]string{}}
 	s.out.Buffer(make([]byte, 8192), 4<<20)
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
@@ -423,21 +424,21 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return active.Load() && ctx.Err() == nil && same() && active.Load() && ctx.Err() == nil
 	}
 	endpoint, port := "", 0
-	listed := make(chan struct{})
+	ready := make(chan struct{})
 	if req.Once {
-		close(listed)
+		close(ready)
 	} else {
 		bridge, local, err := openBridge(ctx, req, dirs)
 		if err != nil {
 			return err
 		}
-		endpoint, port, listed = bridge.endpoint(), local, bridge.listed
+		endpoint, port, ready = bridge.endpoint(), local, bridge.ready(p.id)
 	}
-	scratch, err := p.scratch(req.Profile)
+	scratch, remove, err := p.scratch(req.Profile)
 	if err != nil {
 		return unavailable
 	}
-	defer os.RemoveAll(scratch)
+	defer remove()
 	timer := time.AfterFunc(45*time.Second, cancel)
 	defer timer.Stop()
 	if !p.currentExecutable(ctx, exe) {
@@ -461,7 +462,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	select {
 	case <-ctx.Done():
 		return unavailable
-	case <-listed:
+	case <-ready:
 	}
 	if !timer.Stop() || !s.req.current() {
 		return accountChanged

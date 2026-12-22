@@ -376,6 +376,67 @@ func TestBrowserLoginDefaultOpenerAndPrivateOutput(t *testing.T) {
 	}
 }
 
+func TestCopilotKeepsItsSignInInItsProfile(t *testing.T) {
+	const name = ".copilot/settings.json"
+	write := func(path, text string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte(text), 0600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, before, model string }{
+		{"a new profile", "", ""},
+		{"other settings", `{"model":"made-up","storeTokenPlaintext":false}`, "made-up"},
+	} {
+		dir := temp(t)
+		if tc.before != "" {
+			write(filepath.Join(dir, name), tc.before)
+		}
+		if err := keepCopilotLogin(dir); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		var got struct {
+			Model               string
+			StoreTokenPlaintext bool
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || json.Unmarshal(b, &got) != nil || !got.StoreTokenPlaintext || got.Model != tc.model {
+			t.Error(tc.name, err, string(b))
+		}
+		folder, _ := os.Stat(filepath.Join(dir, ".copilot"))
+		file, _ := os.Stat(filepath.Join(dir, name))
+		if left, _ := os.ReadDir(filepath.Join(dir, ".copilot")); folder.Mode().Perm()&0077 != 0 || file.Mode().Perm() != 0600 || len(left) != 1 {
+			t.Error(tc.name, folder.Mode(), file.Mode(), left)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		prepare func(dir, elsewhere string) error
+	}{
+		{"unreadable settings", func(dir, _ string) error { return os.WriteFile(filepath.Join(dir, name), []byte("{"), 0600) }},
+		{"no object", func(dir, _ string) error { return os.WriteFile(filepath.Join(dir, name), []byte("null"), 0600) }},
+		{"a link in place of the settings", func(dir, elsewhere string) error {
+			return os.Symlink(filepath.Join(elsewhere, "other.json"), filepath.Join(dir, name))
+		}},
+		{"a link in place of the folder", func(dir, elsewhere string) error {
+			return errors.Join(os.Remove(filepath.Join(dir, ".copilot")), os.Symlink(elsewhere, filepath.Join(dir, ".copilot")))
+		}},
+	} {
+		dir, elsewhere := temp(t), temp(t)
+		write(filepath.Join(elsewhere, "other.json"), "{}")
+		if err := errors.Join(os.Mkdir(filepath.Join(dir, ".copilot"), 0700), tc.prepare(dir, elsewhere)); err != nil {
+			t.Fatal(err)
+		}
+		if err := keepCopilotLogin(dir); err == nil {
+			t.Error("accepted", tc.name)
+		}
+		other, _ := os.ReadFile(filepath.Join(elsewhere, "other.json"))
+		if left, _ := os.ReadDir(elsewhere); len(left) != 1 || string(other) != "{}" {
+			t.Error(tc.name, "changed something outside the profile", left)
+		}
+	}
+}
+
 func TestSignInAlreadyCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
