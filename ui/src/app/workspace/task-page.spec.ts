@@ -373,6 +373,55 @@ describe('Task page', () => {
     expect(get('#issue-panel [role="alert"]')).toBeNull();
   });
 
+  it.each([
+    ['signin', '#settings'],
+    ['token', undefined],
+  ])(
+    'waits for the end of a limit of an account with a %s and loads the task by itself',
+    async (method, settings) => {
+      const account = {
+        id: 'b',
+        provider: 'jira',
+        method,
+        host: 'example.atlassian.net',
+        account: 'demo',
+        scopes: ['PAY'],
+        checked: '2026-01-01T00:00:00Z',
+        pending: false,
+      };
+      let limited: { limited?: string } = {};
+      window.workspace!['integration.status'] = async () => ({
+        value: [{ ...account, ...limited }],
+      });
+      issue.mockImplementation(async () => {
+        limited = { limited: new Date(Date.now() + 20 * 60_000).toISOString() };
+        return { error: 'RATE_LIMITED' };
+      });
+      const { root, get, settled } = await open('#task/b.10001/issue');
+      await settled(() => expect(get('#ticket-limit')).toBeTruthy());
+      const note = get('#ticket-limit').textContent!.replace(/\s+/g, ' ');
+      expect(note).toMatch(/Jira limits requests until \d+:\d\d\s[AP]M\./);
+      expect(note).toContain(
+        'PAY-318 then loads by itself. Runs and their messages are still here.',
+      );
+      expect(note.includes('shares this limit')).toBe(!!settings);
+      expect(get('#ticket-limit a')?.getAttribute('href')).toBe(settings);
+      expect(get('#issue-panel [role="alert"]')).toBeNull();
+      expect(get('#issue-panel').getAttribute('aria-busy')).toBe('false');
+      // What the list knows stays on the page.
+      expect(get('#issue-panel .studio-facts').textContent).toContain('Story');
+      root.tickets.changed();
+      await settled(() => expect(root.tickets.busy()).toBe(false));
+      expect(issue).toHaveBeenCalledOnce();
+      limited = {};
+      issue.mockResolvedValue({ value: full });
+      root.tickets.changed();
+      await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));
+      expect(get('#ticket-limit')).toBeNull();
+      expect(issue).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('removes the text and the unsent comment as soon as the task is out of reach', async () => {
     snapshot.runs = [started('r1')];
     const { root, get, go, settled } = await open('#task/b.10001/issue');

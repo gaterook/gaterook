@@ -54,28 +54,28 @@ type PullRef struct {
 // PreviewPull resolves the current GitHub binding and the base SHA if omitted.
 // Number and URL identify an existing open PR for this exact pair of refs.
 func PreviewPull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).pull(bindings, target, false)
+	return live(ctx).pull(bindings, target, false)
 }
 
 // CreatePull is called only after desktop confirmation. It requires the binding
 // and both commit IDs from the preview. Never replay an uncertain POST.
 func CreatePull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).pull(bindings, target, true)
+	return live(ctx).pull(bindings, target, true)
 }
 
 // ReadPull returns what GitHub has now.
 func ReadPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).readPull(bindings, ref)
+	return live(ctx).readPull(bindings, ref)
 }
 
 // MergePull and DraftPull are called only after desktop confirmation. They act
 // on the confirmed commit alone. Never replay an uncertain answer.
 func MergePull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).mergePull(bindings, ref)
+	return live(ctx).mergePull(bindings, ref)
 }
 
 func DraftPull(ctx context.Context, bindings []Binding, ref PullRef) (PullPreview, error) {
-	return (&client{ctx: ctx, transport: direct}).draftPull(bindings, ref)
+	return live(ctx).draftPull(bindings, ref)
 }
 
 var (

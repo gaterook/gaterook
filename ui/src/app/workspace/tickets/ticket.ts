@@ -29,7 +29,18 @@ import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
 import { initials, personTone } from './ticket-icons';
-import { Comment, Issue, TicketsStore, failure, hasError, lostAccess } from './tickets-store';
+import { SHARED } from './source-notes';
+import {
+  Comment,
+  Issue,
+  TicketsStore,
+  failure,
+  grantOf,
+  hasError,
+  limitText,
+  lostAccess,
+  sharesLimit,
+} from './tickets-store';
 
 const unavailable = 'This ticket is no longer available.';
 const known = {
@@ -106,7 +117,23 @@ export class Ticket {
   readonly failed = signal('');
   readonly gone = signal('');
   readonly change = computed(() => this.store.change(this.ticketId()));
-  readonly loading = computed(() => !this.fresh() && !this.failed() && !this.gone());
+  private readonly binding = computed(() => this.store.binding(this.ticketId()), {
+    // Another check of the same account gives no reason to read the ticket again. The end of a limit does.
+    equal: (a, b) =>
+      a === b || (!!a && !!b && a.limited === b.limited && grantOf(a) === grantOf(b)),
+  });
+  /** Says until when the ticket system refuses to send the ticket. */
+  readonly limit = computed(() => {
+    const binding = this.binding();
+    return binding && !this.fresh() && !this.gone() ? limitText(binding) : '';
+  });
+  readonly shared = computed(() => {
+    const binding = this.binding();
+    return binding && sharesLimit(binding) ? SHARED : '';
+  });
+  readonly loading = computed(
+    () => !this.fresh() && !this.failed() && !this.gone() && !this.limit(),
+  );
 
   /** The most recent facts. A task list row is newer than a ticket from an earlier visit. */
   readonly head = computed(() => {
@@ -149,7 +176,7 @@ export class Ticket {
   constructor() {
     effect(() => {
       const id = this.ticketId();
-      const binding = this.store.bindings().find((b) => id.startsWith(b.id + '.'));
+      const binding = this.binding();
       const lost = binding ? this.store.denied().includes(binding.id) : this.store.ready();
       untracked(() => {
         if (id !== this.current || lost) {
@@ -160,7 +187,8 @@ export class Ticket {
           this.reset();
         }
         if (lost) this.gone.set(unavailable);
-        else if (binding) void this.read();
+        // The ticket comes as soon as the limit ends.
+        else if (binding && !binding.limited) void this.read();
       });
     });
     effect(() => {
@@ -201,11 +229,12 @@ export class Ticket {
     this.reset();
     return this.read();
   }
-  private async read() {
+  private async read(latest = false) {
     const read = ++this.reads;
     const id = this.ticketId();
+    this.failed.set('');
     try {
-      const issue = await this.store.load(id);
+      const issue = await this.store.load(id, latest);
       if (read !== this.reads) return;
       this.store.keep(issue);
       this.failed.set('');
@@ -224,7 +253,7 @@ export class Ticket {
   }
   /** Reads a ticket that may have left the screen since its change was sent. */
   private async latest(id: string) {
-    const issue = await this.store.load(id);
+    const issue = await this.store.load(id, true);
     this.store.keep(issue);
     this.show(id);
     return issue;
@@ -462,9 +491,13 @@ export class Ticket {
       this.show(id);
       return true;
     } catch (e) {
+      if (hasError(e, 'RATE_LIMITED')) await this.store.check();
+      const binding = this.store.binding(id);
       const error = hasError(e, 'STALE')
         ? 'This ticket changed while you were working. Review it and try again.'
-        : failure(e);
+        : hasError(e, 'RATE_LIMITED') && binding?.limited
+          ? limitText(binding) + ' Nothing was changed. Try again then.'
+          : failure(e);
       this.store.mark(id, { error, unknown: hasError(e, 'OUTCOME_UNKNOWN') });
       // An account that may not change a ticket can often still read it.
       if (lostAccess(e)) await this.check(id);
@@ -474,9 +507,9 @@ export class Ticket {
     }
   }
   private async check(id: string) {
-    if (id === this.ticketId()) return this.read();
+    if (id === this.ticketId()) return this.read(true);
     try {
-      this.store.keep(await this.store.load(id));
+      this.store.keep(await this.store.load(id, true));
     } catch (e) {
       if (lostAccess(e)) this.store.forget((other) => other === id);
     }

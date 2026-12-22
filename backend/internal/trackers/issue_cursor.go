@@ -8,12 +8,13 @@ import (
 )
 
 // A renderer gets a random handle, never a provider token or a request path.
-// Only keep positions in memory. Every use still verifies the account and
-// checks the project or repository against the current grant.
+// Only keep positions in memory. Every use still checks the account and the
+// project or repository against the current grant.
 type issuePosition struct {
 	scope, page int
 	token       string
-	first       string // first undelivered issue if the response split a provider page
+	first       string    // first undelivered issue if the response split a provider page
+	since       time.Time // only what GitHub updated after it, never part of a handle
 }
 
 type issueCursor struct {
@@ -37,8 +38,10 @@ func (b Binding) issueGrant() ([32]byte, error) {
 	return sha256.Sum256(identity), nil
 }
 
+// A list stays open for a working day. Starting it again would cost a whole
+// read of everything that was loaded.
 func (at issuePosition) save(grant [32]byte) string {
-	cursor := issueCursor{nonce(), grant, time.Now().Add(15 * time.Minute), at}
+	cursor := issueCursor{nonce(), grant, time.Now().Add(24 * time.Hour), at}
 	cursors.Lock()
 	defer cursors.Unlock()
 	cursors.entries[cursors.next] = cursor
@@ -58,4 +61,20 @@ func resumeIssues(handle string, grant [32]byte) (issuePosition, error) {
 		}
 	}
 	return issuePosition{}, stale
+}
+
+// keepCursors carries the positions over to the same account with a new token.
+func keepCursors(from, to Binding) {
+	old, err := from.issueGrant()
+	grant, failed := to.issueGrant()
+	if err != nil || failed != nil {
+		return
+	}
+	cursors.Lock()
+	defer cursors.Unlock()
+	for i := range cursors.entries {
+		if c := &cursors.entries[i]; c.handle != "" && c.grant == old {
+			c.grant = grant
+		}
+	}
 }

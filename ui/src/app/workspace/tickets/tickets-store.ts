@@ -1,3 +1,4 @@
+import { formatDate } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import type { Token } from 'marked';
 import { request } from '../client';
@@ -33,6 +34,8 @@ export interface Binding {
   method?: 'signin' | 'token';
   scopeNames?: Record<string, string>;
   truncated?: boolean;
+  /** When the ticket system accepts requests again, as long as it refuses them. */
+  limited?: string;
 }
 /** An account as its ticket system writes it. */
 export const accountName = ({ provider, account }: Pick<Binding, 'provider' | 'account'>) =>
@@ -94,10 +97,18 @@ interface SourceState {
   binding: Binding;
   page?: Page;
   batches?: number;
+  /** When the list was last brought up to date. */
   checked?: Date;
+  /** When all of it was last asked for, and how many of these reads failed in a row. */
+  asked?: number;
+  failures?: number;
+  /** The ticket system could not tell what has changed since the last read. */
+  lost?: boolean;
   error?: string;
   denied?: boolean;
 }
+/** What a read asks for: only what has changed, the loaded part again, or one batch more. */
+type Extent = 'changes' | 'loaded' | 'more';
 interface Draft {
   comment: string;
   /** `theirs` is what somebody else has made of the comment in the meantime. */
@@ -129,6 +140,84 @@ export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED',
 /** Enough for a day's work without holding a whole tracker in memory. */
 const OPENED_TICKETS = 40;
 
+const MINUTE = 60_000;
+/**
+ * Jira gives everybody who signs in to GateRook one common quota and counts each ticket of an answer. So an open
+ * window asks only for what has changed, and reads a whole list again just as often as it has to.
+ */
+const EVERY = 2 * MINUTE;
+/** A person who comes back sees the latest state, unless it was read a moment ago. */
+export const RECENT = MINUTE / 2;
+/** A list that could not be completed or followed is read again after this time. */
+const REPEAT = 15 * MINUTE;
+/** Nothing tells about a deleted ticket, so a list does not live on changes alone. */
+const WHOLE = 6 * 60 * MINUTE;
+/** The search of Jira can be a few minutes behind a change that is already in the list. */
+const LAG = 5 * MINUTE;
+
+/** A clock that was set back must not stop the reads. */
+const since = (at: number) => Math.abs(Date.now() - at);
+const same = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((item, index) => item === b[index]);
+/** What an account may read. It stays the same when the account is checked again or limited for a while. */
+export const grantOf = ({ checked, limited, ...grant }: Binding) => JSON.stringify(grant);
+/** Says until when a ticket system refuses requests. A minute that has only begun counts in full. */
+export function limitText({ provider, limited }: Binding) {
+  if (!limited) return '';
+  const end = Math.ceil(Date.parse(limited) / MINUTE) * MINUTE;
+  const system = provider === 'jira' ? 'Jira' : 'GitHub';
+  return `${system} limits requests until ${formatDate(end, 'shortTime', 'en-US')}.`;
+}
+/** Everybody who signs in to Jira through GateRook uses up the same hourly limit. A token has none. */
+export const sharesLimit = ({ provider, method }: Pick<Binding, 'provider' | 'method'>) =>
+  provider === 'jira' && method === 'signin';
+/** A ticket keeps this part of its id in another project. */
+const ticketOf = ({ id }: Issue) => id.split('.')[2] ?? id;
+const time = ({ revision }: Issue) => Date.parse(revision) || 0;
+/** The lists hold neither long texts nor what only the page of a ticket shows. */
+const rowOf = ({
+  description,
+  rich,
+  comments,
+  transitions,
+  points,
+  due,
+  fixVersions,
+  milestone,
+  incomplete,
+  ...row
+}: Issue): Issue => row;
+
+/** A sprint starts and ends without a change of its tickets, so what one of them says is true for all. */
+function sprintsOf(rows: Iterable<Issue>, latest: readonly Issue[]) {
+  const sprints = new Map(latest.flatMap((i) => i.sprints ?? []).map((s) => [s.id, s]));
+  const current = (s: Sprint) => {
+    const now = sprints.get(s.id);
+    return now && JSON.stringify(now) !== JSON.stringify(s) ? now : s;
+  };
+  return [...rows].map((row) => {
+    const next = row.sprints?.map(current);
+    return next && !same(next, row.sprints!) ? { ...row, sprints: next } : row;
+  });
+}
+
+/**
+ * Puts rows into a list. Each ticket is there once, in its latest version, and in the order that the ticket systems
+ * use: one project after the other, the last change first.
+ */
+function merge(old: readonly Issue[], rows: readonly Issue[], { scopes }: Binding): Issue[] {
+  const all = new Map(old.map((i) => [ticketOf(i), i]));
+  for (const row of rows) {
+    const known = all.get(ticketOf(row));
+    if (known && (time(known) > time(row) || JSON.stringify(known) === JSON.stringify(row)))
+      continue;
+    all.set(ticketOf(row), row);
+  }
+  return sprintsOf(all.values(), rows).sort(
+    (a, b) => scopes.indexOf(a.scope) - scopes.indexOf(b.scope) || time(b) - time(a),
+  );
+}
+
 /** No issues, account details or drafts go to browser storage. The backend owns the binding. */
 @Injectable({ providedIn: 'root' })
 export class TicketsStore {
@@ -136,20 +225,24 @@ export class TicketsStore {
   readonly bindings = signal<Binding[]>([]);
   readonly preferred = signal<Provider>('jira');
   readonly pending = signal<Binding[]>([]);
-  readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []));
+  readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []), {
+    equal: same,
+  });
   private readonly listed = computed(() => new Map(this.issues().map((i) => [i.id, i])));
   readonly more = computed(() =>
     this.sources()
       .filter((s) => s.page?.next)
       .map((s) => s.binding),
   );
-  readonly warnings = computed(() => this.sources().filter((s) => s.error || s.page?.partial));
+  readonly warnings = computed(() =>
+    this.sources().filter((s) => s.error || s.page?.partial || s.binding.limited),
+  );
   readonly denied = computed(
     () =>
       this.sources()
         .filter((s) => s.denied)
         .map((s) => s.binding.id),
-    { equal: (a, b) => a.length === b.length && a.every((id, index) => b[index] === id) },
+    { equal: same },
   );
   readonly busy = signal(false);
   readonly ready = signal(false);
@@ -161,23 +254,29 @@ export class TicketsStore {
   private readonly changes = signal<ReadonlyMap<string, Change>>(new Map());
   /** How many changes of a ticket were saved. */
   private readonly versions = new Map<string, number>();
+  /** Several parts of the page can ask for the same ticket at once. */
+  private readonly loads = new Map<string, Promise<Issue>>();
   private epoch = 0;
   private dirty = false;
+  /** When the lists were last asked for. */
+  private asked = 0;
+  private wake = 0;
 
-  /** A successful mutation needs a new page even if an older refresh was in flight. */
+  /** Something has changed the connections or tickets, even if an older read is still in flight. */
   changed() {
     if (this.busy()) this.dirty = true;
-    else void this.refresh();
+    else void this.renew();
   }
 
   constructor() {
     const active = () => {
-      if (!document.hidden && this.bindings().length) void this.refresh();
+      if (!document.hidden && this.bindings().length) void this.renew(RECENT);
     };
-    const id = window.setInterval(active, 30_000);
+    const id = window.setInterval(active, EVERY);
     window.addEventListener('focus', active);
     inject(DestroyRef).onDestroy(() => {
       window.clearInterval(id);
+      window.clearTimeout(this.wake);
       window.removeEventListener('focus', active);
       this.epoch++;
     });
@@ -190,13 +289,29 @@ export class TicketsStore {
       this.sources.update((rows) =>
         active.map((binding) => {
           const old = rows.find((s) => s.binding.id === binding.id);
-          return old && JSON.stringify(old.binding) === JSON.stringify(binding) ? old : { binding };
+          if (!old || grantOf(old.binding) !== grantOf(binding)) return { binding };
+          // Somebody has just connected it again, so nothing has to wait any longer.
+          const failures = old.binding.checked === binding.checked ? old.failures : 0;
+          return { ...old, binding, failures };
         }),
       );
     }
     this.pending.set(bindings.filter((b) => b.pending));
     this.forget((id) => !active.some((b) => id.startsWith(b.id + '.')));
     this.ready.set(true);
+    this.resume(active);
+  }
+  /** Goes on as soon as a ticket system accepts requests again. */
+  private resume(bindings: Binding[]) {
+    window.clearTimeout(this.wake);
+    const ends = bindings.flatMap((b) => (b.limited ? Date.parse(b.limited) : []));
+    if (!ends.length) return;
+    this.wake = window.setTimeout(
+      () => {
+        if (!document.hidden) this.changed();
+      },
+      Math.max(0, Math.min(...ends) - Date.now()) + 1000,
+    );
   }
 
   async configure(method: string, input: object, current = () => true) {
@@ -206,83 +321,55 @@ export class TicketsStore {
     this.busy.set(false);
     this.error.set('');
     this.accept(bindings);
-    if (method !== 'integration.begin') void this.refresh();
+    if (method !== 'integration.begin') void this.renew();
   }
 
-  refresh(only?: string) {
-    return this.sync(only, false);
+  /** Reads the loaded lists again from their start. */
+  refresh() {
+    return this.sync(undefined, 'loaded');
   }
-
+  /** Brings the lists up to date, unless that happened less than `age` ago. */
+  async renew(age = 0) {
+    if (since(this.asked) >= age) await this.sync(undefined, 'changes');
+  }
+  /** Tries again what has failed. A list that is complete needs only its changes for that. */
+  retry(id: string) {
+    const source = this.sources().find((s) => s.binding.id === id);
+    const whole = !source?.page || source.page.partial || source.failures || source.lost;
+    return this.sync(id, whole ? 'loaded' : 'changes');
+  }
   async loadMore(id: string) {
-    if (this.more().some((b) => b.id === id)) await this.sync(id, true);
+    if (this.more().some((b) => b.id === id)) await this.sync(id, 'more');
   }
 
-  /** Refresh only the batches already requested. Publish them together with their new cursor. */
-  private async read(source: SourceState, append: boolean, epoch: number) {
-    const { binding } = source;
-    const previous = append ? source.page : undefined;
-    const issues = new Map(previous?.issues.map((i) => [i.id, i]));
-    let partial = previous?.partial ?? false;
-    let next = previous?.next;
-    let batches = previous ? (source.batches ?? 1) : 0;
-    const limit = previous ? batches + 1 : (source.batches ?? 1);
-    do {
-      const page = await request<Page>('issue.list', {
-        id: binding.id,
-        ...(next ? { cursor: next } : {}),
-      });
-      if (epoch !== this.epoch) return;
-      for (const issue of page.issues) {
-        if (!issues.has(issue.id)) issues.set(issue.id, issue);
-      }
-      batches++;
-      partial ||= page.partial;
-      if (next && next === page.next) {
-        partial = true;
-        next = undefined;
-        break;
-      }
-      next = page.next;
-    } while (next && batches < limit);
-    return {
-      binding,
-      page: { issues: [...issues.values()], partial, next },
-      batches,
-      checked: previous ? source.checked : new Date(),
-    };
+  /** What to ask a ticket system for now. Nothing comes of a request that it is going to refuse. */
+  private due(source: SourceState, wanted: Extent): Extent | undefined {
+    const { binding, page, asked = 0, failures = 0, lost } = source;
+    if (binding.limited) return undefined;
+    if (wanted !== 'changes') return page ? wanted : 'loaded';
+    const age = since(asked);
+    if (!page) {
+      const pause = failures && Math.min(REPEAT, 2 ** (failures - 1) * MINUTE);
+      return age >= pause ? 'loaded' : undefined;
+    }
+    if (age >= (page.partial || failures || lost ? REPEAT : WHOLE)) return 'loaded';
+    return lost ? undefined : 'changes';
   }
 
-  private async sync(only: string | undefined, append: boolean) {
+  private async sync(only: string | undefined, wanted: Extent) {
     if (this.busy()) return;
     const epoch = ++this.epoch;
+    if (!only) this.asked = Date.now();
     this.busy.set(true);
     this.error.set('');
     try {
       const current = await request<Binding[]>('integration.status');
       if (epoch !== this.epoch) return;
       this.accept(current);
-      for (const old of this.sources()) {
-        const { binding } = old;
+      for (const { binding } of this.sources()) {
         if (only && only !== binding.id) continue;
-        let result: SourceState;
-        try {
-          const snapshot = await this.read(old, append, epoch);
-          if (!snapshot) return;
-          result = snapshot;
-        } catch (e) {
-          if (epoch !== this.epoch) return;
-          // Keep summaries only for a transient failure while the profile remains unlocked.
-          const retryable =
-            hasError(e, 'UNAVAILABLE', 'RATE_LIMITED') &&
-            !!old.checked &&
-            Date.now() - old.checked.getTime() < 120_000;
-          const denied = lostAccess(e);
-          if (denied) this.forget((id) => id.startsWith(binding.id + '.'));
-          result = { ...(retryable ? old : {}), binding, error: failure(e), denied };
-          if (hasError(e, 'STALE')) result.batches = old.batches;
-        }
+        await this.read(binding.id, wanted, epoch);
         if (epoch !== this.epoch) return;
-        this.sources.update((rows) => rows.map((s) => (s.binding.id === binding.id ? result : s)));
       }
     } catch (e) {
       if (epoch === this.epoch) {
@@ -294,26 +381,167 @@ export class TicketsStore {
         this.busy.set(false);
         if (this.dirty) {
           this.dirty = false;
-          void this.refresh();
+          void this.renew();
         }
       }
     }
   }
 
-  async load(id: string): Promise<Issue> {
+  /** The list can have changed while an answer was on its way, so the answer goes into what is there now. */
+  private publish(id: string, change: (now: SourceState) => SourceState) {
+    this.sources.update((rows) => rows.map((s) => (s.binding.id === id ? change(s) : s)));
+  }
+
+  private async read(id: string, wanted: Extent, epoch: number, depth?: number): Promise<void> {
+    const source = this.sources().find((s) => s.binding.id === id);
+    const extent = source && this.due(source, wanted);
+    if (!source || !extent) return;
+    const started = Date.now();
+    try {
+      if (extent === 'changes') {
+        const { issues } = await request<Page>('issue.list', {
+          id,
+          since: source.checked!.toISOString(),
+        });
+        if (epoch !== this.epoch) return;
+        this.publish(id, (now) => ({
+          ...this.put(now, issues),
+          checked: new Date(started),
+          error: undefined,
+        }));
+        return;
+      }
+      const more = extent === 'more' ? source.page : undefined;
+      const answer = await this.batches(source, more, depth ?? source.batches ?? 1, epoch);
+      if (!answer) return;
+      const { issues, partial, next, batches } = answer;
+      this.publish(id, (now) => {
+        const { page, binding } = now;
+        if (more) {
+          const rows = merge(page?.issues ?? [], issues, binding);
+          return { ...now, page: { issues: rows, partial, next }, batches, error: undefined };
+        }
+        // Jira finds a change a little later than this list, which can have it already.
+        const newer = page?.issues.filter((i) => time(i) > started - LAG) ?? [];
+        const rows = merge(newer, issues, binding);
+        const checked = new Date(started);
+        return { binding, page: { issues: rows, partial, next }, batches, checked, asked: started };
+      });
+    } catch (e) {
+      if (epoch !== this.epoch) return;
+      await this.fail(source, extent, e, epoch);
+    }
+  }
+
+  /** Reads one more batch, or everything that was loaded before from its start. */
+  private async batches(
+    { binding: { id }, batches: loaded = 1 }: SourceState,
+    more: Page | undefined,
+    depth: number,
+    epoch: number,
+  ) {
+    const issues: Issue[] = [];
+    let partial = more?.partial ?? false;
+    let next = more?.next;
+    let batches = more ? loaded : 0;
+    const limit = more ? loaded + 1 : depth;
+    do {
+      const page = await request<Page>('issue.list', { id, ...(next ? { cursor: next } : {}) });
+      if (epoch !== this.epoch) return undefined;
+      issues.push(...page.issues);
+      batches++;
+      partial ||= page.partial;
+      if (next && next === page.next) {
+        partial = true;
+        next = undefined;
+        break;
+      }
+      next = page.next;
+    } while (next && batches < limit);
+    return { issues, partial, next, batches };
+  }
+
+  /** Only lost access takes a list away. Anything else leaves what was read before, with its time. */
+  private async fail(
+    source: SourceState,
+    extent: Extent,
+    e: unknown,
+    epoch: number,
+  ): Promise<void> {
+    const { id } = source.binding;
+    if (hasError(e, 'STALE') && extent === 'more')
+      // The next batch has no place to start from any more.
+      return this.read(id, 'loaded', epoch, (source.batches ?? 1) + 1);
+    if (hasError(e, 'STALE') && extent === 'changes') {
+      this.publish(id, (now) => ({ ...now, lost: true }));
+      return this.read(id, 'changes', epoch);
+    }
+    if (hasError(e, 'RATE_LIMITED')) {
+      await this.check();
+      if (epoch !== this.epoch || this.bindings().some((b) => b.id === id && b.limited)) return;
+    }
+    const denied = lostAccess(e);
+    if (denied) this.forget((ticket) => ticket.startsWith(id + '.'));
+    this.publish(id, (now) => {
+      const state = { ...(denied ? { binding: now.binding } : now), error: failure(e), denied };
+      if (!denied && extent !== 'loaded') return state;
+      return { ...state, asked: Date.now(), failures: (now.failures ?? 0) + 1 };
+    });
+  }
+
+  /** Learns how long a ticket system refuses requests. That takes no request. */
+  async check() {
+    const { epoch } = this;
+    try {
+      const current = await request<Binding[]>('integration.status');
+      if (epoch === this.epoch) this.accept(current);
+    } catch {
+      // The next read of the lists says what is wrong.
+    }
+  }
+
+  private put(source: SourceState, rows: readonly Issue[]): SourceState {
+    const { page, binding } = source;
+    if (!page) return source;
+    const issues = merge(page.issues, rows, binding);
+    return same(issues, page.issues) ? source : { ...source, page: { ...page, issues } };
+  }
+  /** Shows the latest version of a ticket in the lists without asking for it again. */
+  private list(issue: Issue) {
+    const id = this.binding(issue.id)?.id;
+    if (id) this.publish(id, (now) => this.put(now, [rowOf(issue)]));
+  }
+
+  /** Reads a ticket. `latest` never joins a read that began before something changed. */
+  load(id: string, latest = false): Promise<Issue> {
+    const running = !latest && this.loads.get(id);
+    if (running) return running;
+    const load = this.ask(id).finally(() => {
+      if (this.loads.get(id) === load) this.loads.delete(id);
+    });
+    this.loads.set(id, load);
+    return load;
+  }
+  private async ask(id: string): Promise<Issue> {
     const version = this.versions.get(id);
-    const issue = await request<Issue>('issue.get', { id });
+    let issue: Issue;
+    try {
+      issue = await request<Issue>('issue.get', { id });
+    } catch (e) {
+      if (hasError(e, 'RATE_LIMITED')) await this.check();
+      throw e;
+    }
     if (!this.visible(issue))
       throw Object.assign(new Error('This ticket is no longer available.'), { code: 'DENIED' });
     // An answer from before a change that was saved in the meantime is out of date.
-    if (version !== this.versions.get(id)) return this.detail(id) ?? this.load(id);
+    if (version !== this.versions.get(id)) return this.detail(id) ?? this.ask(id);
     return issue;
   }
-  /** Keeps what a change has made of a ticket. The lists need a new page after it. */
+  /** Keeps what a change has made of a ticket, or a new one. The lists show it at once. */
   saved(issue: Issue) {
     this.versions.set(issue.id, (this.versions.get(issue.id) ?? 0) + 1);
+    this.list(issue);
     this.keep(issue);
-    this.changed();
   }
   change(id: string) {
     return this.changes().get(id) ?? settled;
@@ -335,6 +563,7 @@ export class TicketsStore {
     const rows = [...this.opened()].filter(([id]) => id !== issue.id);
     rows.push([issue.id, issue]);
     this.opened.set(new Map(rows.slice(-OPENED_TICKETS)));
+    if (this.listed().has(issue.id)) this.list(issue);
   }
   /** Removes private text together with access to it. */
   forget(gone: (id: string) => boolean) {
@@ -343,6 +572,15 @@ export class TicketsStore {
       [...rows.keys()].some(gone) ? new Map([...rows].filter(([id]) => !gone(id))) : rows;
     this.opened.update(without);
     this.changes.update(without);
+    if (this.issues().some((i) => gone(i.id)))
+      this.sources.update((rows) =>
+        rows.map((s) => {
+          const issues = s.page?.issues.filter((i) => !gone(i.id));
+          return s.page && issues!.length < s.page.issues.length
+            ? { ...s, page: { ...s.page, issues: issues! } }
+            : s;
+        }),
+      );
   }
 
   visible(issue: Issue) {

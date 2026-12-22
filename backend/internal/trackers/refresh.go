@@ -12,10 +12,10 @@ import (
 // compare-and-swap a changed slice before use, even when an error accompanies
 // it. A rotation with a lost or unverified result retires the old tokens.
 func Refresh(ctx context.Context, bindings []Binding, id string) (bool, error) {
-	return refresh(ctx, bindings, id, direct)
+	return refresh(ctx, bindings, id, direct, &shared)
 }
 
-func refresh(ctx context.Context, bindings []Binding, id string, transport http.RoundTripper) (bool, error) {
+func refresh(ctx context.Context, bindings []Binding, id string, transport http.RoundTripper, session *memory) (bool, error) {
 	parts := strings.Split(id, ".")
 	if id == "" || len(parts) != 1 && (len(parts) != 4 || !number.MatchString(parts[1]) ||
 		!number.MatchString(parts[2]) || !number.MatchString(parts[3])) {
@@ -51,6 +51,10 @@ func refresh(ctx context.Context, bindings []Binding, id string, transport http.
 	if ctx.Err() != nil {
 		return false, contextFailure(ctx, cancelled)
 	}
+	if !session.pausedUntil(b).IsZero() {
+		// Jira would not let the new token be verified now.
+		return false, rateLimited
+	}
 	next, err := exchange(ctx, "jira", grantRequest{GrantType: "refresh_token", RefreshToken: b.RefreshToken}, transport)
 	if err == rateLimited {
 		return false, err
@@ -62,18 +66,25 @@ func refresh(ctx context.Context, bindings []Binding, id string, transport http.
 		return true, err
 	}
 	b.Token, b.RefreshToken, b.ExpiresAt = next.Token, next.RefreshToken, next.ExpiresAt
-	c := client{ctx: ctx, transport: transport, Binding: b}
-	if err := c.verify(); err != nil {
-		return true, err
-	}
+	c := client{ctx: ctx, transport: transport, Binding: b, memory: session}
+	err = c.verify()
 	for _, scope := range b.Scopes {
-		if err := c.selectScope(scope, false); err != nil {
-			return true, err
+		if err == nil {
+			err = c.selectScope(scope, false)
 		}
+	}
+	if err == rateLimited {
+		// A limit says nothing about the account, so it must not end the
+		// sign-in. Every use verifies a token that was not verified before.
+		bindings[index] = b
+	}
+	if err != nil {
+		return true, err
 	}
 	if ctx.Err() != nil || !time.Now().Before(c.ExpiresAt) {
 		return true, contextFailure(ctx, expired)
 	}
+	keepCursors(bindings[index], c.Binding)
 	bindings[index] = c.Binding
 	return true, nil
 }
