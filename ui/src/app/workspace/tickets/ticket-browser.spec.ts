@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../../kit/announcer';
 import { workspaceIcons } from '../icons';
 import { TicketSettings } from './ticket-settings';
 import type { Binding } from './tickets-store';
@@ -121,6 +122,47 @@ describe('Browser access to ticket systems', () => {
     expect(component.current).toBeUndefined();
     expect(cancel).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ['a first connection', [], jira, 'review', 'Jira Cloud connected'],
+    [
+      'another token',
+      [github],
+      { ...github, id: 'new', pending: true },
+      'review',
+      'GitHub token replaced',
+    ],
+    [
+      'a sign-in instead of a token',
+      [github],
+      { ...github, id: 'new', pending: true, method: 'signin' },
+      'review',
+      'GitHub Issues connected',
+    ],
+    ['another selection', [github], github, 'review', 'GitHub repositories updated'],
+    ['the end of a connection', [github], github, 'disconnect', 'GitHub Issues disconnected'],
+  ] as const)(
+    'tells a person who cannot see the page about %s',
+    async (_what, before, binding, mode, news) => {
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      let reply: object = { error: 'UNAVAILABLE' };
+      const answer = async () => reply as { value: Binding[] };
+      window.workspace!['integration.status'] = async () => ({ value: before });
+      window.workspace!['integration.result'] = answer;
+      window.workspace!['integration.disconnect'] = answer;
+      const { component } = await setup();
+      component.open(binding.provider, mode, binding);
+      component.selectedScopes = [...binding.scopes];
+      await component.confirm();
+      expect(component.error()).toBeTruthy();
+      expect(say).not.toHaveBeenCalled();
+      reply = { value: [] };
+      await component.confirm();
+      // The region that is read out sits outside the closed window.
+      expect(component.dialog().isOpen()).toBe(false);
+      expect(say).toHaveBeenCalledExactlyOnceWith(news);
+    },
+  );
 
   it('withdraws a browser login if navigation destroys the settings view', async () => {
     const cancel = vi.fn(async () => ({ value: [github] }));

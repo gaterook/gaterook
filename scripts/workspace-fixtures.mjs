@@ -171,6 +171,38 @@ const views = {
     press: /^Run usage/,
     opens: "dialog[open] .studio-usage-windows",
   },
+  // The kit's sample apps: some are connected, some have a second account.
+  "apps-populated": {
+    route: "settings/apps",
+    query: "",
+    ready: "[data-ai-app]",
+    sample: true,
+  },
+  "browser-settings-populated": {
+    route: "settings/browser",
+    query: "",
+    ready: "#web-settings",
+  },
+  "grai-populated": {
+    route: "settings/grai",
+    query: "",
+    ready: "#preferences .gw-status--success",
+  },
+  "index-populated": {
+    route: "settings/grai",
+    query: "",
+    ready: "#preferences .gw-status--success",
+    press: /^Manage/,
+    opens: "dialog[open] .gw-kv",
+  },
+  "disconnect-populated": {
+    route: "settings/apps",
+    query: "",
+    ready: "[data-ai-app]",
+    sample: true,
+    press: "Disconnect Codex",
+    opens: "dialog[open] .gw-btn--primary",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
@@ -579,6 +611,7 @@ function install({
   threads,
   changes,
   connected,
+  sample,
   waiting,
   launch,
   profile,
@@ -668,8 +701,28 @@ function install({
     cursor: ["Composer 2"],
     copilot: ["GPT-5.5"],
   };
+  // The same accounts and connections as in the kit's list of apps.
+  const accounts = sample && {
+    "claude-desktop": { account: "Personal", connected: true },
+    codex: { account: "Work", connected: true, local: true },
+    antigravity: { account: "Work", connected: false, local: true },
+    cursor: { account: "Work", connected: true },
+    copilot: { account: "Work", connected: false },
+  };
+  // Only an app that uses the account of this computer offers a separate sign-in.
+  const row = (id, name) => {
+    const app = { id, name, installed: true, runner: "1.0.0" };
+    app.desktop = id !== "codex";
+    const alternate = { ...app, ready: false, canSignIn: true };
+    return { ...accounts[id], ...(accounts[id].local ? { alternate } : {}) };
+  };
   if (connected) {
-    state.connected = Object.fromEntries(ids.map((id) => [id, true]));
+    state.connected = Object.fromEntries(
+      ids.map((id) => [id, accounts ? accounts[id].connected : true]),
+    );
+    state.indexed = Object.fromEntries(
+      Object.keys(state.folders).map((id) => [id, true]),
+    );
     // The settings of the last chat, which a first run on a task starts with.
     state.drafts.launch = {
       text: "",
@@ -797,6 +850,7 @@ function install({
               modelsCheckedAt: Date.now(),
             }
           : {}),
+        ...(accounts ? row(ids[i], name) : {}),
       })),
     ),
     // The kit's list starts with everyone's tasks.
@@ -987,6 +1041,7 @@ export async function openPopulated(
   await app.addInitScript(install, {
     ...data,
     connected,
+    sample: view.sample,
     waiting,
     launch,
     profile: view.profile,
@@ -1015,6 +1070,7 @@ export async function openPopulated(
       [reference, app].map(async (page) => {
         await page
           .getByRole("button", { name: view.press, exact: true })
+          .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
       }),

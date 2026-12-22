@@ -12,10 +12,12 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { Announcer } from '../kit/announcer';
 import { GwCopy } from '../kit/copy';
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { Toasts } from '../kit/toast';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
 import { DiffLines } from './diff-lines';
@@ -235,6 +237,7 @@ export class RunChanges {
   readonly changed = output<void>();
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly announcer = inject(Announcer);
   protected readonly reviews = inject(RunReviews);
   protected readonly modes = pullModes;
   // Everything below is kept by run and repository, because this list stays while the person changes runs.
@@ -321,7 +324,8 @@ export class RunChanges {
         body: this.body()(),
         draft: mode === 'draft',
       };
-      await this.reviews.publish(this.run(), repo, text);
+      const pull = await this.reviews.publish(this.run(), repo, text);
+      if (pull) this.announcer.announce(createdPull(pull, repo));
       this.changed.emit();
       this.focus(key, 'more');
     });
@@ -350,6 +354,10 @@ export class RunChanges {
     }
   }
 }
+
+/** What a person hears whose new pull request appears in Details. */
+const createdPull = ({ draft, number }: Pull, { name }: RepoChanges) =>
+  `${draft ? 'Draft PR' : 'PR'} #${number} created in ${name}`;
 
 /** The person closed the system's confirmation, which needs no message. */
 function problem(e: unknown) {
@@ -389,6 +397,8 @@ export class RunDialogs {
   protected readonly reviews = inject(RunReviews);
   private readonly dialog = viewChild.required(GwDialog);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly toasts = inject(Toasts);
+  private readonly announcer = inject(Announcer);
   private readonly injector = inject(Injector);
   protected readonly step = signal<ReviewStep>({ kind: 'changes' });
   /** The runs that an action works on. It goes on when the person opens another run. */
@@ -585,17 +595,21 @@ export class RunDialogs {
     this.error.set('');
     try {
       let finished = true;
+      let news = '';
       if (step.kind === 'merge')
         await this.reviews.merge(run, this.chosen(), this.message(), this.into());
-      else if (step.kind === 'check') await this.reviews.check(run, step.env, this.checked());
-      else if (step.kind === 'pull' && this.uncommitted().length) {
+      else if (step.kind === 'check') {
+        await this.reviews.check(run, step.env, this.checked());
+        this.toasts.report('Checklist saved for this run');
+      } else if (step.kind === 'pull' && this.uncommitted().length) {
         // The branch has to reach GitHub before a pull request can point at it.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;
         const { folder, mode } = step;
         if (folder && mode === 'manual' && shown()) this.open({ kind: 'manual', folder });
-      } else await this.publish(run, step.kind === 'manual');
+      } else news = await this.publish(run, step.kind === 'manual');
       if (finished && shown()) this.close();
+      if (news) this.announcer.announce(news);
     } catch (e) {
       const message = problem(e);
       if (shown()) this.error.set(message);
@@ -613,6 +627,7 @@ export class RunDialogs {
       return next;
     });
   }
+  /** Returns what to say about a pull request that the person wrote by hand. The others get a message on screen. */
   private async publish(run: Run, manual: boolean) {
     // The person can open another window before the last pull request is there.
     const text = {
@@ -620,11 +635,21 @@ export class RunDialogs {
       body: manual ? this.text() : this.body()(),
       draft: this.draft(),
     };
+    const several = this.targets().length > 1;
+    let created = 0;
+    let news = '';
     // The backend keeps one confirmed preview at a time.
     for (const repo of this.chosen()) {
       if (this.reviews.published(run, repo)) continue;
-      await this.reviews.publish(run, repo, text);
+      const pull = await this.reviews.publish(run, repo, text);
+      if (!pull) continue;
+      created++;
+      news = createdPull(pull, repo);
     }
+    if (!created || manual) return news;
+    const kind = (text.draft ? 'draft ' : '') + (created === 1 ? 'PR' : 'PRs');
+    this.toasts.report(`Created ${several ? created + ' ' : ''}${kind}`);
+    return '';
   }
   /** Quotes the selected code, or the start of the new text when nothing in this file is selected. */
   protected ask(file: ChangedFile, body: HTMLElement) {

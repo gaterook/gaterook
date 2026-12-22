@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../../kit/announcer';
+import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
 import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
 
@@ -513,7 +514,22 @@ describe('Workspace browser', () => {
       await press();
       await press();
       expect(dialog()).toBeNull();
-      expect(notice().textContent).toContain('Imported 2 sites, 2 cookies and 4 storage items.');
+      const toasts = () =>
+        TestBed.inject(Toasts)
+          .all()
+          .map(({ title }) => title);
+      expect(toasts()).toEqual(['Imported sign-ins for 2 sites']);
+      expect(notice()).toBeNull();
+      // What could not be copied stays on screen until the person has read it.
+      answers['import'] = { sites: 0, cookies: 0, storage: 0, storageError: 'LOCKED', unreadable: 3 };
+      const again = pane.importer();
+      again.profile.set('example');
+      await again.act('import');
+      f.detectChanges();
+      expect(toasts()).toHaveLength(1);
+      expect(notice().textContent).toContain(
+        'No sign-ins were imported. Skipped 3 unreadable cookies. Some local storage was unavailable.',
+      );
       expect(notice().getAttribute('role')).toBe('status');
       notice().querySelector('button').click();
       f.detectChanges();

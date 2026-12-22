@@ -1,6 +1,6 @@
 # Managed AI apps
 
-When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** preserves the runner's login and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
+When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** asks first and names the runs that would stop. It preserves the runner's login, your chats and your drafts, and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
 
 In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. Return to the original account to continue an existing conversation. Cancelling sign-in keeps the current account.
 

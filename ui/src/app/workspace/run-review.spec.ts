@@ -1,6 +1,8 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../kit/announcer';
+import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Run } from './model';
 import { ReviewActions, RunChanges, RunDialogs, type ReviewStep } from './run-review';
@@ -73,7 +75,16 @@ class Reviews {
   readonly done = () => this.steps();
   readonly commit = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
-  readonly publish = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly publish = vi.fn(
+    async (
+      _run: Run,
+      _repo: RepoChanges,
+      { draft }: { draft: boolean },
+    ): Promise<Pull | undefined> => ({
+      ...pull,
+      draft,
+    }),
+  );
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (..._args: unknown[]) => undefined);
   readonly check = vi.fn(async (..._args: unknown[]) => undefined);
@@ -96,6 +107,10 @@ describe('Finished run', () => {
     Array.from(host.querySelectorAll('button'), (b) => b.textContent!.trim().replace(/\s+/g, ' '));
   const named = (host: HTMLElement, name: string) =>
     Array.from(host.querySelectorAll('button')).find((b) => b.textContent!.trim() === name)!;
+  const toasts = () =>
+    TestBed.inject(Toasts)
+      .all()
+      .map(({ title }) => title);
 
   describe('quick actions', () => {
     function show(github: boolean) {
@@ -228,6 +243,7 @@ describe('Finished run', () => {
       reviews.rows.set([repo('api'), repo('web')]);
       reviews.publish.mockRejectedValueOnce(new Error('Push the branch.'));
       const { fixture, host, steps, changed } = show();
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
       choose(host, 'draft');
       fixture.detectChanges();
       expect(create(host).textContent?.trim()).toBe('Create draft PR');
@@ -248,6 +264,7 @@ describe('Finished run', () => {
         body: 'The last answer',
         draft: true,
       });
+      expect(say.mock.calls.flat()).toContain('Draft PR #7 created in api');
       choose(host, 'manual');
       create(host).click();
       expect(steps).toEqual([{ kind: 'manual', folder: 'api' }]);
@@ -612,6 +629,20 @@ describe('Finished run', () => {
         body: 'The last answer',
         draft: false,
       });
+      expect(toasts()).toEqual(['Created 1 PR']);
+    });
+
+    it('says how many pull requests are new, and nothing about the ones that were open', async () => {
+      reviews.rows.set([repo('api'), repo('web')]);
+      const both = await show({ kind: 'pull' });
+      await both.send();
+      await vi.waitFor(() => expect(toasts()).toEqual(['Created 2 PRs']));
+      reviews.publish.mockResolvedValue(undefined);
+      const again = await show({ kind: 'pull' });
+      await again.send();
+      await vi.waitFor(() => expect(again.dialog.open).toBe(false));
+      expect(reviews.publish).toHaveBeenCalledTimes(4);
+      expect(toasts()).toHaveLength(1);
     });
 
     it.each([
@@ -619,6 +650,7 @@ describe('Finished run', () => {
       ['manual', 'Create PR', false],
     ] as const)('still creates a %s pull request after the commit', async (mode, label, draft) => {
       reviews.rows.set([repo('api', { dirty: true })]);
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
       const { fixture, dialog, confirm, send } = await show({ kind: 'pull', folder: 'api', mode });
       expect(confirm().textContent?.trim()).toBe('Commit changes');
       reviews.commit.mockImplementationOnce(async () => {
@@ -640,6 +672,11 @@ describe('Finished run', () => {
         body: 'The last answer',
         draft,
       });
+      // A pull request that the person wrote appears in Details, where this window was opened.
+      expect(toasts()).toEqual(draft ? ['Created draft PR'] : []);
+      expect(say.mock.calls.flat().filter((text) => text !== 'Working…')).toEqual(
+        draft ? [] : ['PR #7 created in api'],
+      );
     });
 
     it('goes on with one run while the person works on another', async () => {
@@ -714,6 +751,7 @@ describe('Finished run', () => {
         'revision',
         'regression',
       ]);
+      expect(toasts()).toEqual(['Checklist saved for this run']);
       const again = await show({ kind: 'check', env: 'Dev' });
       named(again.dialog, 'Draft guide').click();
       expect(again.guide).toHaveBeenCalledExactlyOnceWith('Dev');

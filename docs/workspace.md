@@ -47,7 +47,7 @@ A project groups folders with the tasks and chats about them. Its page shows the
 
 ## Manage GRAI
 
-Choose **GRAI** in the left sidebar to manage connections, AI app access and approvals inside GateRook. Open **Settings → GRAI** for status and repository indexing. Use **Tab** to enter the console and **Shift+Escape** to return to the sidebar. Leaving the page, locking the screen or suspending the computer closes the isolated session.
+Choose **GRAI** in the left sidebar to manage connections, AI app access and approvals inside GateRook. Open **Settings → GRAI** for its status, to retry a failed installation and for repository indexing. **Manage** beside a repository allows or removes its index and finds files by name. Use **Tab** to enter the console and **Shift+Escape** to return to the sidebar. Leaving the page, locking the screen or suspending the computer closes the isolated session.
 
 Embedded sign-in requires macOS and a signed GRAI CLI and daemon that both support the desktop console. The original 0.7.1 release lacks this capability. When launched with `npm run run:v3`, GateRook displays six digits when opening a session. Only enter them in the GRAI dialog if you just opened the console and recognize the displayed core path. GateRook sends the single-use sign-in ticket directly to the local daemon. The workspace page never receives it.
 

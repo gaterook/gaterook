@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
 import { Ticket, TicketsStore, type Binding, type Issue } from './tickets';
 
@@ -110,6 +111,10 @@ describe('Changes of a ticket', () => {
     };
   };
   const sent = () => send.mock.calls.map(([input]) => input);
+  const toasts = () =>
+    TestBed.inject(Toasts)
+      .all()
+      .map(({ title }) => title);
   const working = (host: HTMLElement) =>
     Array.from(host.querySelectorAll('button[aria-busy="true"]'), (b) => b.textContent!.trim());
 
@@ -136,6 +141,7 @@ describe('Changes of a ticket', () => {
     ]);
     expect(one('h1').textContent?.trim()).toBe('Ticket 2');
     expect(store.draft('j.1').issue).toBeUndefined();
+    expect(toasts()).toEqual(['Updated PAY-1']);
   });
 
   it('posts a comment once, whatever the person looks at in the meantime', async () => {
@@ -170,6 +176,7 @@ describe('Changes of a ticket', () => {
     expect(f.nativeElement.querySelectorAll('.studio-comment')).toHaveLength(2);
     expect(send).toHaveBeenCalledTimes(1);
     expect(store.draft('j.2').comment).toBe('For the other ticket');
+    expect(toasts()).toEqual(['Comment added']);
   });
 
   it('reports a failure on the ticket that it belongs to, once', async () => {
@@ -268,8 +275,10 @@ describe('Changes of a ticket', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(box().value).toBe('Mine');
     expect(one('#comment-form details').textContent).toContain('Theirs');
+    expect(toasts()).toEqual([]);
     press('Save comment');
     await settled(() => expect(host.querySelector('#comment-form details')).toBeNull());
+    await settled(() => expect(toasts()).toEqual(['Comment saved']));
     expect(sent()[1]).toEqual({
       id: 'j.1',
       revision: 'r2',
@@ -293,6 +302,7 @@ describe('Changes of a ticket', () => {
     press('Save comment');
     await settled(() => expect(box().value).toBe(''));
     expect(send).not.toHaveBeenCalled();
+    expect(toasts()).toEqual([]);
   });
 
   it('moves the text of a comment that somebody deleted into the new one', async () => {

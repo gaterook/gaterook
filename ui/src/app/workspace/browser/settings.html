@@ -19,7 +19,7 @@
         }
       </div>
     }
-    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply to all profiles and subdomains. GateRook immediately removes matching sign-ins and closes matching task tabs.</p>
+    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply immediately to all profiles and include subdomains.@if(prefix==='signin'){ GateRook removes matching sign-ins and closes matching task tabs.}</p>
   </form>
 </ng-template>
 @if(bare()) {
@@ -74,7 +74,6 @@
           <div class="studio-web-setting">
             <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="monitor" class="gw-icon"></svg></span>
             <div class="gw-card__heading"><h3 class="gw-text-h3">Computer Use on Mac</h3>
-              <p class="gw-text-small gw-fg-secondary">In a chat or task, Codex can ask to use the mouse and type in one window, even when the browser is closed.</p>
               <p class="gw-text-small gw-fg-muted">Window control {{permissions.control?'on':'off'}} · Screen Recording {{permissions.screen?'on':'off'}}</p>
             </div>
             <button type="button" class="gw-btn gw-btn--sm" data-web="permissions" [disabled]="busy()" (click)="act('computer')"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Review permissions</button>

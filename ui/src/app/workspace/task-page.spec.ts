@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../kit/announcer';
 import { workspaceIcons } from './icons';
 import type { Run, Snapshot } from './model';
 import { TaskView, empty } from './tickets/task-view';
@@ -921,4 +922,31 @@ describe('Task page', () => {
     expect(host.querySelector('#review-actions')).toBeNull();
     expect(get('#studio-changes').textContent).toContain('Connect GitHub');
   });
+
+  it.each([
+    ['In review', true, 'Codex has finished. Changes are ready for review.'],
+    ['In review', false, 'Codex has finished.'],
+    ['Needs you', true, 'Codex needs your answer.'],
+    ['Stopped', false, 'Codex has stopped.'],
+  ])(
+    'tells a person who cannot see the page that a run is %s now',
+    async (status, changed, news) => {
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      window.workspace!['review.diff'] = async () => ({
+        value: changed ? changes : { ...changes, diff: { ...changes.diff, patch: '' } },
+      });
+      snapshot.runs = [started('r1', { status: 'Running', checkouts })];
+      const { root } = await open('#task/b.10001/r1');
+      await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
+      // A part of the answer is no news.
+      snapshot.runs = [started('r1', { status: 'Running', revision: 2, checkouts })];
+      await root.poll();
+      expect(say).not.toHaveBeenCalled();
+      snapshot.runs = [started('r1', { status, revision: 3, checkouts })];
+      await root.poll();
+      await vi.waitFor(() => expect(say).toHaveBeenCalledExactlyOnceWith(news));
+      await root.poll();
+      expect(say).toHaveBeenCalledOnce();
+    },
+  );
 });

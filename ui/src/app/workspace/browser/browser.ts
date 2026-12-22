@@ -27,6 +27,7 @@ import { AgentMark, agentName } from '../parts';
 import { Announcer } from '../../kit/announcer';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
+import { Toasts } from '../../kit/toast';
 
 type Bridge = (action: string, payload: object) => Promise<{ error?: string; value?: unknown }>;
 const errors: Record<string, string> = {
@@ -683,6 +684,7 @@ export class BrowserSettings implements OnInit {
   readonly notice = signal('');
   readonly files = errors['FILES'];
   readonly dialog = viewChild.required(GwDialog);
+  private readonly toasts = inject(Toasts);
   /** The site of the page in front. Its sign-in comes first in the list. */
   private readonly site = signal('');
   current(site: string) {
@@ -741,17 +743,16 @@ export class BrowserSettings implements OnInit {
       }
       if (name === 'import') {
         const r = await browser<ImportResult>('import', { profile: this.profile() });
-        this.notice.set(
-          'Imported ' +
-            r.sites +
-            ' sites, ' +
-            r.cookies +
-            ' cookies and ' +
-            r.storage +
-            ' storage items.' +
-            (r.unreadable ? ' Skipped ' + r.unreadable + ' unreadable cookies.' : '') +
-            (r.storageError ? ' Some local storage was unavailable.' : ''),
-        );
+        if (r.sites) this.toasts.report('Imported sign-ins for ' + (r.sites === 1 ? '1 site' : r.sites + ' sites'));
+        // What is missing has to stay on screen.
+        const missing = [
+          r.sites ? '' : 'No sign-ins were imported.',
+          r.unreadable
+            ? 'Skipped ' + r.unreadable + ' unreadable ' + (r.unreadable === 1 ? 'cookie.' : 'cookies.')
+            : '',
+          r.storageError ? 'Some local storage was unavailable.' : '',
+        ];
+        this.notice.set(missing.filter(Boolean).join(' '));
         this.dialog().close();
         name = 'settings';
       }

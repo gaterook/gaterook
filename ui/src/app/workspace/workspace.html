@@ -544,12 +544,12 @@
                           @if (scanning) {
                             <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Looking for apps…
                           } @else {
-                            {{ found }} found · {{ available.length }} connected
+                            {{ found }} found · {{ available.length }} connected{{ scanResult }}
                           }
                         </p></div
                       >
                       <div class="gw-toolbar__end"
-                        ><button class="gw-btn gw-btn--sm" id="app-scan" (click)="scan()" [disabled]="scanning"
+                        ><button type="button" class="gw-btn gw-btn--sm" id="app-scan" (click)="rescan()" [attr.aria-disabled]="scanning ? 'true' : null"
                           ><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg
                           >{{ scanning ? 'Scanning…' : 'Scan again' }}</button
                         ></div
@@ -560,7 +560,7 @@
                     }
                     <p class="gw-text-small gw-fg-secondary">{{
                       found || scanning || scanFailed
-                        ? 'Use an existing CLI account for chats and tasks, or sign in separately where available. GRAI controls access to services.'
+                        ? 'GateRook uses your signed-in CLI account when available. You can sign in separately and switch accounts here.'
                         : 'No AI apps found. Scan again after installing an app, or locate it on this computer.'
                     }}</p>
                     <ul class="gw-card studio-apps" role="list" aria-label="AI apps">
@@ -573,29 +573,26 @@
                           <gw-agent-mark [agent]="a.id" />
                           <div class="gw-card__heading"
                             ><h3 class="gw-text-h3">{{ a.name }}</h3>
-                            @if (!a.installed) {
-                              <p class="gw-card__description">Select a local installation</p>
-                            } @else {
-                              @if (a.runner) {
-                                <p class="gw-card__description gw-wrap-anywhere">{{ a.runner }}{{ a.version ? ' ' + a.version : '' }}{{ a.ready && a.account ? (a.local ? ' · Signed in locally as ' : ' · ') + a.account : '' }}</p>
-                              }
+                            @for (line of appDetails(a); track line) {
+                              <p class="gw-card__description gw-wrap-anywhere"
+                                [title]="[a.runner, a.version].join(' ').trim()">{{ line }}</p>
+                            }
+                            @if (a.installed) {
                               @if (working && pending?.signIn) {
-                                <p class="gw-card__description" role="status">Follow the steps in your browser. If you closed the tab, cancel and sign in again.</p>
-                              } @else if (a.reason) {
-                                <p class="gw-card__description">{{ a.reason }}</p>
+                                <p class="gw-card__description" role="status">Follow the steps in your browser.</p>
                               }
                               @if (appErrors.get(a.id); as message) {
                                 <p class="gw-card__description" role="alert">{{ message }}</p>
                               }
                               @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
                               @let disconnect = a.reconnect && s.connected[a.id];
-                              @let other = alternate(a);
+                              @let other = pending?.signIn ? undefined : alternate(a);
                               @if (install || disconnect || other) {
                                 <div class="gw-toolbar">
                                   @if (other) {
-                                    <button type="button" class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
+                                    <button type="button" class="gw-btn gw-btn--sm gw-truncate" [attr.aria-disabled]="pending ? 'true' : null"
                                       [attr.data-agent-id]="a.id" data-agent-action="switch"
-                                      [title]="switchLabel(other)" (click)="manageApp(a, 'switch')"><span class="gw-truncate">{{ switchLabel(other) }}</span></button>
+                                      [title]="switchLabel(other)" (click)="manageApp(a, 'switch'); other.ready || main.focus()"><span class="gw-truncate">{{ switchLabel(other) }}</span></button>
                                   }
                                   @if (install) {
                                     <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
@@ -604,9 +601,9 @@
                                       (click)="manageApp(a, 'install')">{{ pending?.action === 'install' ? 'Installing…' : 'Install CLI 1.0.129 · 174 MB' }}</button>
                                   }
                                   @if (disconnect) {
-                                    <button class="gw-btn gw-btn--sm" [disabled]="!!pending"
-                                      [attr.data-agent-id]="a.id" data-agent-action="disconnect"
-                                      (click)="manageApp(a, 'disconnect')">Disconnect</button>
+                                    <button type="button" class="gw-btn gw-btn--sm" [attr.aria-disabled]="pending ? 'true' : null"
+                                      [attr.aria-label]="'Disconnect ' + a.name" aria-haspopup="dialog"
+                                      (click)="askDisconnect(a)">Disconnect</button>
                                   }
                                 </div>
                               }
@@ -624,18 +621,23 @@
                             }
                             <span class="gw-status__label">{{ appStatus(a) }}</span>
                           </span>
+                          @let label = action === 'cancel' ? 'Cancel' : pending?.action === action ? 'Working…' : actionLabel(a);
                           <button
+                            #main
+                            type="button"
                             class="gw-btn gw-btn--sm"
                             [class.gw-btn--primary]="action === 'connect'"
                             [class.gw-btn--ghost]="action === 'disconnect'"
-                            [disabled]="!!pending && (action !== 'cancel' || pending.cancelling)"
-                            [attr.data-agent-id]="a.id" [attr.data-agent-action]="action"
-                            (click)="manageApp(a, action)"
+                            [attr.aria-label]="label + ' ' + a.name"
+                            [attr.aria-haspopup]="action === 'disconnect' || action === 'locate' ? 'dialog' : null"
+                            [attr.aria-disabled]="pending && (action !== 'cancel' || pending.cancelling) ? 'true' : null"
+                            [attr.data-agent-id]="a.id" [attr.data-agent-action]="action === 'disconnect' ? null : action"
+                            (click)="action === 'disconnect' ? askDisconnect(a) : manageApp(a, action)"
                             ><svg
                               [lucideIcon]="action === 'cancel' ? 'x' : action === 'disconnect' ? 'unplug' : action === 'connect' ? 'plug' : 'folder-open'"
                               class="gw-icon gw-icon--sm"
                             ></svg
-                            >{{ action === 'cancel' ? 'Cancel' : pending?.action === action ? 'Working…' : actionLabel(a) }}</button
+                            >{{ label }}</button
                           >
                         </li>
                       }
@@ -717,20 +719,32 @@
                   <section class="gw-section"
                     ><div class="gw-toolbar"
                       ><h2 class="gw-section__title">GRAI CLI</h2>
-                      <div class="gw-toolbar__end">
-                        @if (hub.state === 'ready' || hub.state === 'authorization') {
+                      <div class="gw-toolbar__end" #cli tabindex="-1">
+                        @if (connecting || hub.state === 'ready') {
+                          <span
+                            class="gw-status"
+                            [class.gw-status--info]="connecting"
+                            [class.gw-status--success]="!connecting"
+                            ><span class="gw-status__dot"></span
+                            ><span class="gw-status__label">{{
+                              connecting ? (hub.version ? 'Checking…' : 'Installing…') : 'Ready'
+                            }}</span></span
+                          >
+                        } @else if (hub.state === 'authorization') {
                           <a class="gw-btn gw-btn--sm" href="#grai">Open GRAI</a>
                         } @else {
-                          <button class="gw-btn gw-btn--sm" (click)="probe()" [disabled]="connecting">{{
-                            connecting ? 'Checking…' : 'Retry installation'
+                          <button type="button" class="gw-btn gw-btn--sm" (click)="cli.focus(); probe()">{{
+                            hub.version ? 'Retry' : 'Retry installation'
                           }}</button>
                         }
                       </div></div
                     >
-                    <p class="gw-text-small gw-fg-muted">{{
+                    <p class="gw-text-small gw-fg-muted" role="status">{{
                       s.capabilities?.simulated
                         ? 'GateRook installs the CLI automatically. This preview simulates installation and indexing locally.'
-                        : hub.message
+                        : connecting
+                          ? 'GateRook installs the CLI automatically.'
+                          : hub.message
                     }}</p>
                   </section>
                   <section class="gw-section"
@@ -748,7 +762,14 @@
                             ><span class="gw-status__dot"></span
                             ><span class="gw-status__label">{{ s.indexed?.[f] ? 'Indexed' : 'Off' }}</span></span
                           >
-                          <button class="gw-btn gw-btn--sm" (click)="openIndex(f)">Manage</button></div
+                          <button
+                            type="button"
+                            class="gw-btn gw-btn--sm"
+                            aria-haspopup="dialog"
+                            [attr.aria-label]="'Manage the index of ' + s.folders[f]"
+                            (click)="openIndex(f)"
+                            >Manage</button
+                          ></div
                         ></div
                       >
                     } @empty {
@@ -857,7 +878,7 @@
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"
-      [class.gw-dialog--warning]="dialog === 'New chat'"
+      [class.gw-dialog--warning]="dialog === 'New chat' || dialog === 'Disconnect app'"
       #sheet
       [attr.aria-label]="dialogTitle"
       (cancel)="close()"
@@ -923,6 +944,8 @@
             <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
               ><svg lucideIcon="globe" class="gw-icon"></svg
             ></span>
+          } @else if (dialog === 'Disconnect app' && leaving) {
+            <gw-agent-mark [agent]="leaving.id" />
           }
           <h2 class="gw-dialog__title">{{ dialogTitle }}</h2>
           <button class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()"
@@ -935,13 +958,17 @@
             }
             @switch (dialog) {
               @case ('Repository indexing') {
-                <ng-container *ngTemplateOutlet="grai"></ng-container>
-                <h3 class="gw-text-h3">{{ state?.folders?.[indexFolder] }}</h3>
-                <p class="gw-text-small gw-fg-secondary"
-                  >GateRook reads committed file names from Git and stores the index in the encrypted workspace
-                  database on this computer. File contents are excluded.</p
+                @let indexed = !!state?.indexed?.[indexFolder];
+                <dl class="gw-kv"
+                  ><div class="gw-kv__row"
+                    ><dt class="gw-kv__key">Repository</dt
+                    ><dd class="gw-kv__value">{{ state?.folders?.[indexFolder] }}</dd></div
+                  ><div class="gw-kv__row"
+                    ><dt class="gw-kv__key">Code index</dt
+                    ><dd class="gw-kv__value" role="status">{{ indexed ? 'Available locally' : 'Off' }}</dd></div
+                  ></dl
                 >
-                @if (state?.indexed?.[indexFolder]) {
+                @if (indexed) {
                   <input
                     class="gw-input"
                     type="search"
@@ -957,11 +984,35 @@
                   @if (indexResults && !indexMatches.length) {
                     <p class="gw-text-small">No matching files</p>
                   }
-                  <button class="gw-btn" (click)="toggleIndex(false)">Disable index</button>
                 } @else {
-                  <button class="gw-btn gw-btn--primary" (click)="toggleIndex(true)">Allow indexing</button>
+                  <p
+                    >Allow GateRook to read the names of committed files in
+                    <code class="gw-code">{{ state?.folders?.[indexFolder] }}</code> and keep them in its encrypted
+                    database on this computer? File contents are excluded.</p
+                  >
                 }
-                <a class="gw-link" href="#settings/grai" (click)="close()">GRAI settings</a>
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--sm"
+                  [attr.aria-disabled]="indexing ? 'true' : null"
+                  (click)="toggleIndex(!indexed)"
+                  >{{ indexing ? 'Working…' : indexed ? 'Disable index' : 'Allow indexing' }}</button
+                >
+              }
+              @case ('Disconnect app') {
+                @if (leaving; as a) {
+                  @let working = workingRuns(a);
+                  <p
+                    >This removes the app from the agent picker and ends its access to GRAI through GateRook. Your account
+                    stays signed in.</p
+                  >
+                  @if (working) {
+                    <p>{{ working === 1 ? '1 run is' : working + ' runs are' }} still working and will stop.</p>
+                  }
+                  <p class="gw-text-small gw-fg-muted"
+                    >Chats and drafts stay here. To continue a conversation, reconnect the app.</p
+                  >
+                }
               }
               @case ('Edit queued message') {
                 <textarea
@@ -1017,10 +1068,30 @@
             }</div
         ></div>
         @if (
-          ['Account', 'Notifications', 'Select a task', 'Link a ticket', 'Task browsers are off'].includes(dialog)
+          [
+            'Account',
+            'Notifications',
+            'Repository indexing',
+            'Select a task',
+            'Link a ticket',
+            'Task browsers are off',
+          ].includes(dialog)
         ) {
           <footer class="gw-dialog__footer"
             ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
+          >
+        }
+        @if (dialog === 'Disconnect app' && leaving; as a) {
+          <footer class="gw-dialog__footer"
+            ><button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button
+            ><button
+              type="button"
+              class="gw-btn gw-btn--primary"
+              [attr.data-agent-id]="a.id"
+              data-agent-action="disconnect"
+              (click)="manageApp(a, 'disconnect'); close()"
+              >Disconnect</button
+            ></footer
           >
         }
         @if (dialog === 'New chat') {

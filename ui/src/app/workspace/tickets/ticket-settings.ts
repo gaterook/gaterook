@@ -1,6 +1,7 @@
 import { DatePipe } from '@angular/common';
 import { Component, DestroyRef, inject, input, output, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Announcer } from '../../kit/announcer';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import {
@@ -31,6 +32,7 @@ export class TicketSettings {
   };
   readonly waiting = signal(false);
   private readonly lifetime = inject(DestroyRef);
+  private readonly announcer = inject(Announcer);
   private attempt = 0;
   checked(date: string) {
     const minutes = Math.floor((Date.now() - Date.parse(date)) / 60000);
@@ -165,6 +167,7 @@ export class TicketSettings {
         this.selectedScopes = this.current.scopes.slice();
         this.mode = 'review';
       } else if (this.current) {
+        const news = this.news(this.current);
         if (this.mode === 'disconnect')
           await this.store.configure('integration.disconnect', { id: this.current.id });
         else
@@ -173,13 +176,25 @@ export class TicketSettings {
             scopes: this.current.scopes.filter((scope) => this.selectedScopes.includes(scope)),
           });
         this.current = undefined;
-        if (!this.lifetime.destroyed) this.dialog().close();
+        if (this.lifetime.destroyed) return;
+        this.dialog().close();
+        this.announcer.announce(news);
       }
     } catch (e) {
       this.error.set(failure(e));
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** What a person hears when the window closes. The page behind it shows the same. */
+  private news({ provider, pending, method }: Binding) {
+    const { label, name, noun } = this.selected;
+    if (this.mode === 'disconnect') return label + ' disconnected';
+    if (!pending) return `${name} ${noun} updated`;
+    const before = this.find(provider);
+    const replaced = method !== 'signin' && before && before.method !== 'signin';
+    return replaced ? name + ' token replaced' : label + ' connected';
   }
 
   dismiss() {
