@@ -65,6 +65,15 @@ const views = {
     query: "browser=open",
     ready: ".studio-answer",
   },
+  // The app reads a profile only after its choice. The kit starts with the first one.
+  "import-cookies-populated": {
+    task: "PAY-318",
+    query: "browser=open",
+    ready: ".studio-answer",
+    press: "Import cookies",
+    opens: "#signin-profile",
+    profile: "Chrome · Work",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
@@ -391,6 +400,7 @@ function install({
   connected,
   waiting,
   launch,
+  profile,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -612,7 +622,15 @@ function install({
     enabled: true,
     sites: [],
     excluded: [],
-    profiles: [],
+    profiles: profile
+      ? [
+          {
+            id: "profile",
+            browser: profile.split(" · ")[0],
+            profile: profile.split(" · ")[1],
+          },
+        ]
+      : [],
     computer: { control: false, screen: false },
     unavailable: null,
   };
@@ -635,8 +653,35 @@ function install({
       page("Refund RF-2048", "https://dev.acme.example/refunds/RF-2048"),
     ],
   ]);
+  // The cookies and storage items of each site in the sample profile of the kit.
+  const signins = {
+    "dev.acme.example": [8, 3],
+    "github.com": [12, 4],
+    "acme.atlassian.net": [9, 6],
+    "staging.acme.example": [5, 2],
+    "figma.com": [6, 1],
+  };
   window.workspaceBrowser = async (action, input) => {
     if (action === "shareState" || action === "hide") return { value: null };
+    if (action === "sites")
+      return {
+        value: Object.entries(signins).map(([site, [cookies, storage]]) => ({
+          site,
+          cookies,
+          storage,
+          excluded: false,
+          imported: false,
+        })),
+      };
+    if (action === "access")
+      return {
+        value: {
+          agent: "Claude Desktop",
+          mac: true,
+          tabPairing: true,
+          permissions: true,
+        },
+      };
     if (!input?.runId) return { value: browser };
     if (action === "show" && !pages.has(input.runId))
       pages.set(input.runId, page("New tab", ""));
@@ -677,7 +722,13 @@ export async function openPopulated(
     project: view.project ?? "",
     agent: view.route ? "claude-desktop" : "codex",
   };
-  await app.addInitScript(install, { ...data, connected, waiting, launch });
+  await app.addInitScript(install, {
+    ...data,
+    connected,
+    waiting,
+    launch,
+    profile: view.profile,
+  });
   // The kit opens the first run of a task and the app the latest one.
   const ticket = "jira." + view.task;
   const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
@@ -706,5 +757,9 @@ export async function openPopulated(
         await page.waitForSelector(view.opens, { timeout: 5000 });
       }),
     );
+  }
+  if (view.profile) {
+    await app.locator("#signin-profile").selectOption(view.profile);
+    await app.waitForSelector("#signin-sites li", { timeout: 5000 });
   }
 }

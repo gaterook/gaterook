@@ -36,6 +36,7 @@
 <div class="studio-web-content" [attr.data-phone]="phone()?'':null" [attr.data-inspect]="state()?.selecting?'':null">
   <gw-access-banner [runId]="runId()" [requested]="requested()" (answered)="answered.emit()"/>
   @if(error()){<p class="studio-web-notice" role="alert">{{error()}}</p>}
+  <gw-browser-settings bare/>
   @if(state()?.selecting){
     <div class="studio-web-notice" role="status"><svg lucideIcon="scan" class="gw-icon gw-icon--sm"></svg>Select an element to mention in chat
       <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" aria-label="Cancel selection" (click)="action('select')"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>

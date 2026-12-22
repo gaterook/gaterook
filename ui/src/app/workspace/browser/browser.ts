@@ -5,9 +5,12 @@ import {
   ElementRef,
   Injectable,
   type OnChanges,
+  type OnInit,
   afterNextRender,
+  booleanAttribute,
   computed,
   effect,
+  forwardRef,
   inject,
   input,
   linkedSignal,
@@ -37,28 +40,13 @@ async function browser<T>(action: string, data: object = {}): Promise<T> {
   if (!api) throw new Error('Open the GateRook desktop workspace to use the browser.');
   const reply = await api(action, data);
   if (reply.error)
-    throw new Error(
-      errors[reply.error] ?? 'Browser unavailable. Check permissions or close the source browser and retry.',
+    throw Object.assign(
+      new Error(
+        errors[reply.error] ?? 'Browser unavailable. Check permissions or close the source browser and retry.',
+      ),
+      { code: reply.error },
     );
   return reply.value as T;
-}
-
-// A user action can cross the transition to settings. A deep link alone
-// cannot trigger profile discovery. Native confirmation remains mandatory.
-@Injectable({ providedIn: 'root' })
-class BrowserImport {
-  private until = 0;
-  private site = '';
-  request(address: string) {
-    this.site = URL.parse(address)?.hostname ?? '';
-    this.until = performance.now() + 2000;
-  }
-  consume() {
-    const site = performance.now() < this.until ? this.site : undefined;
-    this.until = 0;
-    this.site = '';
-    return site;
-  }
 }
 
 interface Review {
@@ -333,7 +321,7 @@ class BrowserLayout {
 
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [GwIcon, GwDialog, AccessBanner],
+  imports: [GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
   providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
@@ -361,7 +349,7 @@ export class WorkspaceBrowser {
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
   readonly banner = viewChild.required(AccessBanner);
-  private request = inject(BrowserImport);
+  readonly importer = viewChild.required(BrowserSettings);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
   private host = inject<ElementRef<HTMLElement>>(ElementRef);
   private alive = true;
@@ -465,9 +453,9 @@ export class WorkspaceBrowser {
     this.options().open();
   }
   startImport() {
+    this.options().close();
     this.park();
-    this.request.request(this.state()?.address ?? '');
-    this.settings.emit();
+    this.importer().start(this.state()?.address);
   }
   expand() {
     this.full.update((v) => !v);
@@ -550,7 +538,9 @@ interface ImportResult {
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './settings.html',
 })
-export class BrowserSettings {
+export class BrowserSettings implements OnInit {
+  /** Only the window that imports cookies, for a browser next to a conversation. */
+  readonly bare = input(false, { transform: booleanAttribute });
   readonly state = signal<Settings | undefined>(undefined);
   readonly rows = signal<Site[]>([]);
   readonly profile = signal('');
@@ -561,9 +551,10 @@ export class BrowserSettings {
   readonly notice = signal('');
   readonly files = errors['FILES'];
   readonly dialog = viewChild.required(GwDialog);
-  readonly site = inject(BrowserImport).consume();
+  /** The site of the page in front. Its sign-in comes first in the list. */
+  private readonly site = signal('');
   current(site: string) {
-    return this.site === site || !!this.site?.endsWith('.' + site);
+    return this.site() === site || this.site().endsWith('.' + site);
   }
   private readonly ordered = computed(() =>
     [...this.rows()].sort((a, b) => Number(this.current(b.site)) - Number(this.current(a.site))),
@@ -589,13 +580,19 @@ export class BrowserSettings {
     const modal = this.dialog().element;
     requestAnimationFrame(() => {
       if (!modal.open) return;
-      modal.querySelector('.gw-dialog__body')?.scrollTo(0, 0);
+      const body = modal.querySelector('.gw-dialog__body');
+      if (body) body.scrollTop = 0;
       modal.querySelector<HTMLElement>(value ? '#signin-cancel' : '#signin-profile')?.focus();
     });
   }
   domain = '';
-  constructor() {
-    void this.act(this.site === undefined ? 'settings' : 'profiles');
+  ngOnInit() {
+    if (!this.bare()) void this.act('settings');
+  }
+  /** Asks for the browser profiles. The desktop confirms that, the choice of a profile and the import itself. */
+  start(address = '') {
+    this.site.set(URL.parse(address)?.hostname ?? '');
+    void this.act('profiles');
   }
   async act(name: string, data: object = {}) {
     if (this.busy()) return;
@@ -648,11 +645,8 @@ export class BrowserSettings {
         }
       }
     } catch (e) {
-      if (name === 'profiles' && !this.state()) {
-        this.busy.set(false);
-        await this.act('settings');
-      }
-      this.error.set((e as Error).message);
+      // Closing a system window is an answer, not a problem.
+      if ((e as { code?: string }).code !== 'CANCELLED') this.error.set((e as Error).message);
       if (name === 'import') {
         this.rows.set([]);
         this.review.set(false);

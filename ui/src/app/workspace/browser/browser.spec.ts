@@ -417,6 +417,75 @@ describe('Workspace browser', () => {
       f.destroy();
     });
 
+    it('imports cookies over the conversation, with the site in front first', async () => {
+      const answers: Record<string, unknown> = {
+        profiles: state,
+        sites,
+        settings: state,
+        import: { sites: 2, cookies: 2, storage: 4, storageError: null, unreadable: 0 },
+        shareState: null,
+      };
+      // The person closes the question that the desktop asks before this step.
+      let refused = '';
+      const desktop = vi.fn(async (name: string) =>
+        name === refused ? { error: 'CANCELLED' } : { value: name in answers ? answers[name] : reply },
+      );
+      vi.stubGlobal('workspaceBrowser', desktop);
+      reply = page({ address: 'https://app.second.example/orders' });
+      const f = show();
+      const shell = f.nativeElement.closest('.beside');
+      shell.classList.add('gw-shell');
+      const pane = f.componentInstance;
+      const settings = vi.fn();
+      pane.settings.subscribe(settings);
+      const settled = (check: () => void) =>
+        vi.waitFor(() => {
+          f.detectChanges();
+          check();
+        });
+      const idle = () => settled(() => expect(pane.importer().busy()).toBe(false));
+      const notice = () => f.nativeElement.querySelector('.studio-web-notice');
+      const dialog = () => shell.querySelector(':scope > dialog[open]');
+      await pane.action('show', { x: 1, y: 60, width: 300, height: 300 });
+      refused = 'profiles';
+      f.nativeElement.querySelector('.studio-web-bottom [data-web="import"]').click();
+      await idle();
+      expect(desktop).toHaveBeenLastCalledWith('profiles', {});
+      expect([notice(), dialog()]).toEqual([null, null]);
+      refused = '';
+      pane.showOptions();
+      dialog().querySelector('.gw-toolbar button').click();
+      await settled(() => expect(dialog()?.textContent).toContain('Browser profile'));
+      expect(pane.options().element.open).toBe(false);
+      const select = dialog().querySelector('select');
+      select.value = 'example';
+      select.dispatchEvent(new Event('change'));
+      await settled(() => expect(dialog().querySelectorAll('#signin-sites li')).toHaveLength(3));
+      expect(dialog().querySelector('#signin-sites li').textContent).toMatch(/second\.example\s*Current site/);
+      const press = async () => {
+        dialog().querySelector('.gw-btn--primary').click();
+        await idle();
+      };
+      await press();
+      refused = 'import';
+      await press();
+      expect(dialog().querySelector('[role="alert"]')).toBeNull();
+      refused = '';
+      await pane.importer().act('sites');
+      f.detectChanges();
+      await press();
+      await press();
+      expect(dialog()).toBeNull();
+      expect(notice().textContent).toContain('Imported 2 sites, 2 cookies and 4 storage items.');
+      expect(notice().getAttribute('role')).toBe('status');
+      notice().querySelector('button').click();
+      f.detectChanges();
+      expect(notice()).toBeNull();
+      expect(settings).not.toHaveBeenCalled();
+      f.destroy();
+      expect(shell.querySelector('dialog')).toBeNull();
+    });
+
     it('names the source of an imported sign-in and gives way when browsers are off', async () => {
       const f = show();
       reply = page({ imported: 'Example · Work' });
