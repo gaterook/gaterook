@@ -95,9 +95,10 @@ test('only a failed main document sets a network error, never a subframe or an a
   assert.equal(load.reason, 'ERR_FAILED');
 });
 
-test('retry before the first response uses the requested address instead of the last committed page', async () => {
+test('until its document is here, a tab has the requested address and tries it again', async () => {
   const { load, contents, requests, pending } = browser();
   const url = 'http://localhost:8012/missing#zero';
+  contents.isLoadingMainFrame = () => true;
   const first = load.open(url);
   assert.equal(load.waitingUrl, url);
   load.reload();
@@ -105,7 +106,10 @@ test('retry before the first response uses the requested address instead of the 
   await first;
   assert.deepEqual(requests, [url, 'stop', url]);
   assert.equal(load.waitingUrl, url);
+  // The response came, the document did not.
   contents.isWaitingForResponse = () => false;
+  assert.equal(load.waitingUrl, url);
+  contents.emit('did-navigate', {}, url, 200);
   assert.equal(load.waitingUrl, undefined);
   load.reload();
   assert.equal(requests.at(-1), 'reload');
