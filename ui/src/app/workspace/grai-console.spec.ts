@@ -146,6 +146,16 @@ describe('GRAI console', () => {
     expect(call.mock.calls).toEqual([['show', bounds], ['hide']]);
   });
 
+  it('names the installation or update that GateRook is waiting for', () => {
+    const f = TestBed.createComponent(GraiConsole);
+    f.componentRef.setInput('status', { state: 'checking', count: 0, message: 'Installing GRAI…' });
+    f.componentRef.setInput('checking', true);
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('[role="status"]').textContent.trim()).toBe('Installing GRAI…');
+    expect(f.nativeElement.querySelector('button')).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('retries local discovery when offline and closes if GRAI becomes unavailable', () => {
     const f = setup('offline');
     const retry = vi.fn();
