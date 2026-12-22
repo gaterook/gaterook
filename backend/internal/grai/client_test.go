@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -89,6 +93,45 @@ func TestRevocationAndApprovalScope(t *testing.T) {
 		t.Fatal("expired")
 	}
 }
+
+func TestSubagentsCallSideBySide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan bool)
+		invoke := func(name string, args dict) (json.RawMessage, error) {
+			switch name {
+			case "find_tools":
+				return []byte(`{"total":1,"tools":[{"connectionId":"a","endpointSlug":"default","toolName":"inspect","mode":"approval","inputSchema":{"type":"object"}}]}`), nil
+			case "call_tool":
+				n := calls.Add(1)
+				<-release
+				return fmt.Appendf(nil, `{"status":"pending_approval","handle":"p%d"}`, n), nil
+			}
+			return []byte(`{"status":"pending_approval"}`), nil
+		}
+		var client Client
+		var work sync.WaitGroup
+		for range 2 {
+			work.Go(func() {
+				if _, err := client.dispatch(t.Context(), invoke, "one", "call_tool", dict{"connection": "a", "tool": "inspect", "arguments": dict{}}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Error("one call waits for the other")
+		}
+		close(release)
+		work.Wait()
+		for handle, known := range map[string]bool{"p1": true, "p2": true, "p3": false} {
+			if _, err := client.dispatch(t.Context(), invoke, "one", "approval_status", dict{"handle": handle}); (err == nil) != known {
+				t.Error(handle, err)
+			}
+		}
+	})
+}
+
 func TestLiveReadOnlyProbe(t *testing.T) {
 	if os.Getenv("GATEROOK_TEST_EXISTING_GRAI") != "1" {
 		t.Skip("requires a signed CLI and existing current daemon")

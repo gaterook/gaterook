@@ -3,6 +3,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,12 @@ type modelCatalog struct {
 	ModelEfforts    map[string][]string `json:"modelEfforts,omitempty"`
 	Efforts         []string            `json:"efforts,omitempty"`
 	Models          []string            `json:"models,omitempty"`
+	// The model that an empty choice stands for, when the app names it.
+	DefaultModel string `json:"defaultModel,omitempty"`
+	// The models that answer faster on request, and those with a mode above
+	// the effort levels: Codex's Ultra, Claude's Ultracode.
+	FastModels  []string `json:"fastModels,omitempty"`
+	UltraModels []string `json:"ultraModels,omitempty"`
 }
 
 type App struct {
@@ -47,6 +55,18 @@ type App struct {
 	Alternate   *App   `json:"alternate,omitempty"`
 }
 
+// Offers reports whether the app lists a model with these settings. An empty
+// model or effort is the app's default.
+func (a App) Offers(model, effort string, fast, ultra bool) bool {
+	efforts, own := a.ModelEfforts[model]
+	if !own {
+		efforts = a.Efforts
+	}
+	named := cmp.Or(model, a.DefaultModel)
+	return (model == "" || slices.Contains(a.Models, model)) && (effort == "" || slices.Contains(efforts, effort)) &&
+		(!fast || slices.Contains(a.FastModels, named)) && (!ultra || slices.Contains(a.UltraModels, named))
+}
+
 type Question struct {
 	ID      string   `json:"id"`
 	Title   string   `json:"title"`
@@ -67,6 +87,9 @@ type Event struct {
 	ContextUsed, ContextWindow int64
 	Plan                       []PlanStep
 	Step                       *Step
+	Subagent                   *Subagent
+	// Session-only as well: ends one working subagent by its ID.
+	Stop func(id string) error `json:"-"`
 }
 
 // Step names one thing that an agent did with a tool GateRook runs for it. It
@@ -126,11 +149,14 @@ type Request struct {
 	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
 	current                                                         func() bool
 	did                                                             func(Step)
+	team                                                            *team
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
 	Directories                                                     []string
 	Ask                                                             func(context.Context, []Question) (map[string]string, error)
 	Confirm                                                         func(context.Context, string, string, string) bool
 	Services                                                        Services
+	// Fast and Ultra apply to this turn alone, whatever the session used before.
+	Fast, Ultra bool
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
@@ -501,10 +527,11 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	default:
 		return invalid
 	}
-	if req.Effort != "" && !validEffort(req.Effort) {
+	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
 		return invalid
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
+	req.team = newTeam(emit)
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

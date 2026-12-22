@@ -27,7 +27,12 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 			}
 		}
 	}
-	if json.Unmarshal(raw, &p) != nil || p.SessionID != s.id || s.id == "" {
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, protocolError
+	}
+	// Cursor's own requests name no session. Its process serves only this one.
+	nameless := p.SessionID == "" && strings.HasPrefix(method, "cursor/")
+	if !nameless && !s.knows(p.SessionID) {
 		return nil, protocolError
 	}
 	cancel := fields{"outcome": fields{"outcome": "cancelled"}}
@@ -40,7 +45,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 		known := false
 		for _, entry := range s.req.offered(len(s.req.Directories)) {
 			name := entry["name"].(string)
-			if slices.Contains([]string{"mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name}, p.ToolCall.Title) {
+			if slices.Contains([]string{"mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name, "Run mcp_gaterook_" + name}, p.ToolCall.Title) {
 				known = true
 				break
 			}

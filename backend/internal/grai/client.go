@@ -403,9 +403,10 @@ func identity(call invoke, id, tool, instance string) (binding, error) {
 
 // Client belongs to a single managed turn. Only handles issued to this
 // recipient can be inspected. There are no grant, approval or admin methods.
+// The agent and its subagents call services at the same time.
 type Client struct {
 	Profile string
-	mu      sync.Mutex
+	mu      sync.Mutex // guards pending
 	pending map[string]binding
 }
 
@@ -452,13 +453,13 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 	default:
 		return "", denied
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	var before binding
 	var err error
 	if name == "approval_status" || name == "approval_card" {
 		handle, _ := args["handle"].(string)
+		c.mu.Lock()
 		b, ok := c.pending[handle]
+		c.mu.Unlock()
 		if !ok || instance != b.Instance {
 			return "", denied
 		}
@@ -496,6 +497,8 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 	}
 	var result struct{ Status, Handle string }
 	if name == "call_tool" && json.Unmarshal(data, &result) == nil && result.Status == "pending_approval" && result.Handle != "" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if c.pending == nil {
 			c.pending = map[string]binding{}
 		}

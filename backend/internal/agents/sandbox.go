@@ -114,6 +114,8 @@ func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
 	for _, name := range []string{"apps", "plugins", "shell_tool", "shell_snapshot", "unified_exec", "in_app_browser", "in_app_local_automation"} {
 		args = append(args, "--disable", name)
 	}
+	// Without this feature a subagent has none of the tools GateRook provides.
+	args = append(args, "--enable", "multi_agent_v2_dynamic_tools", "-c", "suppress_unstable_features_warning=true")
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
 	cmd.Dir = scratch
 	cmd.Env = []string{"HOME=" + scratch, "CODEX_HOME=" + dir, "TMPDIR=" + scratch, "PATH=/usr/bin:/bin", "HTTPS_PROXY=" + addr, "HTTP_PROXY=" + addr}

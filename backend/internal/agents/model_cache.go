@@ -58,7 +58,14 @@ func (c CachedModels) Valid(id, binding string, now time.Time) bool {
 			return false
 		}
 	}
-	return validLevels(c.Efforts)
+	for _, some := range [][]string{c.FastModels, c.UltraModels} {
+		for i, model := range some {
+			if !seen[model] || slices.Contains(some[:i], model) {
+				return false
+			}
+		}
+	}
+	return (c.DefaultModel == "" || seen[c.DefaultModel]) && validLevels(c.Efforts)
 }
 
 // Applying the catalog leaves account verification and the original expiry untouched.

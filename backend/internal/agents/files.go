@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -111,6 +112,10 @@ func readText(d *os.Root, name string) (string, string, os.FileMode, error) {
 	return string(data), hex.EncodeToString(sum[:]), st.Mode().Perm(), nil
 }
 
+// Subagents write at the same time. One of them at a time compares a file with
+// what it had read and replaces it.
+var replacing sync.Mutex
+
 func (r roots) invoke(ctx context.Context, req Request, tool string, args json.RawMessage) (string, error) {
 	var p struct {
 		Root           *int
@@ -200,8 +205,13 @@ func (r roots) invoke(ctx context.Context, req Request, tool string, args json.R
 	if e := f.Close(); e != nil || err != nil {
 		return "", refused
 	}
+	if req.current != nil && !req.current() {
+		return "", refused
+	}
+	replacing.Lock()
+	defer replacing.Unlock()
 	_, current, mode, err := readText(d, file)
-	if err != nil || mode != perm || current != revision || ctx.Err() != nil || req.current != nil && !req.current() {
+	if err != nil || mode != perm || current != revision || ctx.Err() != nil {
 		return "", refused
 	}
 	if revision == "new" {

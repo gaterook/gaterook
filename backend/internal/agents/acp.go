@@ -70,6 +70,12 @@ type acpSession struct {
 	req     Request
 	emit    func(Event)
 	size    int
+	// Cursor's sessions of subagents and its to-do list.
+	children sync.Map
+	todos    []acpTodo
+	// Copilot's calls whose result isn't the end of the subagent they started.
+	apart   map[string]bool
+	records *antigravityRecords
 }
 
 func (p providerSpec) start(ctx context.Context, exe, dir, scratch string, port int) (*acpSession, error) {
@@ -95,7 +101,7 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 		in.Close()
 		return nil, unavailable
 	}
-	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}}
+	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}}
 	s.out.Buffer(make([]byte, 8192), 4<<20)
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
@@ -118,21 +124,27 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 		out.Close()
 		return nil, unavailable
 	}
-	client := fields{"fs": fields{"readTextFile": false, "writeTextFile": false}, "terminal": false}
-	if p.id == "copilot" {
-		client["_meta"] = fields{"github.com/copilot": fields{"interactive": true, "approveReadOnlyShellCommands": false}}
-		client["elicitation"] = fields{"form": fields{}}
-	}
-	if p.id == "cursor" {
-		client["_meta"] = fields{"parameterizedModelPicker": true}
-	}
-	params := fields{"protocolVersion": 1, "clientInfo": fields{"name": "gaterook", "title": "GateRook", "version": appversion.Version}, "clientCapabilities": client}
+	params := fields{"protocolVersion": 1, "clientInfo": fields{"name": "gaterook", "title": "GateRook", "version": appversion.Version}, "clientCapabilities": p.capabilities()}
 	if err := s.call(ctx, "initialize", params, &s.hello); err != nil || !p.supports(s.hello) {
 		s.close()
 		return nil, protocolError
 	}
 	return s, nil
 }
+
+func (p providerSpec) capabilities() fields {
+	client := fields{"fs": fields{"readTextFile": false, "writeTextFile": false}, "terminal": false}
+	switch p.id {
+	case "copilot":
+		client["_meta"] = fields{"github.com/copilot": fields{"interactive": true, "approveReadOnlyShellCommands": false, "events": copilotEvents}}
+		client["elicitation"] = fields{"form": fields{}}
+	case "cursor":
+		// Without the second one Cursor ends the turn while subagents work.
+		client["_meta"] = fields{"parameterizedModelPicker": true, "subagents": true}
+	}
+	return client
+}
+
 func (s *acpSession) close() {
 	s.in.Close()
 	s.cancel()
@@ -155,6 +167,13 @@ func (s *acpSession) call(ctx context.Context, method string, params fields, res
 	if err := s.send(fields{"method": method, "id": s.seq, "params": params}); err != nil {
 		return err
 	}
+	// The agent and its subagents ask side by side, and one question can wait
+	// for a person. The first failure ends the session.
+	own, end := context.WithCancel(ctx)
+	var answers sync.WaitGroup
+	defer answers.Wait()
+	defer end()
+	failure := make(chan error, 1)
 	for s.out.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -169,31 +188,32 @@ func (s *acpSession) call(ctx context.Context, method string, params fields, res
 		if f.Method != "" {
 			if f.ID != nil {
 				key, valid := rpcKey(f.ID)
-				if !valid || s.seen[key] || len(s.seen) >= 4096 {
+				if !valid || s.seen[key] || len(s.seen) >= maxCalls {
 					return protocolError
 				}
 				s.seen[key] = true
-				answer := fields{"id": f.ID}
 				if method != "session/prompt" {
-					answer["error"] = fields{"code": -32601, "message": "Unavailable before prompt"}
-				} else {
-					response, e := s.request(ctx, f.Method, f.Params)
-					if e != nil {
-						return e
+					if err := s.send(fields{"id": f.ID, "error": fields{"code": -32601, "message": "Unavailable before prompt"}}); err != nil {
+						return err
 					}
-					if response == nil {
-						answer["error"] = fields{"code": -32601, "message": "Unsupported operation"}
-					} else {
-						answer["result"] = response
+					continue
+				}
+				told := s.told(f.Method, f.Params)
+				answers.Go(func() {
+					if err := s.reply(own, f.ID, f.Method, f.Params, told); err != nil && own.Err() == nil {
+						select {
+						case failure <- err:
+							s.cancel()
+						default:
+						}
 					}
-				}
-				if err := s.send(answer); err != nil {
-					return err
-				}
+				})
 			} else if f.Method == "session/update" && method == "session/prompt" {
 				if err := s.update(f.Params); err != nil {
 					return err
 				}
+			} else if f.Method == "github.com/copilot/sessionEvent" && method == "session/prompt" && s.spec.id == "copilot" {
+				s.copilotEvent(f.Params)
 			} else if f.Method == "account/updated" && method == "authenticate" && s.spec.id == "antigravity" {
 				// The explicit sign-in may change the account. Still require
 				// its own reply and a fresh account probe before binding it.
@@ -222,7 +242,29 @@ func (s *acpSession) call(ctx context.Context, method string, params fields, res
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return protocolError
+	select {
+	case err := <-failure:
+		return err
+	default:
+		return protocolError
+	}
+}
+
+func (s *acpSession) reply(ctx context.Context, id json.RawMessage, method string, params []byte, told bool) error {
+	response, err := fields{}, error(nil)
+	if !told {
+		response, err = s.request(ctx, method, params)
+	}
+	if err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if response == nil {
+		return s.send(fields{"id": id, "error": fields{"code": -32601, "message": "Unsupported operation"}})
+	}
+	return s.send(fields{"id": id, "result": response})
 }
 
 // Cursor can ask the client to activate its existing sign-in. A workspace
@@ -275,29 +317,37 @@ func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (ac
 	return state, nil
 }
 
+// knows reports whether a session is this one or that of one of its subagents.
+func (s *acpSession) knows(session string) bool {
+	_, child := s.children.Load(session)
+	return child || s.id != "" && session == s.id
+}
+
 func (s *acpSession) update(raw []byte) error {
 	var p struct {
 		SessionID string
-		Update    struct {
-			SessionUpdate string
-			Content       struct{ Type, Text string }
-			Entries       json.RawMessage
-			Used, Size    int64
-		}
+		Update    acpUpdate
 	}
-	if json.Unmarshal(raw, &p) != nil || p.SessionID != s.id {
+	// An app describes its tool calls freely. A field of another type is left
+	// out, and the rest still counts.
+	var other *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, &p); err != nil && !errors.As(err, &other) || !s.knows(p.SessionID) {
 		return protocolError
+	}
+	if s.follow(p.SessionID, p.Update) {
+		return nil
 	}
 	switch p.Update.SessionUpdate {
 	case "agent_message_chunk":
-		if p.Update.Content.Type != "text" || p.Update.Content.Text == "" {
+		text := p.Update.text()
+		if text == "" {
 			return nil
 		}
-		s.size += len(p.Update.Content.Text)
+		s.size += len(text)
 		if s.size > 1<<20 {
 			return protocolError
 		}
-		s.emit(Event{Kind: "delta", Text: p.Update.Content.Text})
+		s.emit(Event{Kind: "delta", Text: text})
 	case "usage_update":
 		if p.Update.Used > 0 && p.Update.Size >= p.Update.Used {
 			s.emit(Event{Kind: "usage", TotalTokens: p.Update.Used, ContextUsed: p.Update.Used, ContextWindow: p.Update.Size})
@@ -354,12 +404,14 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var active atomic.Bool
-	req.current = func() bool {
-		if !active.Load() || ctx.Err() != nil {
-			return false
-		}
+	// Each check starts the app's program. Subagents that ask at the same time
+	// share one.
+	same := shared(func() bool {
 		current, err := p.account(ctx, exe, req.Profile)
-		return err == nil && current == account && active.Load() && ctx.Err() == nil
+		return err == nil && current == account
+	})
+	req.current = func() bool {
+		return active.Load() && ctx.Err() == nil && same() && active.Load() && ctx.Err() == nil
 	}
 	endpoint, port := "", 0
 	listed := make(chan struct{})
@@ -389,10 +441,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	defer s.close()
 	s.req = req
 	s.emit = emit
-	s.req.current = func() bool {
-		current, err := p.account(ctx, exe, req.Profile)
-		return err == nil && current == account && ctx.Err() == nil
-	}
+	s.req.current = func() bool { return same() && ctx.Err() == nil }
 	state, err := s.open(ctx, scratch, endpoint, resume)
 	if err != nil {
 		return err
@@ -427,13 +476,22 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if req.Once {
 		prompt = "Answer in text without tools. The working directory is empty.\n\n" + req.Prompt
 	}
+	readRest := func() {}
+	if p.id == "antigravity" {
+		if s.records, err = openRecords(req.Profile, s.id, req.team); err != nil {
+			return err
+		}
+		readRest = s.records.watch(ctx)
+	}
 	err = s.call(ctx, "session/prompt", fields{"sessionId": s.id, "prompt": []fields{{"type": "text", "text": prompt}}}, &result)
+	readRest()
 	if err != nil {
 		return err
 	}
 	if result.StopReason != "end_turn" || !req.current() {
 		return protocolError
 	}
+	req.team.finish()
 	if result.Usage.TotalTokens > 0 {
 		emit(Event{Kind: "usage", TotalTokens: result.Usage.TotalTokens})
 	}

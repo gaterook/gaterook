@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -100,7 +99,8 @@ type output struct{ bytes.Buffer }
 
 func (o *output) Close() error { return nil }
 func TestStream(t *testing.T) {
-	data := strings.Join([]string{
+	w, lines := newWire(t)
+	go w.says(
 		`{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"b","itemId":"1","delta":"omit"}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"1","delta":"hi"}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
@@ -109,27 +109,31 @@ func TestStream(t *testing.T) {
 		`{"method":"turn/plan/updated","params":{"threadId":"other","turnId":"b","plan":[{"step":"omit","status":"pending"}]}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"a","turnId":"b","explanation":null,"plan":[{"step":"Read","status":"completed"},{"step":"Change","status":"inProgress"},{"step":" ","status":"pending"},{"step":"Test","status":"unknown"}]}}`,
 		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes","description":"Use the new parser."},{"label":"No"}]}]}}`,
-		`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`,
-	}, "\n")
-	out := new(output)
-	s := session{in: out, out: bufio.NewScanner(strings.NewReader(data))}
+	)
+	s := session{in: w, out: lines}
 	msg := ""
 	var tokens, used, window int64
 	var plan []PlanStep
-	err := s.stream(t.Context(), Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
+	turn := make(chan error, 1)
+	req := Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
 		if len(qs) != 1 || qs[0].Title != "Choose" || !slices.Equal(qs[0].Options, []string{"Yes", "No"}) || !slices.Equal(qs[0].Details, []string{"Use the new parser.", ""}) {
-			t.Fatalf("question %v", qs)
+			t.Errorf("question %v", qs)
 		}
 		return map[string]string{"foo": "Yes"}, nil
-	}}, nil, "a", "b", func(ev Event) {
-		msg += ev.Text
-		tokens += ev.TotalTokens
-		used += ev.ContextUsed
-		window += ev.ContextWindow
-		plan = append(plan, ev.Plan...)
-	})
-	if err != nil || msg != "hi!" || tokens != 32 || used != 20 || window != 100 || !strings.Contains(out.String(), `"answers":["Yes"]`) {
-		t.Fatal(msg, tokens, used, window, out.String(), err)
+	}}
+	go func() {
+		turn <- s.stream(t.Context(), req, nil, "a", "b", func(ev Event) {
+			msg += ev.Text
+			tokens += ev.TotalTokens
+			used += ev.ContextUsed
+			window += ev.ContextWindow
+			plan = append(plan, ev.Plan...)
+		})
+	}()
+	w.hears(`"answers":["Yes"]`)
+	w.says(`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`)
+	if err := ends(t, turn); err != nil || msg != "hi!" || tokens != 32 || used != 20 || window != 100 {
+		t.Fatal(msg, tokens, used, window, err)
 	}
 	if !slices.Equal(plan, []PlanStep{{"Read", "done"}, {"Change", "current"}, {"Test", "pending"}}) {
 		t.Fatal(plan)
