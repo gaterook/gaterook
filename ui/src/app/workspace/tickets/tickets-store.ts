@@ -102,6 +102,11 @@ export function hasError(e: unknown, ...codes: string[]) {
 export function failure(e: unknown) {
   return e instanceof Error ? e.message : 'Check your connection and try again.';
 }
+/** The tracker or the profile no longer lets this account see the ticket. */
+export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED', 'INTEGRITY');
+
+/** Enough for a day's work without holding a whole tracker in memory. */
+const OPENED_TICKETS = 40;
 
 /** No issues, account details or drafts go to browser storage. The backend owns the binding. */
 @Injectable({ providedIn: 'root' })
@@ -128,6 +133,8 @@ export class TicketsStore {
   readonly ready = signal(false);
   readonly error = signal('');
   readonly drafts = new Map<string, Draft>();
+  /** Tickets opened in this session, most recent last. A return visit starts from them. */
+  private readonly opened = signal<ReadonlyMap<string, Issue>>(new Map());
   private epoch = 0;
   private dirty = false;
 
@@ -162,9 +169,7 @@ export class TicketsStore {
       );
     }
     this.pending.set(bindings.filter((b) => b.pending));
-    for (const id of this.drafts.keys()) {
-      if (!active.some((b) => id.startsWith(b.id + '.'))) this.drafts.delete(id);
-    }
+    this.forget((id) => !active.some((b) => id.startsWith(b.id + '.')));
     this.ready.set(true);
   }
 
@@ -245,12 +250,8 @@ export class TicketsStore {
             hasError(e, 'UNAVAILABLE', 'RATE_LIMITED') &&
             !!old.checked &&
             Date.now() - old.checked.getTime() < 120_000;
-          const denied = hasError(e, 'DENIED', 'AUTH_REQUIRED', 'INTEGRITY');
-          if (denied) {
-            for (const id of this.drafts.keys()) {
-              if (id.startsWith(binding.id + '.')) this.drafts.delete(id);
-            }
-          }
+          const denied = lostAccess(e);
+          if (denied) this.forget((id) => id.startsWith(binding.id + '.'));
           result = { ...(retryable ? old : {}), binding, error: failure(e), denied };
           if (hasError(e, 'STALE')) result.batches = old.batches;
         }
@@ -275,8 +276,27 @@ export class TicketsStore {
 
   async load(id: string) {
     const issue = await request<Issue>('issue.get', { id });
-    if (!this.visible(issue)) throw new Error('This ticket is no longer available.');
+    if (!this.visible(issue))
+      throw Object.assign(new Error('This ticket is no longer available.'), { code: 'DENIED' });
     return issue;
+  }
+
+  /** The last full version of a ticket, while its connection still allows it. */
+  detail(id: string) {
+    const issue = this.opened().get(id);
+    return issue && this.visible(issue) ? issue : undefined;
+  }
+  keep(issue: Issue) {
+    const rows = [...this.opened()].filter(([id]) => id !== issue.id);
+    rows.push([issue.id, issue]);
+    this.opened.set(new Map(rows.slice(-OPENED_TICKETS)));
+  }
+  /** Removes private text together with access to it. */
+  forget(gone: (id: string) => boolean) {
+    for (const id of this.drafts.keys()) if (gone(id)) this.drafts.delete(id);
+    const rows = [...this.opened()];
+    const kept = rows.filter(([id]) => !gone(id));
+    if (kept.length !== rows.length) this.opened.set(new Map(kept));
   }
 
   visible(issue: Issue) {

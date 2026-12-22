@@ -1,0 +1,70 @@
+<button
+  type="button"
+  class="gw-btn"
+  data-branch-control
+  [gwMenuTrigger]="menu"
+  aria-haspopup="dialog"
+  [attr.aria-label]="label() + ': ' + value()"
+  [title]="value()"
+  [disabled]="disabled()"
+>
+  <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+  ><span class="gw-truncate">{{ value() }}</span
+  ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+</button>
+<div
+  class="gw-menu gw-menu--wide studio-branches"
+  role="dialog"
+  [id]="'pick-' + id()"
+  [attr.aria-label]="label()"
+  gwMenu
+  #menu="gwMenu"
+  hidden
+  (picked)="picked.emit($event.value)"
+>
+  <div class="gw-search gw-search--sm">
+    <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+    ><input
+      #field
+      class="gw-search__input"
+      type="search"
+      role="combobox"
+      autocomplete="off"
+      spellcheck="false"
+      aria-expanded="true"
+      aria-autocomplete="list"
+      aria-label="Search branches"
+      placeholder="Search by branch or issue key…"
+      [attr.aria-controls]="id() + '-options'"
+      [attr.aria-activedescendant]="visible().length ? id() + '-' + cursor() : null"
+      [value]="query()"
+      (input)="search(field.value)"
+      (keydown)="keydown($event)"
+    /><button
+      type="button"
+      class="gw-search__clear"
+      aria-label="Clear branch search"
+      (click)="clear(field)"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+    </button>
+  </div>
+  <div role="listbox" [id]="id() + '-options'" aria-label="Base branch">
+    @for (branch of visible(); track branch) {
+      <button
+        type="button"
+        class="gw-menu__item"
+        role="option"
+        tabindex="-1"
+        [id]="id() + '-' + $index"
+        [attr.data-value]="branch"
+        [attr.data-cursor]="$index === cursor() ? '' : null"
+        [attr.aria-selected]="branch === value()"
+      >
+        <svg class="gw-icon gw-menu__check" lucideIcon="check"></svg
+        ><span class="gw-menu__label gw-mono">{{ branch }}</span>
+      </button>
+    }
+  </div>
+  <p class="gw-menu__note" role="status" [hidden]="visible().length > 0">No matching branches</p>
+</div>

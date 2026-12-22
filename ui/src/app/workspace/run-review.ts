@@ -1,0 +1,462 @@
+import { NgTemplateOutlet } from '@angular/common';
+import { Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import { GwCopy } from '../kit/copy';
+import { GwDialog } from '../kit/dialog';
+import { GwIcon } from '../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { DiffLines } from './diff-lines';
+import { guides, steps, type Run } from './model';
+import { AgentMark, agentName } from './parts';
+import { RunReviews, type Environment, type Pull } from './run-reviews';
+import { plural, totals, type ChangedFile, type RepoChanges } from './run-view';
+
+/** Which window to open over a run. */
+export type ReviewStep =
+  | { readonly kind: 'changes'; readonly folder?: string; readonly path?: string }
+  | { readonly kind: 'merge' }
+  | { readonly kind: 'pull'; readonly folder?: string }
+  | { readonly kind: 'manual' | 'view'; readonly folder: string }
+  | { readonly kind: 'check'; readonly env: Environment };
+
+type PullMode = 'regular' | 'draft' | 'manual';
+const pullModes: readonly (readonly [PullMode, string])[] = [
+  ['regular', 'Create PR'],
+  ['draft', 'Create draft PR'],
+  ['manual', 'Manually create PR'],
+];
+const environments: readonly {
+  env: Environment;
+  label: string;
+  icon: string;
+  tone: string;
+  summary: string;
+  hint: string;
+}[] = [
+  {
+    env: 'Dev',
+    label: 'Test on Dev',
+    icon: 'flask-conical',
+    tone: 'dev',
+    summary: 'Check the acceptance criteria.',
+    hint: 'Use a test account and isolated sample data.',
+  },
+  {
+    env: 'Production',
+    label: 'Verify on Production',
+    icon: 'activity',
+    tone: 'prod',
+    summary: 'Watch service health after rollout.',
+    hint: 'Read-only checks after an approved rollout. Use existing data.',
+  },
+];
+/** Rendering every file of a large change at once would freeze the window. */
+const FILES = 20;
+const QUOTE = 60;
+
+/** Repositories that GateRook can merge or publish: the change is complete and on its own branch. */
+function open(repos: readonly RepoChanges[]) {
+  return repos.filter((r) => !r.direct && !r.merged && !r.truncated);
+}
+function joined(names: readonly string[]) {
+  return [...new Set(names)].join(' and ');
+}
+
+@Component({
+  selector: 'gw-diff-stats',
+  template: `<span class="gw-fg-success">+{{ sum().added }}</span
+    ><span class="gw-fg-danger">−{{ sum().removed }}</span>`,
+  host: { class: 'studio-meta gw-text-code-sm' },
+})
+export class DiffStats {
+  readonly files = input.required<readonly { added: number; removed: number }[]>();
+  protected readonly sum = computed(() => totals(this.files()));
+}
+
+/** What the person can do with a finished run. */
+@Component({
+  selector: 'gw-review-actions',
+  imports: [DiffStats, GwIcon],
+  template: `<div class="gw-toolbar">
+      <button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
+        <gw-diff-stats [files]="files()" />
+      </button>
+      @if (ready().length) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          aria-haspopup="dialog"
+          (click)="show.emit({ kind: 'merge' })"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merge to…
+        </button>
+      }
+      @if (pull(); as label) {
+        <button type="button" class="gw-btn gw-btn--sm" (click)="publish()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg>{{ label }}
+        </button>
+      }
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        title="Draft a code review request"
+        (click)="ask.emit()"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg>Code review
+      </button>
+    </div>
+    @if (merged()) {
+      <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere" role="status">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merged · {{ merged() }}
+      </p>
+    }
+    <div class="studio-environments" role="group" aria-label="Test the changes">
+      @for (e of environments; track e.env) {
+        @let done = reviews.done(run(), e.env).length;
+        <button
+          type="button"
+          class="gw-card gw-card--interactive studio-test"
+          aria-haspopup="dialog"
+          (click)="show.emit({ kind: 'check', env: e.env })"
+        >
+          <span
+            class="gw-icon-tile"
+            [class]="'gw-icon-tile--' + (done === total ? 'success' : e.tone)"
+            ><svg class="gw-icon" [lucideIcon]="done === total ? 'check' : e.icon"></svg></span
+          ><span class="gw-card__heading"
+            ><span class="gw-text-h3"
+              >{{ e.label }}
+              @if (done) {
+                <span class="gw-text-caption gw-fg-muted">{{ done }}/{{ total }}</span>
+              }</span
+            ><span class="gw-text-small gw-fg-muted">{{ e.summary }}</span></span
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+        </button>
+      }
+    </div>`,
+  host: {
+    class: 'gw-stack',
+    id: 'review-actions',
+    role: 'group',
+    'aria-label': 'Quick actions',
+  },
+})
+export class ReviewActions {
+  readonly run = input.required<Run>();
+  /** Pull requests need a connected GitHub account. */
+  readonly github = input(false);
+  readonly show = output<ReviewStep>();
+  /** Draft a request for a code review. */
+  readonly ask = output<void>();
+  /** Open the list of pull requests in Details. */
+  readonly pulls = output<void>();
+  protected readonly reviews = inject(RunReviews);
+  protected readonly environments = environments;
+  protected readonly total = steps.length;
+  private readonly repos = computed(() => this.reviews.repos(this.run()));
+  protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
+  protected readonly ready = computed(() => open(this.repos()));
+  protected readonly merged = computed(() =>
+    this.repos()
+      .filter((r) => r.merged)
+      .map((r) => r.name + ' → ' + r.base)
+      .join(' · '),
+  );
+  private readonly existing = computed(() =>
+    this.repos().filter((r) => this.reviews.pull(this.run(), r.id)),
+  );
+  protected readonly pull = computed(() => {
+    if (this.existing().length) return this.repos().length === 1 ? 'View PR' : 'Pull requests';
+    return this.github() && this.ready().length ? 'Create PR' : '';
+  });
+  protected publish() {
+    const [first] = this.existing();
+    if (!first) this.show.emit({ kind: 'pull' });
+    else if (this.repos().length === 1) this.show.emit({ kind: 'view', folder: first.id });
+    else this.pulls.emit();
+  }
+}
+
+/** The Changes section of Details: every changed file, with a pull request for each repository. */
+@Component({
+  selector: 'section[gwRunChanges]',
+  imports: [DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger],
+  templateUrl: './run-changes.html',
+  host: { class: 'gw-section', id: 'studio-changes' },
+})
+export class RunChanges {
+  readonly run = input.required<Run>();
+  readonly github = input(false);
+  /** The description of a new pull request. */
+  readonly body = input<() => string>(() => '');
+  readonly show = output<ReviewStep>();
+  /** A pull request was opened. */
+  readonly changed = output<void>();
+  protected readonly reviews = inject(RunReviews);
+  protected readonly modes = pullModes;
+  protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
+  protected readonly hidden = signal<ReadonlySet<string>>(new Set());
+  protected readonly busy = signal('');
+  protected readonly errors = signal<Readonly<Record<string, string>>>({});
+  protected readonly repos = computed(() => this.reviews.repos(this.run()));
+  protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
+
+  protected label(id: string) {
+    const mode = this.mode()[id] ?? 'regular';
+    return pullModes.find(([key]) => key === mode)?.[1] ?? '';
+  }
+  protected base(path: string) {
+    return path.split('/').at(-1);
+  }
+  /** Why a pull request cannot be created now. */
+  protected reason(repo: RepoChanges) {
+    if (!this.github()) return 'connect';
+    if (repo.direct) return 'Choose a source branch different from the PR target.';
+    if (repo.truncated)
+      return 'This change is too large to check here. Create the PR in your Git client.';
+    if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
+    if (this.run().status !== 'In review') return 'Create a PR when the agent finishes.';
+    return '';
+  }
+  protected choose(id: string, value: string) {
+    const mode = pullModes.find(([key]) => key === value)?.[0];
+    if (mode) this.mode.update((all) => ({ ...all, [id]: mode }));
+  }
+  protected toggle(id: string) {
+    this.hidden.update((all) => {
+      const next = new Set(all);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+  protected async create(repo: RepoChanges) {
+    if (this.reason(repo) || this.busy()) return;
+    const mode = this.mode()[repo.id] ?? 'regular';
+    // An uncommitted change has nothing to publish yet, so that window commits it first.
+    if (repo.dirty) return this.show.emit({ kind: 'pull', folder: repo.id });
+    if (mode === 'manual') return this.show.emit({ kind: 'manual', folder: repo.id });
+    this.busy.set(repo.id);
+    this.errors.update((all) => ({ ...all, [repo.id]: '' }));
+    try {
+      const title = this.run().title.slice(0, 256);
+      const text = { title, body: this.body()(), draft: mode === 'draft' };
+      await this.reviews.publish(this.run(), repo, text);
+      this.changed.emit();
+    } catch (e) {
+      const message = problem(e);
+      this.errors.update((all) => ({ ...all, [repo.id]: message }));
+    } finally {
+      this.busy.set('');
+    }
+  }
+}
+
+/** The person closed the system's confirmation, which needs no message. */
+function problem(e: unknown) {
+  if (e instanceof Error) return 'code' in e && e.code === 'CANCELLED' ? '' : e.message;
+  return 'Unavailable. Try again.';
+}
+
+/** The windows of a run: the full diff, merging, pull requests and test checklists. */
+@Component({
+  selector: 'gw-run-dialogs',
+  imports: [AgentMark, DiffLines, DiffStats, GwDialog, GwIcon, NgTemplateOutlet],
+  templateUrl: './run-dialogs.html',
+})
+export class RunDialogs {
+  readonly run = input.required<Run>();
+  /** The description of a new pull request. */
+  readonly body = input<() => string>(() => '');
+  /** The run changed: it was committed, merged or published. */
+  readonly changed = output<void>();
+  /** Quote code in the composer. */
+  readonly quote = output<string>();
+  /** Draft a testing guide. */
+  readonly guide = output<Environment>();
+  readonly browse = output<void>();
+  protected readonly reviews = inject(RunReviews);
+  private readonly dialog = viewChild.required(GwDialog);
+  protected readonly step = signal<ReviewStep>({ kind: 'changes' });
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly message = signal('');
+  protected readonly text = signal('');
+  protected readonly excluded = signal<ReadonlySet<string>>(new Set());
+  protected readonly draft = signal(false);
+  protected readonly checked = signal<readonly string[]>([]);
+  protected readonly limit = signal(FILES);
+  protected readonly agentName = agentName;
+  protected readonly plural = plural;
+
+  protected readonly repos = computed(() => this.reviews.repos(this.run()));
+  protected readonly folder = computed(() => {
+    const step = this.step();
+    return 'folder' in step ? step.folder : undefined;
+  });
+  protected readonly shown = computed(() => {
+    const step = this.step();
+    const path = step.kind === 'changes' ? step.path : undefined;
+    return this.repos()
+      .filter((r) => !this.folder() || r.id === this.folder())
+      .map((r) => ({ ...r, files: r.files.filter((f) => !path || f.path === path) }));
+  });
+  protected readonly files = computed(() => this.shown().flatMap((r) => r.files));
+  protected readonly targets = computed(() =>
+    open(this.repos()).filter((r) => !this.folder() || r.id === this.folder()),
+  );
+  protected readonly chosen = computed(() =>
+    this.targets().filter((r) => !this.excluded().has(r.id)),
+  );
+  protected readonly uncommitted = computed(() => this.chosen().filter((r) => r.dirty));
+  protected readonly commonHead = computed(() => {
+    const [first, ...rest] = this.targets();
+    return first && rest.every((r) => r.branch === first.branch) ? first.branch : '';
+  });
+  protected readonly pull = computed<Pull | undefined>(() =>
+    this.reviews.pull(this.run(), this.folder() ?? ''),
+  );
+  protected readonly environment = computed(() => {
+    const step = this.step();
+    return environments.find((e) => step.kind === 'check' && e.env === step.env) ?? environments[0];
+  });
+  protected readonly guides = computed(() => {
+    const { env } = this.environment();
+    return steps.map((id, i) => ({ id, text: guides[env][i] }));
+  });
+  protected readonly revisions = computed(() => revisionsOf(this.repos()));
+
+  protected readonly view = computed(() => {
+    const step = this.step();
+    const count = this.chosen().length;
+    const several = this.targets().length > 1;
+    const waits = this.uncommitted().length > 0;
+    switch (step.kind) {
+      case 'changes':
+        return { title: 'Review changes', wide: true };
+      case 'merge':
+        return {
+          title: 'Merge to local branches',
+          agent: this.run().agent,
+          subtitle: `Merge the work of ${agentName(this.run().agent)} into the branch each repository started from.`,
+          confirm: 'Merge to ' + joined(this.targets().map((r) => r.base)),
+        };
+      case 'pull': {
+        const kind = this.draft() ? 'draft PR' : 'PR';
+        return {
+          title: several ? 'Create pull requests' : 'Create a pull request',
+          tile: 'git-pull-request',
+          subtitle: this.run().title,
+          confirm: !count
+            ? 'Select a repository'
+            : waits
+              ? 'Commit changes'
+              : several
+                ? 'Create ' + plural(count, kind)
+                : 'Create ' + kind,
+        };
+      }
+      case 'manual':
+        return {
+          title: 'Manually create PR',
+          subtitle: 'Edit the text before the pull request is created.',
+          confirm: 'Create PR',
+        };
+      case 'view': {
+        const pull = this.pull();
+        return { title: pull ? `${pull.scope} #${pull.number}` : 'Pull request' };
+      }
+      case 'check': {
+        const { label, icon, hint } = this.environment();
+        return {
+          title: label,
+          tile: icon,
+          subtitle: hint,
+          confirm: this.checked().length === steps.length ? 'Mark verified' : 'Save progress',
+        };
+      }
+    }
+  });
+  protected readonly blocked = computed(() => {
+    const { kind } = this.step();
+    if (this.busy()) return true;
+    if (kind === 'manual') return !this.message().trim();
+    if (kind !== 'merge' && kind !== 'pull') return false;
+    return !this.chosen().length || (this.uncommitted().length > 0 && !this.message().trim());
+  });
+
+  open(step: ReviewStep, opener?: HTMLElement | null) {
+    this.step.set(step);
+    this.error.set('');
+    this.draft.set(false);
+    this.excluded.set(new Set());
+    this.limit.set(FILES);
+    this.message.set(this.run().title.replaceAll(/\s+/g, ' ').slice(0, 256));
+    this.text.set(step.kind === 'manual' ? this.body()() : '');
+    this.checked.set(step.kind === 'check' ? this.reviews.done(this.run(), step.env) : []);
+    this.dialog().openAfterRender(opener);
+  }
+  close() {
+    this.dialog().close();
+  }
+  protected include(id: string, on: boolean) {
+    this.excluded.update((all) => {
+      const next = new Set(all);
+      if (on) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  protected mark(id: string, on: boolean) {
+    this.checked.update((all) => steps.filter((s) => (s === id ? on : all.includes(s))));
+  }
+  protected async apply() {
+    if (this.blocked()) return;
+    const run = this.run();
+    const step = this.step();
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      let finished = true;
+      if (step.kind === 'merge') await this.reviews.merge(run, this.chosen(), this.message());
+      else if (step.kind === 'check') await this.reviews.check(run, step.env, this.checked());
+      else if (step.kind === 'pull' && this.uncommitted().length) {
+        // The branch has to reach GitHub before a pull request can point at it.
+        await this.reviews.commit(run, this.uncommitted(), this.message());
+        finished = false;
+      } else await this.publish(run, step.kind === 'manual');
+      if (finished && this.step() === step) this.close();
+    } catch (e) {
+      this.error.set(problem(e));
+    } finally {
+      this.busy.set(false);
+      this.changed.emit();
+    }
+  }
+  private async publish(run: Run, manual: boolean) {
+    const title = manual ? this.message().trim() : run.title.slice(0, 256);
+    const body = manual ? this.text() : this.body()();
+    // The backend keeps one confirmed preview at a time.
+    for (const repo of this.chosen()) {
+      if (this.reviews.pull(run, repo.id)) continue;
+      await this.reviews.publish(run, repo, { title, body, draft: this.draft() });
+    }
+  }
+  /** Quotes the selected code, or the start of the new text when nothing in this file is selected. */
+  protected ask(file: ChangedFile, body: HTMLElement) {
+    const selection = window.getSelection();
+    const inside =
+      selection && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
+    const picked = inside ? selection.toString().trim() : '';
+    const added = file.lines.filter((l) => l.kind === 'add');
+    const source = added.length ? added : file.lines.filter((l) => l.kind !== 'hunk');
+    const lines = picked ? picked.split('\n') : source.map((l) => l.text);
+    const cut = lines.slice(0, QUOTE).map((line) => '> ' + line);
+    this.close();
+    this.quote.emit([file.path, ...cut].join('\n') + '\n\n');
+  }
+}
+
+/** Names the exact revision of every changed repository. */
+export function revisionsOf(repos: readonly RepoChanges[]) {
+  return repos.map((r) => `${r.name} @ ${r.head.slice(0, 7)} (${r.branch})`).join(' · ');
+}

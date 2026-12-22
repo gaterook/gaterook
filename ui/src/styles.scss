@@ -163,7 +163,13 @@ gw-command-palette,
 gw-schema-form,
 gw-schema-section,
 gw-schema-fields,
-gw-schema-field {
+gw-schema-field,
+gw-transcript,
+gw-message-text,
+gw-run-dialogs,
+gw-run-repos,
+gw-run-usage,
+gw-task-picker {
   display: contents; // raw: structural, no token for a layout-transparent host
 }
 

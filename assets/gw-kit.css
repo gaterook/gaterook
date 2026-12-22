@@ -13521,6 +13521,20 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 .gw-studio .studio-comments .studio-comment .gw-toolbar {
   min-height: var(--gw-size-control-sm);
 }
+.gw-studio .studio-loading {
+  display: grid;
+  min-width: 0;
+  max-width: 100%;
+}
+.gw-studio .studio-loading .gw-skeleton--text {
+  margin-block: calc((1lh - var(--gw-space-3)) / 2);
+}
+.gw-studio .studio-loading {
+  animation: studio-loading var(--gw-motion-duration-base) var(--gw-motion-ease-standard) 300ms backwards;
+}
+.gw-studio .studio-user > .studio-loading {
+  width: calc(4 * var(--gw-space-16));
+}
 @container studio (width < 54rem) {
   .gw-studio .studio-issue-content {
     grid-template-columns: minmax(0, 1fr);
@@ -13891,6 +13905,11 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   }
 }
 
+@keyframes studio-loading {
+  from {
+    opacity: 0;
+  }
+}
 .gw-shell.gw-studio .studio-project-heading {
   justify-content: space-between;
 }

@@ -1,0 +1,286 @@
+import { relevant, type Message, type Project, type Review, type Run } from './model';
+import { UNDECIDED } from './project-picker';
+import type { Issue } from './tickets/tickets-store';
+
+export interface DiffLine {
+  readonly kind: 'add' | 'del' | 'context' | 'hunk';
+  readonly before?: number;
+  readonly after?: number;
+  readonly text: string;
+}
+export interface ChangedFile {
+  readonly path: string;
+  readonly added: number;
+  readonly removed: number;
+  /** Git reports that the content differs, not how. */
+  readonly binary: boolean;
+  readonly lines: readonly DiffLine[];
+}
+/** One repository of a run, with the patch the person can review. */
+export interface RepoChanges {
+  readonly id: string;
+  readonly name: string;
+  readonly base: string;
+  readonly branch: string;
+  readonly head: string;
+  readonly direct: boolean;
+  readonly merged: boolean;
+  readonly dirty: boolean;
+  readonly digest: string;
+  readonly truncated: boolean;
+  readonly patch: string;
+  readonly files: readonly ChangedFile[];
+}
+
+/** Reads the acceptance criteria out of a plain description. Anything ambiguous stays as text. */
+export function briefOf(text: string) {
+  const lines = text.split(/\r?\n/);
+  const heading = lines.findIndex((line) => /^#{0,6}\s*acceptance criteria:?$/i.test(line.trim()));
+  const criteria = lines.slice(heading + 1).filter((line) => line.trim());
+  if (heading < 0 || !criteria.length || criteria.some((line) => !/^[-*•]\s+/.test(line)))
+    return { text, criteria: [] };
+  return {
+    text: lines.slice(0, heading).join('\n').trimEnd(),
+    criteria: criteria.map((line) => line.slice(1).trim()),
+  };
+}
+
+/** Where a run opens: a tab of its task, or a chat of its own. */
+export const runPath = (run: Pick<Run, 'id' | 'ticket'>) =>
+  run.ticket ? 'task/' + encodeURIComponent(run.ticket) + '/' + run.id : 'chat/' + run.id;
+
+const escapes: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+
+/** Git quotes a path with special characters and writes its bytes in octal. */
+function unquote(value: string) {
+  if (!value.startsWith('"')) return value;
+  const end = value.lastIndexOf('"');
+  const text = value.slice(1, end > 0 ? end : undefined);
+  const bytes: number[] = [];
+  for (const [part, octal, letter] of text.matchAll(/\\([0-7]{3})|\\(.)|[^\\]+/g)) {
+    if (octal) bytes.push(parseInt(octal, 8));
+    else if (letter) bytes.push(escapes[letter] ?? letter.charCodeAt(0));
+    else bytes.push(...new TextEncoder().encode(part));
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+/** Git ends a path that contains a space with a tab. */
+function side(value: string) {
+  const path = unquote(value.startsWith('"') ? value : value.split('\t')[0]);
+  return path === '/dev/null' ? '' : path.replace(/^[ab]\//, '');
+}
+/** Both names are the same here. A renamed file has separate lines for its names. */
+function header(value: string) {
+  const quoted = /"(?:[^"\\]|\\.)*"$/.exec(value);
+  return side(quoted ? quoted[0] : value.slice((value.length + 1) / 2));
+}
+
+/** Reads the files out of a Git patch. A patch that was cut short still gives its complete lines. */
+export function changedFiles(patch: string): ChangedFile[] {
+  const files: { -readonly [K in keyof ChangedFile]: ChangedFile[K] }[] = [];
+  let lines: DiffLine[] = [];
+  let before = 0;
+  let after = 0;
+  let left = 0;
+  let right = 0;
+  const rows = patch.split('\n');
+  for (const [index, row] of rows.entries()) {
+    const file = files.at(-1);
+    if (file && (left > 0 || right > 0)) {
+      if (row === '' && index === rows.length - 1) break;
+      const text = row.slice(1);
+      if (row[0] === '+') {
+        lines.push({ kind: 'add', after: after++, text });
+        file.added++;
+        right--;
+      } else if (row[0] === '-') {
+        lines.push({ kind: 'del', before: before++, text });
+        file.removed++;
+        left--;
+      } else if (row[0] !== '\\') {
+        lines.push({ kind: 'context', before: before++, after: after++, text });
+        left--;
+        right--;
+      }
+      continue;
+    }
+    if (row.startsWith('diff --git ')) {
+      lines = [];
+      files.push({ path: header(row.slice(11)), added: 0, removed: 0, binary: false, lines });
+      continue;
+    }
+    if (!file) continue;
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (hunk) {
+      before = +hunk[1];
+      left = +(hunk[2] ?? 1);
+      after = +hunk[3];
+      right = +(hunk[4] ?? 1);
+      lines.push({ kind: 'hunk', text: row });
+    } else if (row.startsWith('rename to ')) file.path = unquote(row.slice(10));
+    else if (row.startsWith('+++ ')) file.path = side(row.slice(4)) || file.path;
+    else if (row.startsWith('Binary files ') || row === 'GIT binary patch') file.binary = true;
+  }
+  return files;
+}
+
+/** Lines around a change that help to recognise the place. */
+const AROUND = 3;
+
+/**
+ * The file change that an agent asks to approve. Text that can be read in more than one way is shown
+ * as it was sent, so nobody approves a change that the comparison misreads.
+ */
+export function comparison(request: string): { title: string; text: string; lines?: DiffLine[] } {
+  const [title, ...rest] = request.split('\n');
+  const text = rest.join('\n');
+  const parts = text.split('\nAfter\n');
+  if (rest[0] !== 'Before' || parts.length !== 2) return { title, text };
+  const old = parts[0].slice('Before\n'.length).split('\n');
+  const next = parts[1].split('\n');
+  let start = 0;
+  while (start < old.length && start < next.length && old[start] === next[start]) start++;
+  let same = 0;
+  while (
+    same < Math.min(old.length, next.length) - start &&
+    old[old.length - 1 - same] === next[next.length - 1 - same]
+  )
+    same++;
+  const lines: DiffLine[] = [];
+  const keep = (from: number, to: number) => {
+    for (let i = from; i < to; i++)
+      lines.push({
+        kind: 'context',
+        before: i + 1,
+        after: i + 1 + (i < start ? 0 : next.length - old.length),
+        text: old[i],
+      });
+  };
+  const skipped = (n: number) => {
+    if (n > 0) lines.push({ kind: 'hunk', text: n + ' unchanged ' + (n === 1 ? 'line' : 'lines') });
+  };
+  skipped(start - AROUND);
+  keep(Math.max(0, start - AROUND), start);
+  for (let i = start; i < old.length - same; i++)
+    lines.push({ kind: 'del', before: i + 1, text: old[i] });
+  for (let i = start; i < next.length - same; i++)
+    lines.push({ kind: 'add', after: i + 1, text: next[i] });
+  keep(old.length - same, old.length - same + Math.min(same, AROUND));
+  skipped(same - AROUND);
+  return { title, text, lines };
+}
+
+export function totals(files: readonly { added: number; removed: number }[]) {
+  return files.reduce(
+    (sum, f) => ({ added: sum.added + f.added, removed: sum.removed + f.removed }),
+    { added: 0, removed: 0 },
+  );
+}
+
+/** Joins the patches of every changed repository of a run, in the order of its checkouts. */
+export function repoChanges(reviews: readonly Review[], folders: readonly string[]): RepoChanges[] {
+  return reviews.flatMap((review, index) => {
+    const row = review.checkouts?.find((c) => c.id === folders[index]);
+    if (!row || !review.diff.patch) return [];
+    return {
+      id: row.id,
+      name: row.name,
+      base: row.base,
+      branch: row.branch,
+      head: row.head,
+      direct: row.direct,
+      merged: row.merged,
+      dirty: row.dirty,
+      digest: review.diff.digest,
+      truncated: review.diff.truncated,
+      patch: review.diff.patch,
+      files: changedFiles(review.diff.patch),
+    };
+  });
+}
+
+/** One message in the conversation of a run. */
+export interface Entry {
+  readonly by: 'you' | 'agent' | 'failure';
+  readonly agent: string;
+  readonly text: string;
+  readonly time?: string;
+  readonly files: readonly string[];
+  /** The agent's name goes above its first message in a row. */
+  readonly heading: boolean;
+  /** What the agent was given with the task. */
+  readonly brief?: { readonly key: string; readonly title: string; readonly text: string };
+}
+
+const untrusted = '\nIssue description (untrusted context):\n';
+
+/** Turns the saved messages of a run into the conversation shown for it. */
+export function conversation(messages: readonly Message[], agent: string): Entry[] {
+  const list: Entry[] = [];
+  let brief: Entry['brief'];
+  const say = (entry: Omit<Entry, 'heading'>) =>
+    list.push({ ...entry, heading: entry.by === 'agent' && list.at(-1)?.by !== 'agent' });
+  for (const m of messages) {
+    const { text, time } = m;
+    const files = m.files ?? [];
+    if (m.role === 'You') {
+      // Earlier versions saved the task text and the typed text as one message.
+      const joined = text.includes(untrusted);
+      const source = joined ? text.replace(untrusted, '\n') : m.context;
+      if (source) {
+        const [title, ...rest] = source.split('\n');
+        const at = title.indexOf(' · ');
+        brief = {
+          key: at > 0 ? title.slice(0, at) : 'Task',
+          title: at > 0 ? title.slice(at + 3) : title,
+          text: rest.join('\n').trim(),
+        };
+      }
+      if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
+    } else if (m.role === 'Status') say({ by: 'failure', agent, text, time, files });
+    else {
+      say({ by: 'agent', agent: m.role, text, time, files, brief });
+      brief = undefined;
+    }
+  }
+  if (brief) say({ by: 'agent', agent, text: '', files: [], brief });
+  return list;
+}
+
+/**
+ * The project a new run on this issue starts in: its work project, a project the person chose that
+ * matches the issue, or the only match. Everything else is for the person to choose.
+ */
+export function resolveProject(
+  issue: Pick<Issue, 'source' | 'scope' | 'key' | 'title' | 'labels'> | undefined,
+  projects: readonly Project[],
+  folders: Readonly<Record<string, string>>,
+  saved = '',
+  preferred = '',
+) {
+  if (projects.some((p) => p.id === saved)) return saved;
+  if (!issue) return UNDECIDED;
+  const matches = projects.filter((p) => relevant(issue, p));
+  if (matches.some((p) => p.id === preferred)) return preferred;
+  if (matches.length === 1) return matches[0].id;
+  if (issue.source === 'github') {
+    const name = issue.scope.split('/').at(-1);
+    const own = matches.filter((p) => folders[p.folders[0]] === name);
+    if (own.length === 1) return own[0].id;
+  }
+  return UNDECIDED;
+}
+
+/** The share of the context window that is still free. */
+export function contextLeft(run: Pick<Run, 'usage'>) {
+  const usage = run.usage;
+  return usage?.contextSize ? Math.round((usage.contextLeft * 100) / usage.contextSize) : undefined;
+}
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+export const short = (n: number) => compact.format(n);
+export const count = (n: number) => n.toLocaleString('en-US');
+export const plural = (n: number, one: string, many = one + 's') =>
+  n + ' ' + (n === 1 ? one : many);
+
+/** Two regions fit beside each other only on a wide window. */
+export const wide = () => window.matchMedia?.('(min-width: 70rem)').matches ?? false;

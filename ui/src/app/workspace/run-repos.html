@@ -1,0 +1,244 @@
+<button
+  type="button"
+  class="gw-btn gw-btn--ghost gw-btn--sm studio-run-picker"
+  aria-haspopup="dialog"
+  [attr.aria-label]="'Repositories and branches: ' + summary()"
+  [title]="summary()"
+  [disabled]="disabled()"
+  #opener
+  (click)="open(opener)"
+>
+  <svg class="gw-icon gw-icon--sm" lucideIcon="folders"></svg>
+  @if (started()) {
+    <span class="gw-truncate studio-picker-name">{{ project() }} ·</span>
+  }
+  <span>{{ plural(used().length, 'repo') }}</span
+  ><span class="gw-divider gw-divider--vertical"></span
+  ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+  ><span class="gw-truncate">{{ branch() }}</span>
+  @if (others()) {
+    <span class="gw-counter">+{{ others() }}</span>
+  }
+  <span class="studio-meta" [class.gw-fg-warning]="local()"
+    ><svg class="gw-icon gw-icon--sm" [lucideIcon]="local() ? 'folder-pen' : 'git-fork'"></svg
+    >{{ !local() ? 'Worktree' : local() === used().length ? 'Local' : local() + ' local' }}</span
+  ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+</button>
+<dialog
+  class="gw-dialog gw-dialog--lg"
+  gwDialog
+  [gwDialogStatic]="!started()"
+  aria-label="Repositories & branches"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="folder-git-2"></svg
+    ></span>
+    <h2 class="gw-dialog__title">Repositories &amp; branches</h2>
+    <p class="gw-dialog__description">
+      {{ project() }} ·
+      {{
+        started()
+          ? 'Existing branches and worktrees are fixed for this run.'
+          : 'Changes apply to this run only.'
+      }}
+    </p>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="gw-stack gw-stack--sm" id="repo-sources" data-run-setup>
+        <div class="gw-card studio-checkouts">
+          <div class="studio-checkout-grid studio-checkout-head gw-text-caption gw-fg-secondary">
+            <div class="studio-meta">
+              <span id="repo-heading">Repositories</span
+              ><span class="gw-counter" role="status" id="repo-count">{{
+                started() ? used().length : chosen().length
+              }}</span>
+            </div>
+            <div class="studio-base-heading">
+              <span>Base branch</span>
+              @if (same(); as base) {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--link gw-btn--sm"
+                  id="repo-same-branch"
+                  (click)="useSame()"
+                >
+                  Use {{ base }} for all
+                </button>
+              }
+            </div>
+            <span>Worktree</span>
+          </div>
+          <ul id="repo-list" aria-labelledby="repo-heading">
+            @for (repo of checkouts(); track repo.id) {
+              <li class="studio-checkout-grid">
+                <div class="studio-meta studio-repo-name">
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                  ><span class="gw-text-h3 gw-wrap-anywhere">{{ repo.name }}</span>
+                  @if ($first) {
+                    <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
+                  }
+                </div>
+                <span
+                  class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
+                  [title]="'Base branch for ' + repo.name"
+                  ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+                  >{{ repo.base }}</span
+                >
+                <label class="gw-switch" title="Already started"
+                  ><input
+                    type="checkbox"
+                    role="switch"
+                    class="gw-switch__input"
+                    [attr.aria-label]="'Use a worktree for ' + repo.name"
+                    [checked]="!repo.direct"
+                    disabled
+                  /><span class="gw-switch__control" aria-hidden="true"></span
+                  ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
+                >
+              </li>
+            } @empty {
+              @for (repo of chosen(); track repo.id) {
+                <li class="studio-checkout-grid">
+                  <div class="studio-meta studio-repo-name">
+                    <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                    ><span class="gw-text-h3 gw-wrap-anywhere">{{ repo.name }}</span>
+                    @if ($first) {
+                      <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
+                    }
+                  </div>
+                  @if (repo.direct) {
+                    <span
+                      class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
+                      title="Direct edits use the branch that is checked out"
+                      ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+                      >{{ repo.base }}</span
+                    >
+                  } @else {
+                    <gw-branch-menu
+                      [index]="$index"
+                      [repository]="repo.name"
+                      [branches]="repo.repo.branches"
+                      [value]="repo.base"
+                      (picked)="pickBase(repo.id, $event)"
+                    />
+                  }
+                  <label
+                    class="gw-switch"
+                    [title]="
+                      repo.repo.dirty
+                        ? 'This folder has uncommitted changes, so the run needs its own worktree'
+                        : 'Create a separate worktree for ' + repo.name
+                    "
+                    ><input
+                      type="checkbox"
+                      role="switch"
+                      class="gw-switch__input"
+                      #worktree
+                      [attr.aria-label]="'Use a worktree for ' + repo.name"
+                      [checked]="!repo.direct"
+                      [disabled]="repo.repo.dirty"
+                      (change)="isolate(repo.id, worktree.checked)"
+                    /><span class="gw-switch__control" aria-hidden="true"></span
+                    ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
+                  >
+                  @if (!$first) {
+                    <button
+                      type="button"
+                      class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
+                      [attr.aria-label]="'Remove ' + repo.name"
+                      [attr.data-remove-repo]="repo.id"
+                      (click)="remove(repo.id)"
+                    >
+                      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+                    </button>
+                  }
+                </li>
+              }
+            }
+          </ul>
+        </div>
+        <div class="studio-setup-note">
+          <div
+            class="studio-meta gw-text-small"
+            [class.gw-fg-warning]="direct()"
+            [class.gw-fg-secondary]="!direct()"
+            id="repo-policy"
+            role="status"
+          >
+            <svg
+              class="gw-icon gw-icon--sm"
+              [lucideIcon]="direct() ? 'triangle-alert' : 'shield-check'"
+            ></svg
+            ><span>{{
+              direct()
+                ? 'Direct edits in ' + direct() + '. Local changes may be affected.'
+                : 'Separate worktrees keep your local folders untouched.'
+            }}</span>
+          </div>
+          @if (!started() && changeable().length > 1) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--link gw-btn--sm"
+              id="repo-toggle-all"
+              (click)="isolateAll()"
+            >
+              {{ isolated() ? 'Disable all worktrees' : 'Enable all worktrees' }}
+            </button>
+          }
+        </div>
+        @if (!started() && known().length) {
+          <div class="gw-toolbar" id="repo-known">
+            <span class="gw-text-small gw-fg-muted">Quick add</span>
+            <div
+              class="gw-toolbar"
+              id="repo-suggestions"
+              role="group"
+              aria-label="Available repositories"
+            >
+              @for (repo of known(); track repo.id) {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--sm"
+                  [attr.data-add-repo]="repo.id"
+                  [title]="repo.name"
+                  (click)="add(repo.id)"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg
+                  ><span class="gw-truncate">{{ repo.name }}</span>
+                </button>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (started()) {
+      <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
+    } @else {
+      <div class="studio-ticket-extra">
+        <button
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--sm"
+          id="repo-restore"
+          (click)="restore()"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-ccw"></svg>Restore defaults
+        </button>
+      </div>
+      <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+      <button type="button" class="gw-btn gw-btn--primary" (click)="apply()">Apply to run</button>
+    }
+  </footer>
+</dialog>

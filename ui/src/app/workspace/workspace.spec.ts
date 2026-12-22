@@ -189,7 +189,8 @@ describe('Workspace', () => {
       fixture.detectChanges();
       expect(deny()).toBeNull();
     });
-    expect(call.mock.calls.filter(([name]) => name !== 'shareState')).toEqual([['decline', { runId: run.id }]]);
+    const actions = call.mock.calls.filter(([name]) => !['shareState', 'status'].includes(name));
+    expect(actions).toEqual([['decline', { runId: run.id }]]);
     expect(items).toHaveBeenCalledTimes(1);
     expect(root.browser).toBe(false);
     fixture.destroy();
@@ -405,7 +406,7 @@ describe('Workspace', () => {
     expect(root.app).toBeUndefined();
     expect(host.querySelector('#studio-agent [role="menuitemradio"]')).toBeNull();
     expect(host.querySelector('#app-needed')?.textContent).toContain('Checking your Cursor account');
-    const submit = host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
+    const submit = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
     expect(submit.disabled).toBe(true);
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };

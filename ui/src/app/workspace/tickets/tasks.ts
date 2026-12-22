@@ -15,6 +15,7 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
 import { type Project, relevant } from '../model';
+import { runStates } from '../parts';
 import { TicketsStore, providers } from './tickets-store';
 import {
   TaskRun,
@@ -41,17 +42,7 @@ import {
 export class Tasks {
   readonly initials = initials;
   readonly personTone = personTone;
-  readonly states: Record<string, [string, string]> = {
-    'Needs you': ['circle-help', 'warning'],
-    Running: ['loader', 'info'],
-    'In review': ['git-pull-request', 'brand'],
-    Done: ['circle-check', 'success'],
-    'To do': ['circle-dashed', 'muted'],
-    Stopped: ['circle-stop', 'muted'],
-    Failed: ['circle-alert', 'danger'],
-    Interrupted: ['circle-pause', 'warning'],
-    Merged: ['circle-check', 'success'],
-  };
+  readonly states = runStates;
   private readonly dates = new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',

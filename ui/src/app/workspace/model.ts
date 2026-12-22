@@ -38,6 +38,10 @@ export interface Run {
   accountMismatch?: boolean;
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
+  /** The split of `tokens`. Input includes cache reads and writes. */
+  counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
+  /** The last context reading that the agent reported. */
+  usage?: { contextLeft: number; contextSize: number };
   id: string;
   title: string;
   ticket: string;
@@ -120,10 +124,32 @@ export interface Status {
   count: number;
   message: string;
 }
+export interface Question {
+  id: string;
+  title: string;
+  options: string[];
+  /** What the agent says about each option, in the same order. */
+  details?: string[];
+}
+export interface PlanStep {
+  text: string;
+  state: 'pending' | 'current' | 'done';
+}
+export interface Message {
+  /** `You`, `Status`, or the id of the agent that wrote it. */
+  role: string;
+  text: string;
+  time?: string;
+  /** The task text sent along with the first message. */
+  context?: string;
+  /** Names of the attached files. */
+  files?: string[];
+}
 export interface Thread {
   run: Run;
-  messages: { role: string; text: string }[];
-  questions: { id: string; title: string; options: string[] }[] | null;
+  messages: Message[];
+  questions: Question[] | null;
+  plan?: PlanStep[] | null;
 }
 export interface Branches {
   branch: string;
@@ -149,12 +175,12 @@ export interface Attachment {
 export const steps = ['revision', 'behavior', 'regression'];
 export const guides = {
   Dev: [
-    'Confirm the Dev build includes these revisions. Use an isolated test account and sample data.',
-    'Follow the main workflow in the brief. Confirm each expected result.',
+    'Confirm the Dev build includes the reviewed changes.',
+    'Follow the main workflow in the ticket. Confirm each expected result.',
     'Repeat the edge case with isolated inputs. Check for duplicate effects and regressions.',
   ],
   Production: [
-    'Confirm the approved rollout includes these revisions. Use read-only observations.',
+    'Confirm the approved release contains the reviewed changes.',
     'Check existing records for the expected outcome. Do not modify live data.',
     'Compare error rates and duplicate events with the previous release.',
   ],

@@ -1,0 +1,213 @@
+<div class="gw-toolbar">
+  <h2 class="gw-text-h3">
+    Changes <span class="gw-counter">{{ files().length }}</span>
+  </h2>
+  <span class="gw-toolbar__end"><gw-diff-stats [files]="files()" /></span>
+</div>
+@for (repo of repos(); track repo.id) {
+  @let id = 'studio-pr-' + $index;
+  @let pull = reviews.pull(run(), repo.id);
+  @let why = pull || repo.merged ? '' : reason(repo);
+  <div class="studio-repo-changes gw-stack gw-stack--sm">
+    <div class="gw-toolbar studio-pr-head">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        [title]="'Review changes in ' + repo.name"
+        (click)="show.emit({ kind: 'changes', folder: repo.id })"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+        ><span class="gw-truncate">{{ repo.name }}</span>
+      </button>
+      <div class="gw-toolbar__end">
+        @if (pull && hidden().has(repo.id)) {
+          <button type="button" class="gw-btn gw-btn--sm" (click)="toggle(repo.id)">Show PR</button>
+        } @else if (pull || repo.merged) {
+          <gw-diff-stats [files]="repo.files" />
+        } @else {
+          <div class="gw-menu-host">
+            <div
+              class="gw-btn-group"
+              role="group"
+              [attr.aria-label]="'Pull request for ' + repo.name"
+            >
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm"
+                [attr.aria-disabled]="why || busy() ? 'true' : null"
+                [attr.aria-describedby]="why ? id + '-reason' : null"
+                (click)="create(repo)"
+              >
+                {{ busy() === repo.id ? 'Creating…' : label(repo.id) }}</button
+              ><button
+                type="button"
+                class="gw-btn gw-btn--sm gw-btn--icon"
+                aria-haspopup="menu"
+                [attr.aria-label]="'Choose how to create a PR for ' + repo.name"
+                [gwMenuTrigger]="menu"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+              </button>
+            </div>
+            <div
+              hidden
+              class="gw-menu gw-menu--right"
+              role="menu"
+              aria-label="Create a pull request"
+              [id]="id"
+              gwMenu
+              #menu="gwMenu"
+              (picked)="choose(repo.id, $event.value)"
+            >
+              @for (option of modes; track option[0]) {
+                @if ($last) {
+                  <div class="gw-menu__divider" role="separator"></div>
+                }
+                <button
+                  type="button"
+                  class="gw-menu__item"
+                  role="menuitemradio"
+                  tabindex="-1"
+                  [attr.data-value]="option[0]"
+                  [attr.aria-checked]="(mode()[repo.id] ?? 'regular') === option[0]"
+                >
+                  <span class="gw-menu__label">{{ option[1] }}</span
+                  ><svg class="gw-icon gw-menu__check" lucideIcon="check"></svg>
+                </button>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+    <div class="studio-meta gw-text-code-sm gw-fg-muted">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+      ><span class="gw-truncate" [title]="repo.branch">{{ repo.branch }}</span>
+      @if (repo.branch !== repo.base) {
+        <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg>{{ repo.base }}
+      }
+    </div>
+    @if (repo.merged) {
+      <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.base }}.</p>
+    }
+    @if (why) {
+      <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">
+        @if (why === 'connect') {
+          <a class="gw-link" href="#settings">Connect GitHub</a> to manage pull requests.
+        } @else {
+          {{ why }}
+        }
+      </p>
+    }
+    @if (errors()[repo.id]; as text) {
+      <p class="gw-field__error" role="alert">{{ text }}</p>
+    }
+    @if (pull && !hidden().has(repo.id)) {
+      @let glyph = pull.draft ? 'git-pull-request-draft' : 'git-pull-request';
+      <div class="studio-pr gw-stack gw-stack--xs">
+        <div class="gw-toolbar">
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost"
+            (click)="show.emit({ kind: 'view', folder: repo.id })"
+          >
+            <svg class="gw-icon gw-icon--sm" [lucideIcon]="glyph"></svg>#{{ pull.number }}</button
+          ><span
+            class="gw-status"
+            [class.gw-status--neutral]="pull.draft"
+            [class.gw-status--success]="!pull.draft"
+            ><span class="gw-status__dot" aria-hidden="true"></span
+            ><span class="gw-status__label">{{ pull.draft ? 'Draft' : 'Open' }}</span></span
+          >
+          <div class="gw-toolbar__end gw-menu-host">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--icon gw-btn--ghost"
+              aria-haspopup="menu"
+              [attr.aria-label]="'Pull request actions for ' + repo.name"
+              [gwMenuTrigger]="more"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="ellipsis"></svg>
+            </button>
+            <div
+              hidden
+              class="gw-menu gw-menu--right"
+              role="menu"
+              aria-label="Pull request actions"
+              [id]="id + '-actions'"
+              gwMenu
+              #more="gwMenu"
+            >
+              <button
+                type="button"
+                class="gw-menu__item"
+                role="menuitem"
+                tabindex="-1"
+                (click)="show.emit({ kind: 'view', folder: repo.id })"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg
+                ><span class="gw-menu__label">View pull request</span></button
+              ><button
+                type="button"
+                class="gw-menu__item"
+                role="menuitem"
+                tabindex="-1"
+                [gwCopy]="pull.url"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="link"></svg
+                ><span class="gw-menu__label">Copy link</span></button
+              ><button
+                type="button"
+                class="gw-menu__item"
+                role="menuitem"
+                tabindex="-1"
+                (click)="show.emit({ kind: 'changes', folder: repo.id })"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="file-diff"></svg
+                ><span class="gw-menu__label">View changes</span>
+              </button>
+              <div class="gw-menu__divider" role="separator"></div>
+              <button
+                type="button"
+                class="gw-menu__item"
+                role="menuitem"
+                tabindex="-1"
+                (click)="toggle(repo.id)"
+              >
+                <svg class="gw-icon gw-icon--sm" lucideIcon="eye-off"></svg
+                ><span class="gw-menu__label">Dismiss</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="gw-link gw-text-small gw-wrap-anywhere"
+          (click)="show.emit({ kind: 'view', folder: repo.id })"
+        >
+          {{ pull.title }}
+        </button>
+        @if (pull.draft) {
+          <p class="gw-text-caption gw-fg-muted">Mark as ready on GitHub before merging.</p>
+        }
+      </div>
+    }
+    <div>
+      @for (file of repo.files; track file.path) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
+          [title]="file.path"
+          (click)="show.emit({ kind: 'changes', folder: repo.id, path: file.path })"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg
+          ><span class="gw-truncate">{{ base(file.path) }}</span
+          ><gw-diff-stats [files]="[file]" />
+        </button>
+      }
+    </div>
+  </div>
+}
+<button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
+  <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
+</button>

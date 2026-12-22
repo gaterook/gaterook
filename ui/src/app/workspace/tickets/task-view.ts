@@ -4,6 +4,7 @@ import { request } from '../client';
 
 export interface TaskRun {
   id: string;
+  title?: string;
   ticket: string;
   linked?: string;
   tokens?: number;
