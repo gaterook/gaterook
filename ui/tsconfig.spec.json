@@ -3,7 +3,9 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["vitest/globals"]
+    "types": ["vitest/globals"],
+    // Builds the icons into the tests, as the app does. Otherwise each test process compiles all of them again.
+    "paths": { "@lucide/angular": ["../node_modules/@lucide/angular"] }
   },
   "include": ["src/**/*.d.ts", "src/**/*.spec.ts", "src/test-setup.ts"]
 }
