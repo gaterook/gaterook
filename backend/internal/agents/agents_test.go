@@ -47,6 +47,15 @@ func TestSignedAppServer(t *testing.T) {
 	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, true)}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
 		t.Error("thread", e)
 	}
+	var once struct {
+		Thread struct {
+			ID        string
+			Ephemeral bool
+		}
+	}
+	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "ephemeral": true}, &once); e != nil || !uuid.MatchString(once.Thread.ID) || !once.Thread.Ephemeral {
+		t.Error("single answer", e)
+	}
 	if e := checkProfile(dir); e != nil {
 		t.Error(e)
 	}

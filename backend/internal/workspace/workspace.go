@@ -42,6 +42,7 @@ type Service struct {
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
+	drafts       drafting
 	DB           *store.Store
 	Root, Legacy string
 	Ctx          context.Context
@@ -381,6 +382,14 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)
+	case "issue.draft":
+		return s.draftIssue(ctx, b, agents.Run)
+	case "issue.draft.cancel":
+		if ipc.Decode(b, &struct{}{}) != nil {
+			return nil, invalid
+		}
+		s.drafts.cancel("")
+		return true, nil
 	case "issue.workProject.set", "chat.link":
 		var p struct {
 			ID, Ticket, Project string
@@ -535,6 +544,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			result = target
 		}
 		if !st.Connected[app] || old != binding {
+			s.drafts.cancel(app)
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()

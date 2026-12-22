@@ -113,7 +113,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			failed()
 			break
 		}
-		offered := tools(len(b.files), b.req.Browser != nil)
+		offered := b.req.offered(len(b.files))
 		for _, t := range offered {
 			delete(t, "type")
 		}
@@ -140,7 +140,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		if !b.initialized || len(b.calls) >= 4096 || b.calls[key] || !slices.ContainsFunc(tools(len(b.files), b.req.Browser != nil), func(t fields) bool { return t["name"] == call.Name }) {
+		if !b.initialized || len(b.calls) >= 4096 || b.calls[key] || !slices.ContainsFunc(b.req.offered(len(b.files)), func(t fields) bool { return t["name"] == call.Name }) {
 			failed()
 			break
 		}

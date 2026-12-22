@@ -131,6 +131,17 @@ type Request struct {
 	Ask                                                             func(context.Context, []Question) (map[string]string, error)
 	Confirm                                                         func(context.Context, string, string, string) bool
 	Services                                                        Services
+	// Once asks for a single answer. The runner gets no tools, folders or
+	// services, and keeps no conversation where it can be told not to.
+	Once bool
+}
+
+// offered lists the tools that the turn may call.
+func (r Request) offered(folders int) []fields {
+	if r.Once {
+		return []fields{}
+	}
+	return tools(folders, r.Browser != nil)
 }
 
 var (
@@ -477,6 +488,9 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
+		return invalid
+	}
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil) {
 		return invalid
 	}
 	switch strings.ToLower(req.Mode) {

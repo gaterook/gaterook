@@ -52,6 +52,19 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	if err = p.bridge(ctx, endpoint); err != nil {
 		t.Fatal(err)
 	}
+	// A single answer gets no server, and its options have to suit the CLI.
+	once, err := openClaude(ctx, exe, profile, temp(t), "", 0, Request{Once: true, Session: "d09948e4-4709-4f83-8810-77aedb25fa18"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer once.close()
+	var status struct{ MCPServers []json.RawMessage }
+	if _, err = once.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err = once.control("mcp_status", &status); err != nil || len(status.MCPServers) != 0 {
+		t.Fatal("a single answer has tools", status, err)
+	}
 	if err = claudeProfile(profile); err != nil {
 		t.Fatal("CLI-generated profile is not reusable")
 	}

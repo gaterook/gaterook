@@ -22,6 +22,8 @@
   "integration.result": "write",
   "integration.status": "read",
   "issue.create": "write",
+  "issue.draft": "write",
+  "issue.draft.cancel": "write",
   "issue.edit": "write",
   "issue.fields": "read",
   "issue.get": "read",
