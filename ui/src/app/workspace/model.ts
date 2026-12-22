@@ -163,8 +163,8 @@ export interface Snapshot {
   folders: Record<string, string>;
   drafts: Record<string, Draft>;
   connected: Record<string, boolean>;
-  /** The effort last chosen on each connected account, by app and model. */
-  savedEfforts?: Record<string, Record<string, string>>;
+  /** The effort last chosen on each connected account, by app. */
+  savedEfforts?: Record<string, string>;
   runs: Run[];
   accounts?: Account[];
   migration: Migration;

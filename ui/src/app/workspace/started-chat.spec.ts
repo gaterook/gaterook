@@ -185,7 +185,7 @@ describe('A started chat', () => {
 
   describe('takes another agent', () => {
     it('once the person confirms that it gets the conversation', async () => {
-      snapshot.savedEfforts = { 'claude-desktop': { opus: 'high' } };
+      snapshot.savedEfforts = { 'claude-desktop': 'high' };
       const { settled, get, click, text, pick, sheet, said, root } = await open();
       expect(text(agentButton)).toBe('Codex');
       expect(get(agentButton).title).toBe('Codex · work@example.com');
@@ -260,7 +260,7 @@ describe('A started chat', () => {
       expect(root.run?.agent).toBe('codex');
       // Another choice of model is for the agent that comes next.
       click(modelButton);
-      click(`${modelButton}-options [data-value="haiku"]`);
+      click(`${modelButton}-menu .studio-model-list [data-value="haiku"]`);
       await settled(() =>
         expect(root.run?.next).toMatchObject({ agent: 'claude-desktop', model: 'haiku' }),
       );
@@ -406,15 +406,17 @@ describe('A started chat', () => {
       await root.poll();
       fixture.detectChanges();
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(modelButton);
       click(`${modelButton}-effort [data-value="high"]`);
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      // The model takes the level of the run along. The level chosen after it follows once the first change is saved.
       await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
       expect(configure).toHaveBeenLastCalledWith({
         id: 'r1',
         revision: 8,
         model: 'gpt-6-luna',
-        effort: 'high',
+        effort: 'low',
         fast: false,
         ultra: false,
       });
@@ -426,6 +428,18 @@ describe('A started chat', () => {
       // What the core still has does not come back in between.
       await root.poll();
       fixture.detectChanges();
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      answer();
+      // The level follows with the revision that the first change made.
+      await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+      expect(configure).toHaveBeenLastCalledWith({
+        id: 'r1',
+        revision: 9,
+        model: 'gpt-6-luna',
+        effort: 'high',
+        fast: false,
+        ultra: false,
+      });
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
       answer();
       await settled(() => expect(get('#send').disabled).toBe(false));
@@ -446,17 +460,19 @@ describe('A started chat', () => {
       await settled(() => expect(root.run?.fast).toBe(true));
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low · Fast');
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      // The switch beside the levels of another model selects that model. Fast stays with the one it was for.
-      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      // Another model takes the level along. Fast stays with the one it was for.
+      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      expect(get(modelButton).getAttribute('aria-expanded')).toBe('false');
+      click(modelButton);
       expect(toggle('Fast mode').checked).toBe(false);
       toggle('Ultra mode').click();
       await settled(() => expect(root.run?.ultra).toBe(true));
       expect(configure.mock.calls.map(([input]) => input)).toEqual([
         { id: 'r1', revision: 7, model: 'gpt-6-sol', effort: 'low', fast: true, ultra: false },
-        { id: 'r1', revision: 8, model: 'gpt-6-luna', effort: '', fast: false, ultra: false },
-        { id: 'r1', revision: 9, model: 'gpt-6-luna', effort: '', fast: false, ultra: true },
+        { id: 'r1', revision: 8, model: 'gpt-6-luna', effort: 'low', fast: false, ultra: false },
+        { id: 'r1', revision: 9, model: 'gpt-6-luna', effort: 'low', fast: false, ultra: true },
       ]);
-      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Default · Ultra mode');
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Low · Ultra mode');
       await settled(() => expect(root.busy).toBe(false));
     });
 
@@ -464,7 +480,7 @@ describe('A started chat', () => {
       snapshot.runs = [started({ status: 'Running' })];
       configure.mockResolvedValue({ error: 'DENIED' });
       const { root, settled, text } = await open();
-      root.chooseModel(root.app!, 'gpt-6-luna', 'high');
+      root.chooseModel(root.app!, 'gpt-6-luna');
       await settled(() => expect(root.error).toContain('Access denied'));
       expect(configure).toHaveBeenCalledOnce();
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');

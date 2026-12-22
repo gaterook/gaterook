@@ -23,8 +23,8 @@ import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
 import { GwToasts, Toasts } from '../kit/toast';
-import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
-import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
+import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
+import { GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
@@ -1010,14 +1010,17 @@ export class Workspace {
     const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
     return agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
   };
-  chooseModel(app: Agent, model: string, effort: string) {
+  chooseModel(app: Agent, model: string) {
     if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
     const same = (id || app.defaultModel) === (this.offeredModel(app, this.draft.model) || app.defaultModel);
+    // The level goes along. A model without it runs at its default, until one that has it.
+    const saved = this.state?.savedEfforts?.[app.id] ?? '';
+    const kept = this.effort || (this.effortsOf(app, this.draft.model).includes(saved) ? '' : saved);
     this.settle(app, {
       model: id,
-      effort: this.effortsOf(app, id).includes(effort) ? effort : '',
+      effort: this.effortsOf(app, id).includes(kept) ? kept : '',
       // The modes stay with the model they were chosen for.
       ...(same ? {} : { fast: false, ultra: false }),
     });
@@ -1120,30 +1123,34 @@ export class Workspace {
     }
     return this.commonEfforts(a);
   }
-  /** A new chat starts at the level last chosen for its model. A run keeps its own. */
+  /** A new chat starts at the level last chosen in its account. A run keeps its own. */
   get effort() {
     const a = this.pickerApp;
     if (this.draft.effort || !a || this.run) return this.draft.effort;
     return this.lastEffort(a, this.draft.model);
   }
+  /** The level last chosen in the account, while the model offers it. */
   private lastEffort(a: Agent, model: string) {
-    const saved = this.state?.savedEfforts?.[a.id];
-    return savedEffort(saved, a.id, model || a.defaultModel || '', this.effortsOf(a, model));
+    const saved = this.state?.savedEfforts?.[a.id] ?? '';
+    return this.effortsOf(a, model).includes(saved) ? saved : '';
   }
-  saveEffort(app: Agent, { key, effort }: EffortChoice) {
+  /** A level for the model in view. The account keeps it for the chats that follow, and Default forgets it. */
+  chooseEffort(app: Agent, effort: string) {
     void this.attempt(async () => {
       const state = this.state;
       if (!state) return;
       // Show the choice at once. The core's copy follows, or puts back what it kept.
-      const { [key]: _previous, ...others } = state.savedEfforts?.[app.id] ?? {};
-      const levels = effort ? { ...others, [key]: effort } : others;
-      this.state = { ...state, savedEfforts: { ...state.savedEfforts, [app.id]: levels } };
+      const { [app.id]: _previous, ...others } = state.savedEfforts ?? {};
+      this.state = { ...state, savedEfforts: effort ? { ...others, [app.id]: effort } : others };
       try {
-        await request('agent.effort', { id: app.id, model: key, effort });
+        await request('agent.effort', { id: app.id, effort });
       } finally {
         await this.reload();
       }
     });
+    // The level is one of the model in view, which the message names from now on.
+    const model = this.offeredModel(app, this.draft.model || app.defaultModel || '');
+    this.settle(app, { effort, ...(model && app.models?.includes(model) ? { model } : {}) });
   }
   /** The account that answers the next message of a run. */
   accountOf(run: Run) {

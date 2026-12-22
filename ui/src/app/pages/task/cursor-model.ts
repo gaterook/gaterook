@@ -82,26 +82,6 @@ export function cursorModelLabel(id: string, catalogLabel?: string, detail: Curs
   return details.length ? `${display} (${details.join(', ')})` : display;
 }
 
-/**
- * The model a saved effort belongs to. Neither the speed nor the effort a variant comes with makes it another model.
- * Other agents have no variants: their ID is the key.
- */
-export function savedEffortKey(agent: string, id: string): string {
-  const model = agent === 'cursor' ? variant(id) : null;
-  if (!model) return id;
-  const effort = effortParameter(model);
-  const settings = [...model.parameters].filter(([name]) => name !== 'fast' && name !== effort);
-  return settings.length ? `${model.base}[${settings.map(pair => pair.join('=')).sort().join()}]` : model.base;
-}
-
-/** The effort last chosen for a model, while its provider still offers that level. */
-export function savedEffort(
-  saved: Readonly<Record<string, string>> | undefined, agent: string, model: string, levels: readonly string[],
-): string {
-  const key = savedEffortKey(agent, model);
-  return saved && Object.hasOwn(saved, key) && levels.includes(saved[key]) ? saved[key] : '';
-}
-
 export function cursorModelFast(id: string): boolean {
   return variant(id)?.parameters.get('fast') === 'true';
 }
