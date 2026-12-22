@@ -5,11 +5,20 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"fmt"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,9 +29,6 @@ func TestSetupBoundary(t *testing.T) {
 		if e != nil || trustedRedirect(u) {
 			t.Fatal("accepted redirect", s)
 		}
-	}
-	if fresh(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)) || fresh(time.Date(2027, 3, 21, 0, 0, 0, 0, time.UTC)) {
-		t.Fatal("stale pin")
 	}
 	if runtime.GOOS != "darwin" {
 		return
@@ -38,90 +44,94 @@ func TestSetupBoundary(t *testing.T) {
 		t.Fatal("concurrent installation")
 	}
 }
-func TestUnsafeArchive(t *testing.T) {
-	for _, name := range []string{"../grai", "/grai", "grai"} {
-		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
-		tw := tar.NewWriter(gz)
-		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: "outside"}); err != nil {
+func archived(t *testing.T, headers ...tar.Header) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, h := range headers {
+		if h.Typeflag == tar.TypeReg {
+			h.Size = 3
+		}
+		if err := tw.WriteHeader(&h); err != nil {
 			t.Fatal(err)
 		}
-		tw.Close()
-		gz.Close()
-		pin := release{archiveSize: int64(buf.Len()), archiveHash: digest(buf.Bytes())}
-		if _, e := unpack(buf.Bytes(), pin); e == nil {
-			t.Fatal("bad entry", name)
+		if h.Typeflag == tar.TypeReg {
+			tw.Write([]byte("cli"))
 		}
-		buf.Bytes()[5] ^= 1
-		if _, e := unpack(buf.Bytes(), pin); e == nil {
-			t.Fatal("bad hash")
+	}
+	tw.Close()
+	gz.Close()
+	return buf.Bytes()
+}
+
+func TestArchive(t *testing.T) {
+	reg, link := byte(tar.TypeReg), byte(tar.TypeSymlink)
+	for _, bad := range [][]byte{
+		nil, archived(t),
+		archived(t, tar.Header{Name: "grai", Typeflag: link, Linkname: "outside"}),
+		archived(t, tar.Header{Name: "../grai", Typeflag: reg}, tar.Header{Name: "/grai", Typeflag: reg}, tar.Header{Name: "bin/grai", Typeflag: reg}),
+	} {
+		if _, err := unpack(bad); err == nil {
+			t.Fatal("accepted an unsafe archive")
 		}
+	}
+	data, err := unpack(archived(t, tar.Header{Name: "LICENSE", Typeflag: reg}, tar.Header{Name: "grai", Typeflag: reg}))
+	if err != nil || string(data) != "cli" {
+		t.Fatal(err)
 	}
 }
 
-// This optional check validates the release bytes without installing them,
-// starting the CLI or contacting the shared GRAI daemon.
-func TestPinnedRelease(t *testing.T) {
-	base := os.Getenv("GATEROOK_TEST_GRAI_ARCHIVES")
-	online := os.Getenv("GATEROOK_TEST_GRAI_DOWNLOAD") == "1"
-	if base == "" && !online {
-		t.Skip("select a release artifact directory or opt into the network test")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
-	defer cancel()
-	for _, pin := range pins {
-		var b []byte
-		var err error
-		if online {
-			b, err = download(ctx, pin)
-		} else {
-			b, err = os.ReadFile(filepath.Join(base, fmt.Sprintf("grai-%s-darwin-%s.tar.gz", version, pin.arch)))
-		}
-		if err != nil {
-			t.Fatal(pin.arch, err)
-		}
-		exe, err := unpack(b, pin)
-		if err != nil {
-			t.Fatal(pin.arch, err)
-		}
-		if runtime.GOOS == "darwin" {
-			scratch, err := filepath.Abs("../../../ai")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(scratch, 0700); err != nil {
-				t.Fatal(err)
-			}
-			tmp, err := os.MkdirTemp(scratch, "pin-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(tmp)
-			path := filepath.Join(tmp, "grai")
-			if err := os.WriteFile(path, exe, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if !notarized(ctx, path, pin) {
-				t.Fatal(pin.arch, "identity or ticket failed")
-			}
-		}
-	}
-}
-
-// Exercise the actual macOS installer in an empty, owner-only home.
-// Only the disposable daemon uses the test keystore. No system installation,
-// login Keychain entry or IDE configuration is created by this test.
-func TestFreshAutomaticInstallation(t *testing.T) {
-	if runtime.GOOS != "darwin" || os.Getenv("GATEROOK_TEST_GRAI_DOWNLOAD") != "1" {
-		t.Skip("requires the signed macOS release and network access")
-	}
-	root, err := filepath.Abs("../../../ai")
+func TestReleaseSignature(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(root, 0700); err != nil {
+	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
+	if err != nil {
 		t.Fatal(err)
 	}
+	key := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	sums := []byte("aa  grai-1.0.0-darwin-arm64.tar.gz\nbb  other\n")
+	hash := sha256.Sum256(sums)
+	raw, err := rsa.SignPKCS1v15(nil, private, crypto.SHA256, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "grai-2026 rsa-pkcs1v15-sha256 " + base64.StdEncoding.EncodeToString(raw) + "\n"
+	const format = "grai-signature v1\n"
+	// While GRAI changes its key, both keys sign a release.
+	for _, good := range []string{format + line, format + "grai-2030 rsa-pkcs1v15-sha256 AAAA\n" + line} {
+		if !signed(sums, []byte(good), key) {
+			t.Fatal("refused a signed release")
+		}
+	}
+	for _, bad := range []string{"", line, format, "grai-signature v2\n" + line, format + strings.Replace(line, "2026", "2030", 1), format + strings.Replace(line, "sha256 ", "sha1 ", 1), format + "grai-2026 rsa-pkcs1v15-sha256 AAAA\n"} {
+		if signed(sums, []byte(bad), key) {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if signed(append(sums, '\n'), []byte(format+line), key) || signed(sums, []byte(format+line), releaseKey) {
+		t.Fatal("accepted changed checksums or another key")
+	}
+	if checksum(sums, "grai-1.0.0-darwin-arm64.tar.gz") != "aa" || checksum(sums, "grai") != "" || checksum(append(sums, sums...), "other") != "" {
+		t.Fatal("unexpected checksum entry")
+	}
+}
+
+// Exercise the real installer in an empty, owner-only home: a first
+// installation, a removed CLI, an update, and a removal with and without the
+// data. The test starts every daemon itself, with a key file, before GateRook
+// can. No login Keychain entry or AI app of this Mac is touched.
+func TestInstallsUpdatesAndRestores(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("GATEROOK_TEST_GRAI_DOWNLOAD") != "1" {
+		t.Skip("requires macOS and network access")
+	}
+	root, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A socket path has a limit of about 100 bytes, which t.TempDir exceeds.
 	home, err := os.MkdirTemp(root, "g-")
 	if err != nil {
 		t.Fatal(err)
@@ -132,78 +142,108 @@ func TestFreshAutomaticInstallation(t *testing.T) {
 	if err = os.Mkdir(profile, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	if err = ensure(ctx, profile); err != nil {
-		t.Fatal(err)
-	}
-	exe := privateCLI(profile)
-	first, err := os.Lstat(exe)
-	if err != nil || !privatePath(exe, 0) || !notarized(ctx, exe, pins[runtime.GOARCH]) {
-		t.Fatal("untrusted installation")
-	}
-	if !absent(filepath.Join(home, ".local")) || !absent(filepath.Join(home, ".grai")) {
-		t.Fatal("changed shared state during setup")
-	}
-	if err = ensure(ctx, profile); err != nil {
-		t.Fatal(err)
-	}
-	next, err := os.Lstat(exe)
-	if err != nil || !os.SameFile(first, next) || first.ModTime() != next.ModTime() {
-		t.Fatal("replaced an installed CLI")
-	}
-	run := func(args ...string) error {
+	exe, shared := command(home), filepath.Join(home, ".grai")
+	run := func(args ...string) {
+		t.Helper()
 		cmd := cli(ctx, exe, home, args...)
-		cmd.Env = append(cmd.Env, "GRAI_KEYSTORE=file", "GRAI_NO_AUTO_UPDATE=1", "GRAI_HOME="+filepath.Join(home, ".grai"))
-		return cmd.Run()
+		cmd.Env = append(cmd.Env, "GRAI_KEYSTORE=file", "GRAI_NO_AUTO_UPDATE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
 	}
-	starts := 0
 	defer func() {
-		if starts > 0 {
-			if err := run("stop"); err != nil {
-				t.Error(err)
-			}
+		if !absent(filepath.Join(shared, "run", "daemon.sock")) {
+			run("stop")
 		}
 	}()
-	_, _, state := running(home, profile, version, true, func(s *localStatus) bool {
-		return readCLI(cli(ctx, exe, home, "status", "--json"), s)
-	}, func() bool {
-		if run("daemon") != nil {
-			return false
-		}
-		starts++
-		return true
-	})
-	if state.State != "" || starts != 1 {
-		t.Fatal("startup", state)
-	}
-	for i := range 2 {
-		s := Probe(ctx, profile)
-		if s.State != "ready" || s.Count != 0 {
-			t.Fatal(i, s)
+	start := func() {
+		t.Helper()
+		run("daemon")
+		data, err := os.ReadFile(filepath.Join(shared, "vault", "keyring.json"))
+		if err != nil || strings.Contains(string(data), "keychain") {
+			t.Fatal("the test daemon does not use a key file", err)
 		}
 	}
-	var grants []grant
-	if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || !authorized(grants) {
-		t.Fatal("expected one workspace client")
+	connect := func(want ...string) Status {
+		t.Helper()
+		var steps []string
+		s := Connect(ctx, profile, func(s Status) { steps = append(steps, s.Message) })
+		if s.State != "ready" || !slices.Equal(steps, want) {
+			t.Fatal(s, steps)
+		}
+		var grants []grant
+		if !readCLI(cli(ctx, exe, home, "clients", "list", "--json"), &grants) || len(grants) != 1 || !authorized(grants) {
+			t.Fatal("expected one workspace client")
+		}
+		return s
+	}
+	setup := func() {
+		t.Helper()
+		if err := install(ctx, profile); err != nil {
+			t.Fatal(err)
+		}
+		start()
+	}
+
+	setup()
+	if st, err := os.Lstat(exe); err != nil || st.Mode().Perm() != 0755 || !verified(ctx, exe) || !notarized(ctx, exe) {
+		t.Fatal("untrusted installation")
+	}
+	first := connect()
+	connect()
+
+	// The file is gone and its daemon still runs.
+	if err = os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	connect("Installing GRAI…")
+
+	if old := os.Getenv("GATEROOK_TEST_OLD_GRAI"); old != "" {
+		// An older copy of the CLI beside the newer daemon.
+		data, err := os.ReadFile(old)
+		if err != nil || os.Remove(exe) != nil || os.WriteFile(exe, data, 0755) != nil {
+			t.Fatal("old release", err)
+		}
+		if s := status(ctx, profile); s.State != "outdated" {
+			t.Fatal(s)
+		}
+		if s := connect("Updating GRAI…"); s.Version != first.Version {
+			t.Fatal(s)
+		}
+	}
+
+	// `grai uninstall` removes the CLI and the run directory.
+	run("stop")
+	if err = errors.Join(os.Remove(exe), os.RemoveAll(filepath.Join(shared, "run"))); err != nil {
+		t.Fatal(err)
+	}
+	setup()
+	connect()
+	// `grai uninstall --purge` also removes the data.
+	run("stop")
+	if err = errors.Join(os.Remove(exe), os.RemoveAll(shared)); err != nil {
+		t.Fatal(err)
+	}
+	setup()
+	connect()
+
+	entries, err := os.ReadDir(filepath.Dir(exe))
+	if err != nil || len(entries) != 1 {
+		t.Fatal("left temporary files", entries, err)
 	}
 }
 
 func TestTransitionCLIAndOwnerTransfer(t *testing.T) {
-	v := cliVersion{Version: version, ProtocolVersion: 1, GateRookImport: "gate-v132-v1"}
-	if !v.supportsImport() {
+	v := cliVersion{Version: "0.7.1", GateRookImport: "gate-v132-v1"}
+	if !v.supportsImport() || v.outdated() {
 		t.Fatal("matching capability")
 	}
-	for _, bad := range []cliVersion{{Version: version, ProtocolVersion: 1}, {Version: version, ProtocolVersion: 1, GateRookImport: "old"}, {Version: version, ProtocolVersion: 1, GateRookImport: v.GateRookImport, ExtraUpdateKeys: true}} {
+	for _, bad := range []cliVersion{{Version: "1.0.0"}, {Version: "1.0.0", GateRookImport: "old"}, {Version: "1.0.0", GateRookImport: v.GateRookImport, ExtraUpdateKeys: true}} {
 		if bad.supportsImport() {
 			t.Fatal("accepted incompatible CLI")
 		}
-	}
-	local := v
-	local.Version += "+12.g1234abc"
-	local.GateRookConsole = 1
-	if !supportedBuild(local.Version, local.GateRookConsole) || local.supportsImport() {
-		t.Fatal("embedded sign-in must not authorize a service transfer")
 	}
 	release, ok := PauseStartup(t.Context())
 	if !ok {
@@ -213,6 +253,15 @@ func TestTransitionCLIAndOwnerTransfer(t *testing.T) {
 	if _, _, _, _, state := installation(t.Context(), "", false); state.State != "offline" {
 		t.Fatal("attempted automatic startup")
 	}
+	if runtime.GOOS == "darwin" {
+		profile, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil || os.Chmod(profile, 0700) != nil {
+			t.Fatal(err)
+		}
+		if err := install(t.Context(), profile); !errors.Is(err, setupBusy) {
+			t.Fatal("installed GRAI during a transfer", err)
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, ok := PauseStartup(ctx); ok {
@@ -221,27 +270,35 @@ func TestTransitionCLIAndOwnerTransfer(t *testing.T) {
 }
 
 func TestTransitionCLIPin(t *testing.T) {
-	if _, ok := pins[runtime.GOARCH]; !ok {
-		t.Skip("unsupported host")
-	}
 	prev, size := BundledDigest, BundledSize
 	defer func() { BundledDigest, BundledSize = prev, size }()
+	core, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(filepath.Dir(core), "transition")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	BundledDigest, BundledSize = digest([]byte("fixture")), "7"
-	p, ok := installPin()
-	if !ok || p.binaryHash != BundledDigest || p.binarySize != 7 {
-		t.Fatal("lost CLI pin")
+	if _, err := bundledCLI(); err == nil {
+		t.Fatal("accepted a missing bundle")
 	}
-	if _, err := installerBytes(t.Context(), p); err == nil {
-		t.Fatal("missing bundle used network fallback")
+	if err := os.WriteFile(filepath.Join(dir, "grai"), []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range []string{"", "0", "-1", "134217729", "bad"} {
+	if data, err := bundledCLI(); err != nil || string(data) != "fixture" {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"", "0", "-1", "6", "8", "134217729", "bad"} {
 		BundledSize = s
-		if _, ok := installPin(); ok {
-			t.Fatal("invalid CLI length")
+		if _, err := bundledCLI(); err == nil {
+			t.Fatal("invalid CLI length", s)
 		}
 	}
-	BundledDigest, BundledSize = "../fake", "1"
-	if _, ok := installPin(); ok {
+	BundledDigest, BundledSize = digest([]byte("changed")), "7"
+	if _, err := bundledCLI(); err == nil {
 		t.Fatal("invalid digest")
 	}
 }

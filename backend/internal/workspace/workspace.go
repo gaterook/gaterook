@@ -435,7 +435,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		switch m {
 		case "private.services.start":
 			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
-				return grai.Probe(ctx, s.Root)
+				return grai.Connect(ctx, s.Root, s.hub.report)
 			})
 			return true, nil
 		case "migration.inspect":

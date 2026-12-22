@@ -34,10 +34,23 @@ func homeKey(shared string) string {
 	if err != nil || !st.Mode().IsRegular() || fileIdentity(st) == "" {
 		return ""
 	}
-	return digest([]byte(version + "\x00" + shared + "\x00" + fileIdentity(st)))
+	// "0.7.1" is part of the stored format, not the version of this GRAI.
+	return digest([]byte("0.7.1\x00" + shared + "\x00" + fileIdentity(st)))
 }
-func knownHome(profile, shared string) bool {
-	return privatePath(profile, os.ModeDir) && fingerprint(registration(profile)+".home", homeKey(shared))
+
+func vaultKey(vault string) string { return digest([]byte(vault + "\x00ep_default")) }
+
+// A new vault means that GRAI was removed and set up again. It has no decision
+// about this workspace yet, so the fingerprints of the previous one must not
+// block the first registration. A grant or a revocation in it still counts.
+func forgetReplaced(profile, vault string) {
+	path := registration(profile)
+	if vault == "" || absent(path) || fingerprint(path, vaultKey(vault)) {
+		return
+	}
+	for _, name := range []string{path + ".grant", path + ".home", path} {
+		os.Remove(name)
+	}
 }
 
 func registrationAllowed(profile, shared, vault string, grants []grant, first bool) bool {
@@ -72,7 +85,7 @@ func registrationAllowed(profile, shared, vault string, grants []grant, first bo
 	if key == "" || !fingerprint(path+".home", key) && !remember(path+".home", key) {
 		return false
 	}
-	identity := digest([]byte(vault + "\x00ep_default"))
+	identity := vaultKey(vault)
 	if id == "" {
 		// Reserve the one first-use attempt before initialize can register.
 		// Never repeat an uncertain request or replace a missing grant.

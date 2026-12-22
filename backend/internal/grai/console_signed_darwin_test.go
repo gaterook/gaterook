@@ -16,7 +16,7 @@ func TestLiveReadOnlyProbeConsoleIdentity(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	exe, _, meta, _, state := installation(ctx, "", false)
+	_, _, meta, _, state := installation(ctx, "", false)
 	if state.State != "" {
 		t.Fatal("missing verified GRAI installation", state.State)
 	}
@@ -31,7 +31,7 @@ func TestLiveReadOnlyProbeConsoleIdentity(t *testing.T) {
 	}
 	defer conn.Close()
 	alive := consolePeer(conn, meta.PID)
-	if alive == nil || !trustedDaemon(meta.PID, exe) || !alive() {
-		t.Fatal("the live GRAI daemon did not match the signed CLI")
+	if alive == nil || !trustedDaemon(meta.PID) || !alive() {
+		t.Fatal("the live GRAI daemon is not signed GRAI")
 	}
 }
