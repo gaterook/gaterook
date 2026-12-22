@@ -172,12 +172,12 @@ func (p providerSpec) versionOK(out string) bool {
 }
 
 func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
-	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the signed " + p.name + " application."}
+	app := App{ID: p.id, Name: p.name, Runner: p.runner, Reason: "Install the " + p.name + " application."}
 	for _, candidate := range p.apps {
 		app.Installed = app.Installed || existing(filepath.Join("/Applications", candidate.name))
 	}
-	// The desktop signature and the CLI package are independent. Do both
-	// checks before running any command, even when only one account is needed.
+	// The desktop app and the CLI package are independent. Do both checks
+	// before running any command, even when only one account is needed.
 	desktop := make(chan bool, 1)
 	go func() {
 		_, _, ok := p.desktop(ctx)

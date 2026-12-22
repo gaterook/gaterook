@@ -310,7 +310,7 @@ async function launch() {
           if (!valid()) throw new Error('DENIED');
           const choice = await dialog.showOpenDialog(win, {
             properties: ['openFile'],
-            title: 'Select the signed ' + name + ' application or ' + runner,
+            title: 'Select the ' + name + ' application or ' + runner,
           });
           if (choice.canceled || !choice.filePaths[0]) throw new Error('CANCELLED');
           data = { id, path: choice.filePaths[0] };

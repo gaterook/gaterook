@@ -672,7 +672,7 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 }
 
 func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
-	if req.Agent != claudeID || req.Binding == "" || !verifyApp(ctx, claudePath(), claudeBundle, anthropicTeam) {
+	if req.Agent != claudeID || req.Binding == "" || !isApp(ctx, claudePath(), claudeBundle) {
 		return unavailable
 	}
 	exe, e := claudeBinary(ctx)
@@ -708,13 +708,7 @@ func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
 		b[8] = (b[8] & 63) | 128
 		req.Session = fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 	}
-	req.current = shared(func() bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		other, err := claudeStatus(ctx, exe, req.Profile)
-		return err == nil && other.key() == account.key()
-	})
+	req.current = account.current(ctx, exe, req.Profile)
 	work, e := os.MkdirTemp(req.Profile, "turn-")
 	if e != nil {
 		return unavailable

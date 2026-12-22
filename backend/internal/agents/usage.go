@@ -285,7 +285,7 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 }
 
 func readClaudeUsage(ctx context.Context, dir, binding string) (Report, error) {
-	if !verifyApp(ctx, claudePath(), claudeBundle, anthropicTeam) {
+	if !isApp(ctx, claudePath(), claudeBundle) {
 		return Report{}, unavailable
 	}
 	exe, err := claudeBinary(ctx)

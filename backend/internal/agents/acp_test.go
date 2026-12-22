@@ -11,43 +11,29 @@ import (
 	"time"
 )
 
-func TestDesktopRejectsUnverifiedApplications(t *testing.T) {
-	path := filepath.Join(temp(t), "Cursor.app")
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	app := providers["cursor"].apps[0]
-	if cmd, err := desktopCommand(t.Context(), path, app.identifier, app.team); err == nil || cmd != nil {
-		t.Fatal("created a launch command for an unsigned directory")
-	}
-	if err := LaunchDesktop(t.Context(), "../app"); !errors.Is(err, unavailable) {
-		t.Fatal("unexpected desktop identifier accepted")
-	}
-}
-
-func TestSignedDesktopLaunchCommands(t *testing.T) {
+func TestDesktopLaunchCommands(t *testing.T) {
 	if os.Getenv("GATEROOK_TEST_ACP") != "1" {
-		t.Skip("requires installed signed provider apps")
+		t.Skip("requires the installed provider apps")
 	}
 	for _, id := range []string{"cursor", "antigravity", "copilot", claudeID} {
 		t.Run(id, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
-			path, identifier, team := claudePath(), claudeBundle, anthropicTeam
+			path, identifier := claudePath(), claudeBundle
 			if id != claudeID {
 				app, selected, ok := providers[id].desktop(ctx)
 				if !ok {
-					t.Fatal("unverified GUI")
+					t.Fatal("the app was not found")
 				}
-				path, identifier, team = selected, app.identifier, app.team
+				path, identifier = selected, app.identifier
 			}
 			// Inspect only. Never open the GUI or read its active profile.
-			cmd, err := desktopCommand(ctx, path, identifier, team)
+			cmd, err := desktopCommand(ctx, path, identifier)
 			if err != nil || cmd.Path != "/usr/bin/open" || !slices.Equal(cmd.Args, []string{"/usr/bin/open", "-g", "-a", path}) ||
 				!slices.Equal(cmd.Env, []string{"PATH=/usr/bin:/bin"}) {
 				t.Fatal("untrusted desktop launch command")
 			}
-			if bad, err := desktopCommand(ctx, path, identifier+".other", team); bad != nil || err == nil {
+			if bad, err := desktopCommand(ctx, path, identifier+".other"); bad != nil || err == nil {
 				t.Fatal("mismatched bundle identifier accepted")
 			}
 		})
@@ -113,6 +99,43 @@ func TestIsolatedACP(t *testing.T) {
 		})
 	}
 }
+
+// The contents of the package are read again only after a change in it.
+func TestCursorPackageIsKnownUntilItChanges(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_ACP") != "1" {
+		t.Skip("requires the installed Cursor CLI")
+	}
+	p := providers["cursor"]
+	node, err := p.resolve(t.Context(), temp(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(temp(t), p.version)
+	cloned(t, filepath.Dir(node), dir)
+	script, extra := filepath.Join(dir, "index.js"), filepath.Join(dir, "extra.js")
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   bool
+	}{
+		{"as published", func() {}, true},
+		{"another bit", func() { flipped(t, script) }, false},
+		{"as published again", func() { flipped(t, script) }, true},
+		{"one more file", func() { os.WriteFile(extra, nil, 0600) }, false},
+		{"without it", func() { os.Remove(extra) }, true},
+		{"one file less", func() { os.Remove(script) }, false},
+	} {
+		step.change()
+		for range 2 {
+			start := time.Now()
+			if _, ok := p.verifyRunner(t.Context(), filepath.Join(dir, "cursor-agent")); ok != step.want {
+				t.Fatal(step.name)
+			}
+			t.Log(step.name, time.Since(start).Round(time.Millisecond/10))
+		}
+	}
+}
+
 func TestCopilotArchive(t *testing.T) {
 	path := os.Getenv("GATEROOK_TEST_COPILOT_ARCHIVE")
 	if path == "" {

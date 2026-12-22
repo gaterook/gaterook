@@ -11,6 +11,17 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
+// fileState differs after any change to a regular file, also one that puts the
+// size and the modification time back: only the system sets the change time.
+func fileState(st os.FileInfo) string {
+	meta, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !st.Mode().IsRegular() {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d", meta.Dev, meta.Ino, meta.Ctimespec.Sec,
+		meta.Ctimespec.Nsec, meta.Birthtimespec.Sec, meta.Birthtimespec.Nsec, meta.Mode, meta.Size)
+}
+
 // The signed CLI can confirm authenticated usage without naming the user.
 // Bind that case to one exact credential generation. Never read the token.
 func agyGeneration(dir string) (string, error) {
@@ -32,10 +43,7 @@ func agyGeneration(dir string) (string, error) {
 		st.Mode().Perm()&0077 != 0 || st.Mode().Perm()&0400 == 0 || st.Size() <= 0 {
 		return "", identityUnavailable
 	}
-	meta := st.Sys().(*syscall.Stat_t)
-	fingerprint := fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d", meta.Dev, meta.Ino, meta.Ctimespec.Sec,
-		meta.Ctimespec.Nsec, meta.Birthtimespec.Sec, meta.Birthtimespec.Nsec, meta.Mode, meta.Size)
-	key := sessionKey(Request{Agent: "antigravity", Profile: dir}, fingerprint)
+	key := sessionKey(Request{Agent: "antigravity", Profile: dir}, fileState(st))
 	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(key, localBinding), extraBinding), ":"), nil
 }
 
