@@ -1,5 +1,5 @@
 import { Component, computed, input, linkedSignal } from '@angular/core';
-import { confusableTitle, inspectPlain, invisibleTitle } from '../code/unicode';
+import { escapeHidden, invisibleTitle } from '../code/unicode';
 import type { DiffLine } from './run-view';
 
 /** Enough for a normal file. A longer one opens at once and shows the rest on request. */
@@ -7,19 +7,18 @@ const PAGE = 400;
 const markers = { add: '+', del: '−', context: '', hunk: '' };
 const spoken = { add: 'Added: ', del: 'Removed: ', context: '', hunk: '' };
 
-/** Boxes look-alike letters and writes out characters that nobody can see. */
-function marked(text: string) {
-  return inspectPlain(text).map(({ t, v }) => {
-    if (t === 'invisible') return { text: v, look: 'gw-tok-invisible', title: invisibleTitle(v) };
-    if (t === 'confusable')
-      return { text: v, look: 'gw-tok-confusable', title: confusableTitle(v) };
-    return { text: v, look: '', title: '' };
-  });
-}
+/** Writes out characters that nobody can see. Tabs and letters of every script are ordinary in code. */
+const parts = (text: string) =>
+  escapeHidden(text).map(({ t, v }) => ({
+    text: v,
+    hidden: t === 'invisible' ? invisibleTitle(v) : '',
+  }));
 
 /** The lines of one changed file. */
 @Component({
   selector: 'gw-diff-lines',
+  // Every space on a line is part of the code, so the template must not add any.
+  preserveWhitespaces: false,
   template: `@for (line of rows(); track $index) {
       <div [class]="'gw-diff__line gw-diff__line--' + line.kind">
         @if (line.kind !== 'hunk') {
@@ -32,10 +31,10 @@ function marked(text: string) {
         }
         <span class="gw-diff__text">
           @for (part of line.parts; track $index) {
-            @if (part.look) {
-              <span [class]="part.look" [title]="part.title">{{ part.text }}</span>
+            @if (part.hidden) {
+              <span class="gw-tok-invisible" [title]="part.hidden">{{ part.text }}</span>
             } @else {
-              {{ part.text }}
+              <ng-container>{{ part.text }}</ng-container>
             }
           }
         </span>
@@ -64,7 +63,7 @@ export class DiffLines {
   protected readonly rows = computed(() =>
     this.lines()
       .slice(0, this.limit())
-      .map((line) => ({ ...line, parts: marked(line.text) })),
+      .map((line) => ({ ...line, parts: parts(line.text) })),
   );
   protected readonly rest = computed(() => Math.max(0, this.lines().length - this.limit()));
   protected readonly markers = markers;
