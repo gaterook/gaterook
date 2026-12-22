@@ -131,6 +131,29 @@ describe('Trust in a folder', () => {
       await until(() => expect(document.activeElement?.id).toBe('repo-choose'));
     });
 
+    it('is asked about for each dropped folder in turn, until the window is closed', async () => {
+      const names = ['api', 'ops', 'docs'];
+      for (const id of names) known[id] = folder(id);
+      window.workspace!['repository.drop'] = async () => ({
+        value: names.map((id) => ({ id, name: id })),
+      });
+      const items = names.map(() => ({ webkitGetAsEntry: () => ({ isDirectory: true }) }));
+      const drop = { isTrusted: true, preventDefault: vi.fn(), dataTransfer: { items } };
+      (shown[1].componentInstance as ProjectForm)['drop'](drop as unknown as DragEvent);
+      await opened();
+      expect(get('#trust-place').textContent).toBe('~/work/api');
+      click(option('Trust folder'));
+      await until(() => expect(get('#trust-place').textContent).toBe('~/work/ops'));
+      await opened();
+      expect(rows()).toEqual(['api']);
+      expect(option('Trust folder').dataset['trustFolder']).toBe('ops');
+      question().close();
+      await settled();
+      expect(question().open).toBe(false);
+      expect(rows()).toEqual(['api']);
+      expect(trust.mock.calls).toEqual([[{ id: 'api', trusted: true }]]);
+    });
+
     it('says why a folder cannot be trusted and still takes it for the project', async () => {
       get('#repo-choose').click();
       await opened();
