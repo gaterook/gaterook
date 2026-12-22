@@ -269,9 +269,10 @@ export class RunChanges {
   }
   /** Why a pull request cannot be created now. */
   protected reason(repo: RepoChanges) {
+    // Its origin is not read while it is out of the run, so this comes first.
+    if (repo.removed) return 'Add this repository back to the run to create a PR.';
     if (!this.reviews.hosted(repo.id)) return 'This repository has no remote on GitHub.';
     if (repo.direct) return 'Choose a source branch different from the PR target.';
-    if (repo.removed) return 'Add this repository back to the run to create a PR.';
     if (repo.truncated)
       return 'This change is too large to check here. Create the PR in your Git client.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';

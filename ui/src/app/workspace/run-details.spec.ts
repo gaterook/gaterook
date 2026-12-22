@@ -28,7 +28,13 @@ describe('Run details', () => {
         workspaceIcons(),
         {
           provide: RunReviews,
-          useValue: { repos: () => [], failure: () => failure, load, readPulls: async () => {} },
+          useValue: {
+            repos: () => [],
+            unread: () => [],
+            failure: () => failure,
+            load,
+            readPulls: async () => {},
+          },
         },
       ],
     });

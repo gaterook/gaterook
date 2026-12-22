@@ -240,6 +240,7 @@ describe('Finished run', () => {
       ['the edits are direct', {}, [], { direct: true }, 'Choose a source branch different'],
       ['the change was cut', {}, [], { truncated: true }, 'too large to check here'],
       ['the repository left', {}, [], { removed: true }, 'Add this repository back to the run'],
+      ['its origin is unread after it left', {}, ['api'], { removed: true }, 'back to the run'],
     ])('says why there is no pull request when %s', (_when, over, local, change, reason) => {
       reviews.rows.set([repo('api', change)]);
       reviews.local.set(local);
