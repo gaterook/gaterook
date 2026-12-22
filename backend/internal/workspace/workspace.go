@@ -52,13 +52,17 @@ type Service struct {
 	jobs         sync.WaitGroup
 }
 type Project struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Folders  []string `json:"folders"`
-	Sources  []string `json:"sources"`
-	Keyword  string   `json:"keyword"`
-	Memory   string   `json:"memory"`
-	Revision int64    `json:"revision"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Folders []string `json:"folders"`
+	Sources []string `json:"sources"`
+	// The next three narrow which Jira tickets are suggested. An empty one lets
+	// every ticket through. None of them gives access to a ticket.
+	Assignee string `json:"assignee"`
+	Status   string `json:"status"`
+	Keyword  string `json:"keyword"`
+	Memory   string `json:"memory"`
+	Revision int64  `json:"revision"`
 }
 type folder struct{ Path, Name, Identity string }
 type draft struct {
@@ -153,6 +157,7 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 	// on the authenticated desktop channel and never enters the run record.
 	type liveSummary struct {
 		summary
+		Messages           int  `json:"messages"`
 		AppAccessRequested bool `json:"appAccessRequested,omitempty"`
 		AccountMismatch    bool `json:"accountMismatch,omitempty"`
 	}
@@ -161,7 +166,7 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 		t := turns[r.ID]
 		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
 		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
-		list = append(list, liveSummary{summary: r.summary, AppAccessRequested: requested, AccountMismatch: mismatch})
+		list = append(list, liveSummary{summary: r.summary, Messages: r.said(), AppAccessRequested: requested, AccountMismatch: mismatch})
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -315,6 +320,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return f.Path, nil
 	case "repository.index", "repository.search":
 		return s.index(ctx, m, b)
+	case "repository.origins":
+		return s.origins(ctx, b)
 	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
 	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
@@ -603,7 +610,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
+		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Assignee) > 200 || len(p.Status) > 200 || len(p.Sources) > 100 {
 			return nil, invalid
 		}
 		for i, f := range p.Folders {

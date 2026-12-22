@@ -68,6 +68,7 @@
   "pull.read": "read",
   "repository.branches": "read",
   "repository.index": "write",
+  "repository.origins": "read",
   "repository.pick": "write",
   "repository.search": "read",
   "review.commit": "write",

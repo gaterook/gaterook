@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -109,6 +111,68 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 		if _, err := s.Handle(ctx, method, encodeRun(t, input)); !errors.Is(err, denied) {
 			t.Fatal(method, err)
 		}
+	}
+}
+
+func TestProjectFiltersAndOrigins(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	pick := func(origin string) string {
+		root, _ := setupRepository(t)
+		if origin != "" {
+			if err := exec.CommandContext(ctx, "/usr/bin/git", "-C", root, "remote", "add", "origin", origin).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		added, err := s.Handle(ctx, "repository.pick", encodeRun(t, map[string]string{"path": root}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return added.(map[string]string)["id"]
+	}
+	remote, local := pick("git@github.com:Example/Web.git"), pick("")
+	project := Project{Name: "Web", Folders: []string{remote, local}, Sources: []string{"jira:WEB"}, Assignee: "You", Status: "In progress", Keyword: "checkout"}
+	result, err := s.Handle(ctx, "project.save", encodeRun(t, project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := result.(Project)
+	if saved.Assignee != "You" || saved.Status != "In progress" || saved.Keyword != "checkout" {
+		t.Fatal("filters were not kept", saved)
+	}
+	for _, change := range []func(*Project){
+		func(p *Project) { p.Assignee = strings.Repeat("a", 201) },
+		func(p *Project) { p.Status = strings.Repeat("a", 201) },
+		func(p *Project) { p.Keyword = strings.Repeat("a", 201) },
+	} {
+		next := saved
+		change(&next)
+		if _, err := s.Handle(ctx, "project.save", encodeRun(t, next)); !errors.Is(err, invalid) {
+			t.Fatal("an oversized filter was accepted", err)
+		}
+	}
+	found, err := s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": saved.Folders}))
+	if err != nil || !maps.Equal(found.(map[string]string), map[string]string{remote: "example/web"}) {
+		t.Fatal(found, err)
+	}
+	for _, ids := range [][]string{{remote, "ungranted"}, {}, make([]string, maxFolders+1)} {
+		if _, err := s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": ids})); err == nil {
+			t.Fatal("read the origin of a folder that was not given", ids)
+		}
+	}
+}
+
+func TestSnapshotCountsWhatWasSaid(t *testing.T) {
+	st := &state{Runs: []run{{Messages: []message{
+		{Role: "You", Text: "Fix the export."},
+		{Role: "codex", Text: "Done."},
+		{Role: "You", Files: []string{"notes.md"}},
+		{Role: "Status", Text: "The turn failed."},
+		{Role: "codex"},
+	}}}}
+	raw := encodeRun(t, st.snapshot(t.TempDir(), nil))
+	if !bytes.Contains(raw, []byte(`"messages":3`)) || bytes.Contains(raw, []byte("Fix the export.")) {
+		t.Fatal(string(raw))
 	}
 }
 

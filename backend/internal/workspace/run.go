@@ -423,6 +423,18 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 	return r.summary, nil
 }
 
+// said counts what the developer and the agent wrote to each other. A report
+// that a turn failed is not part of that, nor is work without a word yet.
+func (r *run) said() int {
+	n := 0
+	for _, m := range r.Messages {
+		if m.Role != "Status" && (m.Text != "" || len(m.Files) != 0) {
+			n++
+		}
+	}
+	return n
+}
+
 // record applies one agent event to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
