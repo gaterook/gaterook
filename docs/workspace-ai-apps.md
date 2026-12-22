@@ -118,10 +118,11 @@ The agent of a run can test a page in the browser of that run, for example your 
 
 - An approval covers one origin in one run: the scheme, the host name and the port. A page on another port needs its own approval. When a link or a redirect leads the agent to another site, the page stays where it is.
 - An agent that may use a site can also use your sign-in there, including an imported one. Allow a site only if the agent and its model provider may see what you see on it.
-- You always come first. A click, a key or a new address from you ends the action of the agent on that page.
-- The agent does not see frames of other sites, card details, one-time codes and long values in an address. They are gray in its pictures. It cannot enter a password on a site of another computer, choose a file or answer a dialog, and it has no tool that runs scripts.
+- You always come first. A click, a key or a new address from you ends the action of the agent on that page. What the page does up to five seconds after an action still counts as the agent's, unless you use the page before that. During this time it cannot leave for a site that is not allowed or open a new tab.
+- The agent does not see frames of other sites, passwords, card details, one-time codes and long values in an address. Such frames and fields are gray in its pictures. GateRook knows these fields by what the page says about them, and a password stays one when the page shows it as plain text.
+- The agent can fill in a password, card details or a one-time code only on a site of this computer. For a site of any other computer, also one in your network, fill them in yourself. The agent cannot choose a file or answer a dialog, and it has no tool that runs scripts.
 - Access also ends when you close the browser of the run, disconnect the app, switch its account, hand the conversation to another agent or restart GateRook. A page on which you approve requests in GRAI cannot be allowed.
-- GateRook records that the agent used the browser and which action it took. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
+- GateRook records that the agent used the browser and which action it took, also when the action failed. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
 - Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
 
 ## Share a Mac window with Codex

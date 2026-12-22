@@ -59,6 +59,13 @@ type SiteAction struct {
 	Direction string `json:"direction,omitempty"`
 }
 
+// SiteFailure is the error of an action that the browser already had. The page
+// can have changed, so the conversation shows the action all the same.
+type SiteFailure struct{ Reason error }
+
+func (f SiteFailure) Error() string { return f.Reason.Error() }
+func (f SiteFailure) Unwrap() error { return f.Reason }
+
 // ParseSiteAction accepts an action with exactly its own arguments. JSON v2
 // rejects malformed Unicode, duplicate names and case substitutions.
 func ParseSiteAction(data []byte) (SiteAction, bool) {

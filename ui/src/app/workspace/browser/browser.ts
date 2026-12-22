@@ -397,6 +397,8 @@ export class WorkspaceBrowser {
   readonly question = signal<{ kind: SiteQuestion; origin: string }>({ kind: 'allow', origin: '' });
   readonly answer = computed(() => siteAnswers[this.question().kind]);
   readonly allowing = signal(false);
+  /** Counts the questions, so that a late answer never counts for the next one. */
+  private asking = 0;
   readonly name = computed(() => agentName(this.agent()));
   readonly origin = computed(() => {
     const address = this.state()?.address;
@@ -520,6 +522,7 @@ export class WorkspaceBrowser {
   // The desktop checks every answer again. It knows the page in front, and the core knows the account.
   async askAccess() {
     const origin = this.origin();
+    const asked = ++this.asking;
     this.park();
     this.question.set({ kind: this.connected() ? 'allow' : 'connect', origin });
     this.access().openAfterRender();
@@ -529,13 +532,14 @@ export class WorkspaceBrowser {
         runId: this.runId(),
         origin,
       });
-      if (!connected) this.answerAccess(origin, 'connect');
+      if (!connected) this.answerAccess(asked, 'connect');
     } catch (e) {
-      this.refuseAccess(origin, e);
+      this.refuseAccess(asked, e);
     }
   }
   async allowAccess() {
     if (this.allowing()) return;
+    const asked = this.asking;
     const { origin } = this.question();
     // Only the click itself can allow the site. Nothing may come before this call.
     const answer = browser<string[]>('siteAllow', { runId: this.runId(), origin });
@@ -543,11 +547,11 @@ export class WorkspaceBrowser {
     try {
       const sites = await answer;
       // Closing the question before the answer means no.
-      if (!this.access().element.open) return await this.revokeAccess(origin);
+      if (asked !== this.asking || !this.access().element.open) return await this.revokeAccess(origin);
       this.access().close();
       this.settleAccess(origin, sites);
     } catch (e) {
-      this.refuseAccess(origin, e);
+      this.refuseAccess(asked, e);
     } finally {
       this.allowing.set(false);
     }
@@ -557,10 +561,8 @@ export class WorkspaceBrowser {
     this.options().close();
     try {
       this.settleAccess(origin, await answer);
-    } catch {
-      // The desktop has already ended the access. It goes on telling the core.
-      const left = this.state()?.sites.filter((site) => site !== origin) ?? [];
-      this.settleAccess(origin, left);
+    } catch (e) {
+      this.error.set((e as Error).message);
     }
   }
   private settleAccess(origin: string, sites: string[]) {
@@ -576,14 +578,11 @@ export class WorkspaceBrowser {
       injector: this.injector,
     });
   }
-  private refuseAccess(origin: string, error: unknown) {
-    this.answerAccess(origin, siteQuestions[(error as { code?: string }).code ?? ''] ?? 'failed');
+  private refuseAccess(asked: number, error: unknown) {
+    this.answerAccess(asked, siteQuestions[(error as { code?: string }).code ?? ''] ?? 'failed');
   }
-  private answerAccess(origin: string, kind: SiteQuestion) {
-    if (!this.alive || this.question().origin !== origin) return;
-    this.question.set({ kind, origin });
-    if (!this.access().element.open)
-      this.access().openAfterRender(this.pane.querySelector<HTMLElement>('#web-site-access'));
+  private answerAccess(asked: number, kind: SiteQuestion) {
+    if (this.alive && asked === this.asking) this.question.update(({ origin }) => ({ kind, origin }));
   }
   startImport() {
     this.options().close();

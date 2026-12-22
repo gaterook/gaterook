@@ -756,12 +756,43 @@ describe('Workspace browser', () => {
         f.destroy();
       });
 
-      it('shows access as ended even if the desktop still has to tell the core', async () => {
+      it('answers a question only with what belongs to it', async () => {
+        const held: ((reply: object) => void)[] = [];
+        answers['site'] = answers['siteAllow'] = () => new Promise((done) => held.push(done));
+        const { f, pane, settled, dialog, confirm, ask } = await open();
+        const title = () => text(dialog()?.querySelector('h2'));
+        await ask();
+        pane.access().close();
+        await ask();
+        held.shift()!({ value: { agent: 'claude-desktop', connected: false } });
+        held.shift()!({ value: { agent: 'claude-desktop', connected: true } });
+        await settled(() => expect(title()).toBe('Allow access to this site?'));
+        // The person said no while the first approval was on its way, and asks again.
+        confirm()!.click();
+        pane.access().close();
+        await ask();
+        held.shift()!({ value: (sites = [here]) });
+        await settled(() => expect(desktop.mock.calls.some(([name]) => name === 'siteRevoke')).toBe(true));
+        await settled(() => expect(pane.state()!.sites).toEqual([]));
+        expect(title()).toBe('Allow access to this site?');
+        held.shift()!({ value: { agent: 'claude-desktop', connected: true } });
+        // A late failure of an approval that the person gave up opens nothing.
+        await settled(() => expect(pane.allowing()).toBe(false));
+        confirm()!.click();
+        pane.access().close();
+        held.shift()!({ error: 'UNAVAILABLE' });
+        await settled(() => expect(pane.allowing()).toBe(false));
+        expect(dialog()).toBeNull();
+        f.destroy();
+      });
+
+      it('never shows access as ended when it is not', async () => {
         sites = [here];
-        answers['siteRevoke'] = () => ({ error: 'UNAVAILABLE' });
+        answers['siteRevoke'] = () => ({ error: 'DENIED' });
         const { f, settled, button } = await open();
         button()!.click();
-        await settled(() => expect(text(button())).toBe('Allow agent'));
+        await settled(() => expect(f.nativeElement.querySelector('[role="alert"]')).toBeTruthy());
+        expect(text(button())).toBe('Revoke access');
         f.destroy();
       });
     });

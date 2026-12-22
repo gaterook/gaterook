@@ -66,6 +66,12 @@ export function localName(hostname: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost') || localAddress(host);
 }
 
+/** Whether a host name says by itself that it is this computer. A private network has other computers. */
+export function loopbackName(hostname: string): boolean {
+  const host = hostname.replace(/\.+$/, '').toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || (isIP(host) === 4 && host.startsWith('127.'));
+}
+
 /**
  * Judges one request of a run's page. `tab` for a tab's own address; `address`, when known, is what the host resolved
  * to; `person` when the person uses the tab. A refusal names the host, which is what the agent asks for.

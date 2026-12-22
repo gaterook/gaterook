@@ -19,6 +19,11 @@ export type AgentTab = {
   site?: SiteTab;
   /** Ends the action that uses this tab now. */
   interrupt?: (reason: string) => void;
+  /** When the agent's last action here ended, and when the person used the tab last. */
+  led?: number;
+  touched?: number;
+  /** What the page did on its own, for the next result. */
+  readonly notes: string[];
   /** Why the page did not go where the action would have led it. */
   refused?: string;
   busy?: Promise<unknown>;
@@ -35,6 +40,32 @@ export type AgentBrowser = {
   draw: SiteTabOptions['draw'];
 };
 
+/**
+ * Whether what the page does now comes from the agent. A page can take a moment to follow a click, so this holds for a
+ * while after an action, unless the person used the page since.
+ */
+export const leads = (tab: AgentTab): boolean =>
+  !!tab.interrupt || ((tab.led ?? 0) > (tab.touched ?? 0) && Date.now() - tab.led! < 5000);
+
+/** Keeps what the page did for the agent. */
+export function note(tab: AgentTab, text: string): void {
+  if (leads(tab) && tab.notes.length < 10 && !tab.notes.includes(text)) tab.notes.push(text);
+}
+
+/** The person always comes first. What the page does from now on is theirs. */
+export function touch(tab: AgentTab, reason: string): void {
+  tab.interrupt?.(reason);
+  tab.touched = Date.now();
+}
+
+/** What the agent has not heard yet. */
+function news(tab: AgentTab): string[] {
+  const told = tab.notes.splice(0);
+  if (tab.refused) told.push(tab.refused);
+  tab.refused = undefined;
+  return told;
+}
+
 const reads = ['snapshot', 'find', 'text', 'screenshot'];
 /** These lead to a page. They need no hold on the one that is there, which may have crashed. */
 const visits = ['open', 'reload', 'back', 'forward'];
@@ -47,14 +78,15 @@ function explain(error: unknown): string {
   if (!(error instanceof ToolError)) return 'The browser could not do this. Take a new snapshot before you try again.';
   if (error.code === 'not_granted') return 'This part of the page belongs to a site that is not allowed for this run.';
   if (error.code === 'secure_field')
-    return 'This is a password field, or a field that cannot be checked. Ask the developer to fill it in.';
-  return error.message.slice(0, 1500);
+    return 'This field is for a password, card details or a one-time code. Ask the developer to fill it in.';
+  return bounded(error.message, 1900);
 }
 
-/** Cut to a size that the core accepts in any alphabet. */
-function bounded(text: string): string {
+/** Text that the core accepts: of a limited size in any alphabet, and without the half of a character. */
+function bounded(text: string, most = 64_000): string {
   const bytes = Buffer.from(text);
-  return bytes.length <= 64_000 ? text : bytes.subarray(0, 64_000).toString().replace(/\uFFFD$/, '') + '\n… Cut here.';
+  if (bytes.length <= most) return bytes.toString();
+  return bytes.subarray(0, most).toString().replace(/\uFFFD$/, '') + '\n… Cut here.';
 }
 
 export class SiteAgent {
@@ -82,6 +114,7 @@ export class SiteAgent {
   /** Lets go of a tab. The next action takes hold of it again. */
   release(tab: AgentTab, reason: string): void {
     tab.interrupt?.(reason);
+    news(tab);
     tab.site?.detach();
     tab.site = undefined;
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(true);
@@ -145,13 +178,18 @@ export class SiteAgent {
         );
         const failure = await Promise.race([loaded, late.promise]);
         clearTimeout(timer);
-        if (failure && tab.refused) throw refuse(tab.refused);
+        const refused = tab.refused;
+        if (failure && refused) {
+          tab.refused = undefined;
+          throw refuse(refused);
+        }
         // A page can go on to another one before it has loaded.
         if (failure && failure !== 'ERR_ABORTED') throw refuse(`The page did not load: ${failure}.`);
         return { text: 'Opened the page.' };
       });
     } catch (error) {
-      if (!named) this.browser.close(command.run, tab);
+      // The person may have started to use it.
+      if (!named && run.current !== tab.id && !tab.touched) this.browser.close(command.run, tab);
       throw error;
     }
   }
@@ -166,58 +204,80 @@ export class SiteAgent {
   ): Promise<SiteResult> {
     const contents = tab.view.webContents;
     const { action: name } = command;
+    const reading = reads.includes(name);
     const allowed = () => this.browser.allowed(command.run).includes(this.site(tab));
     const own = new AbortController();
+    const stop = AbortSignal.any([signal, own.signal]);
+    const live = () => {
+      if (stop.aborted) throw new ToolError('cancelled', String(stop.reason));
+    };
+    const over = () => {
+      if (tab.interrupt !== interrupt) return;
+      tab.interrupt = undefined;
+      if (!reading) tab.led = Date.now();
+    };
     const interrupt = (reason: string) => {
-      if (tab.interrupt === interrupt) tab.interrupt = undefined;
+      over();
       own.abort(reason);
     };
-    const stop = AbortSignal.any([signal, own.signal]);
+    let leaving = false;
+    const started = (e: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      leaving ||= !reading && e.isMainFrame && !e.isSameDocument;
+    };
     const stopped = new Promise<never>((_, reject) => {
-      const end = () => reject(new ToolError('cancelled', String(stop.reason)));
+      const end = () => {
+        // The page that the action was on its way to stays away too.
+        if (leaving && !contents.isDestroyed() && contents.isWaitingForResponse()) contents.stop();
+        reject(new ToolError('cancelled', String(stop.reason)));
+      };
       if (stop.aborted) end();
       else stop.addEventListener('abort', end, { once: true });
     });
     stopped.catch(() => undefined);
     // A cancelled action can still be finishing its last step.
     await Promise.race([tab.busy, stopped]);
+    live();
+    contents.on('did-start-navigation', started);
     tab.interrupt = interrupt;
-    tab.refused = undefined;
+    tab.notes.push(...news(tab));
     run.used = tab.id;
     const from = this.site(tab);
     const work = (async (): Promise<SiteResult> => {
       this.browser.place(tab);
       if (tab.failed && !visits.includes(name)) throw refuse('The page crashed. Use reload.');
-      if (tab.selection && !reads.includes(name))
+      if (tab.selection && !reading)
         throw refuse('The developer is selecting an element on this page. Wait a moment, then try again.');
       if (name !== 'open') {
         await this.settled(contents, stop);
+        live();
         if (!allowed()) throw refuse('This tab shows another site. ' + notAllowed);
       }
+      const missing = this.missing(tab);
+      if (missing && !visits.includes(name)) throw refuse(missing + ' Use open or reload.');
       const site = visits.includes(name) ? undefined : await this.hold(command.run, tab);
       const pages = site?.pages;
       const result = await (site ? site.during(stop, () => action(site, tab)) : action(undefined, tab));
-      if (!reads.includes(name)) {
+      if (!reading) {
         await pause(150); // What a click starts comes a moment later.
         await this.settled(contents, stop);
       }
       // The page may have gone somewhere else in the meantime. Then nothing of it leaves.
-      if (stop.aborted) throw new ToolError('cancelled', String(stop.reason));
+      live();
       if (!this.site(tab)) throw refuse('This address does not open as a page.');
       if (!allowed()) throw refuse('The tab now shows another site. ' + notAllowed);
-      if (reads.includes(name)) {
+      if (reading) {
         if (site?.pages !== pages) throw refuse('The page changed during this action. Try again.');
-        return { ...result, origins: [this.site(tab)] };
+        return { ...result, text: [...news(tab), result.text].join('\n'), origins: [this.site(tab)] };
       }
       const status = tab.load.error;
       return {
         text: [
           result.text,
-          ...(site?.notes ?? []),
-          ...(tab.refused ? [tab.refused] : []),
-          `The tab ${tab.id} shows ${JSON.stringify(contents.getTitle().slice(0, 100))} ${shown(contents.getURL())}` +
-            (status && status > 0 ? ` (HTTP ${status})` : '') +
-            (contents.isLoadingMainFrame() ? ', still loading' : ''),
+          ...news(tab),
+          this.missing(tab) ||
+            `The tab ${tab.id} shows ${JSON.stringify(contents.getTitle().slice(0, 100))} ${shown(contents.getURL())}` +
+              (status ? ` (HTTP ${status})` : '') +
+              (contents.isLoadingMainFrame() ? ', still loading' : ''),
         ].join('\n'),
         origins: [...new Set([from || this.site(tab), this.site(tab)])],
       };
@@ -226,8 +286,14 @@ export class SiteAgent {
     try {
       return await Promise.race([work, stopped]);
     } finally {
-      if (tab.interrupt === interrupt) tab.interrupt = undefined;
+      over();
+      contents.off('did-start-navigation', started);
     }
+  }
+
+  /** Why there is no page behind the address of a tab. */
+  private missing({ load }: AgentTab): string {
+    return (load.error ?? 0) < 0 ? `The page did not load: ${load.reason}.` : '';
   }
 
   private async hold(run: string, tab: AgentTab): Promise<SiteTab> {
@@ -236,6 +302,7 @@ export class SiteAgent {
     const site = new SiteTab(contents, {
       allowed: (origin) => this.browser.allowed(run).includes(origin),
       draw: this.browser.draw,
+      note: (text) => note(tab, text),
     });
     try {
       await site.attach();
@@ -302,6 +369,7 @@ export class SiteAgent {
     // A page from the history can come back without any request that could be refused.
     if (!this.browser.allowed(run).includes(originOf(entry.url)))
       throw refuse('That page is on another site. ' + notAllowed);
+    tab.load.error = undefined;
     history.goToOffset(step);
     return `Went ${action}.`;
   }

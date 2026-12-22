@@ -82,8 +82,11 @@ func TestSitePictureReachesTheAllowedApp(t *testing.T) {
 		Agent: "claude-desktop", current: func() bool { return live }, did: func(s Step) { steps = append(steps, s) },
 		Sites: func(_ context.Context, a SiteAction) (BrowserResult, error) {
 			got = append(got, a)
-			if a.Action == "click" {
+			switch a.Action {
+			case "click":
 				return BrowserResult{Text: "leaked", JPEG: "leaked"}, errors.New("No site is allowed here.")
+			case "press":
+				return BrowserResult{Text: "leaked", JPEG: "leaked"}, SiteFailure{errors.New("The tab now shows another site.")}
 			}
 			return BrowserResult{Text: "Page words", JPEG: "cGljdHVyZQ=="}, nil
 		},
@@ -115,9 +118,12 @@ func TestSitePictureReachesTheAllowedApp(t *testing.T) {
 	if _, v := use(`{"action":"click","ref":"e1","origin":"https://other.example"}`); !strings.Contains(v, `"isError":true`) || len(got) != 2 {
 		t.Fatal("passed on an invalid action", v, got)
 	}
+	if _, v := use(`{"action":"press","key":"Enter"}`); !strings.Contains(v, `"isError":true`) || !strings.Contains(v, "The tab now shows another site.") || strings.Contains(v, "leaked") {
+		t.Fatal("a failed action returned content", v)
+	}
 	use(`{"action":"tabs"}`)
-	if want := []Step{{Kind: "used", Name: "browser · screenshot"}}; !slices.Equal(steps, want) {
-		t.Fatal("the conversation says more than what was done", steps)
+	if want := []Step{{Kind: "used", Name: "browser · screenshot"}, {Kind: "used", Name: "browser · press"}}; !slices.Equal(steps, want) {
+		t.Fatal("the conversation does not say what reached the page", steps)
 	}
 
 	// The same result for Codex, and none after the account changed.

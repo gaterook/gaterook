@@ -717,7 +717,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		text = "Result exceeds the safe output limit. Do not replay the operation."
 		err = invalid
 	}
-	if step, ok := stepOf(tool, args); ok && err == nil && req.did != nil {
+	var begun SiteFailure
+	if step, ok := stepOf(tool, args); ok && (err == nil || errors.As(err, &begun)) && req.did != nil {
 		req.did(step)
 	}
 	return BrowserResult{Text: text, JPEG: jpeg}, err
@@ -727,7 +728,7 @@ var invalidSite = errors.New("Check the action and its arguments. Nothing was do
 
 var serviceTool = regexp.MustCompile(`^[\w.-]{1,128}$`)
 
-// stepOf describes a finished call in the words of the conversation. Looking up
+// stepOf describes a call in the words of the conversation. Looking up
 // services and approvals is not work a person has to follow.
 func stepOf(tool string, args json.RawMessage) (Step, bool) {
 	var p struct {

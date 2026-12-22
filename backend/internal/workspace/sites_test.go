@@ -201,7 +201,7 @@ func TestSiteNeedsApprovalOfTheExactOrigin(t *testing.T) {
 
 	// Another port or scheme of the same computer needs its own approval.
 	for _, address := range []string{"http://localhost:4174/", "https://localhost:4173/", "http://127.0.0.1:4173/", "http://localhost/"} {
-		if _, err := use(s.job, agents.SiteAction{Action: "open", URL: address}); !errors.Is(err, siteMissing) {
+		if _, err := use(s.job, agents.SiteAction{Action: "open", URL: address}); !errors.Is(err, siteOther) {
 			t.Fatal("opened", address, err)
 		}
 	}
@@ -255,6 +255,12 @@ func TestSiteAccessBelongsToOneRun(t *testing.T) {
 	if _, err := s.call("allow", map[string]any{"id": "missing", "generation": info["generation"], "origin": shop}); !errors.Is(err, denied) {
 		t.Fatal("unknown run", err)
 	}
+	// The end of an access always succeeds. The window repeats it until then.
+	for _, input := range []map[string]any{{"id": "missing"}, {"id": "missing", "origin": shop}, {"id": "quiet", "origin": shop}} {
+		if reply, err := s.call("revoke", input); err != nil || fmt.Sprint(reply["origins"]) != "[]" {
+			t.Fatal("the window would ask for ever", input, reply, err)
+		}
+	}
 	// A finished turn and a turn that another one replaced have no access.
 	s.allow("run", shop)
 	s.turn.finishing = true
@@ -306,7 +312,8 @@ func TestSiteAccessEndsDuringAnAction(t *testing.T) {
 			news, waiting := s.ask(`{"action":"snapshot"}`)
 			end(s)
 			s.call("finish", map[string]any{"id": "run", "command": news.Commands[0].ID, "origins": []string{shop}, "text": "Private"})
-			if a := s.answer(waiting); !errors.Is(a.err, siteEnded) || a.BrowserResult != (agents.BrowserResult{}) {
+			var begun agents.SiteFailure
+			if a := s.answer(waiting); !errors.Is(a.err, siteEnded) || !errors.As(a.err, &begun) || a.BrowserResult != (agents.BrowserResult{}) {
 				t.Fatal("result after the end", a)
 			}
 			switch name {

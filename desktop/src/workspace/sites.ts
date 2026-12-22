@@ -22,8 +22,9 @@ type Reply = { version: number; origins: string[] };
 type Answer = { agent: string; connected: boolean; generation?: string };
 /** The page that the person looked at when they asked to allow it. */
 type Place = { run: string; tab: string; origin: string };
+type Question = { place: Place; answer: Promise<Answer> };
 
-const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms).unref());
 const same = (a: Place, b?: Place) => !!b && a.run === b.run && a.tab === b.tab && a.origin === b.origin;
 
 export class SiteDesk {
@@ -33,11 +34,13 @@ export class SiteDesk {
   private readonly ended: (run: string) => void;
   private grants = new Map<string, readonly string[]>();
   /** Revoked here. It stays so until the core agrees or the person allows the site again. */
-  private readonly revoked = new Set<string>();
+  private readonly revoked = new Map<string, object>();
   private readonly working = new Map<string, AbortController>();
   private version = 0;
   private watching = false;
-  private asked?: { place: Place; answer: Promise<Answer> };
+  private asked?: Question;
+  /** The question whose approval is on its way to the core. */
+  private answering?: Question;
 
   constructor(
     core: Pick<Core, 'call'>,
@@ -67,38 +70,49 @@ export class SiteDesk {
     this.asked = undefined;
     if (!asked || asked.place.origin !== origin || !same(asked.place, now())) throw new Error('STALE');
     const { run } = asked.place;
+    this.answering = asked;
+    // Neither another page nor a revocation came in between.
+    const valid = () => this.answering === asked && same(asked.place, now());
     const { generation } = await asked.answer;
-    if (!generation || !same(asked.place, now())) throw new Error('STALE');
-    const key = run + ' ' + origin;
-    const before = this.revoked.delete(key);
+    if (!generation || !valid()) throw new Error('STALE');
+    this.revoked.delete(run + ' ' + origin);
     try {
       this.apply(run, (await this.core.call('private.sites.allow', { id: run, generation, origin })) as Reply);
     } catch (error) {
-      if (before) this.revoked.add(key);
+      // The core can have agreed although its answer got lost.
+      this.end(run, origin);
       throw error;
     }
     void this.watch();
-    if (same(asked.place, now())) return;
-    await this.revoke(run, origin);
+    if (valid()) return;
+    this.end(run, origin);
     throw new Error('STALE');
   }
 
-  /** Ends access here at once. Without an origin it ends for the whole run. */
-  async revoke(run: string, origin?: string): Promise<void> {
+  /** Ends access here at once. Without an origin it ends for the whole run. The core hears of it as soon as it can. */
+  revoke(run: string, origin?: string): void {
     if (this.asked?.place.run === run) this.asked = undefined;
-    const lost = this.of(run).filter((site) => !origin || site === origin);
-    if (origin) this.revoked.add(run + ' ' + origin);
-    for (const site of lost) this.revoked.add(run + ' ' + site);
-    this.keep(new Map(this.grants).set(run, this.of(run)));
-    for (let attempt = 0; ; attempt++) {
+    if (this.answering?.place.run === run) this.answering = undefined;
+    for (const site of origin ? [origin] : this.of(run)) this.end(run, site);
+  }
+
+  private end(run: string, origin: string): void {
+    const mark = {};
+    this.revoked.set(run + ' ' + origin, mark);
+    this.keep(this.grants);
+    void this.tell(run, origin, mark);
+  }
+
+  /** Repeats a revocation until the core knows, another one takes over or the person allows the site again. */
+  private async tell(run: string, origin: string, mark: object): Promise<void> {
+    const key = run + ' ' + origin;
+    for (let wait = 300; this.revoked.get(key) === mark; wait = Math.min(wait * 2, 10_000)) {
       try {
-        const reply = (await this.core.call('private.sites.revoke', { id: run, ...(origin ? { origin } : {}) })) as Reply;
-        for (const site of origin ? [origin] : lost) this.revoked.delete(run + ' ' + site);
-        this.apply(run, reply);
-        return;
-      } catch (error) {
-        if (attempt === 2) throw error;
-        await pause(300);
+        const reply = (await this.core.call('private.sites.revoke', { id: run, origin })) as Reply;
+        if (this.revoked.get(key) === mark) this.revoked.delete(key);
+        return this.apply(run, reply);
+      } catch {
+        await pause(wait);
       }
     }
   }
@@ -137,7 +151,7 @@ export class SiteDesk {
       } catch {
         // Without the core nobody can say who may still act.
         if (++failures < 3) await pause(300);
-        else for (const run of [...this.grants.keys()]) void this.revoke(run).catch(() => undefined);
+        else for (const run of [...this.grants.keys()]) this.revoke(run);
       }
     }
     for (const work of this.working.values()) work.abort('Access to this site ended.');
@@ -151,18 +165,13 @@ export class SiteDesk {
       () => stop.abort('The page did not answer in time. Check it before you repeat the action.'),
       Math.max(0, command.deadline - Date.now() - 2000),
     );
-    let result: SiteResult;
-    try {
-      result = await this.perform(command, stop.signal);
-    } catch {
-      result = { error: 'The browser could not do this. Take a new snapshot before you try again.', origins: [] };
-    }
+    const lost: SiteResult = { error: 'The browser could not do this. Take a new snapshot before you try again.', origins: [] };
+    const result = await this.perform(command, stop.signal).catch(() => lost);
     clearTimeout(late);
     this.working.delete(command.id);
-    try {
-      await this.core.call('private.sites.finish', { id: command.run, command: command.id, ...result });
-    } catch {
-      // The agent no longer waits, or its access ended.
-    }
+    const finish = (answer: SiteResult) =>
+      this.core.call('private.sites.finish', { id: command.run, command: command.id, ...answer });
+    // An answer that the core does not accept must not leave the agent waiting. Otherwise nobody waits any more.
+    await finish(result).catch(() => finish(lost)).catch(() => undefined);
   }
 }

@@ -25,7 +25,7 @@ import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
 import { activeReview, applySiteRules, canExcludeDomain, canExcludeSite, type SiteReview } from './browser-review.ts';
 import { mayConfigure, runOnPage } from './run-route.ts';
-import { notAllowed, SiteAgent, type AgentTab } from './site-agent.ts';
+import { leads, notAllowed, note, SiteAgent, touch, type AgentTab } from './site-agent.ts';
 import { cover, originOf, shown, type Box, type Size } from './site-tab.ts';
 import { SiteDesk } from './sites.ts';
 import { randomUUID } from 'node:crypto';
@@ -359,7 +359,7 @@ export function installBrowser(
   async function siteAccess(id: string, action: string, data: Input) {
     const origin = data['origin'];
     required(sites && owner(id) && typeof origin === 'string');
-    if (action === 'siteRevoke') await sites!.revoke(id, String(origin));
+    if (action === 'siteRevoke') sites!.revoke(id, String(origin));
     else if (action === 'siteAllow') {
       // Preload binds a trusted click to this run and site. The rest is read here.
       required(enabled && win.isFocused());
@@ -388,7 +388,7 @@ export function installBrowser(
     if (!run.tabs.size) {
       if (owner(run.id)) revoke();
       runs.delete(run.id);
-      if (sites?.of(run.id).length) void sites.revoke(run.id).catch(() => undefined);
+      sites?.revoke(run.id);
       vault.detach(run.session);
       void run.session.closeAllConnections().catch(() => undefined);
       void run.session.clearStorageData().catch(() => undefined);
@@ -419,7 +419,7 @@ export function installBrowser(
       },
     });
     const wc = view.webContents;
-    const tab: Tab = { id: randomUUID(), view, load: new RunBrowserLoad(wc), failed: false };
+    const tab: Tab = { id: randomUUID(), view, load: new RunBrowserLoad(wc), failed: false, notes: [] };
     run.tabs.set(tab.id, tab);
     if (!behind) run.current = tab.id;
     wc.on('login', (event, _details, _authInfo, reply) => {
@@ -432,9 +432,12 @@ export function installBrowser(
     // It opens as a tab of this run, without a way back to the page that asked for it.
     let used = 0;
     wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
-      if (tab.interrupt)
-        tab.site?.notes.push(`The page tried to open a new window: ${shown(url)}. Use open if you need this address.`);
-      else if (Date.now() - used < 5000 && !postBody && siteOf(url)) {
+      if (leads(tab)) {
+        // A frame of another site can ask for one too. Its address stays out, like the rest of it.
+        const own = sites?.of(run.id).includes(originOf(url));
+        const where = own ? `: ${shown(url)}. Use open if you need this address.` : ' of another site.';
+        note(tab, 'The page tried to open a new window' + where);
+      } else if (Date.now() - used < 5000 && !postBody && siteOf(url)) {
         used = 0;
         const next = run.tabs.size < 8 ? add(run, true) : tab;
         if (disposition !== 'background-tab' && tab === visible) run.current = next.id;
@@ -443,21 +446,21 @@ export function installBrowser(
       return { action: 'deny' };
     });
     wc.on('will-prevent-unload', () => {
-      if (!tab.interrupt) return;
+      if (!leads(tab)) return;
       tab.refused = 'The page has unsaved changes, so it stays open. Ask the developer before you leave it.';
       wc.stop();
     });
     wc.on('will-attach-webview', (e) => e.preventDefault());
     // While the agent leads a tab, the page goes only where the agent may go. Otherwise it stays as it is.
-    const leads = (e: { url: string; isMainFrame: boolean; preventDefault: () => void }) => {
+    const follow = (e: { url: string; isMainFrame: boolean; preventDefault: () => void }) => {
       if (!siteOf(e.url)) e.preventDefault();
-      else if (e.isMainFrame && tab.interrupt && !sites?.of(run.id).includes(originOf(e.url))) {
+      else if (e.isMainFrame && leads(tab) && !sites?.of(run.id).includes(originOf(e.url))) {
         tab.refused = `The page tried to open ${originOf(e.url)}. ${notAllowed}`;
         e.preventDefault();
       }
     };
-    wc.on('will-frame-navigate', leads);
-    wc.on('will-redirect', leads);
+    wc.on('will-frame-navigate', follow);
+    wc.on('will-redirect', follow);
     wc.on('did-start-navigation', (e) => {
       if (e.isMainFrame) {
         cancelSelection(tab);
@@ -476,10 +479,10 @@ export function installBrowser(
       // The whole window lost it.
       if (!win.isDestroyed() && !win.isFocused()) typing = true;
     });
-    // The person always comes first. What the agent sends does not count, and it never sends more than it began.
-    const person = () => tab.interrupt?.('The developer used the page just now. Take a new snapshot, then go on.');
+    // What the agent sends does not count as the person's.
+    const person = () => touch(tab, 'The developer used the page just now. Take a new snapshot, then go on.');
     wc.on('before-mouse-event', (_event, mouse) => {
-      if (tab.site?.injecting) return;
+      if (tab.site?.sent(mouse.type)) return;
       if (['mouseDown', 'mouseWheel'].includes(mouse.type)) person();
       if (mouse.type === 'mouseUp') used = Date.now();
     });
@@ -543,7 +546,7 @@ export function installBrowser(
         reply({ cancel: true });
         return;
       }
-      if (main && tab!.interrupt && !sites?.of(id).includes(originOf(details.url))) {
+      if (main && leads(tab!) && !sites?.of(id).includes(originOf(details.url))) {
         // The last word on what an agent opens. Usually the page has not come this far.
         tab!.refused = `The page tried to open ${originOf(details.url)}. ${notAllowed}`;
         reply({ cancel: true });
@@ -676,7 +679,7 @@ export function installBrowser(
     const wc = tab.view.webContents;
     if (action === 'show') show(tab, data);
     if (['open', 'back', 'forward', 'reload', 'select'].includes(action))
-      tab.interrupt?.('The developer uses this page now. Take a new snapshot, then go on.');
+      touch(tab, 'The developer uses this page now. Take a new snapshot, then go on.');
     if (action === 'new') add(run);
     if (action === 'tab' || action === 'close') {
       const target = run.tabs.get(String(data['tab']));
@@ -867,7 +870,7 @@ export function installBrowser(
       if (action === 'exclude' || action === 'excludeSite') {
         for (const run of runs.values())
           for (const origin of sites?.of(run.id) ?? [])
-            if (underDomain(new URL(origin).hostname, domain)) void sites!.revoke(run.id, origin).catch(() => undefined);
+            if (underDomain(new URL(origin).hostname, domain)) sites!.revoke(run.id, origin);
       }
       const change = action === 'excludeSite' ? 'exclude' : action;
       state = (await vault.action(change, change === 'remove' ? [domain] : domain)) as SignInState;
