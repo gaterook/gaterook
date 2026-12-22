@@ -148,7 +148,7 @@ describe('Task page', () => {
     history.replaceState(null, '', previous);
   });
 
-  async function open(hash: string) {
+  async function open(hash: string, rows = 1) {
     history.replaceState(null, '', hash);
     const fixture = TestBed.createComponent(Workspace);
     const root = fixture.componentInstance;
@@ -166,7 +166,7 @@ describe('Task page', () => {
       fixture.detectChanges();
     };
     await settled(() => {
-      expect(root.tickets.issues()).toHaveLength(1);
+      expect(root.tickets.issues()).toHaveLength(rows);
       expect(root.app?.id).toBe('codex');
       expect(root.page).toBe('task');
     });
@@ -203,6 +203,55 @@ describe('Task page', () => {
     expect(get(prompt)).toBe(box);
     expect(box.value).toBe('Keep it short');
     expect(document.activeElement).toBe(box);
+  });
+
+  it('takes a work project before the tracker answers and shows it at once', async () => {
+    snapshot.projects.push({ ...snapshot.projects[0], id: 'q', name: 'Orders' });
+    snapshot.runs = [started('r1')];
+    snapshot.assignments = { [row.id]: 'p' };
+    const silence = () => new Promise<Reply>(() => {});
+    issue.mockImplementation(silence);
+    let answer!: (reply: Reply) => void;
+    const set = vi.fn((_input: object) => new Promise<Reply>((resolve) => (answer = resolve)));
+    Object.assign(window.workspace!, { 'issue.list': silence, 'issue.workProject.set': set });
+    const { root, get, settled } = await open('#task/b.10001/issue', 0);
+    // The run on this computer names the ticket, here and in the list of recent work.
+    expect(get('h1').textContent?.trim()).toBe(row.title);
+    expect(root.recent[0].title).toBe(row.title);
+    const picker = () => get('[aria-label^="Work project"]');
+    const pick = (name: string) => {
+      picker().click();
+      Array.from(document.querySelectorAll<HTMLElement>('#pick-workspace [role^="menuitem"]'))
+        .find((item) => item.textContent?.includes(name))!
+        .click();
+    };
+    expect(picker().textContent).toContain('Payments');
+    pick('Orders');
+    await settled(() => expect(picker().textContent).toContain('Orders'));
+    expect(set).toHaveBeenCalledExactlyOnceWith({ ticket: row.id, project: 'q' });
+    answer({ error: 'DENIED' });
+    await settled(() => expect(picker().textContent).toContain('Payments'));
+    expect(root.error).not.toBe('');
+    pick('Orders');
+    snapshot = { ...snapshot, assignments: { [row.id]: 'q' } };
+    answer({ value: true });
+    await settled(() => expect(root.state?.assignments[row.id]).toBe('q'));
+    expect(picker().textContent).toContain('Orders');
+  });
+
+  it('asks for the project of a run only once the ticket is known', async () => {
+    snapshot.projects[0].sources = ['jira:OTHER'];
+    let rows!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise(() => {}));
+    window.workspace!['issue.list'] = () => new Promise<Reply>((resolve) => (rows = resolve));
+    const { root, host, get, settled } = await open('#task/b.10001', 0);
+    const card = () => get('#thread .gw-card');
+    expect(card().textContent).not.toContain('Where should the agent work?');
+    expect(card().querySelector('.gw-skeleton')).toBeTruthy();
+    expect(host.textContent).not.toContain('No matching project');
+    rows({ value: { issues: [row], partial: false } });
+    await settled(() => expect(card().textContent).toContain('Where should the agent work?'));
+    expect(root.projectHint).toContain('No matching project');
   });
 
   it('shows the last text at once on a return visit and replaces it in place', async () => {

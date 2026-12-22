@@ -432,7 +432,7 @@
             (open)="openTab($event)"
             (stop)="stop()"
             (panel)="showDetails(true)"
-            (assign)="assign($event.issue, $event.id)"
+            (assign)="assign(id, $event)"
             (addProject)="addProject('workspace')"
           />
         } @else if (page === 'chats' || (page === 'project' && project)) {
@@ -512,7 +512,7 @@
                     @for (i of $first ? assigned : suggestions; track i.id) {
                       <div class="gw-toolbar"
                         ><button class="gw-btn gw-btn--ghost" (click)="ticket(i.id)">{{ i.key }} {{ i.title }}</button
-                        ><button class="gw-btn gw-btn--sm" (click)="assign(i, s.assignments[i.id] ? '' : id)">{{
+                        ><button class="gw-btn gw-btn--sm" (click)="assign(i.id, s.assignments[i.id] ? '' : id)">{{
                           s.assignments[i.id] ? 'Unassign' : 'Assign'
                         }}</button></div
                       >
@@ -1320,14 +1320,14 @@
     </div>
   </div>
 </ng-template>
-<ng-template #setup>
+<ng-template #setup let-unknown>
   @let undecidedProject = draft.project === undecided;
   <div class="gw-card">
     <div class="gw-card__body gw-stack gw-stack--sm">
-      <h2 class="gw-text-h3">{{
-        undecidedProject ? 'Where should the agent work?' : selected ? 'Run in ' + selected.name : 'Ticket only'
-      }}</h2>
-      @if (undecidedProject) {
+      @if (undecidedProject && unknown) {
+        <gw-loading [lines]="3" />
+      } @else if (undecidedProject) {
+        <h2 class="gw-text-h3">Where should the agent work?</h2>
         @if (matchingProjects.length) {
           <div class="gw-toolbar">
             @for (p of matchingProjects; track p.id) {
@@ -1341,20 +1341,23 @@
             >Choose a project below, create one, or continue without local folders.</p
           >
         }
-      } @else if (branches) {
-        <gw-loading [lines]="2" />
       } @else {
-        @for (repo of repositories; track $index) {
-          <p class="studio-meta gw-text-small gw-fg-secondary gw-wrap-anywhere"
-            ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ repo.name }} · {{ repo.base }} ·
-            {{ repo.direct ? 'Local' : 'Worktree' }}</p
-          >
-        }
-        @if (isolated) {
-          <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere"
-            ><svg lucideIcon="git-branch" class="gw-icon gw-icon--sm"></svg
-            >{{ workBranch ? 'New branch · ' + workBranch : 'Every worktree gets a new branch.' }}</p
-          >
+        <h2 class="gw-text-h3">{{ selected ? 'Run in ' + selected.name : 'Ticket only' }}</h2>
+        @if (branches) {
+          <gw-loading [lines]="2" />
+        } @else {
+          @for (repo of repositories; track $index) {
+            <p class="studio-meta gw-text-small gw-fg-secondary gw-wrap-anywhere"
+              ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ repo.name }} · {{ repo.base }} ·
+              {{ repo.direct ? 'Local' : 'Worktree' }}</p
+            >
+          }
+          @if (isolated) {
+            <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere"
+              ><svg lucideIcon="git-branch" class="gw-icon gw-icon--sm"></svg
+              >{{ workBranch ? 'New branch · ' + workBranch : 'Every worktree gets a new branch.' }}</p
+            >
+          }
         }
       }
       <p class="gw-text-caption gw-fg-muted">Starting the agent keeps the ticket status unchanged.</p>

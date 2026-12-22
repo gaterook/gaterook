@@ -107,18 +107,18 @@
               </div>
             </div>
             <span class="gw-sr-only" aria-live="polite">{{ pending() || i.status }}</span>
-            @if (reading) {
-              <gw-project-picker
-                field="workspace"
-                [issue]="i"
-                [projects]="projects()"
-                [folders]="folders()"
-                [saved]="projectID()"
-                [value]="projectID()"
-                (picked)="assign.emit({ issue: i, id: $event })"
-                (create)="addProject.emit()"
-              />
-            }
+          }
+          @if (reading && !gone()) {
+            <gw-project-picker
+              field="workspace"
+              [issue]="i"
+              [projects]="projects()"
+              [folders]="folders()"
+              [saved]="projectID()"
+              [value]="projectID()"
+              (picked)="assign.emit($event)"
+              (create)="addProject.emit()"
+            />
           }
           @if (active) {
             <span class="gw-divider gw-divider--vertical"></span>
@@ -471,7 +471,9 @@
                 <ng-container *ngTemplateOutlet="criteria" />
               </section>
             }
-            <ng-container *ngTemplateOutlet="setup() || null" />
+            <ng-container
+              *ngTemplateOutlet="setup() || null; context: { $implicit: loading() && !i }"
+            />
           }
         } @else {
           <ng-container *ngTemplateOutlet="thread() || null" />

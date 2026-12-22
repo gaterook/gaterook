@@ -937,7 +937,7 @@ export class Workspace {
         if (id.startsWith('task/')) {
           const ticket = id.slice(5);
           const run = this.list.find((r) => r.ticket === ticket);
-          const title = this.known(ticket)?.title || run?.title;
+          const title = this.known(ticket)?.title || splitTitle(run?.title ?? '').title;
           return title
             ? [
                 {
@@ -1448,9 +1448,8 @@ export class Workspace {
         return;
       }
       this.close();
-      const issue = this.known(this.id);
       if (picker === 'repo') this.selectProject(p.id);
-      else if (issue) this.assign(issue, p.id);
+      else this.assign(this.id, p.id);
     });
   }
   /** The person picked a project for the unsent message. An empty value works without folders. */
@@ -1523,7 +1522,7 @@ export class Workspace {
       const n = this.matchingProjects.length;
       return n
         ? plural(n, 'project') + (n === 1 ? ' matches' : ' match') + '. Choose where to work on ' + key + '.'
-        : 'No matching project. Choose a project or use just the ticket.';
+        : (this.issue ? 'No matching project. ' : '') + 'Choose a project or use just the ticket.';
     }
     if (!project) return 'Ticket only. This run has no local folders.';
     const saved = this.state?.assignments[ticket];
@@ -1559,16 +1558,28 @@ export class Workspace {
     this.selectProject(this.id);
     this.go('new');
   }
-  assign(i: Issue, project: string) {
+  /** Moves a ticket to a work project. The choice shows at once, and a refusal brings the old one back. */
+  assign(ticket: string, project: string) {
+    const { state } = this;
+    const saved = state?.assignments[ticket] ?? '';
+    const show = (id: string) => {
+      if (state) state.assignments = { ...state.assignments, [ticket]: id };
+    };
+    show(project);
     void this.attempt(async () => {
-      await request('issue.workProject.set', { ticket: i.id, project });
+      try {
+        await request('issue.workProject.set', { ticket, project });
+      } catch (e) {
+        show(saved);
+        throw e;
+      }
       await this.reload();
       // A run that has not started moves along with its ticket.
-      const id = TASK + i.id;
+      const id = TASK + ticket;
       const draft = this.drafts.get(id) ?? this.state?.drafts[id];
       this.chosen.delete(id);
       if (!draft) return;
-      draft.project = this.projectFor(i.id);
+      draft.project = this.projectFor(ticket);
       this.drafts.set(id, draft);
       this.save(id, draft);
       if (id === this.draftID) void this.loadBranches();
@@ -1646,7 +1657,7 @@ export class Workspace {
   }
   created({ issue, another, start }: CreatedTicket) {
     const purpose = this.creating?.purpose;
-    if (this.page === 'project') this.assign(issue, this.id);
+    if (this.page === 'project') this.assign(issue.id, this.id);
     if (another) return;
     this.creating = undefined;
     if (start) void this.startOn(issue.id, start);

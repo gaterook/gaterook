@@ -75,6 +75,7 @@ export class Ticket {
   /** Run details are closed and can be opened. */
   readonly closed = input(false);
   readonly banner = input<TemplateRef<unknown>>();
+  /** Where the run will work. The context says that the ticket which decides it is still unknown. */
   readonly setup = input<TemplateRef<unknown>>();
   readonly thread = input<TemplateRef<unknown>>();
   readonly reply = input<TemplateRef<unknown>>();
@@ -85,7 +86,8 @@ export class Ticket {
   readonly open = output<string>();
   readonly stop = output<void>();
   readonly panel = output<void>();
-  readonly assign = output<{ issue: Issue; id: string }>();
+  /** The work project of the ticket. An empty value removes it from its project. */
+  readonly assign = output<string>();
   readonly addProject = output<void>();
 
   readonly initials = initials;
