@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
@@ -60,6 +61,7 @@ func readBranches(t *testing.T, s *Service, id string) branches {
 }
 
 func TestAnyFolderCanBeAdded(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	repository, _ := setupRepository(t)
 	fresh := realTemp(t)
@@ -176,6 +178,7 @@ func TestPrivateFoldersStayClosed(t *testing.T) {
 }
 
 func TestAFolderBecomesARepository(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	path := realTemp(t)
 	added := addFolder(t, s, path)
@@ -224,6 +227,7 @@ func TestAFolderBecomesARepository(t *testing.T) {
 }
 
 func TestAFolderWithoutAnInstalledGit(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	repository, _ := setupRepository(t)
 	other := addFolder(t, s, func() string { path, _ := setupRepository(t); return path }())
@@ -266,6 +270,7 @@ func TestAFolderWithoutAnInstalledGit(t *testing.T) {
 }
 
 func TestARunInAPlainFolder(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	ctx := t.Context()
 	path := realTemp(t)

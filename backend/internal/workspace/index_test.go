@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 func TestIndependentIndexConsentAndRevocation(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	first, _ := setupRepository(t)
 	second, _ := setupRepository(t)

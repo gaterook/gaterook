@@ -61,6 +61,15 @@ Keep README commands and links aligned with actual scripts. Record architectural
 
 ## Verification
 
-Run checks relevant to the change using the commands in `README.md` and `docs/workspace.md`. For UI changes, run `npm test -w ui` and `npm run build -w ui`. For documentation, check local links, English-only prose, file selection, ignore behavior, and `git diff --check`. Report checks actually completed and any limitations; a local build is not proof of a signed installer or published release.
+Keep test runs short. `docs/workspace.md` lists the commands.
+
+- While you work, run only the tests of the packages and specs you changed.
+- Run `npm test` once before a merge, on the merged tree. Do not repeat it when nothing has changed since.
+- Run the slow checks of one area only after a change there and before a release: `npm run test:git` for repositories, `npm run test:native` for the Swift helper, `go test -race` for the changed package when goroutines, locks or channels change. Do the same with connectors and Java where a branch still has them.
+- Do not add `-count=1` by habit. It turns off Go's cache of results.
+- At most ten tests that start Git belong to the usual run. A new one calls `gittest.Full(t)`, or replaces one of the ten.
+- Run one full test run at a time on a computer.
+
+For UI changes, also run `npm run build -w ui`. For documentation, check local links, English-only prose, file selection, ignore behavior, and `git diff --check`. Report checks actually completed and any limitations; a local build is not proof of a signed installer or published release.
 
 For macOS packaging or updater changes, preserve the canonical `afterPack` hook: it creates update metadata and makes packaged resources owner-writable before signing. Keep license notices, file contents, executable bits, and symbolic links intact. Run `npm test -w desktop` and `node desktop/scripts/verify-mac-update-permissions.mjs /path/to/GateRook.app` against the packaged app and a fresh extraction of its final updater ZIP. Every real file and directory needs the owner-write mode bit; a privileged process's ability to write is not sufficient. A permission-check failure blocks acceptance of that artifact. Successful signing or notarization does not prove that Squirrel can install it. Diagnose failures after restart using Squirrel's log, `~/Library/Caches/<application ID>.ShipIt/ShipIt_stderr.log`.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
@@ -24,6 +25,7 @@ func plain(t *testing.T, names ...string) string {
 }
 
 func TestAnyFolderOpens(t *testing.T) {
+	gittest.Full(t)
 	ctx := t.Context()
 	root, head, run := sample(t)
 	f, err := Open(ctx, root)
@@ -68,6 +70,7 @@ func TestAnyFolderOpens(t *testing.T) {
 }
 
 func TestAFolderStaysTheSameWhenItBecomesARepository(t *testing.T) {
+	gittest.Full(t)
 	ctx, path := t.Context(), plain(t, "notes")
 	before, err := Open(ctx, path)
 	if err != nil {
@@ -121,6 +124,7 @@ func TestFoldersThatAgentsNeverGet(t *testing.T) {
 }
 
 func TestAMissingGitIsNamedOnlyWhereItIsNeeded(t *testing.T) {
+	gittest.Full(t)
 	root, _, _ := sample(t)
 	notes := plain(t, "notes")
 	before := programs.Places

@@ -9,7 +9,7 @@ import { windowSources } from '../scripts/build-native-window.mjs';
 import { sendWindowInput } from '../src/main/run-window.ts';
 
 test('macOS setup, single-window selection, screenshots and authorized input protocol',
-  { skip: process.platform !== 'darwin' }, async t => {
+  { skip: process.platform !== 'darwin' || process.env.GATEROOK_TEST_NATIVE !== '1' && 'compiles Swift: npm run test:native' }, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'gaterook-permissions-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const desktop = fileURLToPath(new URL('../', import.meta.url));

@@ -166,7 +166,7 @@ From the repository root, run the local protocol, binding and cancellation tests
 
 ```sh
 cd backend
-go test -race -count=1 ./internal/agents ./internal/workspace
+go test -race ./internal/agents ./internal/workspace
 ```
 
 For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The Claude Code check runs its turns against a stand-in for the model on the same computer.

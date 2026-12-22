@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 // sources is a workspace with one started run in the first two of its folders.
@@ -24,6 +25,7 @@ type sources struct {
 
 func startedRun(t *testing.T) *sources {
 	t.Helper()
+	gittest.Full(t)
 	w := &sources{t, runWorkspace(t), map[string]string{}}
 	t.Cleanup(w.s.Wait)
 	change(t, w.s, func(st *state) {
