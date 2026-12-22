@@ -103,7 +103,7 @@
           <span>Run</span><span>Account</span><span>Context left</span><span>Tokens</span
           ><span>Cost</span>
         </div>
-        @for (row of runRows(); track row.run.id) {
+        @for (row of runRows(); track row.key) {
           <button
             type="button"
             class="studio-usage-row"
@@ -123,12 +123,7 @@
                 }}</span></span
               ></span
             >
-            <span
-              gwQuota="Context"
-              compact
-              [left]="row.left"
-              [note]="row.run.usage ? short(row.run.usage.contextLeft) + ' left' : ''"
-            ></span>
+            <span gwQuota="Context" compact [left]="row.left" [note]="row.free"></span>
             <ng-container *ngTemplateOutlet="amounts; context: { $implicit: row.total }" />
             <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
           </button>

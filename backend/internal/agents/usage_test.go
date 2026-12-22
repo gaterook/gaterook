@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,10 +82,10 @@ func TestClaudeReportsWhatTheTurnUsed(t *testing.T) {
 		ok     bool
 	}{
 		{"replies count once each until the result", []string{reply("one", "null", 5, 1), reply("one", "null", 5, 1), reply("two", `"tool"`, 7, 1), reply("three", "null", 9, 1), result("success", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.0189305`)},
-			[]report{{total: 16, used: 16}, {total: 34, used: 16}, {total: 54, used: 20}, {66, 20, 200, Cost{18931, true}}}, true},
-		{"a turn that failed was charged for", []string{result("error_during_execution", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{500000, true}}}, false},
+			[]report{{total: 16, used: 16}, {total: 34, used: 16}, {total: 54, used: 20}, {66, 20, 200, Cost{Micros: 18931, Estimated: true}}}, true},
+		{"a turn that failed was charged for", []string{result("error_during_execution", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{Micros: 500000, Estimated: true}}}, false},
 		{"a model without a price", []string{result("success", fmt.Sprintf(models, "unknown")+`,"total_cost_usd":0.5`)}, []report{{total: 66}}, true},
-		{"no counts by model", []string{result("success", `,"total_cost_usd":0`)}, []report{{total: 55, cost: Cost{0, true}}}, true},
+		{"no counts by model", []string{result("success", `,"total_cost_usd":0`)}, []report{{total: 55, cost: Cost{Estimated: true}}}, true},
 		{"counts that make no sense", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":-900}},"total_cost_usd":-1`)}, []report{{total: 55}}, true},
 		{"other shapes", []string{result("success", `,"modelUsage":[],"total_cost_usd":"free"`)}, []report{{total: 55}}, true},
 	} {
@@ -107,6 +109,45 @@ func TestClaudeReportsWhatTheTurnUsed(t *testing.T) {
 		if (err == nil) != test.ok || said != test.ok || fmt.Sprint(got) != fmt.Sprint(test.want) {
 			t.Error(test.name, got, said, err)
 		}
+	}
+}
+
+// Claude Code answers more than once while its subagents work. What it says
+// before the last answer never takes back a part of an earlier total.
+func TestClaudeAddsUpTheAnswersOfATurn(t *testing.T) {
+	const id = "d09948e4-4709-4f83-8810-77aedb25fa18"
+	reply := func(message, parent string, input, output int) string {
+		return fmt.Sprintf(`{"type":"assistant","session_id":%q,"parent_tool_use_id":%s,"message":{"id":%q,"model":"opus","usage":{"input_tokens":%d,"output_tokens":%d}}}`, id, parent, message, input, output)
+	}
+	result := func(subtype, text string, input, all int, price string) string {
+		return fmt.Sprintf(`{"type":"result","session_id":%q,"subtype":%q,"result":%q,"usage":{"input_tokens":%d,"output_tokens":1},"modelUsage":{"opus":{"inputTokens":%d,"outputTokens":3,"contextWindow":200}},"total_cost_usd":%s}`, id, subtype, text, input, all, price)
+	}
+	frames := []string{
+		`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+		reply("one", "null", 10, 1),
+		result("success", "Two readers are at work.", 10, 17, "0.1"),
+		reply("one", "null", 10, 1),
+		reply("two", `"tool"`, 5, 1),
+		reply("two", `"tool"`, 5, 3),
+		result("success", "", 4, 32, "0.2"),
+		reply("three", "null", 7, 1),
+		result("error_during_execution", "", 7, 47, "0.3"),
+	}
+	p := &claudeStream{input: claudeWrite{io.Discard}, lines: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n")))}
+	var got []string
+	err := p.turn(t.Context(), Request{Session: id, Prompt: "test", current: func() bool { return true }}, 0, func(e Event) {
+		switch {
+		case e.Kind == "message":
+			got = append(got, e.Text)
+		case e.Cost == nil:
+			got = append(got, fmt.Sprint(e.TotalTokens, e.ContextUsed))
+		default:
+			got = append(got, fmt.Sprint(e.TotalTokens, e.ContextUsed, e.Cost.Micros, e.Cost.Partial))
+		}
+	})
+	want := []string{"11 11", "20 11 100000 false", "Two readers are at work.", "26 11 100000 true", "28 11 100000 true", "35 11 200000 false", "43 8 200000 true", "50 8 300000 false"}
+	if !errors.Is(err, protocolError) || !slices.Equal(got, want) {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 
@@ -227,13 +268,14 @@ func TestCodexUsageBelongsToTheBoundAccount(t *testing.T) {
 		cost   *Cost
 		asked  bool
 	}{
-		{"reported price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000,"estimatedUsageUsdMicros":7`), account(4, "member")}, true, 81, &Cost{120000, false}, true},
-		{"estimated price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":null,"estimatedUsageUsdMicros":380000`), account(4, "member")}, true, 81, &Cost{380000, true}, true},
+		{"reported price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000,"estimatedUsageUsdMicros":7`), account(4, "member")}, true, 81, &Cost{Micros: 120000}, true},
+		{"estimated price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":null,"estimatedUsageUsdMicros":380000`), account(4, "member")}, true, 81, &Cost{Micros: 380000, Estimated: true}, true},
+		{"tokens behind the price", []string{account(1, "member"), limits, strings.Replace(usage(3, thread, `,"nativeUsageUsdMicros":120000`), `"groups":[]`, `"groups":[{"model":"gpt","totalTokens":700},{"totalTokens":null},{"totalTokens":50}]`, 1), account(4, "member")}, true, 81, &Cost{Micros: 120000, Tokens: 750}, true},
 		{"unknown is not zero", []string{account(1, "member"), limits, usage(3, thread, ""), account(4, "member")}, true, 81, nil, true},
 		{"another conversation", []string{account(1, "member"), limits, usage(3, strings.Replace(thread, "d", "a", 1), `,"nativeUsageUsdMicros":120000`), account(4, "member")}, true, 81, nil, true},
 		{"negative price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":-5`), account(4, "member")}, true, 81, nil, true},
 		{"no billing route", []string{account(1, "member"), limits, `{"id":3,"error":{"code":-32000}}`, account(4, "member")}, true, 81, nil, false},
-		{"no plan", []string{account(1, "member"), `{"id":2,"error":{"code":-32000}}`, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "member")}, true, -1, &Cost{120000, false}, true},
+		{"no plan", []string{account(1, "member"), `{"id":2,"error":{"code":-32000}}`, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "member")}, true, -1, &Cost{Micros: 120000}, true},
 		{"another account", []string{account(1, "other"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "other")}, false, -1, nil, false},
 		{"the account changed meanwhile", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "other")}, false, -1, nil, false},
 		{"interrupted", []string{account(1, "member"), limits}, false, -1, nil, false},

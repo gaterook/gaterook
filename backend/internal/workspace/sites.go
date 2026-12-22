@@ -312,30 +312,31 @@ func (s *Service) nextSite(ctx context.Context, since int64) (any, error) {
 	return map[string]any{"version": d.version, "grants": grants, "commands": commands, "running": running}, nil
 }
 
-// siteTurn returns the access that a live turn has now. The caller holds s.mu.
-func (s *Service) siteTurn(job, ctx context.Context, id string, t *turn) (*siteGrant, error) {
-	if job.Err() != nil || ctx.Err() != nil || s.turns[id] != t || t.finishing {
+// siteTurn returns the access that a live turn has now. The run is the one that
+// the turn began with. The caller holds s.mu.
+func (s *Service) siteTurn(job, ctx context.Context, own *run, t *turn) (*siteGrant, error) {
+	if job.Err() != nil || ctx.Err() != nil || s.turns[own.ID] != t || t.finishing {
 		return nil, siteEnded
 	}
 	st, _, err := s.read()
 	if err != nil {
 		return nil, siteEnded
 	}
-	r := st.find(id)
-	if r == nil || r.Status != "Running" && r.Status != "Needs you" || !siteAccount(st, r) {
+	r := st.find(own.ID)
+	if r == nil || r.Status != "Running" && r.Status != "Needs you" || r.Agent != own.Agent || r.Binding != own.Binding || !siteAccount(st, r) {
 		return nil, siteEnded
 	}
-	return s.siteAccess(st, id), nil
+	return s.siteAccess(st, r.ID), nil
 }
 
 // useSites gives the agent of one turn the allowed sites. It checks the turn,
 // the account and the site before an action leaves and before a result returns.
-func (s *Service) useSites(job context.Context, id string, t *turn) func(context.Context, agents.SiteAction) (agents.BrowserResult, error) {
+func (s *Service) useSites(job context.Context, r run, t *turn) func(context.Context, agents.SiteAction) (agents.BrowserResult, error) {
 	return func(ctx context.Context, action agents.SiteAction) (agents.BrowserResult, error) {
 		none := agents.BrowserResult{}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		g, err := s.siteTurn(job, ctx, id, t)
+		g, err := s.siteTurn(job, ctx, &r, t)
 		if err != nil {
 			return none, err
 		}
@@ -348,7 +349,7 @@ func (s *Service) useSites(job context.Context, id string, t *turn) func(context
 		if g.command != nil {
 			return none, siteBusy
 		}
-		c := &siteCommand{SiteAction: action, ID: rand.Text(), Run: id, Deadline: time.Now().Add(siteTime).UnixMilli(), done: make(chan siteResult, 1), stopped: make(chan struct{})}
+		c := &siteCommand{SiteAction: action, ID: rand.Text(), Run: r.ID, Deadline: time.Now().Add(siteTime).UnixMilli(), done: make(chan siteResult, 1), stopped: make(chan struct{})}
 		g.command = c
 		s.sites.change()
 		s.mu.Unlock()
@@ -367,7 +368,7 @@ func (s *Service) useSites(job context.Context, id string, t *turn) func(context
 			g.command = nil
 			s.sites.change()
 		}
-		if now, err := s.siteTurn(job, ctx, id, t); err != nil || now != g {
+		if now, err := s.siteTurn(job, ctx, &r, t); err != nil || now != g {
 			return none, siteEnded
 		}
 		if result.refusal != "" {

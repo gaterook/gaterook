@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -40,14 +39,39 @@ type reading struct {
 	Usage *usage `json:"usage,omitempty"`
 }
 
-// spent is what a run used up to some moment.
+// part is what a run used in one session, before another app or account took
+// over. The binding and the session stay in this encrypted record.
+type part struct {
+	Agent, Binding, Session, Model string
+	Tokens                         int64
+	Counts                         *counts
+	Cost                           *cost
+	// The tokens of its subagents, which a price can leave out.
+	Helped          int64
+	Updated, Priced time.Time
+}
+
+// share is what one account used in a run, over all of its sessions there.
+type share struct {
+	Agent   string    `json:"agent"`
+	Account string    `json:"account,omitempty"`
+	Model   string    `json:"model"`
+	Tokens  int64     `json:"tokens"`
+	Counts  *counts   `json:"counts,omitempty"`
+	Cost    *cost     `json:"cost,omitempty"`
+	Updated time.Time `json:"updated"`
+}
+
+// spent is what a run used up to some moment, and the model that goes on.
 type spent struct {
 	tokens int64
 	counts *counts
 	cost   *cost
+	helped agents.Tokens
+	model  string
 }
 
-func (r *run) spent() spent { return spent{r.Tokens, r.Counts, r.Cost} }
+func (r *run) spent() spent { return spent{r.Tokens, r.Counts, r.Cost, r.Helped, r.Model} }
 
 // plus adds one turn. The split and the price of the sum say when a part of it
 // has none.
@@ -56,6 +80,8 @@ func (s spent) plus(turn spent) spent {
 	switch {
 	case s.tokens == 0:
 		sum.counts = turn.counts
+	case turn.tokens == 0:
+		sum.counts = s.counts
 	case s.counts != nil && turn.counts != nil:
 		sum.counts = &counts{Input: s.counts.Input + turn.counts.Input, Output: s.counts.Output + turn.counts.Output, CacheReads: s.counts.CacheReads + turn.counts.CacheReads}
 		if s.counts.CacheWrites != nil && turn.counts.CacheWrites != nil {
@@ -65,11 +91,11 @@ func (s spent) plus(turn spent) spent {
 	}
 	switch {
 	case s.cost != nil && turn.cost != nil:
-		sum.cost = &cost{s.cost.Micros + turn.cost.Micros, s.cost.Estimated || turn.cost.Estimated, s.cost.Partial}
+		sum.cost = &cost{s.cost.Micros + turn.cost.Micros, s.cost.Estimated || turn.cost.Estimated, s.cost.Partial || turn.cost.Partial}
 	case s.cost != nil:
-		sum.cost = &cost{s.cost.Micros, s.cost.Estimated, true}
+		sum.cost = &cost{s.cost.Micros, s.cost.Estimated, s.cost.Partial || turn.tokens > 0}
 	case turn.cost != nil:
-		sum.cost = &cost{turn.cost.Micros, turn.cost.Estimated, s.tokens > 0}
+		sum.cost = &cost{turn.cost.Micros, turn.cost.Estimated, turn.cost.Partial || s.tokens > 0}
 	}
 	return sum
 }
@@ -81,21 +107,36 @@ func (r *run) use(ev agents.Event, before spent) {
 	if !ev.Sensible() {
 		return
 	}
-	r.Previous = nil
+	context := &r.Usage
+	if r.Model == before.model {
+		r.Previous = nil
+	} else {
+		// The developer has picked another model for the next turn meanwhile.
+		if r.Previous == nil || r.Previous.Model != before.model {
+			r.Previous = &reading{Model: before.model}
+		}
+		context = &r.Previous.Usage
+	}
 	size := ev.ContextWindow
-	if size == 0 && r.Usage != nil {
+	if size == 0 && *context != nil {
 		// During a turn Claude Code names only the part that is in use.
-		size = r.Usage.ContextSize
+		size = (*context).ContextSize
 	}
 	if ev.ContextUsed > 0 && ev.ContextUsed <= size {
-		r.Usage = &usage{size - ev.ContextUsed, size}
+		*context = &usage{size - ev.ContextUsed, size}
 	}
-	report := spent{tokens: ev.TotalTokens}
-	if ev.InputTokens > 0 || ev.OutputTokens > 0 {
-		report.counts = &counts{ev.InputTokens, ev.OutputTokens, ev.CachedTokens, ev.CacheWrites}
+	total := agents.Tokens{Input: ev.InputTokens, Output: ev.OutputTokens, Total: ev.TotalTokens, Cached: ev.CachedTokens, CacheWrites: ev.CacheWrites}
+	if !ev.Turn && total.Total > 0 {
+		// The next report on the conversation leaves these subagents out again.
+		r.Helped = before.helped.Plus(ev.Helped)
+		total = before.helped.Plus(total)
+	}
+	report := spent{tokens: total.Total}
+	if total.Input > 0 || total.Output > 0 {
+		report.counts = &counts{total.Input, total.Output, total.Cached, total.CacheWrites}
 	}
 	if ev.Cost != nil {
-		report.cost = &cost{Micros: ev.Cost.Micros, Estimated: ev.Cost.Estimated}
+		report.cost = &cost{ev.Cost.Micros, ev.Cost.Estimated, ev.Cost.Partial}
 	}
 	if ev.Turn {
 		report = before.plus(report)
@@ -124,6 +165,42 @@ func (r *run) choose(model string) {
 	if r.Previous != nil && r.Previous.Model == model {
 		r.Usage, r.Previous = r.Previous.Usage, nil
 	}
+}
+
+// leave closes the present session. What it used stays counted for its account.
+func (r *run) leave() {
+	model := r.Model
+	if r.Previous != nil {
+		model = r.Previous.Model
+	}
+	if r.Tokens > 0 || r.Cost != nil {
+		r.Parts = append(r.Parts, part{r.Agent, r.Binding, r.Session, model, r.Tokens, r.Counts, r.Cost, r.Helped.Total, r.Updated, r.Priced})
+	}
+	r.Session, r.Tokens, r.Counts, r.Cost, r.Usage, r.Previous = "", 0, nil, nil, nil, nil
+	r.Helped, r.Priced = agents.Tokens{}, time.Time{}
+}
+
+// shares splits what a run used once more than one account may have worked in
+// it. The accounts come in the order of their first session.
+func (r *run) shares(accounts map[string]string) []share {
+	if len(r.Parts) == 0 {
+		return nil
+	}
+	all := *r
+	all.Parts = slices.Clone(r.Parts)
+	all.leave()
+	var list []share
+	for _, p := range all.Parts {
+		account := accounts[p.Binding]
+		i := slices.IndexFunc(list, func(s share) bool { return s.Agent == p.Agent && s.Account == account })
+		if i < 0 {
+			list, i = append(list, share{Agent: p.Agent, Account: account}), len(list)
+		}
+		s := &list[i]
+		sum := spent{tokens: s.Tokens, counts: s.Counts, cost: s.Cost}.plus(spent{tokens: p.Tokens, counts: p.Counts, cost: p.Cost})
+		s.Tokens, s.Counts, s.Cost, s.Model, s.Updated = sum.tokens, sum.counts, sum.cost, p.Model, p.Updated
+	}
+	return list
 }
 
 const (
@@ -160,8 +237,8 @@ func (s *Service) refreshUsage(ctx context.Context, raw json.RawMessage, read us
 		if p.ID != "" && p.ID != app || !st.Connected[app] || !agents.ReportsUsage(app) {
 			continue
 		}
-		last, runs := s.usageRead[binding], st.unpriced(binding, s.turns, now)
-		ended := len(runs) > 0 && runs[0].Updated.After(last)
+		last, bills := s.usageRead[binding], st.unpriced(binding, s.turns, now)
+		ended := len(bills) > 0 && bills[0].updated.After(last)
 		if now.Sub(last) < usagePause && !ended {
 			continue
 		}
@@ -169,9 +246,9 @@ func (s *Service) refreshUsage(ctx context.Context, raw json.RawMessage, read us
 			s.usageRead = make(map[string]time.Time)
 		}
 		s.usageRead[binding] = now
-		sessions := make([]string, len(runs))
-		for i, r := range runs {
-			sessions[i] = r.Session
+		sessions := make([]string, len(bills))
+		for i, b := range bills {
+			sessions[i] = b.session
 		}
 		due[app] = sessions
 	}
@@ -184,19 +261,41 @@ func (s *Service) refreshUsage(ctx context.Context, raw json.RawMessage, read us
 	return len(due) > 0, ctx.Err()
 }
 
-// unpriced lists the runs of an account whose price is missing or can still
-// change, the latest first.
-func (st *state) unpriced(binding string, turns map[string]*turn, now time.Time) []run {
-	var runs []run
-	for _, r := range st.Runs {
-		given := r.Cost != nil && !r.Cost.Partial && r.Priced.IsZero()
-		if r.Binding == binding && r.Session != "" && r.Tokens > 0 && !given && turns[r.ID] == nil &&
-			now.Sub(r.Updated) < priceAge && r.Priced.Before(r.Updated.Add(settled)) {
-			runs = append(runs, r)
+// bill leads to the price of one session of a run.
+type bill struct {
+	session        string
+	tokens, helped int64
+	updated        time.Time
+	cost           **cost
+	priced         *time.Time
+}
+
+// bills lists the sessions of an account in which nobody works now.
+func (st *state) bills(binding string, turns map[string]*turn) []bill {
+	var list []bill
+	for i := range st.Runs {
+		r := &st.Runs[i]
+		if r.Binding == binding && turns[r.ID] == nil {
+			list = append(list, bill{r.Session, r.Tokens, r.Helped.Total, r.Updated, &r.Cost, &r.Priced})
+		}
+		for j := range r.Parts {
+			if p := &r.Parts[j]; p.Binding == binding {
+				list = append(list, bill{p.Session, p.Tokens, p.Helped, p.Updated, &p.Cost, &p.Priced})
+			}
 		}
 	}
-	slices.SortFunc(runs, func(a, b run) int { return cmp.Compare(b.Updated.UnixNano(), a.Updated.UnixNano()) })
-	return runs[:min(len(runs), maxPriced)]
+	return list
+}
+
+// unpriced lists the sessions of an account whose price is missing or can still
+// change, the latest first.
+func (st *state) unpriced(binding string, turns map[string]*turn, now time.Time) []bill {
+	list := slices.DeleteFunc(st.bills(binding, turns), func(b bill) bool {
+		given := *b.cost != nil && !(*b.cost).Partial && b.priced.IsZero()
+		return b.session == "" || b.tokens == 0 || given || now.Sub(b.updated) >= priceAge || !b.priced.Before(b.updated.Add(settled))
+	})
+	slices.SortFunc(list, func(a, b bill) int { return b.updated.Compare(a.updated) })
+	return list[:min(len(list), maxPriced)]
 }
 
 func (s *Service) readUsage(ctx context.Context, app, binding string, sessions []string, read usageReader) {
@@ -214,17 +313,18 @@ func (s *Service) readUsage(ctx context.Context, app, binding string, sessions [
 	}
 	s.noteLimits(st, app, binding, report.Limits)
 	dirty := false
-	for i := range st.Runs {
-		r := &st.Runs[i]
-		price, asked := report.Costs[r.Session]
-		if !asked || r.Binding != binding || s.turns[r.ID] != nil || r.Updated.After(began) {
+	for _, b := range st.bills(binding, s.turns) {
+		price, asked := report.Costs[b.session]
+		if !asked || b.updated.After(began) {
 			continue
 		}
 		// The price is no part of the conversation. Its revision stays, so a
 		// message that is being written can still be sent.
-		r.Priced = time.Now().UTC()
+		*b.priced = time.Now().UTC()
 		if price != nil && (agents.Event{Cost: price}).Sensible() {
-			r.Cost = &cost{Micros: price.Micros, Estimated: price.Estimated}
+			// Subagents have sessions of their own. The price of this one may
+			// leave them out.
+			*b.cost = &cost{price.Micros, price.Estimated, b.helped > 0 && price.Tokens < b.tokens}
 		}
 		dirty = true
 	}

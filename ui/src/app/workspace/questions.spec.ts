@@ -139,4 +139,19 @@ describe('Questions', () => {
     button('Approve').click();
     expect(answer.mock.calls).toEqual([[{ 'consent-1': 'Deny' }], [{ 'consent-1': 'Approve' }]]);
   });
+
+  it('names the subagent that asks', () => {
+    const { fixture, host } = show([retry]);
+    expect(host.textContent).not.toMatch(/subagent/i);
+    const by = 'Check <b>the</b> retries';
+    fixture.componentRef.setInput('questions', [{ ...retry, by }]);
+    fixture.detectChanges();
+    expect(host.querySelector('p')?.textContent).toBe('Subagent · ' + by);
+    fixture.componentRef.setInput('questions', [
+      { id: 'consent-1', title: 'Review file change: a.ts\nBefore\n\nAfter\nnew', options: [], by },
+    ]);
+    fixture.detectChanges();
+    expect(host.querySelector('p')?.textContent).toBe('Subagent · ' + by);
+    expect(host.textContent).toContain('The subagent waits for your decision.');
+  });
 });

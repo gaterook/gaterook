@@ -1,4 +1,8 @@
 <div class="gw-card__body">
+  @let subagent = questions()[0]?.by;
+  @if (subagent) {
+    <p class="gw-text-caption gw-fg-muted">Subagent · {{ subagent }}</p>
+  }
   @if (change(); as file) {
     @let question = questions()[0];
     <div class="gw-card__heading">
@@ -14,7 +18,9 @@
       <p class="studio-copy gw-text-code-sm gw-wrap-anywhere">{{ file.text }}</p>
     }
     <div class="studio-question-actions">
-      <span class="gw-text-caption gw-fg-muted">The agent waits for your decision.</span>
+      <span class="gw-text-caption gw-fg-muted"
+        >The {{ subagent ? 'subagent' : 'agent' }} waits for your decision.</span
+      >
       <div class="gw-toolbar">
         <button
           type="button"

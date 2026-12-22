@@ -5,16 +5,20 @@ import (
 	"time"
 )
 
+// An installation of version 1 kept neither the default model nor the modes.
+const catalogFormat = 2
+
 // CachedModels contains only the authenticated account binding and the
 // sanitized picker projection. It never represents a live connection.
 type CachedModels struct {
+	Format        int
 	Binding       string
 	ClaudeVersion string `json:"claudeVersion,omitempty"`
 	modelCatalog
 }
 
 func (a App) CachedModels() CachedModels {
-	entry := CachedModels{Binding: a.Binding, modelCatalog: a.modelCatalog}
+	entry := CachedModels{Format: catalogFormat, Binding: a.Binding, modelCatalog: a.modelCatalog}
 	// Claude reports its CLI version in the same handshake as the model list.
 	if a.ID == claudeID && claudeVersion.MatchString(a.Version) {
 		entry.ClaudeVersion = a.Version
@@ -24,7 +28,7 @@ func (a App) CachedModels() CachedModels {
 
 func (c CachedModels) matches(binding string, now time.Time) bool {
 	age := now.Sub(time.UnixMilli(c.ModelsCheckedAt))
-	return binding != "" && binding == c.Binding && len(c.Models) > 0 && age >= 0 && age < time.Hour
+	return c.Format == catalogFormat && binding != "" && binding == c.Binding && len(c.Models) > 0 && age >= 0 && age < time.Hour
 }
 
 // Valid checks data read from an older installation before it can reach the
@@ -58,7 +62,14 @@ func (c CachedModels) Valid(id, binding string, now time.Time) bool {
 			return false
 		}
 	}
-	return validLevels(c.Efforts)
+	for _, some := range [][]string{c.FastModels, c.UltraModels} {
+		for i, model := range some {
+			if !seen[model] || slices.Contains(some[:i], model) {
+				return false
+			}
+		}
+	}
+	return (c.DefaultModel == "" || seen[c.DefaultModel]) && validLevels(c.Efforts)
 }
 
 // Applying the catalog leaves account verification and the original expiry untouched.

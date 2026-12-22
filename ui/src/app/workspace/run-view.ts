@@ -264,6 +264,10 @@ export interface Entry {
 const STEPS = 100;
 const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used' };
 
+/** What a step did, and with which file or tool. */
+export const stepWords = ({ kind, name }: Step) =>
+  [verbs[kind], name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
+
 /** Sums up the work of an agent in one line. The details name every file and tool. */
 export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
   if (!steps.length) return undefined;
@@ -278,10 +282,7 @@ export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
   ];
   return {
     label: parts.filter(Boolean).join(' · ') + (steps.length < STEPS ? '' : ' and more'),
-    lines: steps.map(
-      (s) =>
-        verbs[s.kind] + ' ' + (s.name === '.' ? 'the project folder' : s.name.replace(/\/\.$/, '')),
-    ),
+    lines: steps.map((s) => stepWords(s).join(' ')),
   };
 }
 
@@ -346,6 +347,9 @@ export function resolveProject(
   return UNDECIDED;
 }
 
+/** The agent of the run works, or waits for the person. */
+export const active = ({ status }: Pick<Run, 'status'>) =>
+  status === 'Needs you' || status === 'Running';
 /** The share of the context window that is still free. */
 export function contextLeft(run: Pick<Run, 'usage'>) {
   const usage = run.usage;
@@ -354,6 +358,14 @@ export function contextLeft(run: Pick<Run, 'usage'>) {
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 export const short = (n: number) => compact.format(n);
 export const count = (n: number) => n.toLocaleString('en-US');
+/** How long something has gone on, such as `50 s` or `2 h 5 min`. */
+export function elapsed(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
+  return [hours && `${hours} h`, (rest || !hours) && `${rest} min`].filter(Boolean).join(' ');
+}
 export const plural = (n: number, one: string, many = one + 's') =>
   n + ' ' + (n === 1 ? one : many);
 

@@ -16,6 +16,7 @@ import { contextLeft, count, runPath } from '../run-view';
 import { TicketsStore } from '../tickets/tickets-store';
 import { Quota } from './quota';
 import {
+  answering,
   clock,
   money,
   namesOf,
@@ -24,11 +25,12 @@ import {
   ownerOf,
   ownersOf,
   readingOf,
+  sharesOf,
   splitOf,
   windowsOf,
 } from './usage';
 
-/** Everything that is known about the tokens, the price and the limits of a run. */
+/** Everything that is known about the tokens and the price of a run, and the limits of the account that goes on. */
 @Component({
   selector: 'gw-usage-dialog',
   imports: [AgentMark, GwDialog, GwIcon, Quota],
@@ -39,8 +41,8 @@ export class UsageDialog {
   /** Every run, in the order they were started. */
   readonly runs = input.required<readonly Run[]>();
   readonly accounts = input<readonly Account[]>([]);
-  /** The model that the numbers belong to. */
-  readonly model = input('');
+  /** The name of a model, as its app shows it. */
+  readonly modelLabel = input<(agent: string, model: string) => string>((_, model) => model);
   /** The conversation is somewhere else, so the window leads to it. */
   readonly away = input(false, { transform: booleanAttribute });
   readonly dismiss = output<void>();
@@ -59,11 +61,18 @@ export class UsageDialog {
     const { place, title } = namesOf(run, number, this.tickets.known(run.ticket));
     return place + ' · ' + title;
   });
-  private readonly owner = computed(() =>
-    ownerOf(this.run(), ownersOf(this.accounts(), this.runs())),
+  private readonly owners = computed(() => ownersOf(this.accounts(), this.runs()));
+  protected readonly shares = computed(() =>
+    sharesOf(this.run()).map((share) => ({
+      ...share,
+      account: ownerLabel(ownerOf(share, this.owners())),
+      model: this.modelLabel()(share.agent, share.model),
+      parts: splitOf(share),
+    })),
   );
+  private readonly owner = computed(() => ownerOf(answering(this.run()), this.owners()));
+  protected readonly agent = computed(() => this.owner().agent);
   protected readonly account = computed(() => ownerLabel(this.owner()));
-  protected readonly parts = computed(() => splitOf(this.run()));
   protected readonly left = computed(() => contextLeft(this.run()));
   protected readonly context = computed(() => {
     const usage = this.run().usage;

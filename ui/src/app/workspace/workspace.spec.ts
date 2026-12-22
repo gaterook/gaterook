@@ -528,7 +528,8 @@ describe('Workspace', () => {
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
     click('#studio-model-picker');
-    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    click('.other-models');
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
     field.value = 'composer 2';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
@@ -560,7 +561,9 @@ describe('Workspace', () => {
     const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
     trigger.click();
     fixture.detectChanges();
-    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    host.querySelector<HTMLElement>('.other-models')!.click();
+    fixture.detectChanges();
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
     field.value = 'composer';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
@@ -571,6 +574,7 @@ describe('Workspace', () => {
     fixture.detectChanges();
     expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(field.isConnected).toBe(true);
     expect(field.value).toBe('composer');
     window.workspace!['agent.list'] = async () => ({ value: [{ ...live, extra: true }] });
     await root.scan();
@@ -657,16 +661,16 @@ describe('Workspace', () => {
     root.append('Review the parser');
     click(trigger);
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]']);
-    expect(rows()[1].querySelector('.gw-menu__label')?.textContent).toBe('Super Grok (256k)');
+    expect(rows()[1].querySelector('.gw-menu__label')?.textContent).toBe('Super Grok');
     expect(rows()[1].querySelector('.gw-menu__hint')?.textContent).toContain('Medium');
     click('.other-models');
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', 'default[]', 'grok-4.6[]']);
     expect(rows().find(row => row.dataset['value'] === 'default[]')?.textContent).toContain('Auto');
-    const search = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
     search.value = 'super fast';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
-    expect(rows().map(row => row.dataset['value'])).toEqual([fast]);
+    expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', fast]);
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     fixture.detectChanges();
     const levels = [...host.querySelectorAll<HTMLElement>('#studio-model-picker-effort [role="option"]')];
@@ -702,7 +706,7 @@ describe('Workspace', () => {
     it.each([
       ['opus', 'high', 'Model and effort: Opus 9 · High'],
       ['haiku', '', 'Model: Haiku 9'],
-      ['', '', 'Model and effort: Default model · Default effort'],
+      ['', '', 'Model: Default model'],
     ])('starts a new chat with "%s" at its last chosen level while the provider offers it', async (model, effort, label) => {
       snapshot.drafts['launch'] = { ...blank(), agent: app.id, model, text: 'Review the parser' };
       const { root, host } = await composerWith([app]);

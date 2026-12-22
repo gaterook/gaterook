@@ -85,7 +85,9 @@ func (st *state) uses(binding string) bool {
 			return true
 		}
 	}
-	return slices.ContainsFunc(st.Runs, func(r run) bool { return r.Binding == binding })
+	return slices.ContainsFunc(st.Runs, func(r run) bool {
+		return r.Binding == binding || r.NextBinding == binding || slices.ContainsFunc(r.Parts, func(p part) bool { return p.Binding == binding })
+	})
 }
 
 func (s *Service) accounts() ([]account, int64) {
@@ -166,7 +168,13 @@ func (s *Service) accountViews(st *state) ([]accountView, map[string]string) {
 		list, _ = entry(list, agent, st.Bindings[agent])
 	}
 	for _, r := range st.Runs {
+		for _, p := range r.Parts {
+			list, _ = entry(list, p.Agent, p.Binding)
+		}
 		list, _ = entry(list, r.Agent, r.Binding)
+		if r.Next != nil {
+			list, _ = entry(list, r.Next.Agent, r.NextBinding)
+		}
 	}
 	now := time.Now()
 	views, ids := []accountView{}, map[string]string{}

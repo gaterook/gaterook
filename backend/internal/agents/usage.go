@@ -18,18 +18,53 @@ const (
 	maxDollars = 1e6
 )
 
+// Tokens is what a conversation used, or a part of it. Input includes
+// everything read from and written to the cache.
+type Tokens struct {
+	Input, Output, Total, Cached int64
+	// Nil when the agent does not report what it wrote to the cache.
+	CacheWrites *int64
+}
+
+// Plus adds up what two conversations used, or two parts of one.
+func (t Tokens) Plus(o Tokens) Tokens {
+	sum := Tokens{t.Input + o.Input, t.Output + o.Output, t.Total + o.Total, t.Cached + o.Cached, nil}
+	switch {
+	case t.Total == 0:
+		sum.CacheWrites = o.CacheWrites
+	case o.Total == 0:
+		sum.CacheWrites = t.CacheWrites
+	case t.CacheWrites != nil && o.CacheWrites != nil:
+		writes := *t.CacheWrites + *o.CacheWrites
+		sum.CacheWrites = &writes
+	}
+	return sum
+}
+
+// event makes these tokens the total of a report.
+func (t Tokens) event(ev Event) Event {
+	ev.Kind = "usage"
+	ev.InputTokens, ev.OutputTokens, ev.TotalTokens, ev.CachedTokens, ev.CacheWrites = t.Input, t.Output, t.Total, t.Cached, t.CacheWrites
+	return ev
+}
+
 // Cost is an amount in millionths of a US dollar.
 type Cost struct {
 	Micros int64
 	// Estimated is true for a price worked out from a price list. It is no bill.
 	Estimated bool
+	// Partial is true when some of the reported tokens are not part of it.
+	Partial bool
+	// The tokens behind a price that the provider gave afterwards. Zero when it
+	// does not say how many they are.
+	Tokens int64
 }
 
 func dollars(amount *float64, estimated bool) *Cost {
 	if amount == nil || *amount < 0 || *amount > maxDollars {
 		return nil
 	}
-	return &Cost{int64(math.Round(*amount * 1e6)), estimated}
+	return &Cost{Micros: int64(math.Round(*amount * 1e6)), Estimated: estimated}
 }
 
 // Limit is what a plan still allows in one of its windows, in percent.
@@ -222,6 +257,7 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 			ThreadUsage *struct {
 				ThreadID                                      string
 				NativeUsageUsdMicros, EstimatedUsageUsdMicros *int64
+				Groups                                        []struct{ TotalTokens int64 }
 			}
 		}
 		if s.call("account/usage/read", fields{"threadId": thread}, &answer) != nil {
@@ -234,7 +270,11 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 				micros, estimated = u.EstimatedUsageUsdMicros, true
 			}
 			if micros != nil && *micros >= 0 && *micros <= maxDollars*1e6 {
-				r.Costs[session] = &Cost{*micros, estimated}
+				cost := &Cost{Micros: *micros, Estimated: estimated}
+				for _, group := range u.Groups {
+					cost.Tokens += group.TotalTokens
+				}
+				r.Costs[session] = cost
 			}
 		}
 	}

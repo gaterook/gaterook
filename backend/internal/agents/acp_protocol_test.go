@@ -19,7 +19,7 @@ import (
 
 func acpTranscript(id string, frames ...string) (*acpSession, *output) {
 	out := new(output)
-	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, seen: map[string]bool{}}
+	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, cancel: func() {}, seen: map[string]bool{}, apart: map[string]bool{}}
 	return s, out
 }
 
@@ -115,7 +115,7 @@ func TestACPPlanAndContext(t *testing.T) {
 	}
 	for i, e := range events[1:] {
 		// The context is no total, and only dollars are a price here.
-		if e.TotalTokens != 0 || e.Turn || (e.Cost != nil) != (i == 1) || i == 1 && *e.Cost != (Cost{125000, false}) {
+		if e.TotalTokens != 0 || e.Turn || (e.Cost != nil) != (i == 1) || i == 1 && *e.Cost != (Cost{Micros: 125000}) {
 			t.Fatal(i, e)
 		}
 	}

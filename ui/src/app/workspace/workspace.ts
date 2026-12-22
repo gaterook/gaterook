@@ -42,6 +42,7 @@ import { RunRepos, repositoriesOf } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import {
+  active,
   briefOf,
   finished,
   plural,
@@ -54,6 +55,7 @@ import {
 } from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
+import { answering, sharesOf } from './usage/usage';
 import { RunUsage } from './usage/run-usage';
 import { UsageDialog } from './usage/usage-dialog';
 import { UsagePage } from './usage/usage-page';
@@ -71,7 +73,9 @@ import {
   type Agent,
   type Attachment,
   type Branches,
+  type Choice,
   type Draft,
+  type ModelCatalog,
   type Project,
   type Selection,
   type Run,
@@ -99,6 +103,11 @@ function modelAge(app: Agent) {
   const now = Date.now();
   const age = now - (app.modelsCheckedAt ?? now);
   return age >= 0 ? age : Infinity;
+}
+
+function catalogOf(app: Agent): ModelCatalog {
+  const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
+  return { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
 }
 
 function withCatalogTime(app: Agent) {
@@ -131,6 +140,8 @@ const permissions = [
   ['manual', 'Manual'],
   ['auto', 'Auto'],
 ] as const;
+/** The menu moves its check on its own. New rows put it back where the setting is. */
+const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));
 
 @Component({
   selector: 'gw-root',
@@ -194,7 +205,7 @@ export class Workspace {
   readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
   readonly nav = navigation;
   readonly settings = settings;
-  readonly permissions = permissions;
+  permissions = modeRows();
   readonly undecided = UNDECIDED;
   readonly agentName = agentName;
   readonly runPath = runPath;
@@ -241,6 +252,8 @@ export class Workspace {
   choosing = false;
   history: string[] = [];
   panel = false;
+  /** The person has opened or closed Details on this page. Until then it follows the run. */
+  private panelAsked = false;
   /** The window that adds files to the message is open. */
   attaching = false;
   /** The window for a new ticket, while it is open. */
@@ -264,8 +277,6 @@ export class Workspace {
   private readonly setups = new Map<string, { readonly project: string; readonly rows: readonly Selection[] }>();
   /** Reading the branches of the selected project. */
   branches?: Promise<void>;
-  /** Draws the settings of a run again after a refused change. */
-  settingsEpoch = 0;
   queueID = '';
   queueText = '';
   private branchEpoch = 0;
@@ -304,9 +315,10 @@ export class Workspace {
   private checkingHub = false;
   /** Where the conversation stood when it last showed its end. */
   private end = 0;
+  private readonly menus = inject(MenuService);
   constructor() {
     // Keep an open picker on screen as more providers arrive.
-    const menus = inject(MenuService);
+    const { menus } = this;
     afterRenderEffect((onCleanup) => {
       const panel = menus.current?.panel;
       if (panel?.id !== 'studio-agent' || typeof ResizeObserver === 'undefined') return;
@@ -410,11 +422,8 @@ export class Workspace {
       for (const row of cachedModels) {
         if (!appCatalog.includes(row.id) || !row.models?.length || !Number.isSafeInteger(row.modelsCheckedAt) ||
             modelAge(row) >= MODEL_TTL_MS) continue;
-        const { id, name, models, modelLabels, modelEfforts, efforts, modelsCheckedAt } = row;
-        this.startupModels.set(id, {
-          id, name, models, modelLabels, modelEfforts, efforts, modelsCheckedAt,
-          installed: false, ready: false, canSignIn: false,
-        });
+        const { id, name } = row;
+        this.startupModels.set(id, { id, name, ...catalogOf(row), installed: false, ready: false, canSignIn: false });
       }
     }
     for (const id of this.startupModels.keys()) {
@@ -521,8 +530,7 @@ export class Workspace {
       } else if (next.models?.length && modelAge(next) < MODEL_TTL_MS &&
           (!app.models?.length || modelAge(next) <= modelAge(app))) {
         // Keep the verified discovery row and its alternate account, replacing only the model catalog.
-        const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt } = next;
-        this.apps = this.apps.map(a => a === app ? { ...app, models, modelLabels, modelEfforts, efforts, modelsCheckedAt } : a);
+        this.apps = this.apps.map(a => a === app ? { ...app, ...catalogOf(next) } : a);
       }
     } catch (error) {
       // A temporary failure leaves the old catalog usable only until its original expiry.
@@ -663,6 +671,10 @@ export class Workspace {
   get detected() {
     return this.apps.filter((a) => a.installed && !this.linked(a));
   }
+  /** The app that the next message is for, while it is installed but not connected. */
+  get disconnected() {
+    return this.scanning ? undefined : this.detected.find((a) => a.id === this.draft.agent);
+  }
   canConnect(a: Agent) {
     return a.installed && !a.runnerIssue && (a.id === 'codex' || (a.desktop && a.runner)) &&
       (a.canSignIn || (a.ready && (a.id === 'codex' || !!a.account)));
@@ -702,7 +714,9 @@ export class Workspace {
     return this.list.filter((r) => r.agent === a.id && (r.status === 'Running' || r.status === 'Needs you')).length;
   }
   connectFromPicker(a: Agent) {
-    if (this.run || !this.canConnect(a) || this.linked(a) || this.appActions.has(a.id)) return;
+    if (!this.canConnect(a) || this.linked(a) || this.appActions.has(a.id)) return;
+    // A sign-in comes first. The person confirms the account that it leads to.
+    if (this.run && a.ready && a.id !== this.draft.agent) return this.offer(a);
     this.pickerTarget = a.id;
     return this.manageApp(a, 'connect');
   }
@@ -718,6 +732,7 @@ export class Workspace {
   async manageApp(
     app: Agent,
     action: 'connect' | 'switch' | 'disconnect' | 'install' | 'locate' | 'cancel',
+    connected = (previousApp?: string) => this.chooseApp(app.id, previousApp),
   ) {
     const id = app.id;
     const pending = this.appActions.get(id);
@@ -788,7 +803,7 @@ export class Workspace {
         this.toasts.report(app.name + ' connected');
       }
       if (choice === this.selection && this.draft === draft && !operation.cancelling) {
-        if (action === 'connect') this.chooseApp(id, previousApp);
+        if (action === 'connect') connected(previousApp);
         // An account switch in Settings must not move an existing draft to another app.
         if (action === 'switch' && !draft.agent && previousApp && this.app?.id !== previousApp) {
           this.chooseApp(previousApp, previousApp);
@@ -865,17 +880,52 @@ export class Workspace {
     return a.reconnect ? 'Reconnect' : a.local ? 'Use account' : 'Connect';
   }
   chooseApp(id: string, previousApp = this.app?.id) {
-    if (this.run || !this.available.some((a) => a.id === id)) return;
+    const app = this.available.find((a) => a.id === id);
+    if (!app) return;
     this.selection++;
     this.pickerTarget = '';
+    if (this.run) {
+      if (app !== this.app) this.offer(app);
+      return;
+    }
     if (this.draft.agent === id) return;
     this.draft.agent = id;
     this.prefetchModels();
-    if (previousApp !== id) {
-      this.draft.model = '';
-      this.draft.effort = '';
-    }
+    if (previousApp !== id) Object.assign(this.draft, { model: '', effort: '', fast: false, ultra: false });
     this.edited();
+  }
+  /** Another app or account for the run on screen. It reads the conversation, so the person confirms it first. */
+  successor?: Agent;
+  private offer(app: Agent) {
+    // The focus returns to the button of the menu after the dialog.
+    this.menus.close(true);
+    this.successor = app;
+    this.open(this.linked(app) ? 'Switch agent?' : 'Connect and switch agent?');
+  }
+  /** The conversation names the files that came with earlier messages. Their contents are not kept. */
+  get attachedBefore() {
+    return !!this.thread?.messages.some((m) => m.files?.length);
+  }
+  confirmAgent() {
+    const { successor: app, run } = this;
+    this.close();
+    if (!app || !run) return;
+    if (this.linked(app)) {
+      this.handOver(app.id);
+      return;
+    }
+    this.pickerTarget = app.id;
+    void this.manageApp(app, 'connect', () => {
+      this.pickerTarget = '';
+      this.handOver(app.id);
+      this.focus();
+    });
+  }
+  /** The next message goes to this app. It starts with its default model at the level last chosen for it. */
+  private handOver(agent: string) {
+    const app = this.available.find((a) => a.id === agent);
+    if (!app) return;
+    this.configureRun({ agent, model: '', effort: this.lastEffort(app, ''), fast: false, ultra: false });
   }
   modelOptions(app: Agent) {
     if (modelAge(app) >= MODEL_TTL_MS) return NO_MODELS;
@@ -884,6 +934,7 @@ export class Workspace {
       const labels = app.modelLabels;
       options = [...new Set(app.models)].map(id => ({
         id, label: labels && Object.hasOwn(labels, id) ? labels[id] : id,
+        supportsFast: !!app.fastModels?.includes(id), supportsUltra: !!app.ultraModels?.includes(id),
       }));
       this.catalogs.set(app, options);
     }
@@ -894,35 +945,52 @@ export class Workspace {
     if (app.id !== 'cursor' || !model || app.models?.includes(model)) return model;
     return cursorModelOption(model, this.modelOptions(app))?.id ?? model;
   }
-  runModelLabel(run: Run, model = run.model) {
+  /** The name of a model, as its app shows it. Without a model it is the default one. */
+  readonly modelLabel = (agent: string, chosen: string) => {
+    const app = this.apps.find(a => a.id === agent);
+    const model = chosen || app?.defaultModel;
     if (!model) return 'Default model';
-    const app = this.apps.find(a => a.id === run.agent);
     const id = app ? this.offeredModel(app, model) : model;
     const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
-    return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
-  }
+    return agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
+  };
   chooseModel(app: Agent, model: string, effort: string) {
-    if (app !== this.pickerApp || this.busy) return;
     if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
-    if (this.run) {
-      const level = this.effortsOf(app, id).includes(effort) ? effort : '';
-      if (id !== this.draft.model || level !== this.draft.effort) this.configureRun({ model: id, effort: level });
+    const same = (id || app.defaultModel) === (this.offeredModel(app, this.draft.model) || app.defaultModel);
+    this.settle(app, {
+      model: id,
+      effort: this.effortsOf(app, id).includes(effort) ? effort : '',
+      // The modes stay with the model they were chosen for.
+      ...(same ? {} : { fast: false, ultra: false }),
+    });
+  }
+  /** Whether the next message uses a mode, or null when its model doesn't have it. */
+  modeOf(app: Agent, mode: 'fast' | 'ultra') {
+    const id = this.offeredModel(app, this.draft.model) || app.defaultModel;
+    return id && app[mode === 'fast' ? 'fastModels' : 'ultraModels']?.includes(id) ? !!this.draft[mode] : null;
+  }
+  /** Keeps a choice for the next message at once. A run then tells the core. */
+  settle(app: Agent, choice: Partial<Choice>) {
+    if (app !== this.pickerApp || (this.busy && !this.configuring)) return;
+    const { draft } = this;
+    if (!this.run) {
+      // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
+      this.selection++;
+      this.pickerTarget = '';
+      Object.assign(draft, { agent: app.id }, choice);
+      this.edited();
       return;
     }
-    // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
-    this.selection++;
-    this.pickerTarget = '';
-    this.draft.agent = app.id;
-    this.draft.model = id;
-    this.draft.effort = this.efforts.includes(effort) ? effort : '';
-    this.edited();
+    if (Object.entries(choice).every(([name, value]) => (draft[name as keyof Choice] || '') === (value || ''))) return;
+    const { model, effort, fast = false, ultra = false } = { ...draft, ...choice };
+    this.configureRun({ model, effort, fast, ultra });
   }
   chooseMode(mode: string) {
     if (!permissions.some(([id]) => id === mode) || mode === this.draft.mode) return;
     if (this.run) {
-      this.configureRun({ mode });
+      if (this.app) this.configureRun({ mode });
       return;
     }
     this.draft.mode = mode;
@@ -932,25 +1000,37 @@ export class Workspace {
     const mode = this.draft.mode;
     return permissions.find(([id]) => id === mode)?.[1] ?? mode;
   }
-  /** A run takes new settings between its turns. */
-  get configurable() {
-    return !!this.run && !this.active(this.run) && !!this.app;
-  }
-  private configureRun(settings: { mode: string } | { model: string; effort: string }) {
+  /** The run whose settings are on their way to the core. The person can type on, and the focus stays on their button. */
+  configuring = '';
+  private changes = Promise.resolve();
+  /**
+   * Who answers the next message shows at once. The approvals count from the next edit, so they wait for the answer.
+   * Several choices reach the core in their order, and a refusal brings back what it has.
+   */
+  private configureRun(settings: { mode: string } | (Partial<Choice> & { model: string })) {
     const run = this.run;
-    if (!run || this.busy || !this.configurable) return;
+    if (!run || (this.busy && !this.configuring)) return;
+    const { id } = run;
     this.busy = true;
-    void this.attempt(async () => {
-      try {
-        await request('run.configure', { id: run.id, revision: run.revision, ...settings });
-      } finally {
-        this.settingsEpoch++;
-        await this.poll();
-      }
-    }).finally(() => {
+    this.configuring = id;
+    if (!('mode' in settings)) Object.assign(this.draft, settings);
+    const change = this.changes.then(async () => {
+      await this.attempt(async () => {
+        const revision = this.state?.runs.find((r) => r.id === id)?.revision;
+        const saved = await request<Run>('run.configure', { id, revision, ...settings });
+        if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === id ? saved : r));
+        // A snapshot that was asked for before this does not know it yet.
+        this.loaded = this.loads + 1;
+      });
+      if (this.changes !== change) return;
+      this.configuring = '';
       this.busy = false;
+      this.permissions = modeRows();
+      this.matchRun();
       this.change.markForCheck();
+      void this.poll();
     });
+    this.changes = change;
   }
   /** The levels of every model without a list of its own. */
   commonEfforts(app: Agent) {
@@ -972,7 +1052,11 @@ export class Workspace {
   get effort() {
     const a = this.pickerApp;
     if (this.draft.effort || !a || this.run) return this.draft.effort;
-    return savedEffort(this.state?.savedEfforts?.[a.id], a.id, this.draft.model, this.efforts);
+    return this.lastEffort(a, this.draft.model);
+  }
+  private lastEffort(a: Agent, model: string) {
+    const saved = this.state?.savedEfforts?.[a.id];
+    return savedEffort(saved, a.id, model || a.defaultModel || '', this.effortsOf(a, model));
   }
   saveEffort(app: Agent, { key, effort }: EffortChoice) {
     void this.attempt(async () => {
@@ -989,9 +1073,10 @@ export class Workspace {
       }
     });
   }
-  /** The account that a run belongs to, while its app is known. */
+  /** The account that answers the next message of a run. */
   accountOf(run: Run) {
-    return this.state?.accounts?.find((a) => a.id === run.account);
+    const { account } = answering(run);
+    return this.state?.accounts?.find((a) => a.id === account);
   }
   /** The run whose usage is on screen, with the numbers that have come since. */
   get measured() {
@@ -999,7 +1084,7 @@ export class Workspace {
   }
   showUsage(run: Run) {
     this.usageOf = run.id;
-    void this.refreshUsage(run.agent);
+    void this.refreshUsage(run.shares ? '' : answering(run).agent);
   }
   /** Asks the connected accounts, or the one of an app, what is left of their plans. */
   private async refreshUsage(id = '') {
@@ -1017,7 +1102,7 @@ export class Workspace {
     const age = Date.now() - (this.usageAsked.get(key) ?? 0);
     if (!key || (age < USAGE_TTL_MS && !(opened && key === page))) return;
     this.usageAsked.set(key, Date.now());
-    void this.refreshUsage(run?.agent);
+    void this.refreshUsage(account?.agent);
   }
   get found() {
     return this.apps.filter((a) => a.installed).length;
@@ -1035,8 +1120,9 @@ export class Workspace {
     return this.apps.filter((a) => this.linked(a));
   }
   get app() {
-    if (this.run?.accountMismatch) return;
-    const id = this.run?.agent || this.draft.agent;
+    const { run } = this;
+    if (run?.accountMismatch && run.id !== this.configuring) return;
+    const id = this.draft.agent;
     if (id) return this.available.find((a) => a.id === id);
     const first = this.available[0];
     // Keep the default independent of the order in which runners respond.
@@ -1050,7 +1136,7 @@ export class Workspace {
   }
   get pickerApp() {
     const verified = this.app;
-    if (verified || this.run) return verified;
+    if (verified || this.run?.accountMismatch) return verified;
     const pending = (id: string) => this.checkingApps.has(id) && this.state?.connected[id];
     const id = this.draft.agent || appCatalog.find(pending);
     const preview = id && pending(id) ? this.startupModels.get(id) : undefined;
@@ -1158,9 +1244,7 @@ export class Workspace {
   get github() {
     return this.tickets.bindings().some((b) => b.provider === 'github' && !b.pending && b.scopes.length > 0);
   }
-  active(r: Run) {
-    return ['Needs you', 'Running'].includes(r.status);
-  }
+  readonly active = active;
   matches(str: string, query: string) {
     return str.toLowerCase().includes(query.trim().toLowerCase());
   }
@@ -1191,6 +1275,7 @@ export class Workspace {
     this.creating = undefined;
     this.usageOf = '';
     this.panel = false;
+    this.panelAsked = false;
     this.browserAsked = false;
     this.choosing = false;
     const last = { path: this.path, page: this.page };
@@ -1224,8 +1309,9 @@ export class Workspace {
       if (this.id !== before) this.origins.set(this.id, from);
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
-    } else this.settle();
+    } else this.redirect();
     this.thread = this.run && this.threads.get(this.run.id);
+    this.showSubagents();
     this.threadFailed = '';
     if (!this.state.started && page !== 'welcome') {
       this.state.started = true;
@@ -1252,7 +1338,7 @@ export class Workspace {
     if (this.page === 'settings') this.showTab();
   }
   /** An address that leads nowhere, such as that of a removed project, opens the closest page there is. */
-  private settle() {
+  private redirect() {
     const sections = [...this.settings.map(([path]) => path), 'usage', 'usage/runs'];
     let path = this.path;
     if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
@@ -1289,13 +1375,13 @@ export class Workspace {
     const runs = this.ticketRuns;
     const last = runs.find((r) => r.id === this.lastRun.get(ticket)) ?? runs.at(-1);
     const from = last ?? this.drafts.get('launch') ?? this.state?.drafts['launch'];
-    const connected = !!from && this.state?.connected[from.agent];
+    const { agent = '', model = '', effort = '', fast = false, ultra = false } = last?.next ?? from ?? {};
     return {
       ...blank(),
       ticket,
       project: this.projectFor(ticket),
       mode: from?.mode || 'manual',
-      ...(connected ? { agent: from.agent, model: from.model, effort: from.effort } : {}),
+      ...(this.state?.connected[agent] ? { agent, model, effort, fast, ultra } : {}),
     };
   }
   /** The project of a ticket, or the one that the person opened it from when it fits there. */
@@ -1342,9 +1428,10 @@ export class Workspace {
   /** The next message of a run goes out with the settings that the run has now. */
   private matchRun() {
     const { run } = this;
-    if (!run || run.id !== this.draftID) return;
-    const { agent, project, mode, model, effort } = run;
-    Object.assign(this.draft, { agent, project, mode, model, effort });
+    if (!run || run.id !== this.draftID || run.id === this.configuring) return;
+    const { project, mode } = run;
+    const { agent, model, effort, fast = false, ultra = false } = run.next ?? run;
+    Object.assign(this.draft, { agent, project, mode, model, effort, fast, ultra });
   }
   edited() {
     if (!this.draft.text.trim()) this.choosing = false;
@@ -1410,20 +1497,22 @@ export class Workspace {
   private async read() {
     const { id } = this.run ?? {};
     // The state on screen. Another action can have read a newer one already.
-    const before = this.thread?.run.id === id ? this.thread?.run.status : '';
+    const { status: before, agent: worker } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
     try {
       await this.reload();
       const run = this.run;
       if (id && run?.id === id) {
         // Some providers price a conversation only after the turn.
-        if (before === 'Running' && run.status !== before && run.tokens && (!run.cost || run.cost.partial))
-          void this.refreshUsage(run.agent);
+        const used = sharesOf(run).filter((s) => s.agent === worker).at(-1);
+        if (before === 'Running' && run.status !== before && used?.tokens && (!used.cost || used.cost.partial))
+          void this.refreshUsage(worker);
         if (this.thread?.run.revision !== run.revision) {
           const t = await request<Thread>('run.items', { id });
           this.keepThread(t);
           if (id === this.run?.id) {
             const end = !this.thread || this.atEnd;
             this.thread = t;
+            this.showSubagents();
             this.threadFailed = '';
             if (end) this.toEnd();
           }
@@ -1488,6 +1577,7 @@ export class Workspace {
     this.sheet()?.nativeElement.close();
     this.dialog = '';
     this.editing = undefined;
+    this.successor = undefined;
   }
   get dialogTitle() {
     if (this.dialog === 'Account') return this.person.name;
@@ -2045,6 +2135,8 @@ export class Workspace {
       mode: d.mode,
       model,
       effort: r ? d.effort : this.effort,
+      fast: !!this.modeOf(agent, 'fast'),
+      ultra: !!this.modeOf(agent, 'ultra'),
       project: d.project,
       projectRevision: this.selected?.revision ?? 0,
       ticket: d.ticket,
@@ -2095,6 +2187,8 @@ export class Workspace {
             mode: d.mode,
             model,
             effort: d.effort,
+            fast: d.fast,
+            ultra: d.ultra,
           });
           this.go(runPath(run));
         }
@@ -2162,7 +2256,8 @@ export class Workspace {
       : 'Enter sends. Shift+Enter adds a new line.';
   }
   get placeholder() {
-    if (this.run) return 'Message ' + agentName(this.run.agent) + '…';
+    // An answer goes to the agent that asked, any other message to the one that is next.
+    if (this.run) return 'Message ' + agentName(this.question ? this.run.agent : this.draft.agent) + '…';
     if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';
     return this.tickets.bindings().length
       ? 'Ask a question, describe a task, or paste an issue link…'
@@ -2215,8 +2310,8 @@ export class Workspace {
   }
   /** The text of a new pull request: the task and the last answer of the agent. */
   readonly pullBody = () => {
-    const agent = this.run?.agent;
-    const last = [...(this.thread?.messages ?? [])].reverse().find((m) => m.role === agent && m.text)?.text;
+    const answers = (this.thread?.messages ?? []).filter((m) => !['You', 'Status'].includes(m.role) && m.text);
+    const last = answers.at(-1)?.text;
     return [this.page === 'task' ? this.taskKey : '', last].filter(Boolean).join('\n\n').slice(0, 32000);
   };
   showChanges() {
@@ -2225,9 +2320,19 @@ export class Workspace {
       injector: this.injector,
     });
   }
+  /** The details of a chat are few. They come into sight once its agent has sent off subagents. */
+  private showSubagents() {
+    if (this.thread?.subagents?.length && !this.panelAsked && wide()) this.panel = true;
+  }
+  /** How many subagents work out of sight. */
+  get hiddenSubagents() {
+    if (!this.run || !active(this.run) || (this.panel && !this.browser)) return 0;
+    return this.thread?.subagents?.filter((a) => a.state === 'working').length ?? 0;
+  }
   /** Details and the browser share one place beside the conversation. */
   showDetails(open: boolean) {
     this.panel = open;
+    this.panelAsked = true;
     if (this.run) this.browsing.delete(this.run.id);
     afterNextRender(
       () =>

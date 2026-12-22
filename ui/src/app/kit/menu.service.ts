@@ -141,8 +141,8 @@ export class MenuService {
     );
   }
 
-  /** Places the open panel under (or above) its trigger, inside the viewport. */
-  place(): void {
+  /** Places the open panel under (or above) its trigger, inside the viewport. `keepSide` spares a panel that grows a jump. */
+  place(keepSide = false): void {
     const m = this.open;
     if (!m) return;
     const { panel, trigger } = m;
@@ -150,13 +150,14 @@ export class MenuService {
     const r = trigger.getBoundingClientRect();
     const vw = this.doc.documentElement.clientWidth;
     const vh = this.doc.documentElement.clientHeight;
+    const wasUp = panel.classList.contains(upClass);
     panel.classList.remove(upClass);
     panel.style.maxHeight = '';
     let h = panel.offsetHeight;
     const w = panel.offsetWidth;
     const below = vh - r.bottom - 2 * MENU_GAP;
     const above = r.top - 2 * MENU_GAP;
-    const up = h > below && above > below;
+    const up = keepSide ? wasUp : h > below && above > below;
     panel.classList.toggle(upClass, up);
     if (!panel.hasAttribute('popover')) return; // absolute fallback: the --up class flips it
     const room = up ? above : below;

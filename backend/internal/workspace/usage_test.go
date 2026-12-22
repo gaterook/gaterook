@@ -130,6 +130,44 @@ func TestReportsOfAWholeConversationReplaceEachOther(t *testing.T) {
 	}
 }
 
+// An app can leave its subagents out of the next report on the conversation.
+func TestSubagentsStayCounted(t *testing.T) {
+	r := &run{}
+	say := func(before spent, own, helped int64) {
+		t.Helper()
+		ev := report(false, own, 0, -1)
+		if helped > 0 {
+			ev.Helped = agents.Tokens{Input: helped, Total: helped, Cached: helped, CacheWrites: number(2)}
+			ev.InputTokens, ev.TotalTokens, ev.CachedTokens, ev.CacheWrites = own+helped, own+helped, own/2+helped, number(3)
+		}
+		r.use(ev, before)
+	}
+	check := func(step string, tokens, helped int64) {
+		t.Helper()
+		if r.Tokens != tokens || r.Counts.Input != tokens || r.Helped.Total != helped {
+			t.Fatal(step, r.Tokens, r.Counts, r.Helped)
+		}
+	}
+	first := r.spent()
+	say(first, 100, 0)
+	say(first, 100, 50)
+	say(first, 100, 50)
+	say(first, 120, 70)
+	check("the first turn", 190, 70)
+	second := r.spent()
+	say(second, 200, 0)
+	check("without the subagents of the first turn", 270, 70)
+	say(second, 200, 30)
+	check("with those of the second one", 300, 100)
+	if r.Counts.CacheReads != 200 || *r.Counts.CacheWrites != 5 {
+		t.Fatal(r.Counts.CacheReads, *r.Counts.CacheWrites)
+	}
+	r.leave()
+	if len(r.Parts) != 1 || r.Parts[0].Tokens != 300 || r.Parts[0].Helped != 100 || r.Helped.Total != 0 {
+		t.Fatal("kept the subagents of another session", r.Parts, r.Helped)
+	}
+}
+
 func TestContextBelongsToTheModelThatReportedIt(t *testing.T) {
 	r := &run{summary: summary{Model: "one"}}
 	r.choose("two")
@@ -165,6 +203,133 @@ func TestContextBelongsToTheModelThatReportedIt(t *testing.T) {
 	r.use(during, before)
 	if *r.Usage != (usage{ContextLeft: 700, ContextSize: 1000}) {
 		t.Fatal(r.Usage)
+	}
+	// The developer can pick the model of the next message during the turn.
+	r.choose("four")
+	during.ContextUsed = 400
+	r.use(during, before)
+	if r.Model != "four" || r.Usage != nil || r.Previous.Model != "three" || r.Previous.Usage.ContextLeft != 600 {
+		t.Fatal("gave the reading to another model", r.Usage, r.Previous)
+	}
+	r = &run{summary: summary{Model: "one"}}
+	before = r.spent()
+	r.choose("two")
+	r.use(result, before)
+	if r.Usage != nil || r.Previous == nil || r.Previous.Model != "one" || r.Previous.Usage.ContextLeft != 300 {
+		t.Fatal("the first reading of the turn", r.Usage, r.Previous)
+	}
+}
+
+// Each account keeps what it used in a run, over all of its sessions there.
+func TestEachAccountKeepsWhatItUsed(t *testing.T) {
+	s := runWorkspace(t)
+	work := signedIn("codex", "private-work", "private-identity-work", "work@example.com")
+	second := signedIn("cursor", "private-cursor", "private-identity-cursor", "dev@example.com")
+	connect(t, s, second)
+	connect(t, s, work)
+	now := time.Now().UTC().Truncate(time.Second)
+	change(t, s, func(st *state) {
+		r := run{summary: summary{ID: "run", Agent: "codex", Model: "one", Status: "In review", Revision: 4}, Binding: work.Binding}
+		turn := func(session string, age time.Duration, ev agents.Event) {
+			r.Session, r.Updated = "private-session-"+session, now.Add(-age)
+			r.use(ev, r.spent())
+		}
+		next := func(app agents.App, model string) {
+			r.Next, r.NextBinding = &choice{Agent: app.ID, Model: model}, app.Binding
+			s.change(&r)
+		}
+		first := report(false, 100, 10, -1)
+		first.Helped = agents.Tokens{Input: 30, Total: 30}
+		turn("first", 3*time.Hour, first)
+		// The figures of a session belong to the model that reported them.
+		r.choose("two")
+		next(second, "")
+		turn("second", 2*time.Hour, report(true, 7, 1, 50))
+		next(work, "three")
+		turn("third", time.Hour, report(false, 40, 5, -1))
+		next(second, "")
+		untouched := run{summary: summary{ID: "quiet", Agent: "codex", Status: "In review"}, Binding: work.Binding}
+		untouched.Next, untouched.NextBinding = &choice{Agent: "codex"}, "private-later"
+		st.Runs = []run{r, untouched}
+	})
+	shares := func() ([]share, usageSnapshot) {
+		t.Helper()
+		snap, err := s.Handle(t.Context(), "workspace.snapshot", []byte("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view struct{ Runs []runView }
+		if json.Unmarshal(encodeRun(t, snap), &view) != nil || len(view.Runs[1].Shares) != 0 {
+			t.Fatal("shares of a run with one account", view)
+		}
+		// The run itself counts all of them. Cursor is back and has said nothing yet.
+		if r := view.Runs[0]; !r.Unmeasured || r.Tokens != 163 || r.Counts.Input != 147 || r.Counts.Output != 16 || !r.Cost.Partial {
+			t.Fatal("the totals of the run", r.Tokens, r.Counts, r.Cost)
+		}
+		return view.Runs[0].Shares, usageOf(t, s)
+	}
+	// While another app is picked, nothing on screen counts for its context.
+	change(t, s, func(st *state) {
+		st.Runs[1].Usage = &usage{ContextLeft: 1, ContextSize: 2}
+		quiet := st.view(&st.Runs[1], nil, map[string]string{"private-later": "later"})
+		if quiet.NextAccount != "later" || quiet.Usage != nil || !quiet.Unmeasured || st.Runs[1].Usage == nil || quiet.Shares != nil {
+			t.Fatal("the context of the app that goes", quiet)
+		}
+	})
+	list, snap := shares()
+	if len(list) != 2 || list[0].Account != snap.account("work@example.com").ID || list[1].Account != snap.account("dev@example.com").ID || len(snap.Accounts) != 3 {
+		t.Fatal("wrong accounts", list, snap.Accounts)
+	}
+	if a := list[0]; a.Agent != "codex" || a.Model != "three" || a.Tokens != 155 || a.Counts.Input != 140 || a.Cost != nil || !a.Updated.Equal(now.Add(-time.Hour)) {
+		t.Fatal("two sessions of one account", a)
+	}
+	if a := list[1]; a.Agent != "cursor" || a.Tokens != 8 || a.Cost == nil || *a.Cost != (cost{Micros: 50}) || !a.Updated.Equal(now.Add(-2*time.Hour)) {
+		t.Fatal("an account that has not worked again yet", a)
+	}
+
+	// The provider prices the sessions that the run has left as well.
+	var asked []string
+	read := func(_ context.Context, _, _, _ string, sessions []string) (agents.Report, error) {
+		asked = sessions
+		return agents.Report{Costs: map[string]*agents.Cost{"private-session-first": {Micros: 900, Tokens: 80}, "private-session-third": {Micros: 100}, "private-session-second": {Micros: 1}}}, nil
+	}
+	s.turns["run"] = &turn{}
+	if _, err := s.refreshUsage(t.Context(), []byte(`{}`), read); err != nil || !slices.Equal(asked, []string{"private-session-third", "private-session-first"}) {
+		t.Fatal(asked, err)
+	}
+	delete(s.turns, "run")
+	r := stored(t, s, "run")
+	if len(r.Parts) != 3 || *r.Parts[0].Cost != (cost{Micros: 900, Partial: true}) || *r.Parts[2].Cost != (cost{Micros: 100}) || r.Parts[1].Cost.Micros != 50 || r.Parts[0].Model != "one" {
+		t.Fatal("a price without the subagents is not the whole one", r.Parts)
+	}
+	if list, _ = shares(); *list[0].Cost != (cost{Micros: 1000, Partial: true}) {
+		t.Fatal(list[0].Cost)
+	}
+
+	// The account keeps its name while a run still shows it.
+	personal := signedIn("codex", "private-personal", "private-identity-personal", "me@example.com")
+	connect(t, s, personal)
+	if _, snap = shares(); snap.account("work@example.com").ID != list[0].Account {
+		t.Fatal("forgot who used the tokens", snap.Accounts)
+	}
+}
+
+func TestFirstCountsOfLeftAppsStay(t *testing.T) {
+	s := runWorkspace(t)
+	change(t, s, func(st *state) {
+		st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Status: "In review", Tokens: 5}, Earlier: map[string]int64{"cursor": 900, "claude-desktop": 40}}}
+	})
+	for range 2 {
+		if err := s.Recover(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := stored(t, s, "run")
+	if !maps.Equal(r.left(), map[string]int64{"cursor": 900, "claude-desktop": 40}) || len(r.Parts) != 2 || r.Earlier != nil || r.Tokens != 5 {
+		t.Fatal(r.Parts, r.Earlier)
+	}
+	if v := (&state{}).view(r, nil, nil); len(v.Shares) != 3 || v.Shares[2].Agent != "codex" || v.Shares[2].Tokens != 5 || v.Shares[0].Account != "" || v.Tokens != 945 || v.Unmeasured {
+		t.Fatal(v)
 	}
 }
 

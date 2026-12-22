@@ -3,6 +3,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,12 @@ type modelCatalog struct {
 	ModelEfforts    map[string][]string `json:"modelEfforts,omitempty"`
 	Efforts         []string            `json:"efforts,omitempty"`
 	Models          []string            `json:"models,omitempty"`
+	// The model that an empty choice stands for, when the app names it.
+	DefaultModel string `json:"defaultModel,omitempty"`
+	// The models that answer faster on request, and those with a mode above
+	// the effort levels: Codex's Ultra, Claude's Ultracode.
+	FastModels  []string `json:"fastModels,omitempty"`
+	UltraModels []string `json:"ultraModels,omitempty"`
 }
 
 type App struct {
@@ -49,12 +57,32 @@ type App struct {
 	Identity string `json:"-"`
 }
 
+// Offers reports whether the app lists a model with these settings. An empty
+// model or effort is the app's default.
+func (a App) Offers(model, effort string, fast, ultra bool) bool {
+	efforts, own := a.ModelEfforts[model]
+	if !own {
+		efforts = a.Efforts
+	}
+	named := cmp.Or(model, a.DefaultModel)
+	return (model == "" || slices.Contains(a.Models, model)) && (effort == "" || slices.Contains(efforts, effort)) &&
+		(!fast || slices.Contains(a.FastModels, named)) && (!ultra || slices.Contains(a.UltraModels, named))
+}
+
 type Question struct {
 	ID      string   `json:"id"`
 	Title   string   `json:"title"`
 	Options []string `json:"options"`
 	// What the agent says about each option, in the same order.
 	Details []string `json:"details,omitempty"`
+	// The title of the subagent that asks. Empty for the agent itself.
+	By string `json:"by,omitempty"`
+}
+
+// Edit is a change to a text file that waits for consent. By is the title of
+// the subagent that wants it, as in a Question.
+type Edit struct {
+	By, Title, Before, After string
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
@@ -68,23 +96,31 @@ type Event struct {
 	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
 	// Nil when the agent does not report what it wrote to the cache.
 	CacheWrites *int64
+	// The part of these totals that subagents used in the present turn, when the
+	// agent leaves it out of its next report on the whole conversation.
+	Helped Tokens
 	// Nil when the agent gives no price.
 	Cost *Cost
 	// The size of the model's context and the part of it that the last request filled.
 	ContextUsed, ContextWindow int64
 	// What the account may still use. It belongs to no conversation.
-	Limits Limits
-	Plan   []PlanStep
-	Step   *Step
+	Limits   Limits
+	Plan     []PlanStep
+	Step     *Step
+	Subagent *Subagent
+	// Session-only as well: ends one working subagent by its ID.
+	Stop func(id string) error `json:"-"`
 }
 
 // Sensible refuses a usage report that no agent can mean.
 func (ev Event) Sensible() bool {
-	writes := int64(0)
-	if ev.CacheWrites != nil {
-		writes = *ev.CacheWrites
+	numbers := []int64{ev.InputTokens, ev.OutputTokens, ev.TotalTokens, ev.CachedTokens, ev.ContextUsed, ev.ContextWindow, ev.Helped.Input, ev.Helped.Output, ev.Helped.Total, ev.Helped.Cached}
+	for _, writes := range []*int64{ev.CacheWrites, ev.Helped.CacheWrites} {
+		if writes != nil {
+			numbers = append(numbers, *writes)
+		}
 	}
-	for _, n := range []int64{ev.InputTokens, ev.OutputTokens, ev.TotalTokens, ev.CachedTokens, ev.ContextUsed, ev.ContextWindow, writes} {
+	for _, n := range numbers {
 		if n < 0 || n > maxTokens {
 			return false
 		}
@@ -146,16 +182,20 @@ type BrowserResult struct {
 	JPEG string
 }
 type Request struct {
-	Binding                                                         string
-	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
-	Sites                                                           func(context.Context, SiteAction) (BrowserResult, error)
-	current                                                         func() bool
-	did                                                             func(Step)
-	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
-	Directories                                                     []string
-	Ask                                                             func(context.Context, []Question) (map[string]string, error)
-	Confirm                                                         func(context.Context, string, string, string) bool
-	Services                                                        Services
+	Binding                                                   string
+	Browser                                                   func(context.Context, string, []byte) (BrowserResult, error)
+	Sites                                                     func(context.Context, SiteAction) (BrowserResult, error)
+	current                                                   func() bool
+	did                                                       func(Step)
+	team                                                      *team
+	Agent, Model, Effort, Directory, Session, Prompt, Profile string
+	Directories                                               []string
+	Ask                                                       func(context.Context, []Question) (map[string]string, error)
+	// Confirm admits every text edit before it is made. Without it none is.
+	Confirm  func(context.Context, Edit) bool
+	Services Services
+	// Fast and Ultra apply to this turn alone, whatever the session used before.
+	Fast, Ultra bool
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
@@ -518,18 +558,11 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil) {
 		return invalid
 	}
-	switch strings.ToLower(req.Mode) {
-	case "", "manual":
-		req.Mode = "manual"
-	case "auto":
-		req.Mode = "auto"
-	default:
-		return invalid
-	}
-	if req.Effort != "" && !validEffort(req.Effort) {
+	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
 		return invalid
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
+	req.team = newTeam(emit)
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

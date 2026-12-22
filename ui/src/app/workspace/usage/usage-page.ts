@@ -10,6 +10,7 @@ import { Quota } from './quota';
 import {
   UsageView,
   clock,
+  entriesOf,
   money,
   namesOf,
   numbersOf,
@@ -56,9 +57,16 @@ export class UsagePage {
   protected readonly ownerLabel = ownerLabel;
 
   private readonly owners = computed(() => ownersOf(this.accounts(), this.runs()));
+  /** What each account used in each run. */
+  private readonly entries = computed(() =>
+    entriesOf(this.runs()).map((entry) => ({
+      ...entry,
+      owner: ownerOf(entry.share, this.owners()),
+    })),
+  );
   /** The accounts that a run has used, in the order of the apps. */
   protected readonly used = computed(() => {
-    const ids = new Set(this.runs().map((run) => ownerOf(run, this.owners()).id));
+    const ids = new Set(this.entries().map(({ owner }) => owner.id));
     return [...this.owners().values()]
       .filter(({ id }) => ids.has(id))
       .sort((a, b) => agentRank(a.agent) - agentRank(b.agent) || a.name.localeCompare(b.name));
@@ -70,10 +78,9 @@ export class UsagePage {
   private readonly numbers = computed(() => numbersOf(this.runs()));
   private readonly shown = computed(() => {
     const from = since(this.view.days(), new Date(this.now()));
-    return this.runs().filter(
-      (run) =>
-        Date.parse(run.updated) >= from &&
-        (!this.account() || ownerOf(run, this.owners()).id === this.account()),
+    return this.entries().filter(
+      ({ share, owner }) =>
+        Date.parse(share.updated) >= from && (!this.account() || owner.id === this.account()),
     );
   });
   protected readonly total = computed(() => totalOf(this.shown()));
@@ -93,38 +100,43 @@ export class UsagePage {
   protected readonly accountRows = computed(() =>
     this.used()
       .map((owner) => {
-        const runs = this.shown().filter((run) => ownerOf(run, this.owners()).id === owner.id);
+        const total = totalOf(this.shown().filter((entry) => entry.owner.id === owner.id));
         return {
           owner,
-          runs: plural(runs.length, 'run'),
-          total: totalOf(runs),
+          runs: plural(total.runs, 'run'),
+          total,
           windows: windowsOf(owner.limits, this.now()),
           read: readingOf(owner.limits, this.now()),
-          empty: !runs.length,
         };
       })
-      .filter(({ empty }) => !empty)
+      .filter(({ total }) => total.runs)
       .sort((a, b) => (b.total.cost?.micros ?? 0) - (a.total.cost?.micros ?? 0)),
   );
   /** When the oldest reading on the page was made, if that is a while ago. */
   protected readonly reading = computed(() => this.accountRows().find(({ read }) => read)?.read);
   protected readonly runRows = computed(() =>
     [...this.shown()]
-      .sort((a, b) => b.updated.localeCompare(a.updated))
-      .map((run) => {
+      .sort((a, b) => b.share.updated.localeCompare(a.share.updated))
+      .map((entry) => {
+        const { run, share, owner } = entry;
         const { place, title } = namesOf(
           run,
           this.numbers().get(run.id)!,
           this.tickets.known(run.ticket),
         );
         const accessible = this.tickets.allows(run.ticket);
+        // The context belongs to the account that works on the run now.
+        const usage =
+          share.account === run.account && share.agent === run.agent ? run.usage : undefined;
         return {
+          key: run.id + ' ' + owner.id,
           run,
           title: accessible ? title : 'Unavailable task',
-          note: (accessible ? place + ' · ' : '') + age(run.updated),
-          owner: ownerOf(run, this.owners()),
-          left: contextLeft(run),
-          total: totalOf([run]),
+          note: (accessible ? place + ' · ' : '') + age(share.updated),
+          owner,
+          left: contextLeft({ usage }),
+          free: usage ? short(usage.contextLeft) + ' left' : '',
+          total: totalOf([entry]),
         };
       }),
   );

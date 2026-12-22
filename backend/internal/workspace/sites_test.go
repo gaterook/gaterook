@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ const shop = "http://localhost:4173"
 type siteStand struct {
 	*testing.T
 	*Service
+	own     run
 	turn    *turn
 	job     context.Context
 	version int64
@@ -58,7 +60,7 @@ func newSiteStand(t *testing.T) *siteStand {
 	st := state{
 		Bindings: map[string]string{"claude-desktop": "first-account", "cursor": "second-account"}, Connected: map[string]bool{"claude-desktop": true, "cursor": true},
 		Runs: []run{
-			{summary: summary{ID: "run", Agent: "claude-desktop", Status: "Running"}, Binding: "first-account"},
+			{summary: summary{ID: "run", Agent: "claude-desktop", Status: "Running"}, Binding: "first-account", Session: "opaque"},
 			{summary: summary{ID: "quiet", Agent: "claude-desktop", Status: "Ready for review"}, Binding: "first-account"},
 			{summary: summary{ID: "other", Agent: "cursor", Status: "Ready for review"}, Binding: "second-account"},
 		},
@@ -70,7 +72,7 @@ func newSiteStand(t *testing.T) *siteStand {
 	t.Cleanup(cancel)
 	live := &turn{cancel: cancel}
 	s.turns["run"] = live
-	return &siteStand{T: t, Service: s, turn: live, job: job}
+	return &siteStand{T: t, Service: s, own: st.Runs[0], turn: live, job: job}
 }
 
 func (s *siteStand) call(method string, input map[string]any) (map[string]any, error) {
@@ -120,7 +122,7 @@ func (s *siteStand) ask(action string) (siteNews, <-chan siteAnswer) {
 	}
 	answer := make(chan siteAnswer, 1)
 	go func() {
-		result, err := s.useSites(s.job, "run", s.turn)(s.job, parsed)
+		result, err := s.useSites(s.job, s.own, s.turn)(s.job, parsed)
 		answer <- siteAnswer{result, err}
 	}()
 	for {
@@ -142,7 +144,7 @@ func (s *siteStand) answer(from <-chan siteAnswer) siteAnswer {
 
 func TestSiteNeedsApprovalOfTheExactOrigin(t *testing.T) {
 	s := newSiteStand(t)
-	use := s.useSites(s.job, "run", s.turn)
+	use := s.useSites(s.job, s.own, s.turn)
 	if _, err := use(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
 		t.Fatal("access without an approval", err)
 	}
@@ -243,7 +245,7 @@ func TestSiteAccessNeverReachesTheApprovalPage(t *testing.T) {
 func TestSiteAccessBelongsToOneRun(t *testing.T) {
 	s := newSiteStand(t)
 	s.allow("other", shop)
-	if _, err := s.useSites(s.job, "run", s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
+	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
 		t.Fatal("used the access of another run", err)
 	}
 	info, _ := s.call("inspect", map[string]any{"id": "other"})
@@ -256,11 +258,11 @@ func TestSiteAccessBelongsToOneRun(t *testing.T) {
 	// A finished turn and a turn that another one replaced have no access.
 	s.allow("run", shop)
 	s.turn.finishing = true
-	if _, err := s.useSites(s.job, "run", s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("used after the turn", err)
 	}
 	s.turn.finishing = false
-	if _, err := s.useSites(s.job, "run", &turn{})(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, &turn{})(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("used by an earlier turn", err)
 	}
 }
@@ -343,7 +345,7 @@ func TestSiteAccessSurvivesTheEndOfATurn(t *testing.T) {
 	s.mu.Lock()
 	s.turns["run"] = next
 	s.mu.Unlock()
-	if _, err := s.useSites(s.job, "run", s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("the earlier turn still acts", err)
 	}
 	s.turn = next
@@ -351,6 +353,64 @@ func TestSiteAccessSurvivesTheEndOfATurn(t *testing.T) {
 	s.call("finish", map[string]any{"id": "run", "command": news.Commands[0].ID, "origins": []string{shop}, "text": "Two"})
 	if a := s.answer(waiting); a.err != nil || !strings.HasSuffix(a.Text, "\nTwo") {
 		t.Fatal(a)
+	}
+}
+
+// What the developer allowed to one app is not for the next one in the same run.
+func TestSiteAccessEndsWithTheApp(t *testing.T) {
+	s := newSiteStand(t)
+	alterState(t, s.Service, func(st *state) { st.Connected["codex"], st.Bindings["codex"] = true, "third-account" })
+	pick := func(id, agent, account string) {
+		t.Helper()
+		input := fmt.Sprintf(`{"id":%q,"agent":%q,"model":"gpt","effort":""}`, id, agent)
+		if _, err := s.configure(t.Context(), []byte(input), oneModel(account)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.allow("run", shop)
+	s.allow("quiet", shop)
+	pick("quiet", "claude-desktop", "first-account")
+	if news := s.news(); len(news.Grants["quiet"]) != 1 {
+		t.Fatal("another model of the same app lost the access", news)
+	}
+	pick("quiet", "cursor", "second-account")
+	pick("quiet", "claude-desktop", "first-account")
+	if news := s.news(); len(news.Grants) != 1 || len(news.Grants["run"]) != 1 {
+		t.Fatal("the access came back with the app", news)
+	}
+
+	// The app at work keeps its access until its turn ends.
+	tabs := agents.SiteAction{Action: "tabs"}
+	var earlier func(context.Context, agents.SiteAction) (agents.BrowserResult, error)
+	s.jobs.Add(1)
+	s.work(s.job, s.own, s.turn, "Go", func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
+		if earlier != nil {
+			if _, err := req.Sites(ctx, tabs); req.Agent != "codex" || !errors.Is(err, siteMissing) {
+				t.Error("the next app uses the access of the one before it", req.Agent, err)
+			}
+			if _, err := earlier(ctx, tabs); !errors.Is(err, siteEnded) {
+				t.Error("a late call of the earlier app", err)
+			}
+			return nil
+		}
+		earlier = req.Sites
+		pick("run", "codex", "third-account")
+		news, waiting := s.ask(`{"action":"text"}`)
+		if _, err := s.call("finish", map[string]any{"id": "run", "command": news.Commands[0].ID, "origins": []string{shop}, "text": "Cart"}); err != nil {
+			t.Error(err)
+		}
+		if a := s.answer(waiting); a.err != nil {
+			t.Error("ended with the choice of another app", a.err)
+		}
+		st, _, err := s.read()
+		if err != nil {
+			return err
+		}
+		_, err = s.queue(command{ID: "run", Revision: st.find("run").Revision, Text: "Next", Queue: true})
+		return err
+	})
+	if news := s.news(); len(news.Grants) != 0 {
+		t.Fatal("the window still allows a site", news)
 	}
 }
 

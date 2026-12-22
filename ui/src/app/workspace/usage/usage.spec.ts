@@ -8,6 +8,7 @@ import { UsageDialog } from './usage-dialog';
 import { UsagePage } from './usage-page';
 import {
   UsageView,
+  entriesOf,
   money,
   numbersOf,
   ownerLabel,
@@ -72,12 +73,13 @@ describe('Usage numbers', () => {
   });
   it('add up only what was reported', () => {
     const counts = { input: 90, output: 10, cacheReads: 40 };
-    const total = totalOf([
+    const sum = (...runs: Run[]) => totalOf(entriesOf(runs));
+    const total = sum(
       run('a', { tokens: 100, counts, cost: { micros: 4_000 } }),
       run('b', { tokens: 50, cost: { micros: 3_000, estimated: true } }),
       run('c', { tokens: 7 }),
       run('d'),
-    ]);
+    );
     expect(total).toEqual({
       runs: 4,
       priced: 2,
@@ -87,10 +89,10 @@ describe('Usage numbers', () => {
       estimated: 3_000,
       cost: { micros: 7_000, estimated: true, partial: true },
     });
-    expect(totalOf([run('d')])).toMatchObject({ priced: 0, tokens: undefined, cost: undefined });
+    expect(sum(run('d'))).toMatchObject({ priced: 0, tokens: undefined, cost: undefined });
     // The price of one run can leave out some of its tokens.
     const part = run('a', { tokens: 9, cost: { micros: 0, partial: true } });
-    expect(totalOf([part]).cost).toEqual({ micros: 0, estimated: false, partial: true });
+    expect(sum(part).cost).toEqual({ micros: 0, estimated: false, partial: true });
   });
   it('tell two accounts with one name apart', () => {
     const twin = { ...work, id: 'codex-second', limits: {} };
@@ -244,6 +246,42 @@ describe('Usage page', () => {
       'Quotas read 30m ago · Reset times below',
     ]);
   });
+  it('counts a run for every account that worked in it, and only once in the totals', () => {
+    const shared = run('shared', {
+      agent: 'claude-desktop',
+      account: 'claude',
+      tokens: 160,
+      shares: [
+        { ...work, account: 'codex-work', model: 'gpt', tokens: 100, updated: ago(2 * 1440) },
+        {
+          ...{ agent: 'claude-desktop', account: 'claude', model: 'opus', tokens: 60 },
+          ...{ updated: ago(3), cost: { micros: 500_000, estimated: true } },
+        },
+      ],
+      usage: { contextLeft: 50, contextSize: 100 },
+    });
+    const { fixture, host, texts } = show({ runs: [shared, run('own', { tokens: 5 })] });
+    expect(texts('.gw-stat').slice(1)).toEqual([
+      'Total tokens 165 Split not reported',
+      'Runs 2 1 of 2 priced',
+    ]);
+    expect(texts('.studio-usage-row')).toEqual([
+      expect.stringMatching(/^Claude DesktopSam · 1 run .* 60 tokens ≈\$0\.50$/),
+      expect.stringMatching(/^Codexwork@example\.com · 2 runs .* 105 tokens —$/),
+    ]);
+    fixture.componentRef.setInput('byRun', true);
+    fixture.detectChanges();
+    const rows = () => texts('.studio-usage-row').map((text) => text.replace(/ tokens.*/, ''));
+    // The context belongs to the account that works on the run now.
+    expect(rows()).toEqual([
+      'Trace the syncQuick chat · Run 1 · 3m Claude DesktopSam Context50%50 left 60',
+      'Trace the syncQuick chat · Run 1 · 5m Codexwork@example.com — 5',
+      'Trace the syncQuick chat · Run 1 · 2d Codexwork@example.com — 100',
+    ]);
+    pick(host, 'usage-days', '1');
+    fixture.detectChanges();
+    expect(rows()).toHaveLength(2);
+  });
   it('has nothing to filter before the first run', () => {
     const { host, texts } = show({ runs: [] });
     expect(host.querySelector('select, [role=tablist], dl')).toBeNull();
@@ -300,7 +338,8 @@ describe('Run usage', () => {
   function window(over: Partial<Run> = {}, inputs: Record<string, unknown> = {}) {
     const fixture = TestBed.createComponent(UsageDialog);
     const r = { ...measured, ...over };
-    const all = { run: r, runs: [run('x', { ticket: 'j.1' }), r], accounts: [work], model: 'GPT' };
+    const modelLabel = (_agent: string, model: string) => model.toUpperCase();
+    const all = { run: r, runs: [run('x', { ticket: 'j.1' }), r], accounts: [work], modelLabel };
     for (const [name, value] of Object.entries({ ...all, ...inputs }))
       fixture.componentRef.setInput(name, value);
     fixture.detectChanges();
@@ -319,13 +358,42 @@ describe('Run usage', () => {
     expect(partial).toContain('Estimated · USD · Partial$0.001');
   });
   it('waits for the first report of another model', () => {
-    const { body } = window({ usage: undefined, previous: { model: 'old' } }, { accounts: [] });
+    const { body } = window(
+      { usage: undefined, unmeasured: true, previous: { model: 'old' } },
+      { accounts: [] },
+    );
+    expect(body).toContain('Codex · Unnamed accountOLD 52,840 tokens');
     expect(body).toContain('The totals above belong to the previous selection.');
     expect(body).not.toContain('Context window');
     expect(body).toContain('No current quota reported by this account.');
     const none = window({ usage: undefined, counts: undefined, cost: undefined, tokens: 0 }).body;
     expect(none).toContain('Tokens not reported No price reported');
     expect(none).toContain('Context window · Not reported');
+  });
+  it('keeps the accounts of a run apart, with the limits of the one that goes on', () => {
+    const share = { agent: 'claude-desktop', account: 'claude', model: 'opus', updated: ago(9) };
+    const first = { ...share, tokens: 100, cost: { micros: 500_000, estimated: true } };
+    const second = { ...first, agent: 'codex', account: 'codex-work', model: 'gpt', tokens: 7 };
+    const accounts = [work, claude];
+    const { dialog, body } = window(
+      { shares: [first, { ...second, cost: undefined }] },
+      { accounts },
+    );
+    const cards = [...dialog.querySelectorAll('.gw-card')].map(text);
+    expect(cards[0]).toContain('Claude Desktop · SamOPUS 100 tokens Estimated · USD$0.50');
+    expect(cards[1]).toContain('Codex · work@example.comGPT 7 tokens No price reported');
+    expect(body.match(/Cache reads and writes are included/g)).toHaveLength(1);
+    expect(body).toContain('Context window76% left');
+    expect(body).toContain('Plan limits Codex · work@example.com 5-hour81% left');
+    // The next app has said nothing yet, and its plan is the one that counts now.
+    const next = { agent: 'claude-desktop', model: '', effort: '' };
+    const picked = window(
+      { next, nextAccount: 'claude', usage: undefined, unmeasured: true },
+      { accounts },
+    ).body;
+    expect(picked).toContain('Codex · work@example.comGPT 52,840 tokens');
+    expect(picked).toContain('Waiting for context data from the selected model.');
+    expect(picked).toContain('Plan limits Claude Desktop · Sam No current quota reported');
   });
   it('leads from the usage page to the run, unless its ticket is closed to the person', () => {
     const link = (dialog: HTMLElement) => dialog.querySelector('footer a')?.getAttribute('href');

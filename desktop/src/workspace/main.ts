@@ -23,7 +23,14 @@ import { addDropped, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
-import { confirmMerge, confirmNewPull, confirmPull, type KnownRun, type NewPull } from './review-actions.ts';
+import {
+  confirmMerge,
+  confirmNewPull,
+  confirmPull,
+  confirmSettings,
+  type KnownRun,
+  type NewPull,
+} from './review-actions.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { isRunnerButton } from './runner-click.ts';
@@ -352,6 +359,8 @@ async function launch() {
             'mode',
             'model',
             'effort',
+            'fast',
+            'ultra',
             'project',
             'projectRevision',
             'ticket',
@@ -409,33 +418,6 @@ async function launch() {
           }
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
-        if (method === 'run.configure') {
-          // Automatic edits need the same native consent as at the start of a run.
-          const fields = ['id', 'revision', 'mode', 'model', 'effort'];
-          const run = known.get(String(input['id']));
-          if (
-            !run ||
-            !Object.keys(input).every((k) => fields.includes(k)) ||
-            !['auto', 'manual', undefined].includes(input['mode'] as string | undefined)
-          )
-            throw new Error('INVALID_INPUT');
-          if (input['mode'] === 'auto') {
-            const choice = await dialog.showMessageBox(win, {
-              message: 'Allow automatic text edits for this run?',
-              detail: [
-                run.title,
-                ...(run.checkouts ?? [])
-                  .filter((c) => c.direct)
-                  .map((c) => 'Original folder: ' + JSON.stringify(c.name) + ' · ' + JSON.stringify(c.base)),
-                'The agent can edit text without asking again, starting with your next message.',
-              ].join('\n'),
-              buttons: ['Cancel', 'Allow edits'],
-              defaultId: 0,
-              cancelId: 0,
-            });
-            if (choice.response !== 1) throw new Error('CANCELLED');
-          }
-        }
         if (method === 'run.stop') {
           const choice = await dialog.showMessageBox(win, {
             message: 'Stop this run?',
@@ -447,6 +429,7 @@ async function launch() {
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
         const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
+        if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') await confirmMerge(confirm, input, known);
         if (method === 'pull.create') {
           if (!publication || publication.preview !== input['preview']) throw new Error('STALE');

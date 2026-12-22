@@ -1,5 +1,5 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
-import type { Account, Cost, PlanLimit, Run } from '../model';
+import type { Account, Cost, PlanLimit, Run, Share } from '../model';
 import { agentName } from '../parts';
 import { count, splitTitle } from '../run-view';
 import type { Issue } from '../tickets/tickets-store';
@@ -33,17 +33,34 @@ function sum(values: readonly (number | undefined)[]) {
   return known.length ? known.reduce((all, n) => all + n, 0) : undefined;
 }
 
-/** What several runs used together, in full units. Only a view rounds it. */
-export function totalOf(runs: readonly Run[]) {
-  const costs = runs.flatMap((r) => r.cost ?? []);
+/** Who answers the next message of a run. */
+export const answering = (run: Run): Pick<Share, 'agent' | 'account'> =>
+  run.next ? { agent: run.next.agent, account: run.nextAccount } : run;
+/** What each account used in a run. Most runs stay with one. The numbers belong to the model that reported them. */
+export const sharesOf = (run: Run): readonly Share[] =>
+  run.shares ?? [run.previous ? { ...run, model: run.previous.model } : run];
+/** What one account used in one run. */
+export interface Entry {
+  readonly run: Run;
+  readonly share: Share;
+}
+export const entriesOf = (runs: readonly Run[]): readonly Entry[] =>
+  runs.flatMap((run) => sharesOf(run).map((share) => ({ run, share })));
+const distinct = (entries: readonly Entry[]) => new Set(entries.map((e) => e.run.id)).size;
+
+/** What several accounts used together in their runs, in full units. Only a view rounds it. */
+export function totalOf(entries: readonly Entry[]) {
+  const shares = entries.map((e) => e.share);
+  const priced = entries.filter((e) => e.share.cost);
+  const costs = shares.flatMap((s) => s.cost ?? []);
   const micros = sum(costs.map((c) => c.micros));
   const estimated = sum(costs.filter((c) => c.estimated).map((c) => c.micros));
   return {
-    runs: runs.length,
-    priced: costs.length,
-    tokens: sum(runs.map((r) => r.tokens || undefined)),
-    input: sum(runs.map((r) => r.counts?.input)),
-    output: sum(runs.map((r) => r.counts?.output)),
+    runs: distinct(entries),
+    priced: distinct(priced),
+    tokens: sum(shares.map((s) => s.tokens || undefined)),
+    input: sum(shares.map((s) => s.counts?.input)),
+    output: sum(shares.map((s) => s.counts?.output)),
     /** The part of the cost that is an estimate. */
     estimated,
     cost:
@@ -52,7 +69,7 @@ export function totalOf(runs: readonly Run[]) {
         : {
             micros,
             estimated: estimated !== undefined,
-            partial: costs.length < runs.length || costs.some((c) => c.partial),
+            partial: costs.length < shares.length || costs.some((c) => c.partial),
           },
   };
 }
@@ -65,7 +82,7 @@ export interface Owner {
   readonly name: string;
   readonly limits: Account['limits'];
 }
-const owner = (run: Run) => run.account ?? run.agent;
+const owner = ({ account, agent }: Pick<Share, 'agent' | 'account'>) => account ?? agent;
 
 /**
  * The accounts of the runs and of the connected apps. Two accounts of an app can have the same name,
@@ -73,9 +90,9 @@ const owner = (run: Run) => run.account ?? run.agent;
  */
 export function ownersOf(accounts: readonly Account[], runs: readonly Run[]) {
   const known = [...accounts];
-  for (const run of runs)
-    if (!known.some((a) => a.id === owner(run)))
-      known.push({ id: owner(run), agent: run.agent, limits: {} });
+  for (const who of runs.flatMap((run) => [...sharesOf(run), answering(run)]))
+    if (!known.some((a) => a.id === owner(who)))
+      known.push({ id: owner(who), agent: who.agent, limits: {} });
   const used = new Map<string, number>();
   return new Map(
     known.map(({ id, agent, name = 'Unnamed account', limits }): [string, Owner] => {
@@ -85,7 +102,8 @@ export function ownersOf(accounts: readonly Account[], runs: readonly Run[]) {
     }),
   );
 }
-export const ownerOf = (run: Run, owners: ReadonlyMap<string, Owner>) => owners.get(owner(run))!;
+export const ownerOf = (who: Parameters<typeof owner>[0], owners: ReadonlyMap<string, Owner>) =>
+  owners.get(owner(who))!;
 export const ownerLabel = ({ agent, name }: Owner) => agentName(agent) + ' · ' + name;
 
 /** The time, to the minute. A page can stay open for hours without anything else changing on it. */
@@ -135,7 +153,7 @@ export function since(days: number, now = new Date()) {
 }
 
 /** The parts of the reported tokens. A missing one was not reported. */
-export function splitOf({ counts }: Run) {
+export function splitOf({ counts }: Pick<Share, 'counts'>) {
   return [
     ['Input', counts?.input],
     ['Output', counts?.output],

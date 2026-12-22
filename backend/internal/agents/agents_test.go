@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -60,10 +59,12 @@ func TestSignedAppServer(t *testing.T) {
 		t.Error(e)
 	}
 }
+func allowed(context.Context, Edit) bool { return true }
+
 func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	root := temp(t)
 	other := temp(t)
-	req := Request{Profile: temp(t), Directories: []string{root}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{root}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
@@ -75,15 +76,15 @@ func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	}
 	for _, name := range []string{"../private", "escape/new", ".git/hooks/post-commit", ".env", "x\\y", ".ssh/config", "./file"} {
 		a, _ := json.Marshal(fields{"root": 0, "path": name, "text": "hello", "revision": "new"})
-		if _, err := dirs.invoke(ctx, Request{Mode: "auto"}, "workspace_write", a); err == nil {
+		if _, err := dirs.invoke(ctx, Request{Confirm: allowed}, "workspace_write", a); err == nil {
 			t.Fatal(name)
 		}
 	}
 	write := json.RawMessage(`{"root":0,"path":"hello","text":"hello","revision":"new"}`)
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e == nil {
-		t.Fatal("manual approval skipped")
+		t.Fatal("wrote without a decision")
 	}
-	req.Confirm = func(_ context.Context, title, before, after string) bool { return before == "" && after == "hello" }
+	req.Confirm = func(_ context.Context, e Edit) bool { return e.Before == "" && e.After == "hello" }
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e != nil {
 		t.Fatal(e)
 	}
@@ -100,7 +101,8 @@ type output struct{ bytes.Buffer }
 
 func (o *output) Close() error { return nil }
 func TestStream(t *testing.T) {
-	data := strings.Join([]string{
+	w, lines := newWire(t)
+	go w.says(
 		`{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"b","itemId":"1","delta":"omit"}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"1","delta":"hi"}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
@@ -112,34 +114,38 @@ func TestStream(t *testing.T) {
 		`{"method":"turn/plan/updated","params":{"threadId":"other","turnId":"b","plan":[{"step":"omit","status":"pending"}]}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"a","turnId":"b","explanation":null,"plan":[{"step":"Read","status":"completed"},{"step":"Change","status":"inProgress"},{"step":" ","status":"pending"},{"step":"Test","status":"unknown"}]}}`,
 		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes","description":"Use the new parser."},{"label":"No"}]}]}}`,
-		`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`,
-	}, "\n")
-	out := new(output)
-	s := session{in: out, out: bufio.NewScanner(strings.NewReader(data))}
+	)
+	s := session{in: w, out: lines}
 	msg := ""
 	var tokens, used, window int64
 	var plan []PlanStep
 	var limits []int
-	err := s.stream(t.Context(), Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
+	turn := make(chan error, 1)
+	req := Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
 		if len(qs) != 1 || qs[0].Title != "Choose" || !slices.Equal(qs[0].Options, []string{"Yes", "No"}) || !slices.Equal(qs[0].Details, []string{"Use the new parser.", ""}) {
-			t.Fatalf("question %v", qs)
+			t.Errorf("question %v", qs)
 		}
 		return map[string]string{"foo": "Yes"}, nil
-	}}, nil, "a", "b", func(ev Event) {
-		msg += ev.Text
-		if ev.Kind == "limits" {
-			limits = append(limits, left(ev.Limits.FiveHour), left(ev.Limits.Weekly))
-		}
-		if ev.Kind == "usage" && (ev.Turn || ev.Cost != nil || ev.CachedTokens != 12 || ev.CacheWrites == nil || *ev.CacheWrites != 0) {
-			t.Fatal("a report covers the conversation, and a measured zero is a report", ev)
-		}
-		tokens += ev.TotalTokens
-		used += ev.ContextUsed
-		window += ev.ContextWindow
-		plan = append(plan, ev.Plan...)
-	})
-	if err != nil || msg != "hi!" || tokens != 32 || used != 20 || window != 100 || !strings.Contains(out.String(), `"answers":["Yes"]`) {
-		t.Fatal(msg, tokens, used, window, out.String(), err)
+	}}
+	go func() {
+		turn <- s.stream(t.Context(), req, nil, "a", "b", func(ev Event) {
+			msg += ev.Text
+			if ev.Kind == "limits" {
+				limits = append(limits, left(ev.Limits.FiveHour), left(ev.Limits.Weekly))
+			}
+			if ev.Kind == "usage" && (ev.Turn || ev.Cost != nil || ev.Helped != (Tokens{}) || ev.CachedTokens != 12 || ev.CacheWrites == nil || *ev.CacheWrites != 0) {
+				t.Error("a report covers the conversation, and a measured zero is a report", ev)
+			}
+			tokens += ev.TotalTokens
+			used += ev.ContextUsed
+			window += ev.ContextWindow
+			plan = append(plan, ev.Plan...)
+		})
+	}()
+	w.hears(`"answers":["Yes"]`)
+	w.says(`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`)
+	if err := ends(t, turn); err != nil || msg != "hi!" || tokens != 32 || used != 20 || window != 100 {
+		t.Fatal(msg, tokens, used, window, err)
 	}
 	if !slices.Equal(plan, []PlanStep{{"Read", "done"}, {"Change", "current"}, {"Test", "pending"}}) {
 		t.Fatal(plan)
@@ -154,7 +160,7 @@ func TestDeniedCapabilities(t *testing.T) {
 			t.Fatal(h)
 		}
 	}
-	if err := Run(t.Context(), Request{Agent: "codex", Prompt: "hello", Mode: "bypass"}, func(Event) {}); !errors.Is(err, invalid) {
+	if err := Run(t.Context(), Request{Agent: "codex", Prompt: "hello", Effort: "bypass"}, func(Event) {}); !errors.Is(err, invalid) {
 		t.Fatal(err)
 	}
 	if err := Run(t.Context(), Request{Agent: "claude-desktop"}, func(Event) {}); !errors.Is(err, unavailable) {
@@ -164,14 +170,14 @@ func TestDeniedCapabilities(t *testing.T) {
 
 func TestRevisionAfterConsent(t *testing.T) {
 	root := temp(t)
-	req := Request{Profile: temp(t), Directories: []string{root}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{root}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer dirs.close()
 	file := filepath.Join(root, "draft")
-	req.Confirm = func(ctx context.Context, title, before, after string) bool {
+	req.Confirm = func(context.Context, Edit) bool {
 		if err := os.WriteFile(file, []byte("user change"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +243,7 @@ func TestPersonalToolsAndAccountChange(t *testing.T) {
 	}
 }
 func TestRevocationDuringManualFileApproval(t *testing.T) {
-	req := Request{Profile: temp(t), Directories: []string{temp(t), temp(t)}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{temp(t), temp(t)}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
@@ -245,9 +251,9 @@ func TestRevocationDuringManualFileApproval(t *testing.T) {
 	defer dirs.close()
 	current := true
 	req.current = func() bool { return current }
-	req.Confirm = func(ctx context.Context, title, before, after string) bool {
-		if !strings.Contains(title, "root 1") {
-			t.Fatal("ambiguous approval", title)
+	req.Confirm = func(_ context.Context, e Edit) bool {
+		if !strings.Contains(e.Title, "root 1") {
+			t.Fatal("ambiguous approval", e.Title)
 		}
 		current = false
 		return true
@@ -390,7 +396,7 @@ func TestToolsReportFinishedWorkWithoutItsContents(t *testing.T) {
 	}
 	defer root.Close()
 	var done []Step
-	req := Request{Mode: "manual", Services: echo{}, did: func(s Step) { done = append(done, s) }}
+	req := Request{Services: echo{}, did: func(s Step) { done = append(done, s) }}
 	call := func(tool, args string) {
 		invokeTool(t.Context(), req, roots{root}, tool, json.RawMessage(args))
 	}

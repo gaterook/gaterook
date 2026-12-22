@@ -483,6 +483,20 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       ? files.map(({ path }) => ({ kind: "changed", name: path }))
       : activity.lines.map((name) => ({ kind: "read", name }));
   }
+  // The kit writes how long a helper works, and the app counts from its start.
+  function helper({ title, state, time, steps, answer }, n) {
+    return {
+      id: "helper-" + n,
+      title,
+      state: state === "done" ? "finished" : state,
+      started: new Date(now - (parseInt(time, 10) || 0) * 1000).toISOString(),
+      steps: steps.map(({ text, code }) => ({
+        kind: text === "Read" ? "read" : "used",
+        name: code,
+      })),
+      answer,
+    };
+  }
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
@@ -500,6 +514,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         choice === asked.recommended ? choice + " (Recommended)" : choice,
       ),
       details: asked.choices.map((choice) => asked.descriptions?.[choice]),
+      by: asked.by,
     };
     threads[id] = {
       messages: i.messages.map((m) => ({
@@ -510,6 +525,8 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       })),
       questions: question ? [question] : null,
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
+      subagents: more ? undefined : i.subagents?.map(helper),
+      stoppable: ["claude-desktop", "codex"].includes(agent),
     };
     changes[id] = {};
     for (const file of i.files ?? []) {
@@ -719,10 +736,10 @@ function install({
     "GitHub Copilot",
   ];
   const ids = ["claude-desktop", "codex", "antigravity", "cursor", "copilot"];
-  // The first choice of the kit's model menu for each app.
+  // The kit's model menu for each app. The first one is its default.
   const samples = {
-    "claude-desktop": ["Opus 5.5", "Sonnet 5.5"],
-    codex: ["gpt-6.2-sol", "gpt-5-codex"],
+    "claude-desktop": ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
+    codex: ["gpt-6.2-sol", "gpt-5-codex", "gpt-5"],
     antigravity: ["Gemini 3 Pro"],
     cursor: ["Composer 2"],
     copilot: ["GPT-5.5"],
@@ -742,6 +759,8 @@ function install({
     const alternate = { ...app, ready: false, canSignIn: true };
     return { ...accounts[id], ...(accounts[id].local ? { alternate } : {}) };
   };
+  const fast = ["Opus 5.5", "gpt-6.2-sol"];
+  const ultra = [...samples["claude-desktop"], "gpt-6.2-sol"];
   if (connected) {
     state.connected = Object.fromEntries(
       ids.map((id) => [id, accounts ? accounts[id].connected : true]),
@@ -872,6 +891,9 @@ function install({
               runner: "1.0.0",
               account: "Personal",
               models: samples[ids[i]],
+              defaultModel: samples[ids[i]][0],
+              fastModels: samples[ids[i]].filter((m) => fast.includes(m)),
+              ultraModels: samples[ids[i]].filter((m) => ultra.includes(m)),
               efforts: ["low", "medium", "high"],
               modelsCheckedAt: Date.now(),
             }

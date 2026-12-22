@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -24,10 +25,13 @@ type turnBridge struct {
 	req           Request
 	files         roots
 	address, path string
-	mu            sync.Mutex
-	initialized   bool
 	listed        chan struct{}
-	calls         map[string]bool
+	// Subagents call at the same time. A call above the limit waits.
+	slots       chan struct{}
+	mu          sync.Mutex
+	initialized bool
+	// What ends each call. A number that was used once is never run again.
+	calls map[string]context.CancelFunc
 }
 
 func startBridge(ctx context.Context, req Request, files roots) (string, int, error) {
@@ -46,7 +50,7 @@ func openBridge(ctx context.Context, req Request, files roots) (*turnBridge, int
 	if err != nil {
 		return nil, 0, unavailable
 	}
-	b := &turnBridge{ctx: ctx, req: req, files: files, address: l.Addr().String(), path: "/mcp/" + rand.Text() + rand.Text(), listed: make(chan struct{}), calls: map[string]bool{}}
+	b := &turnBridge{ctx: ctx, req: req, files: files, address: l.Addr().String(), path: "/mcp/" + rand.Text() + rand.Text(), listed: make(chan struct{}), slots: make(chan struct{}, 16), calls: map[string]context.CancelFunc{}}
 	srv := &http.Server{Handler: b, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192}
 	go srv.Serve(l)
 	context.AfterFunc(ctx, func() { srv.Close() })
@@ -77,6 +81,9 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
+		if q.Method == "notifications/cancelled" {
+			b.withdraw(q.Params)
+		}
 		w.WriteHeader(202)
 		return
 	}
@@ -85,11 +92,6 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	if !b.mu.TryLock() {
-		w.WriteHeader(429)
-		return
-	}
-	defer b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	response := fields{"jsonrpc": "2.0", "id": q.ID}
@@ -104,12 +106,24 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains([]string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}, init.ProtocolVersion) {
 			init.ProtocolVersion = "2025-11-25"
 		}
+		b.mu.Lock()
 		b.initialized = true
+		b.mu.Unlock()
 		response["result"] = fields{"protocolVersion": init.ProtocolVersion, "serverInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"tools": fields{}}}
 	case "ping":
 		response["result"] = fields{}
 	case "tools/list":
-		if !b.initialized {
+		b.mu.Lock()
+		ready := b.initialized
+		if ready {
+			select {
+			case <-b.listed:
+			default:
+				close(b.listed)
+			}
+		}
+		b.mu.Unlock()
+		if !ready {
 			failed()
 			break
 		}
@@ -118,11 +132,6 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			delete(t, "type")
 		}
 		response["result"] = fields{"tools": offered}
-		select {
-		case <-b.listed:
-		default:
-			close(b.listed)
-		}
 	case "tools/call":
 		var call struct {
 			Name      string
@@ -140,20 +149,34 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		if !b.initialized || len(b.calls) >= 4096 || b.calls[key] || !slices.ContainsFunc(b.req.offered(len(b.files)), func(t fields) bool { return t["name"] == call.Name }) {
+		ctx, cancel := context.WithCancel(b.ctx)
+		defer cancel()
+		if !slices.ContainsFunc(b.req.offered(len(b.files)), func(t fields) bool { return t["name"] == call.Name }) || !b.accept(key, cancel) {
 			failed()
 			break
 		}
-		if !b.req.current() {
+		stop := context.AfterFunc(r.Context(), cancel)
+		defer stop()
+		select {
+		case b.slots <- struct{}{}:
+			defer func() { <-b.slots }()
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil || !b.req.current() {
 			w.WriteHeader(403)
 			return
 		}
-		b.calls[key] = true
-		ctx, cancel := context.WithCancel(b.ctx)
-		stop := context.AfterFunc(r.Context(), cancel)
-		defer stop()
-		defer cancel()
-		result, invokeErr := invokeTool(ctx, b.req, b.files, call.Name, call.Arguments)
+		// What an app adds to the call tells which subagent acts. Cursor adds
+		// nothing, but announces each call in its session.
+		var meta struct {
+			Claude      string `json:"claudecode/toolUseId"`
+			Copilot     string `json:"com.github.copilot/toolCallId"`
+			Antigravity string `json:"antigravity.google/conversation_id"`
+		}
+		json.Unmarshal(call.Meta, &meta)
+		b.req.team.await(ctx, meta.Copilot)
+		actor := cmp.Or(meta.Claude, meta.Copilot, meta.Antigravity, b.req.team.caller(call.Name, call.Arguments))
+		result, invokeErr := invokeTool(ctx, b.req.by(actor), b.files, call.Name, call.Arguments)
 		if ctx.Err() != nil || !b.req.current() {
 			w.WriteHeader(403)
 			return
@@ -171,6 +194,34 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json.NewEncoder(w).Encode(response)
+}
+
+// accept takes each call number once.
+func (b *turnBridge) accept(key string, cancel context.CancelFunc) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.calls[key] != nil || !b.initialized || len(b.calls) >= maxCalls {
+		return false
+	}
+	b.calls[key] = cancel
+	return true
+}
+
+// withdraw ends a call that nobody waits for any more, such as that of a
+// stopped subagent. A question to the person about it goes away with it.
+func (b *turnBridge) withdraw(params json.RawMessage) {
+	var p struct{ RequestID json.RawMessage }
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	if key, ok := rpcKey(p.RequestID); ok {
+		b.mu.Lock()
+		cancel := b.calls[key]
+		b.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
 }
 
 func rpcKey(id json.RawMessage) (string, bool) {

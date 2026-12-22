@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -74,6 +75,8 @@ type draft struct {
 	Agent    string `json:"agent"`
 	Model    string `json:"model"`
 	Effort   string `json:"effort"`
+	Fast     bool   `json:"fast,omitempty"`
+	Ultra    bool   `json:"ultra,omitempty"`
 	Mode     string `json:"mode"`
 	Revision int64  `json:"revision"`
 }
@@ -110,9 +113,16 @@ func (s *Service) Recover() error {
 	dirty := false
 	for i := range st.Runs {
 		r := &st.Runs[i]
+		// Version 3 began with one number for each app that a run had left.
+		for _, agent := range slices.Sorted(maps.Keys(r.Earlier)) {
+			r.Parts = append(r.Parts, part{Agent: agent, Tokens: r.Earlier[agent], Updated: r.Updated})
+			dirty = true
+		}
+		r.Earlier = nil
 		if r.Status == "Running" || r.Status == "Needs you" {
 			r.Status = "Interrupted"
 			r.Questions = nil
+			s.change(r)
 			r.Revision++
 			dirty = true
 		}
@@ -148,6 +158,43 @@ func (st *state) granted(id string) (folder, bool) {
 	}
 	return f, true
 }
+
+// runView is a run as the window sees it. The flags exist only here. The
+// request handle of a shared app stays on the authenticated desktop channel and
+// never enters the run record.
+type runView struct {
+	summary
+	Account     string  `json:"account,omitempty"`
+	NextAccount string  `json:"nextAccount,omitempty"`
+	Shares      []share `json:"shares,omitempty"`
+	// Unmeasured is true until the choice that goes on has reported its usage.
+	Unmeasured         bool      `json:"unmeasured,omitempty"`
+	Messages           int       `json:"messages"`
+	Asked              time.Time `json:"asked,omitzero"`
+	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
+	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
+}
+
+func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
+	t := turns[r.ID]
+	answers, binding := r.next()
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(),
+		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
+		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
+		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
+	if len(v.Shares) > 0 {
+		var all spent
+		for _, s := range v.Shares {
+			all = all.plus(spent{tokens: s.Tokens, counts: s.Counts, cost: s.Cost})
+		}
+		v.Tokens, v.Counts, v.Cost = all.tokens, all.counts, all.cost
+	}
+	if r.Next != nil {
+		// The context that is left belongs to the app that goes.
+		v.Usage = nil
+	}
+	return v
+}
 func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[string]string) map[string]any {
 	folders := map[string]string{}
 	for _, p := range st.Projects {
@@ -155,22 +202,9 @@ func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[st
 			folders[id] = st.Roots[id].Name
 		}
 	}
-	// These flags exist only in the live snapshot. The request handle stays
-	// on the authenticated desktop channel and never enters the run record.
-	type liveSummary struct {
-		summary
-		Account            string    `json:"account,omitempty"`
-		Messages           int       `json:"messages"`
-		Asked              time.Time `json:"asked,omitzero"`
-		AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
-		AccountMismatch    bool      `json:"accountMismatch,omitempty"`
-	}
-	list := []liveSummary{}
-	for _, r := range st.Runs {
-		t := turns[r.ID]
-		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
-		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
-		list = append(list, liveSummary{summary: r.summary, Account: accounts[r.Binding], Messages: r.said(), Asked: r.asked(), AppAccessRequested: requested, AccountMismatch: mismatch})
+	list := []runView{}
+	for i := range st.Runs {
+		list = append(list, st.view(&st.Runs[i], turns, accounts))
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -396,6 +430,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.control(ctx, m, b)
 	case "run.configure":
 		return s.configure(ctx, b, agents.InspectApp)
+	case "run.subagent.stop":
+		return s.stopSubagent(b)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
 		return s.review(ctx, m, b)
 	case "context.pick":
@@ -427,7 +463,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if m == "chat.link" {
 			r := st.find(p.ID)
-			if r == nil || r.Revision != p.Revision || r.Ticket != "" || r.Linked != "" {
+			if r == nil || !r.heard(p.Revision) || r.Ticket != "" || r.Linked != "" {
 				return nil, stale
 			}
 			r.Linked = p.Ticket
@@ -589,7 +625,15 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}, nil
+		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}
+		if len(r.Subagents) > 0 {
+			view["subagents"], view["stoppable"] = r.Subagents, s.halt(r.ID) != nil
+			// They never crowd out the conversation.
+			if data, err := json.Marshal(view); err != nil || len(data) > ipc.MaxReplyBytes-256 {
+				delete(view, "subagents")
+			}
+		}
+		return view, nil
 	case "draft.save":
 		var p struct {
 			ID    string

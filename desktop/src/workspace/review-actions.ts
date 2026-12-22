@@ -53,6 +53,40 @@ async function ask(confirm: Confirm, message: string, detail: string[], action: 
   if (answer.response !== 1) throw new Error('CANCELLED');
 }
 
+const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
+
+/**
+ * Checks a change of a run's settings. Automatic edits need the same consent as at the start
+ * of a run. The core reads JSON keys in any case, so only the exact names get through.
+ */
+export async function confirmSettings(
+  confirm: Confirm,
+  input: Record<string, unknown>,
+  known: ReadonlyMap<string, KnownRun>,
+) {
+  const run = known.get(String(input['id']));
+  const mode = input['mode'];
+  if (
+    !run ||
+    !Object.keys(input).every((key) => settings.includes(key)) ||
+    (mode !== undefined && mode !== 'auto' && mode !== 'manual')
+  )
+    throw new Error('INVALID_INPUT');
+  if (mode !== 'auto') return;
+  await ask(
+    confirm,
+    'Allow automatic text edits for this run?',
+    [
+      run.title,
+      ...(run.checkouts ?? [])
+        .filter((c) => c.direct)
+        .map((c) => 'Original folder: ' + JSON.stringify(c.name) + ' · ' + JSON.stringify(c.base)),
+      'From now on the agent can edit text in this run without asking again.',
+    ],
+    'Allow edits',
+  );
+}
+
 /** Asks before a run's reviewed commits go into a local branch. */
 export async function confirmMerge(
   confirm: Confirm,
