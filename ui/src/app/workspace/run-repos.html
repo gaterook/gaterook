@@ -1,29 +1,31 @@
-<button
-  type="button"
-  class="gw-btn gw-btn--ghost gw-btn--sm studio-run-picker"
-  aria-haspopup="dialog"
-  [attr.aria-label]="'Repositories and branches: ' + summary()"
-  [title]="summary()"
-  [disabled]="disabled()"
-  #opener
-  (click)="open(opener)"
->
-  <svg class="gw-icon gw-icon--sm" lucideIcon="folders"></svg>
-  @if (started()) {
-    <span class="gw-truncate studio-picker-name">{{ project() }} ·</span>
-  }
-  <span>{{ plural(used().length, 'repo') }}</span
-  ><span class="gw-divider gw-divider--vertical"></span
-  ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-  ><span class="gw-truncate">{{ branch() }}</span>
-  @if (others()) {
-    <span class="gw-counter">+{{ others() }}</span>
-  }
-  <span class="studio-meta" [class.gw-fg-warning]="local()"
-    ><svg class="gw-icon gw-icon--sm" [lucideIcon]="local() ? 'folder-pen' : 'git-fork'"></svg
-    >{{ !local() ? 'Worktree' : local() === used().length ? 'Local' : local() + ' local' }}</span
-  ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
-</button>
+@if (!bare()) {
+  <button
+    type="button"
+    class="gw-btn gw-btn--ghost gw-btn--sm studio-run-picker"
+    aria-haspopup="dialog"
+    [attr.aria-label]="'Repositories and branches: ' + summary()"
+    [title]="summary()"
+    [disabled]="disabled()"
+    #opener
+    (click)="open(opener)"
+  >
+    <svg class="gw-icon gw-icon--sm" lucideIcon="folders"></svg>
+    @if (started()) {
+      <span class="gw-truncate studio-picker-name">{{ project() }} ·</span>
+    }
+    <span>{{ plural(used().length, 'repo') }}</span
+    ><span class="gw-divider gw-divider--vertical"></span
+    ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+    ><span class="gw-truncate">{{ branch() }}</span>
+    @if (others()) {
+      <span class="gw-counter">+{{ others() }}</span>
+    }
+    <span class="studio-meta" [class.gw-fg-warning]="local()"
+      ><svg class="gw-icon gw-icon--sm" [lucideIcon]="local() ? 'folder-pen' : 'git-fork'"></svg
+      >{{ !local() ? 'Worktree' : local() === used().length ? 'Local' : local() + ' local' }}</span
+    ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+  </button>
+}
 <dialog
   class="gw-dialog gw-dialog--lg"
   gwDialog

@@ -25,7 +25,32 @@ const views = {
     press: "Edit ticket",
     opens: "#issue-panel #ticket-properties .studio-property :enabled",
   },
-  // The remaining views need connected AI apps. In the first, the tracker never answers.
+  // The remaining views need connected AI apps.
+  "compose-ticket-populated": {
+    route: "tasks",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "New issue",
+    opens: "#ticket-request",
+  },
+  // An app writes the ticket from a message on the start page. The kit has a sample for each step.
+  "clarify-ticket-populated": {
+    route: "home",
+    query: "dialog=clarify-ticket",
+    ready: "#prompt",
+    ask: "Fix order sync timeouts",
+    project: "orders-service",
+    opens: "#ticket-answer",
+  },
+  "review-ticket-populated": {
+    route: "home",
+    query: "dialog=review-ticket",
+    ready: "#prompt",
+    ask: "Retry failed refund webhooks when the payment provider is unavailable. Stop after three retries and log the refund ID.",
+    project: "payments",
+    opens: "dialog[open] #ticket-properties .studio-property :enabled",
+  },
+  // The tracker never answers here.
   "ticket-loading-populated": {
     task: "PAY-311",
     tab: "issue",
@@ -70,7 +95,7 @@ const answers = {
   },
 };
 
-function snapshot({ usage: reports, answers }) {
+function snapshot({ usage: reports, answers, ask }) {
   const {
     issues,
     systems,
@@ -307,8 +332,25 @@ function snapshot({ usage: reports, answers }) {
         : [],
     ),
   ];
+  // What the kit's agent makes of the request. The app gets the criteria apart from the text.
+  const written = ask && window.gwStudioDraft.generate(ask);
+  const [text, criteria] = written
+    ? written.description.split("\nAcceptance criteria\n")
+    : [];
+  const open = ask && window.gwStudioDraft.clarify(ask);
+  const proposal = written && {
+    title: written.title,
+    type: written.type,
+    description: text,
+    criteria: (criteria ?? "")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.replace(/^- /, "")),
+    ...(open ? { question: open.question, options: open.suggestions } : {}),
+  };
   return {
     bindings,
+    proposal,
     rows,
     systems,
     sprints,
@@ -339,6 +381,7 @@ function snapshot({ usage: reports, answers }) {
 
 function install({
   bindings,
+  proposal,
   rows,
   state,
   systems,
@@ -347,6 +390,7 @@ function install({
   changes,
   connected,
   waiting,
+  launch,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -438,9 +482,8 @@ function install({
     // The settings of the last chat, which a first run on a task starts with.
     state.drafts.launch = {
       text: "",
-      project: "",
-      agent: "codex",
-      model: samples.codex[0],
+      ...launch,
+      model: samples[launch.agent][0],
       effort: "high",
       mode: "manual",
       ticket: "",
@@ -502,7 +545,7 @@ function install({
               connected: true,
               desktop: ids[i] !== "codex",
               runner: "1.0.0",
-              account: state.identity.name,
+              account: "Personal",
               models: samples[ids[i]],
               efforts: ["low", "medium", "high"],
               modelsCheckedAt: Date.now(),
@@ -526,6 +569,8 @@ function install({
       const issue = rows.find((i) => i.id === id);
       return { value: issue ? chosen(issue) : fields(id, scope) };
     },
+    "issue.draft": ok(proposal),
+    "issue.draft.cancel": ok(true),
     "issue.create": async ({ id, scope, title, description, sprint }) => {
       if (!bindings.some((b) => b.id === id && b.scopes.includes(scope)))
         return { error: "DENIED" };
@@ -622,9 +667,17 @@ export async function openPopulated(
       "#" +
       path(view.task),
   );
-  const data = await reference.evaluate(snapshot, { usage, answers });
+  const data = await reference.evaluate(snapshot, {
+    usage,
+    answers,
+    ask: view.ask,
+  });
   const waiting = route === "ticket-loading-populated";
-  await app.addInitScript(install, { ...data, connected, waiting });
+  const launch = {
+    project: view.project ?? "",
+    agent: view.route ? "claude-desktop" : "codex",
+  };
+  await app.addInitScript(install, { ...data, connected, waiting, launch });
   // The kit opens the first run of a task and the app the latest one.
   const ticket = "jira." + view.task;
   const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
@@ -633,6 +686,16 @@ export async function openPopulated(
   if (view.query === "browser=open") {
     await app.locator("#browser-toggle").click({ timeout: 5000 });
     await app.waitForSelector("#web-pane .studio-web-tab", { timeout: 5000 });
+  }
+  if (view.ask) {
+    await app.locator("#prompt").fill(view.ask);
+    await app.locator("#prompt").press("Enter");
+    await app.getByRole("button", { name: "Create ticket" }).click();
+    await Promise.all(
+      [reference, app].map((page) =>
+        page.waitForSelector(view.opens, { timeout: 5000 }),
+      ),
+    );
   }
   if (view.press) {
     await Promise.all(

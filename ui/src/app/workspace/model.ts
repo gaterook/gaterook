@@ -217,10 +217,13 @@ export function nextMatch(key: string, index: number, n: number) {
   if (!n) return 0;
   return key === 'Home' ? 0 : key === 'End' ? n - 1 : (index + (key === 'ArrowUp' ? -1 : 1) + n) % n;
 }
-export function createIntent(text: string) {
-  return /^(?:create (?:a )?(?:ticket|issue)|\u0441\u043e\u0437\u0434\u0430\u0439 (?:\u0442\u0438\u043a\u0435\u0442|\u0437\u0430\u0434\u0430\u0447\u0443))(?:\s|:|$)/iu.test(
-    text.trimStart(),
-  );
+/** What follows a request like "create a ticket" at the start of a message. Any other text gives nothing. */
+export function ticketCommand(text: string) {
+  const command =
+    /^(?:create\s+(?:an?\s+)?(?:ticket|issue)|\u0441\u043e\u0437\u0434\u0430(?:\u0439|\u0442\u044c)\s+(?:\u0442\u0438\u043a\u0435\u0442|\u0437\u0430\u0434\u0430\u0447\u0443))(?=$|[\s:,.!\u2013\u2014-])/iu;
+  const input = text.trim();
+  if (!command.test(input)) return undefined;
+  return input.replace(command, '').replace(/^\s*[:,.!\u2013\u2014-]?\s*/, '');
 }
 export function relevant(
   issue: { source: string; scope: string; key: string; title: string; labels?: string[] },

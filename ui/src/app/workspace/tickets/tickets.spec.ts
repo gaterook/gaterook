@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
 import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
-import { NewTicket } from './new-ticket';
+import { NewTicket, type TicketOrigin } from './new-ticket';
 import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
 
 const binding: Binding = {
@@ -39,6 +39,21 @@ const news: Issue = {
     { id: 5, name: 'Current', state: 'active', startDate: '2026-01-01', endDate: '2026-02-01' },
   ],
 };
+
+/** A ticket that the person writes without an AI app. */
+const byHand: TicketOrigin = {
+  purpose: 'repeat',
+  text: '',
+  files: [],
+  apps: [],
+  preferred: '',
+  sources: [],
+};
+function newTicket() {
+  const f = TestBed.createComponent(NewTicket);
+  f.componentRef.setInput('origin', byHand);
+  return f;
+}
 
 describe('Workspace task filters', () => {
   it('separates token counts from reported context and provider costs', () => {
@@ -421,7 +436,7 @@ describe('Direct tracker workflows', () => {
     });
     const create = vi.fn(async () => ({ error: 'DENIED' }));
     window.workspace!['issue.create'] = create;
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     const c = f.componentInstance;
     await c.store.refresh();
     f.detectChanges();
@@ -472,7 +487,7 @@ describe('Direct tracker workflows', () => {
   it('blocks duplicate create requests after an unknown outcome', async () => {
     const create = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
     window.workspace!['issue.create'] = create;
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
@@ -485,7 +500,7 @@ describe('Direct tracker workflows', () => {
   });
   it('preserves title and description when create fails', async () => {
     window.workspace!['issue.create'] = async () => ({ error: 'DENIED' });
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();
@@ -527,7 +542,7 @@ describe('Ticket writer', () => {
         },
       }),
     };
-    const f = TestBed.createComponent(NewTicket);
+    const f = newTicket();
     await f.componentInstance.store.refresh();
     f.detectChanges();
     await f.whenStable();

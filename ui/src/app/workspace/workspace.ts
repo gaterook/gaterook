@@ -21,7 +21,7 @@ import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
 import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
 import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
-import { NewTicket } from './tickets/new-ticket';
+import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
@@ -31,7 +31,7 @@ import { GraiConsole } from './grai-console';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
-import { RunRepos } from './run-repos';
+import { RunRepos, repositoriesOf } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import { RunUsage } from './run-usage';
@@ -40,11 +40,11 @@ import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
 import {
   blank,
-  createIntent,
   navigation,
   nextMatch,
   relevant,
   settings,
+  ticketCommand,
   type Agent,
   type Attachment,
   type Branches,
@@ -193,7 +193,10 @@ export class Workspace {
   choosing = false;
   history: string[] = [];
   panel = false;
-  editor = false;
+  /** The window for a new ticket, while it is open. */
+  creating?: TicketOrigin;
+  /** A message such as "create a ticket" opened that window. */
+  private commanded = false;
   thread?: Thread;
   /** The conversation could not be read and there is no earlier copy. */
   threadFailed = '';
@@ -285,7 +288,7 @@ export class Workspace {
         history.replaceState(null, '', '#' + (legacy || (this.state?.started ? 'home' : 'welcome')));
       }
       this.route();
-      if (new URLSearchParams(location.search).get('dialog') === 'new-issue') this.editor = true;
+      if (new URLSearchParams(location.search).get('dialog') === 'new-issue') this.newTicket();
     });
   }
   async attempt(fn: () => Promise<void>) {
@@ -1006,7 +1009,7 @@ export class Workspace {
     location.hash = path;
   }
   ticket(id: string) {
-    this.editor = false;
+    this.creating = undefined;
     this.go(TASK + encodeURIComponent(id));
   }
   openTab(tab: string) {
@@ -1024,7 +1027,7 @@ export class Workspace {
   route() {
     if (!this.state) return;
     this.close();
-    this.editor = false;
+    this.creating = undefined;
     this.panel = false;
     this.browserAsked = false;
     this.choosing = false;
@@ -1292,7 +1295,7 @@ export class Workspace {
   choose(path: string) {
     this.close();
     if (path === 'add') this.edit();
-    else if (path === 'create') this.editor = true;
+    else if (path === 'create') this.newTicket();
     else this.go(path);
   }
   paletteKey(e: KeyboardEvent) {
@@ -1445,28 +1448,8 @@ export class Workspace {
     if (!project || this.run) return Promise.resolve();
     const setup = this.setups.get(this.draftID);
     const kept = setup?.project === project.id ? setup.rows : [];
-    const own = project.folders.map((id) => ({ id, name: this.state?.folders[id] ?? '' }));
-    const extra = kept.filter((row) => row.extra && !project.folders.includes(row.id));
     const reading = this.attempt(async () => {
-      const lost: string[] = [];
-      const read = async ({ id, name }: { id: string; name: string }, added: boolean) => {
-        const row = kept.find((k) => k.id === id);
-        let repo: Branches;
-        try {
-          repo = await request<Branches>('repository.branches', { id });
-        } catch (e) {
-          if (!added) throw e;
-          lost.push(name);
-          return [];
-        }
-        // What the person chose stays while the folder still allows it.
-        const direct = !!row?.direct && !repo.dirty && row.base === repo.branch;
-        const base = row && repo.branches.includes(row.base) ? row.base : repo.branch;
-        return [{ id, name, repo, base, direct, included: row?.included ?? true, ...(added ? { extra: true } : {}) }];
-      };
-      const rows = (
-        await Promise.all([...own.map((f) => read(f, false)), ...extra.map((f) => read(f, true))])
-      ).flat();
+      const { rows, lost } = await repositoriesOf(project, this.state?.folders ?? {}, kept);
       if (this.branchEpoch !== epoch || this.selected?.id !== project.id) return;
       this.selections = rows;
       if (lost.length) throw Error(`${lost.join(', ')} could not be opened. This run goes on without it.`);
@@ -1612,15 +1595,60 @@ export class Workspace {
     void this.loadBranches();
     this.focus();
   }
-  created(id: string) {
-    this.editor = false;
-    if ((this.run && !this.run.ticket && !this.run.linked) || this.choosing) {
-      void this.attempt(async () => {
-        const i = await this.tickets.load(id);
-        this.selectIssue(i);
-        await this.tickets.refresh();
-      });
-    } else this.ticket(id);
+  /**
+   * Opens the window for a new ticket. A chat offers its first message, the launcher its unsent text. The other
+   * pages show neither, so there the person starts with an empty request.
+   */
+  newTicket(command?: string) {
+    const { run, page, draft } = this;
+    let purpose: TicketOrigin['purpose'] = 'open';
+    let text = '';
+    if (run && !run.ticket && !run.linked) {
+      purpose = 'link';
+      text = command || this.thread?.messages.find((m) => m.role === 'You')?.text || '';
+    } else if (!run && (page === 'home' || page === 'new')) {
+      purpose = this.choosing || command !== undefined ? 'start' : 'attach';
+      text = command ?? draft.text;
+    } else if (page === 'tasks' || page === 'project') purpose = 'repeat';
+    const separate = purpose === 'open' || purpose === 'repeat';
+    const project = page === 'project' ? this.id : separate ? '' : draft.project;
+    this.commanded = command !== undefined;
+    this.creating = {
+      purpose,
+      text,
+      files: separate ? [] : this.files.map((f) => f.name),
+      apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a) })),
+      preferred: this.app?.id ?? '',
+      sources: this.state?.projects.find((p) => p.id === project)?.sources ?? [],
+      setup: { project: draft.project, picked: this.chosen.has(this.draftID), rows: this.selections },
+    };
+  }
+  created({ issue, another, start }: CreatedTicket) {
+    const purpose = this.creating?.purpose;
+    if (this.page === 'project') this.assign(issue, this.id);
+    if (another) return;
+    this.creating = undefined;
+    if (start) void this.startOn(issue.id, start);
+    else if (purpose === 'attach' || purpose === 'link') {
+      // The words of a command are in the ticket now.
+      if (this.commanded) this.draft.text = '';
+      this.selectIssue(issue);
+    } else this.ticket(issue.id);
+  }
+  /** Starts the work on a new ticket. The message keeps the ticket, so a failed start never creates another one. */
+  private async startOn(ticket: string, { project, rows }: NonNullable<CreatedTicket['start']>) {
+    const id = this.draftID;
+    this.choosing = false;
+    Object.assign(this.draft, { ticket, project, text: '' });
+    this.chosen.add(id);
+    this.setups.set(id, { project, rows });
+    this.edited();
+    this.busy = true;
+    // The branch gets its name from the ticket.
+    await Promise.all([this.readTicket(ticket), this.loadBranches()]);
+    this.busy = false;
+    this.change.markForCheck();
+    if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
   }
   paste(e: ClipboardEvent) {
     if (this.run || this.draftID !== 'launch') return;
@@ -1688,15 +1716,16 @@ export class Workspace {
       this.error = 'Wait for this turn to finish before sending files.';
       return;
     }
-    if (!(r?.ticket || r?.linked || d.ticket || this.choosing) && createIntent(d.text)) {
+    const wanted = r?.ticket || r?.linked || d.ticket || this.choosing ? undefined : ticketCommand(d.text);
+    if (wanted !== undefined) {
+      this.newTicket(wanted);
+      // Closing the window leaves a way to send these words as they are.
       this.choosing = true;
-      this.editor = true;
       return;
     }
     if (!r && !d.ticket && !this.choosing && this.tickets.bindings().length) {
       this.choosing = true;
-      if (createIntent(d.text)) this.editor = true;
-      else setTimeout(() => document.getElementById('continue')?.focus());
+      setTimeout(() => document.getElementById('continue')?.focus());
       return;
     }
     if (!r && this.branches) {

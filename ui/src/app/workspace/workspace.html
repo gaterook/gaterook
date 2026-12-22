@@ -239,14 +239,16 @@
       >
     }
     <!-- The form of an open ticket uses the same ids. The dialog comes first, so its labels find its own fields. -->
-    @defer (when editor; prefetch on idle) {
-      @if (editor) {
+    @defer (when creating; prefetch on idle) {
+      @if (creating; as origin) {
         <gw-new-ticket
+          [origin]="origin"
+          [projects]="state?.projects ?? []"
+          [folders]="state?.folders ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
-          [description]="choosing ? draft.text : ''"
-          (dismiss)="editor = false"
-          (settings)="editor = false; go('settings')"
-          (openTicket)="created($event)"
+          (dismiss)="creating = undefined"
+          (settings)="creating = undefined; go('settings')"
+          (created)="created($event)"
         />
       }
     }
@@ -395,7 +397,7 @@
             [assignments]="s.assignments"
             [runs]="s.runs"
             (settings)="go('settings')"
-            (newTicket)="editor = true"
+            (newTicket)="newTicket()"
             (openTicket)="ticket($event)"
             (openRun)="go('chat/' + $event)"
           />
@@ -1218,7 +1220,7 @@
     [project]="run ? run.project : draft.project"
     [value]="run ? run.linked : draft.ticket"
     (picked)="selectIssue($event)"
-    (create)="close(); editor = true; choosing = !run"
+    (create)="close(); newTicket()"
   />
 </ng-template>
 <ng-template #access>
@@ -1272,7 +1274,7 @@
             ><svg lucideIcon="flask-conical" class="gw-icon gw-icon--sm"></svg>Suggest tests</button
           >
           @if (!r.linked) {
-            <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="editor = true"
+            <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="newTicket()"
               ><svg lucideIcon="square-plus" class="gw-icon gw-icon--sm"></svg>Create issue</button
             >
           }
@@ -1751,7 +1753,7 @@
         <div class="gw-toolbar studio-choice" id="launch-choice" role="group" aria-labelledby="choice-title">
           <span class="gw-text-h3" id="choice-title">Track this work?</span>
           <div class="gw-toolbar__end">
-            <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="editor = true"
+            <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="newTicket()"
               ><svg lucideIcon="square-plus" class="gw-icon gw-icon--sm"></svg>Create ticket</button
             >
             <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="open('Link a ticket')"

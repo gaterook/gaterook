@@ -1,9 +1,17 @@
-import { Component, computed, input, output, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  booleanAttribute,
+  computed,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
-import type { Branches, Checkout, Selection } from './model';
+import type { Branches, Checkout, Project, Selection } from './model';
 import { plural } from './run-view';
 
 interface Folder {
@@ -12,6 +20,44 @@ interface Folder {
 }
 /** The core takes no more in one run. */
 const MOST = 16;
+
+/**
+ * Reads the repositories of a project for a new run. What the person set up before stays while the folder still
+ * allows it. `lost` names the folders of that run alone that no longer open.
+ */
+export async function repositoriesOf(
+  project: Project,
+  names: Readonly<Record<string, string>>,
+  kept: readonly Selection[] = [],
+) {
+  const lost: string[] = [];
+  const own = project.folders.map((id) => ({ id, name: names[id] ?? '' }));
+  const extra = kept.filter((row) => row.extra && !project.folders.includes(row.id));
+  const read = async ({ id, name }: Folder, added: boolean): Promise<Selection[]> => {
+    const row = kept.find((k) => k.id === id);
+    let repo: Branches;
+    try {
+      repo = await request<Branches>('repository.branches', { id });
+    } catch (e) {
+      if (!added) throw e;
+      lost.push(name);
+      return [];
+    }
+    const direct = !!row?.direct && !repo.dirty && row.base === repo.branch;
+    const base = row && repo.branches.includes(row.base) ? row.base : repo.branch;
+    const included = row?.included ?? true;
+    return [{ id, name, repo, base, direct, included, ...(added ? { extra: true } : {}) }];
+  };
+  const rows = await Promise.all([
+    ...own.map((folder) => read(folder, false)),
+    ...extra.map((folder) => read(folder, true)),
+  ]);
+  return { rows: rows.flat(), lost };
+}
+
+/** How a run uses a repository, in one line. */
+export const placement = (r: Pick<Checkout, 'name' | 'base' | 'direct'>) =>
+  `${r.name} · ${r.base} · ${r.direct ? 'Local' : 'Worktree'}`;
 
 /** The repositories of a run with their branches, and the dialog that sets them before it starts. */
 @Component({
@@ -28,6 +74,8 @@ export class RunRepos {
   /** The repositories of a started run, which stay as they are. */
   readonly checkouts = input<readonly Checkout[]>();
   readonly disabled = input(false);
+  /** Only the dialog, which something else opens. */
+  readonly bare = input(false, { transform: booleanAttribute });
   readonly applied = output<Selection[]>();
 
   private readonly dialog = viewChild.required(GwDialog);
@@ -47,11 +95,7 @@ export class RunRepos {
   protected readonly used = computed<readonly Pick<Checkout, 'name' | 'base' | 'direct'>[]>(
     () => this.checkouts() ?? this.rows().filter((r) => r.included),
   );
-  protected readonly summary = computed(() =>
-    this.used()
-      .map((r) => `${r.name} · ${r.base} · ${r.direct ? 'Local' : 'Worktree'}`)
-      .join('\n'),
-  );
+  protected readonly summary = computed(() => this.used().map(placement).join('\n'));
   protected readonly branch = computed(
     () => this.checkouts()?.[0]?.branch || this.used()[0]?.base || '',
   );
