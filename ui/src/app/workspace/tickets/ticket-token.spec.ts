@@ -89,7 +89,7 @@ describe('Jira with an API token', () => {
     'example',
     ' Example.atlassian.net ',
     'https://example.atlassian.net/browse/WEB-12?filter=1',
-  ])('accepts %j as the site and keys in small letters', async (site) => {
+  ])('accepts %j as the site and then offers the projects of the account', async (site) => {
     const begin = vi.fn(async () => ({ value: [pending] }));
     window.workspace!['integration.begin'] = begin;
     const { fixture, component, card, button, dialog, fill } = await setup();
@@ -98,17 +98,19 @@ describe('Jira with an API token', () => {
     await fixture.whenStable();
     fill('Jira Cloud site', site);
     fill('Atlassian email', 'demo@example.com ');
-    fill('Project keys', 'web, app');
     fixture.detectChanges();
+    expect(dialog.textContent).not.toContain('Repositories');
     button(dialog, 'Enter token').click();
     await vi.waitFor(() => expect(component.mode).toBe('review'));
     expect(begin).toHaveBeenCalledExactlyOnceWith({
       provider: 'jira',
       host: 'example.atlassian.net',
-      scope: 'WEB, APP',
+      scope: '',
       email: 'demo@example.com',
     });
-    expect(component.selectedScopes).toEqual(['WEB', 'APP']);
+    fixture.detectChanges();
+    expect(dialog.querySelectorAll('[data-tracker-scope]')).toHaveLength(2);
+    expect(dialog.querySelectorAll(':checked')).toHaveLength(0);
   });
 
   it('explains the shared limit to a person who is signed in and takes over their projects', async () => {
@@ -125,7 +127,11 @@ describe('Jira with an API token', () => {
     component.dialog().close();
     button(jira, 'Use API token').click();
     expect(component.host).toBe('example.atlassian.net');
-    expect(component.scope).toBe('WEB, APP');
+    const token = { ...pending, scopes: ['APP', 'OPS', 'WEB'] };
+    window.workspace!['integration.begin'] = async () => ({ value: [signedIn, token] });
+    component.email = 'demo@example.com';
+    await component.confirm();
+    expect(component.selectedScopes).toEqual(['WEB', 'APP']);
   });
 
   it('shows a connected token without a word about the sign-in', async () => {
@@ -165,7 +171,7 @@ describe('Jira with an API token', () => {
 
   it.each([
     ['AUTH_REQUIRED', [], 'a token without scopes'],
-    ['DENIED', [], 'Check the site and the project keys.'],
+    ['DENIED', [], 'your account can open a project there'],
     ['DENIED', [signedIn], 'disconnect this one first'],
     ['UNAVAILABLE', [], 'Unavailable'],
   ] as const)('says what helps after %s', async (error, before, message) => {
@@ -173,7 +179,7 @@ describe('Jira with an API token', () => {
     window.workspace!['integration.begin'] = async () => ({ error });
     const { fixture, component, dialog } = await setup();
     component.open('jira', 'connect');
-    Object.assign(component, { host: 'example', email: 'demo@example.com', scope: 'WEB' });
+    Object.assign(component, { host: 'example', email: 'demo@example.com' });
     await component.confirm();
     fixture.detectChanges();
     expect(component.mode).toBe('connect');

@@ -73,6 +73,13 @@ type accountView struct {
 	Limited time.Time `json:"limited,omitzero"`
 }
 
+// Choices are the projects that an account can open.
+type Choices struct {
+	Scopes     []string          `json:"scopes"`
+	ScopeNames map[string]string `json:"scopeNames,omitempty"`
+	Truncated  bool              `json:"truncated,omitempty"`
+}
+
 type Issue struct {
 	ID          string    `json:"id"`
 	Revision    string    `json:"revision"`
@@ -286,15 +293,19 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			return Result{}, invalid
 		}
 		c.Binding = Binding{Account: Account{ID: rand.Text(), Provider: input.Provider, Method: "token", Host: input.Host, Pending: true}, Email: input.Email, Token: input.Token, Containers: map[string]string{}}
-		for part := range strings.SplitSeq(input.Scope, ",") {
-			scope := strings.TrimSpace(part)
-			if input.Provider == "github" {
-				scope = strings.ToLower(scope)
-			}
-			if !validScope(c.Provider, scope) || slices.Contains(c.Scopes, scope) || len(c.Scopes) >= 20 {
+		// A person names the repositories, but chooses from the projects that a Jira token opens.
+		if c.takesProjects() {
+			if input.Scope != "" {
 				return Result{}, invalid
 			}
-			c.Scopes = append(c.Scopes, scope)
+		} else {
+			for part := range strings.SplitSeq(input.Scope, ",") {
+				scope := strings.ToLower(strings.TrimSpace(part))
+				if !validScope(c.Provider, scope) || slices.Contains(c.Scopes, scope) || len(c.Scopes) >= 20 {
+					return Result{}, invalid
+				}
+				c.Scopes = append(c.Scopes, scope)
+			}
 		}
 		if err = c.verify(); err != nil {
 			return Result{}, err
@@ -304,14 +315,38 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 				return Result{}, denied
 			}
 		}
-		c.collectNames, c.ScopeNames = true, map[string]string{}
-		for _, scope := range c.Scopes {
-			if err = c.selectScope(scope, true); err != nil {
+		if c.takesProjects() {
+			if err = c.discoverScopes(maxChoices); err != nil {
 				return Result{}, err
+			}
+			if len(c.Scopes) == 0 {
+				return Result{}, denied
+			}
+		} else {
+			for _, scope := range c.Scopes {
+				if err = c.selectScope(scope, true); err != nil {
+					return Result{}, err
+				}
 			}
 		}
 		bindings = slices.DeleteFunc(slices.Clone(bindings), func(b Binding) bool { return b.Provider == c.Provider && b.Pending })
 		bindings = append(bindings, c.Binding)
+	case "integration.scopes":
+		if decode(raw, &key) != nil {
+			return Result{}, invalid
+		}
+		if !slices.ContainsFunc(bindings, func(b Binding) bool { return b.ID == key.ID && b.takesProjects() }) {
+			return Result{}, denied
+		}
+		if err = c.bind(key.ID, bindings); err != nil {
+			return Result{}, err
+		}
+		// These are choices only. Each selected one is checked when the person confirms it.
+		c.Scopes = []string{}
+		if err = c.discoverScopes(maxChoices); err != nil {
+			return Result{}, err
+		}
+		return Result{bindings, Choices{c.Scopes, c.ScopeNames, c.Truncated}}, nil
 	case "integration.result", "integration.disconnect":
 		if method == "integration.disconnect" {
 			if decode(raw, &key) != nil {
@@ -343,16 +378,23 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 				return Result{}, invalid
 			}
 			for i, s := range action.Scopes {
-				if !slices.Contains(c.Scopes, s) || slices.Contains(action.Scopes[:i], s) {
+				if !c.takesProjects() && !slices.Contains(c.Scopes, s) || slices.Contains(action.Scopes[:i], s) {
 					return Result{}, denied
 				}
 			}
 			if err = c.verify(); err != nil {
 				return Result{}, err
 			}
+			reviewed := c.Binding
+			c.Scopes, c.Containers = action.Scopes, map[string]string{}
 			c.collectNames, c.ScopeNames = true, map[string]string{}
 			for _, s := range action.Scopes {
-				if err = c.selectScope(s, false); err != nil {
+				// A project that was in the list must still be the same one.
+				listed := slices.Contains(reviewed.Scopes, s)
+				if listed {
+					c.Containers[s] = reviewed.Containers[s]
+				}
+				if err = c.selectScope(s, !listed); err != nil {
 					return Result{}, err
 				}
 			}
@@ -367,12 +409,6 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 					c.Account.ID = b.ID
 				}
 			}
-			c.Scopes = action.Scopes
-			selected := make(map[string]string, len(action.Scopes))
-			for _, s := range action.Scopes {
-				selected[s] = c.Containers[s]
-			}
-			c.Containers = selected
 			c.Truncated = false
 			c.Pending = false
 			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider && !b.Imported })
@@ -484,6 +520,12 @@ func (b Binding) reviewCurrent() bool {
 	age := time.Since(b.Checked)
 	return (!b.Pending || age >= 0 && age <= 5*time.Minute) &&
 		(b.ExpiresAt.IsZero() || time.Now().Before(b.ExpiresAt))
+}
+
+// takesProjects reports whether a person can choose any project of the account. A Jira token lists its projects
+// at any time. Every other account keeps to what the person reviewed when they connected it.
+func (b Binding) takesProjects() bool {
+	return b.Provider == "jira" && b.Method == "token" && !b.Imported
 }
 
 func validScope(provider, s string) bool {

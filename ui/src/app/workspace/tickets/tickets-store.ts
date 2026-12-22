@@ -37,6 +37,8 @@ export interface Binding {
   /** When the ticket system accepts requests again, as long as it refuses them. */
   limited?: string;
 }
+/** The projects that an account can open. */
+export type Projects = Pick<Binding, 'scopes' | 'scopeNames' | 'truncated'>;
 /** An account as its ticket system writes it. */
 export const accountName = ({ provider, account }: Pick<Binding, 'provider' | 'account'>) =>
   provider === 'github' ? '@' + account.replace(/^@/, '') : account;
@@ -338,6 +340,11 @@ export class TicketsStore {
     this.error.set('');
     this.accept(bindings);
     if (method !== 'integration.begin') void this.renew();
+  }
+
+  /** What a connected Jira account with a token can choose from. */
+  projects(id: string) {
+    return request<Projects>('integration.scopes', { id });
   }
 
   /** Reads the loaded lists again from their start. */
