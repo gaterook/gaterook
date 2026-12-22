@@ -47,11 +47,12 @@ describe('Task list continuation', () => {
     delete window.workspace;
   });
 
-  it('loads one batch from the selected source and keeps the first copy of each issue', async () => {
+  it('loads one batch from the selected source and keeps the latest version of each issue', async () => {
     const other = { ...jira, id: 'other', host: 'other.atlassian.net' };
     window.workspace!['integration.status'] = async () => ({ value: [jira, other] });
     list.mockResolvedValueOnce(page([], 'other-next'));
-    list.mockResolvedValueOnce(page([{ ...first, title: 'Older' }, second]));
+    const older = { ...first, title: 'Older', revision: '2025-12-31T00:00:00Z' };
+    list.mockResolvedValueOnce(page([older, second]));
     await store.refresh();
     expect(store.more()).toEqual([jira, other]);
     expect(store.warnings()).toEqual([]);
@@ -98,20 +99,20 @@ describe('Task list continuation', () => {
     expect(store.more()).toEqual([]);
   });
 
-  it('coalesces clicks and refreshes both batches after a concurrent edit', async () => {
+  it('coalesces clicks and asks only for the changes after a concurrent edit', async () => {
     await store.refresh();
-    const updated = { ...second, title: 'Edited' };
-    list.mockResolvedValueOnce(page([second]));
-    list.mockResolvedValueOnce(page([first], 'new'));
+    const updated = { ...second, title: 'Edited', revision: '2026-01-02T00:00:00Z' };
+    list.mockResolvedValueOnce(page([second], 'later'));
     list.mockResolvedValueOnce(page([updated]));
     const more = store.loadMore(jira.id);
     await store.loadMore(jira.id);
     store.changed();
     await more;
     await vi.waitFor(() => expect(store.busy()).toBe(false));
-    expect(list).toHaveBeenCalledTimes(4);
-    expect(list).toHaveBeenLastCalledWith({ id: 'j', cursor: 'new' });
-    expect(store.issues()).toEqual([first, updated]);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenLastCalledWith({ id: 'j', since: expect.any(String) });
+    expect(store.issues()).toEqual([updated, first]);
+    expect(store.more()).toEqual([jira]);
   });
 
   it('never sends a cursor or retains results after a scope change', async () => {
@@ -126,11 +127,14 @@ describe('Task list continuation', () => {
     expect(store.more()).toEqual([]);
   });
 
-  it('keeps a recent batch on a brief outage and drops all pages on denial', async () => {
+  it('keeps a batch on an outage of any length and drops all pages on denial', async () => {
     await store.refresh();
-    list.mockResolvedValueOnce({ error: 'RATE_LIMITED' });
+    list.mockResolvedValueOnce({ error: 'UNAVAILABLE' });
+    vi.setSystemTime(Date.now() + 60 * 60_000);
     await store.loadMore(jira.id);
+    vi.useRealTimers();
     expect(store.issues()).toEqual([first]);
+    expect(store.more()).toEqual([jira]);
     expect(store.warnings()).toHaveLength(1);
     list.mockResolvedValueOnce({ error: 'DENIED' });
     await store.loadMore(jira.id);
@@ -139,14 +143,33 @@ describe('Task list continuation', () => {
     expect(store.visible(first)).toBe(false);
   });
 
-  it('restarts at the head on retry after an expired cursor', async () => {
+  it('starts again from the head by itself when the place of the next batch is lost', async () => {
     await store.refresh();
     list.mockResolvedValueOnce({ error: 'STALE' });
+    list.mockResolvedValueOnce(page([first], 'fresh'));
+    list.mockResolvedValueOnce(page([second], 'last'));
     await store.loadMore(jira.id);
-    expect(store.more()).toEqual([]);
-    expect(store.warnings()).toHaveLength(1);
-    list.mockResolvedValueOnce(page([second], 'fresh'));
-    await store.refresh(jira.id);
+    expect(list.mock.calls.slice(1).map(([input]) => input)).toEqual([
+      { id: 'j', cursor: 'next' },
+      { id: 'j' },
+      { id: 'j', cursor: 'fresh' },
+    ]);
+    expect(store.issues()).toEqual([first, second]);
+    expect(store.warnings()).toEqual([]);
+    list.mockResolvedValueOnce(page([]));
+    await store.loadMore(jira.id);
+    expect(list).toHaveBeenLastCalledWith({ id: 'j', cursor: 'last' });
+  });
+
+  it('gives up after a second lost place, keeps the list and offers another try', async () => {
+    await store.refresh();
+    list.mockResolvedValue({ error: 'STALE' });
+    await store.loadMore(jira.id);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(store.issues()).toEqual([first]);
+    expect(store.warnings()[0].error).toContain('changed');
+    list.mockResolvedValue(page([second]));
+    await store.retry(jira.id);
     expect(list).toHaveBeenLastCalledWith({ id: 'j' });
     expect(store.issues()).toEqual([second]);
     expect(store.warnings()).toEqual([]);

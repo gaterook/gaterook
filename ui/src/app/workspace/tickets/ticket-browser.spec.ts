@@ -26,8 +26,10 @@ const jira: Binding = {
   pending: true,
 };
 
-async function setup(compact = false) {
+async function setup(compact = false, signIns: Binding['provider'][] = ['jira', 'github']) {
   const fixture = TestBed.createComponent(TicketSettings);
+  // The browser sign-in to Jira is kept, but not offered.
+  fixture.componentInstance.signIns = signIns;
   fixture.componentRef.setInput('browserAuth', true);
   fixture.componentRef.setInput('compact', compact);
   await fixture.componentInstance.store.refresh();

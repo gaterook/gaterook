@@ -63,6 +63,13 @@ type Result struct {
 	View     any
 }
 
+// accountView is an account with what this process knows about it for now.
+type accountView struct {
+	Account
+	// Limited is when the provider accepts requests again.
+	Limited time.Time `json:"limited,omitzero"`
+}
+
 type Issue struct {
 	ID          string    `json:"id"`
 	Revision    string    `json:"revision"`
@@ -168,6 +175,10 @@ type client struct {
 	scope, container, issueID, issueNumber string
 	// How the selected GitHub repository merges a pull request.
 	mergeMethod string
+	memory      *memory
+	// A client that only reads can rely on a recent check of the same grant.
+	readOnly bool
+	grant    string
 }
 
 func Mutates(method string) bool {
@@ -182,11 +193,14 @@ func Mutates(method string) bool {
 var direct = &http.Transport{MaxConnsPerHost: 4, IdleConnTimeout: time.Minute, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second}
 
 func Execute(ctx context.Context, method string, input json.RawMessage, bindings []Binding) (Result, error) {
-	return (&client{ctx: ctx, transport: direct}).execute(method, input, bindings)
+	c := live(ctx)
+	c.readOnly = !Mutates(method)
+	return c.execute(method, input, bindings)
 }
 
 func Read(ctx context.Context, bindings []Binding, id string) (Issue, error) {
-	c := client{ctx: ctx, transport: direct}
+	c := live(ctx)
+	c.readOnly = true
 	if err := c.resolve(id, bindings); err != nil {
 		return Issue{}, err
 	}
@@ -360,12 +374,22 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			bindings = append(bindings, c.Binding)
 		}
 	case "issue.list":
-		var list struct{ ID, Cursor string }
-		if decode(raw, &list) != nil || len(list.Cursor) > 64 {
+		var list struct{ ID, Cursor, Since string }
+		if decode(raw, &list) != nil || len(list.Cursor) > 64 || list.Cursor != "" && list.Since != "" {
 			return Result{}, invalid
+		}
+		var since time.Time
+		if list.Since != "" {
+			if since, err = time.Parse(time.RFC3339, list.Since); err != nil {
+				return Result{}, invalid
+			}
 		}
 		if err = c.bind(list.ID, bindings); err != nil {
 			return Result{}, err
+		}
+		if list.Since != "" {
+			view, e := c.changes(since)
+			return Result{bindings, view}, e
 		}
 		view, e := c.list(list.Cursor)
 		return Result{bindings, view}, e
@@ -442,10 +466,10 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 	if err != nil {
 		return Result{}, err
 	}
-	views := make([]Account, 0, len(bindings))
+	views := make([]accountView, 0, len(bindings))
 	for _, b := range bindings {
 		if !b.Pending || b.reviewCurrent() {
-			views = append(views, b.Account)
+			views = append(views, accountView{b.Account, c.memory.pausedUntil(b)})
 		}
 	}
 	return Result{bindings, views}, nil
@@ -464,12 +488,16 @@ func validScope(provider, s string) bool {
 func (c *client) bind(id string, bindings []Binding) error {
 	for _, b := range bindings {
 		if b.ID == id && !b.Pending && b.Principal != "" {
-			c.Binding = b
+			c.Binding, c.grant = b, b.fingerprint()
+			if c.readOnly && c.memory.trusts(c.grant, "") {
+				return nil
+			}
 			if err := c.verify(); err != nil {
 				return err
 			}
 			// A read rechecks identity but does not replace the stored grant.
 			c.Checked = b.Checked
+			c.memory.trust(c.grant, "")
 			return nil
 		}
 	}
@@ -513,6 +541,12 @@ func (c *client) resolve(id string, bindings []Binding) error {
 func (c *client) call(method, path string, in, out any) error {
 	if c.ctx.Err() != nil {
 		return errors.New("CANCELLED")
+	}
+	if method != http.MethodGet && c.readOnly {
+		return denied
+	}
+	if !c.memory.pausedUntil(c.Binding).IsZero() {
+		return rateLimited
 	}
 	var body io.Reader
 	if in != nil {
@@ -572,13 +606,24 @@ func (c *client) call(method, path string, in, out any) error {
 		return failure
 	}
 	defer res.Body.Close()
-	switch res.StatusCode {
-	case 401:
+	if wait, limited := refusal(c.Provider, res); limited {
+		// Jira also limits the changes of a single ticket. That says nothing about the other requests.
+		if method == http.MethodGet {
+			c.memory.pause(c.Binding, wait)
+		}
+		return rateLimited
+	}
+	// A change is read back, so what became of it does not depend on this.
+	if res.StatusCode == http.StatusUnauthorized || method == http.MethodGet && stranger(res) {
+		c.memory.distrust(c.grant)
 		if c.Method == "signin" {
 			return denied
 		}
 		return errors.New("AUTH_REQUIRED")
+	}
+	switch res.StatusCode {
 	case 301, 302, 303, 307, 308, 403, 404, 410:
+		c.memory.distrust(c.grant)
 		return denied
 	case 409, 412:
 		return stale
@@ -586,8 +631,6 @@ func (c *client) call(method, path string, in, out any) error {
 		return invalid
 	case 405:
 		return refused
-	case 429:
-		return rateLimited
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return failure
@@ -600,6 +643,15 @@ func (c *client) call(method, path string, in, out any) error {
 		return failure
 	}
 	return nil
+}
+
+// stranger reports whether Jira answered as to somebody who is not signed in.
+// It does that when it does not accept a token any more: a search succeeds and
+// finds nothing, and a ticket does not exist. Only this header tells the truth.
+func stranger(res *http.Response) bool {
+	return slices.ContainsFunc(res.Header.Values("X-Seraph-LoginReason"), func(reason string) bool {
+		return strings.Contains(reason, "AUTHENTICATED_FAILED") || strings.Contains(reason, "AUTHENTICATION_DENIED")
+	})
 }
 
 func (c *client) verify() error {
@@ -671,6 +723,10 @@ func (c *client) selectScope(scope string, initial bool) error {
 	if !validScope(c.Provider, scope) || !slices.Contains(c.Scopes, scope) {
 		return denied
 	}
+	if c.readOnly && !initial && c.memory.trusts(c.grant, scope) {
+		c.scope, c.container, c.mergeMethod = scope, c.Containers[scope], ""
+		return nil
+	}
 	path := "/repos/" + scope
 	if c.Provider == "jira" {
 		path = "/rest/api/3/project/" + scope
@@ -696,6 +752,7 @@ func (c *client) selectScope(scope string, initial bool) error {
 	} else if c.Containers[scope] != id {
 		return denied
 	}
+	c.memory.trust(c.grant, scope)
 	if c.collectNames && c.Provider == "jira" && c.safeLabel(target.Name) {
 		// A display label must never participate in authorization or request paths.
 		c.ScopeNames[scope] = target.Name

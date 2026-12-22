@@ -211,7 +211,7 @@ func TestRefreshRotatesOnlyVerifiedActiveJira(t *testing.T) {
 				t.Fatal("unexpected rotation destination")
 				return nil, nil
 			})
-			changed, err := refresh(ctx, list, "verified.14.20.32", rt)
+			changed, err := refresh(ctx, list, "verified.14.20.32", rt, nil)
 			if post != 1 {
 				t.Fatal("rotation not single-use")
 			}
@@ -229,12 +229,12 @@ func TestRefreshRotatesOnlyVerifiedActiveJira(t *testing.T) {
 					list[0].Pending || time.Until(list[0].ExpiresAt) < 50*time.Minute {
 					t.Fatal("rotation not verified", err)
 				}
-				if changed, err := refresh(ctx, list, "verified", rt); changed || err != nil || post != 1 {
+				if changed, err := refresh(ctx, list, "verified", rt, nil); changed || err != nil || post != 1 {
 					t.Fatal("fresh credential rotated again")
 				}
 			} else if err == nil || list[0].Token != "" || list[0].RefreshToken != "" || list[0].Principal != "owner:42" {
 				t.Fatal("unverified credential reused")
-			} else if _, err := refresh(t.Context(), list, "verified", rt); err == nil || post != 1 {
+			} else if _, err := refresh(t.Context(), list, "verified", rt, nil); err == nil || post != 1 {
 				t.Fatal("attempted to replay a retired refresh token")
 			}
 		})
@@ -248,7 +248,7 @@ func TestPendingLimitsAndInvalidRecipients(t *testing.T) {
 	})
 	b := jiraRotationBinding()
 	list := []Binding{b}
-	if changed, err := refresh(t.Context(), list, "verified.19.2.3", never); changed || err != denied {
+	if changed, err := refresh(t.Context(), list, "verified.19.2.3", never, nil); changed || err != denied {
 		t.Fatal("refresh on unapproved project")
 	}
 	b.Pending = true
@@ -258,7 +258,7 @@ func TestPendingLimitsAndInvalidRecipients(t *testing.T) {
 		t.Fatal("stale proposal accepted")
 	}
 	b.Checked = time.Now()
-	if changed, err := refresh(t.Context(), []Binding{b}, b.ID, never); changed || err != nil {
+	if changed, err := refresh(t.Context(), []Binding{b}, b.ID, never, nil); changed || err != nil {
 		t.Fatal("pending token may not rotate")
 	}
 	for i := range 21 {

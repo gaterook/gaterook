@@ -279,7 +279,7 @@
             <ng-container *ngTemplateOutlet="problem" />
           }
           @if (draft.issue; as edit) {
-            @if (failed()) {
+            @if (failed() || limit()) {
               <ng-container *ngTemplateOutlet="retry" />
             }
             @defer (on immediate) {
@@ -296,7 +296,7 @@
             <div class="studio-issue-content">
               <div class="studio-brief gw-stack gw-stack--sm">
                 <h2 class="gw-text-h2">Description</h2>
-                @if (failed()) {
+                @if (failed() || limit()) {
                   <ng-container *ngTemplateOutlet="retry" />
                 }
                 @if (issue()) {
@@ -451,7 +451,7 @@
           @if (gone()) {
             <ng-container *ngTemplateOutlet="lost" />
           } @else {
-            @if (failed()) {
+            @if (failed() || limit()) {
               <ng-container *ngTemplateOutlet="retry" />
             }
             @if (issue() || loading()) {
@@ -545,6 +545,27 @@
   </div>
 </ng-template>
 <ng-template #retry>
+  @if (limit(); as text) {
+    <div class="gw-alert gw-alert--info" role="status" id="ticket-limit">
+      <svg class="gw-icon gw-alert__icon" lucideIcon="clock"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ text }}</p>
+        <p class="gw-alert__body">
+          {{ key() || 'The task' }} then loads by itself. Runs and their messages are still here.
+          {{ shared() }}
+        </p>
+        @if (shared()) {
+          <div class="gw-alert__actions">
+            <a class="gw-btn gw-btn--sm" href="#settings">Use an API token</a>
+          </div>
+        }
+      </div>
+    </div>
+  } @else {
+    <ng-container *ngTemplateOutlet="failure" />
+  }
+</ng-template>
+<ng-template #failure>
   <div class="gw-alert gw-alert--danger" role="alert">
     <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
     <div class="gw-alert__content">
@@ -569,9 +590,13 @@
         <p class="gw-alert__body">Runs and their messages are still here.</p>
       }
       <div class="gw-alert__actions">
-        <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
-        </button>
+        @if (refused()) {
+          <a class="gw-btn gw-btn--sm" href="#settings">Replace token</a>
+        } @else {
+          <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
+          </button>
+        }
       </div>
     </div>
   </div>
