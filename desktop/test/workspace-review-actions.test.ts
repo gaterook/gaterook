@@ -6,13 +6,17 @@ import {
   confirmMerge,
   confirmNewPull,
   confirmPull,
+  confirmRepositories,
   confirmSettings,
+  latest,
   type KnownRun,
 } from '../src/workspace/review-actions.ts';
 
 const run: KnownRun = {
   id: 'run-1',
   title: 'ORD-482 · Fix failing order sync',
+  mode: 'manual',
+  revision: 4,
   checkouts: [{ id: 'orders', name: 'orders-service', base: 'main', branch: 'update/run-1', direct: false }],
 };
 const pull = {
@@ -49,6 +53,45 @@ test('the page can ask for the pull request of a run', () => {
     assert(rendererMethods.includes(method));
 });
 
+test('a question describes a run as the core had it last', async () => {
+  const other = { ...run, id: 'run-2', revision: 1 };
+  const changed = { ...run, revision: 5, checkouts: [{ ...run.checkouts![0]!, direct: true }] };
+  // A snapshot from before the change can arrive after it.
+  let runs = latest(new Map([[run.id, changed]]), [run, other]);
+  assert.deepEqual(
+    [...runs],
+    [
+      [run.id, changed],
+      [other.id, other],
+    ],
+  );
+  const { dialogs, confirm } = setup();
+  await confirmSettings(confirm, { id: run.id, revision: 4, mode: 'auto' }, runs);
+  assert.match(dialogs[0]!.detail!, /\nOriginal folder: "orders-service"/);
+  runs = latest(runs, [{ ...run, revision: 6 }]);
+  assert.deepEqual([...runs.keys()], [run.id]);
+  await confirmSettings(confirm, { id: run.id, revision: 6, mode: 'auto' }, runs);
+  assert.doesNotMatch(dialogs[1]!.detail!, /Original folder/);
+});
+
+test('a revision that the question would not describe is refused without a question', async () => {
+  const checkouts = [{ id: 'docs', base: 'main', head: 'a', direct: true }];
+  for (const [revision, code] of [
+    [5, /STALE/],
+    [Infinity, /STALE/],
+    [undefined, /INVALID_INPUT/],
+    ['4', /INVALID_INPUT/],
+  ] as const) {
+    const { dialogs, confirm } = setup();
+    await assert.rejects(confirmSettings(confirm, { id: run.id, revision, mode: 'auto' }, known), code);
+    await assert.rejects(
+      confirmRepositories(confirm, { id: run.id, revision, checkouts }, known, async () => '/docs'),
+      code,
+    );
+    assert.equal(dialogs.length, 0);
+  }
+});
+
 test('only automatic edits of a known run need consent, and no spelling goes around it', async () => {
   const direct = { ...run, id: 'run-2', checkouts: [{ ...run.checkouts![0]!, direct: true }] };
   const runs = new Map([
@@ -58,7 +101,7 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
   const { dialogs, confirm } = setup();
   await confirmSettings(
     confirm,
-    { id: 'run-1', agent: 'cursor', model: '', effort: '', fast: true, ultra: false },
+    { id: 'run-1', revision: 3, agent: 'cursor', model: '', effort: '', fast: true, ultra: false },
     runs,
   );
   await confirmSettings(confirm, { id: 'run-1', revision: 3, mode: 'manual' }, runs);
@@ -75,18 +118,82 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
     [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
     [['Cancel', 'Allow edits'], 0, 0],
   );
-  await assert.rejects(confirmSettings(setup(0).confirm, { id: 'run-1', mode: 'auto' }, runs), /CANCELLED/);
+  await assert.rejects(
+    confirmSettings(setup(0).confirm, { id: 'run-1', revision: 3, mode: 'auto' }, runs),
+    /CANCELLED/,
+  );
   for (const input of [
     { id: 'run-3', mode: 'auto' },
     { id: 'run-1', Mode: 'auto' },
     { id: 'run-1', mode: 'manual', MODE: 'auto' },
+    { id: 'run-1', mode: 'manual', Revision: 9 },
     { id: 'run-1', mode: 'Auto' },
     { id: 'run-1', mode: 'bypass' },
     { id: 'run-1', mode: ['auto'] },
   ]) {
     const asked = setup();
-    await assert.rejects(confirmSettings(asked.confirm, input, runs), /INVALID_INPUT/);
+    await assert.rejects(confirmSettings(asked.confirm, { revision: 3, ...input }, runs), /INVALID_INPUT/);
     assert.equal(asked.dialogs.length, 0);
+  }
+});
+
+test('only an original folder that a run does not have yet needs consent', async () => {
+  const direct = { ...run, id: 'run-2', mode: 'auto', checkouts: [{ ...run.checkouts![0]!, direct: true }] };
+  const runs = new Map([
+    [run.id, run],
+    [direct.id, direct],
+  ]);
+  const row = (id: string, direct = false) => ({ id, base: 'main', head: 'a'.repeat(40), direct });
+  const path = async (id: string) => '/example/' + id;
+  const change = (id: string, checkouts: unknown, more: object = {}, answer = 1) => {
+    const asked = setup(answer);
+    const input = { id, revision: 4, checkouts, ...more };
+    return { ...asked, sent: confirmRepositories(asked.confirm, input, runs, path) };
+  };
+
+  const worktrees = change('run-1', [row('orders'), { ...row('docs'), Direct: true, path: '/' }]);
+  assert.deepEqual(await worktrees.sent, {
+    id: 'run-1',
+    revision: 4,
+    checkouts: [row('orders'), row('docs')],
+    confirmed: [],
+  });
+  assert.deepEqual((await change('run-2', [row('orders', true), row('docs')]).sent).confirmed, []);
+  assert.equal(worktrees.dialogs.length, 0);
+
+  const { sent, dialogs } = change('run-1', [row('orders'), row('docs', true), row('site', true)]);
+  assert.deepEqual((await sent).confirmed, ['docs', 'site']);
+  assert.equal(dialogs[0]!.message, 'Allow direct edits in the original folders?');
+  assert.equal(
+    dialogs[0]!.detail,
+    '"/example/docs" · "main"\n"/example/site" · "main"\nEach edit requires your approval.',
+  );
+  assert.deepEqual(
+    [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
+    [['Cancel', 'Allow edits'], 0, 0],
+  );
+  const automatic = change('run-2', [row('orders', true), row('docs', true)]);
+  assert.deepEqual((await automatic.sent).confirmed, ['docs']);
+  assert.equal(
+    automatic.dialogs[0]!.detail,
+    '"/example/docs" · "main"\nThe agent can edit text without asking again during this run.',
+  );
+  await assert.rejects(change('run-1', [row('orders'), row('docs', true)], {}, 0).sent, /CANCELLED/);
+
+  for (const [id, checkouts, more] of [
+    ['run-3', [row('orders')]],
+    ['run-1', [row('orders'), row('docs', true)], { confirmed: ['docs'] }],
+    ['run-1', [row('orders')], { Checkouts: [row('orders'), row('docs', true)] }],
+    ['run-1', undefined],
+    ['run-1', { length: 1 }],
+    ['run-1', [null]],
+    ['run-1', [{ ...row('docs'), direct: 'true' }]],
+    ['run-1', [{ id: 'docs', base: 'main', head: 'a', Direct: true }]],
+    ['run-1', Array.from({ length: 17 }, (_, i) => row('folder-' + i))],
+  ] as const) {
+    const refused = change(id, checkouts, more);
+    await assert.rejects(refused.sent, /INVALID_INPUT/);
+    assert.equal(refused.dialogs.length, 0);
   }
 });
 

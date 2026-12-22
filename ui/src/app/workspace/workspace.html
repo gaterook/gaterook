@@ -1722,7 +1722,14 @@
       @if (run; as r) {
         <div class="gw-toolbar__start gw-fg-muted gw-text-caption">
           @if (r.checkouts?.length) {
-            <gw-run-repos [project]="projectName" [checkouts]="r.checkouts" />
+            <gw-run-repos
+              [project]="projectName"
+              [run]="r"
+              [defaults]="projectFolders"
+              [folders]="state?.folders ?? {}"
+              [save]="saveRepos"
+              [report]="showProblem"
+            />
           } @else {
             {{ projectName || 'No project' }}
           }

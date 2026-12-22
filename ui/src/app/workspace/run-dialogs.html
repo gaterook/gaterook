@@ -88,45 +88,49 @@
           }
         }
         @case ('merge') {
-          @if (commonHead(); as head) {
-            <p class="studio-meta gw-text-code-sm gw-wrap-anywhere">
-              <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ head }}
+          @if (incomplete()) {
+            Restore the changed repositories in Manage repos before merging.
+          } @else {
+            @if (commonHead(); as head) {
+              <p class="studio-meta gw-text-code-sm gw-wrap-anywhere">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ head }}
+              </p>
+            }
+            <div id="merge-targets" class="gw-stack">
+              @for (repo of destinations(); track repo.id) {
+                <div class="studio-merge-row">
+                  <div class="gw-card__heading">
+                    <span class="studio-meta gw-text-h3"
+                      ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                      >{{ repo.name }}</span
+                    >
+                    @if (!commonHead()) {
+                      <span class="studio-meta gw-text-code-sm gw-wrap-anywhere"
+                        ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+                        >{{ repo.branch }}</span
+                      >
+                    }
+                    <span class="gw-mono gw-text-caption gw-fg-muted">{{
+                      repo.head.slice(0, 12)
+                    }}</span>
+                  </div>
+                  <gw-branch-menu
+                    kind="merge"
+                    [index]="$index"
+                    [repository]="repo.name"
+                    [branches]="repo.options"
+                    [value]="repo.target"
+                    [disabled]="busy()"
+                    (picked)="send(repo.id, $event)"
+                  />
+                </div>
+              }
+            </div>
+            <ng-container *ngTemplateOutlet="commit" />
+            <p class="gw-text-small gw-fg-muted" id="merge-note">
+              Local merge only. No push or pull request.
             </p>
           }
-          <div id="merge-targets" class="gw-stack">
-            @for (repo of destinations(); track repo.id) {
-              <div class="studio-merge-row">
-                <div class="gw-card__heading">
-                  <span class="studio-meta gw-text-h3"
-                    ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
-                    >{{ repo.name }}</span
-                  >
-                  @if (!commonHead()) {
-                    <span class="studio-meta gw-text-code-sm gw-wrap-anywhere"
-                      ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-                      >{{ repo.branch }}</span
-                    >
-                  }
-                  <span class="gw-mono gw-text-caption gw-fg-muted">{{
-                    repo.head.slice(0, 12)
-                  }}</span>
-                </div>
-                <gw-branch-menu
-                  kind="merge"
-                  [index]="$index"
-                  [repository]="repo.name"
-                  [branches]="repo.options"
-                  [value]="repo.target"
-                  [disabled]="busy()"
-                  (picked)="send(repo.id, $event)"
-                />
-              </div>
-            }
-          </div>
-          <ng-container *ngTemplateOutlet="commit" />
-          <p class="gw-text-small gw-fg-muted" id="merge-note">
-            Local merge only. No push or pull request.
-          </p>
         }
         @case ('pull') {
           <fieldset class="gw-field">

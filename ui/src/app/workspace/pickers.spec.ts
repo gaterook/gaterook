@@ -2,8 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BranchMenu } from './branch-menu';
 import { workspaceIcons } from './icons';
-import type { Project, Selection } from './model';
-import { RunRepos } from './run-repos';
+import type { Branches, Checkout, Project, Run, Selection } from './model';
+import { RunRepos, type SaveRepos } from './run-repos';
 import { TaskPicker, issueIn, issueURL } from './task-picker';
 import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 
@@ -73,7 +73,7 @@ describe('RunRepos', () => {
       await settled();
     };
     const component = fixture.componentInstance;
-    return { host, get, act, open, applied, names, offered, settled, add, component };
+    return { fixture, host, get, act, open, applied, names, offered, settled, add, component };
   }
   const apply = '.gw-dialog__footer .gw-btn--primary';
   const refused = (code: string) => async () => ({ error: code });
@@ -214,7 +214,7 @@ describe('RunRepos', () => {
     expect(problem()).toBe('This folder is already included.');
     expect(get('#repo-choose').getAttribute('aria-invalid')).toBe('true');
     await add('gone');
-    expect(problem()).toContain('Could not open this folder as a Git repository.');
+    expect(problem()).toContain('Could not open gone as a Git repository.');
     window.workspace['repository.pick'] = refused('CANCELLED');
     get('#repo-choose').click();
     await settled();
@@ -269,19 +269,270 @@ describe('RunRepos', () => {
     expect(names()).toHaveLength(16);
   });
 
-  it('shows the repositories of a started run without a way to change them', async () => {
-    const checkout = { id: 'api', name: 'api', base: 'main', branch: 'update/r1' };
-    const { host, get, open } = show([], {
-      checkouts: [{ ...checkout, direct: false, merged: false }],
-    });
-    expect(get('.studio-run-picker').textContent).toContain('update/r1');
+  it('leaves out a folder that is still being read when the person restores the defaults', async () => {
+    let answer = (_: unknown) => {};
+    window.workspace = {
+      'repository.branches': () =>
+        new Promise((resolve) => (answer = () => resolve({ value: row('x').repo }))),
+    };
+    const { get, act, open, names } = show([row('api')], { folders: { docs: 'docs' } });
     await open();
-    expect(get('.gw-dialog__description').textContent).toContain('are fixed for this run');
-    expect(
-      host.querySelector('[data-branch-control], #repo-restore, #repo-choose, [data-add-repo]'),
-    ).toBeNull();
-    expect(get(apply)).toBeNull();
-    expect(get<HTMLInputElement>('.gw-switch__input').disabled).toBe(true);
+    act(() => get('[data-add-repo="docs"]').click());
+    act(() => get('#repo-restore').click());
+    expect(get('#repo-choose').getAttribute('aria-disabled')).toBeNull();
+    answer(undefined);
+    await new Promise((resolve) => setTimeout(resolve));
+    act(() => {});
+    expect(names()).toEqual(['api']);
+  });
+
+  describe('of a started run', () => {
+    const checkout = (id: string, over: Partial<Checkout> = {}): Checkout => ({
+      ...{ id, name: id, base: 'main', branch: 'update/r1', direct: false, merged: false },
+      ...over,
+    });
+    const started = (over: Partial<Run> = {}) =>
+      ({
+        ...{ id: 'r1', title: 'PAY-1 · Refunds', status: 'In review', revision: 4 },
+        checkouts: [checkout('api'), checkout('web')],
+        ...over,
+      }) as Run;
+    const heads = { main: 'aaa', develop: 'ddd', release: 'rrr' };
+    const problem = (code: string) => Object.assign(new Error('Unavailable.'), { code });
+    /** The project has `api` and `docs`. The run took `web` as well. */
+    function showRun(over: Partial<Run> = {}, defaults = ['api', 'docs']) {
+      const save = vi.fn<SaveRepos>(async () => {});
+      const report = vi.fn<(problem: string) => void>();
+      type Answer = { value: Branches } | { error: string };
+      const branches = vi.fn(async (_: object): Promise<Answer> => ({
+        value: { ...row('x').repo, heads },
+      }));
+      window.workspace = { 'repository.branches': branches };
+      const names = ['api', 'web', 'docs', 'tools'];
+      const view = show([], {
+        ...{ run: started(over), defaults, save, report },
+        folders: Object.fromEntries(names.map((id) => [id, id])),
+      });
+      /** Applies the change, and answers it when the test says so. */
+      const applying = () => {
+        let done = () => {};
+        let fail = (_: string) => {};
+        const answer = new Promise<void>((resolve, reject) => {
+          done = resolve;
+          fail = (code) => reject(problem(code));
+        });
+        save.mockReturnValueOnce(answer);
+        view.act(() => view.get(apply).click());
+        return { done, fail };
+      };
+      const busy = () => view.get(apply).getAttribute('aria-busy') === 'true';
+      const shown = () => view.get<HTMLDialogElement>('dialog').open;
+      const switches = () =>
+        Array.from(view.host.querySelectorAll<HTMLInputElement>('.gw-switch__input'), (i) => [
+          i.checked,
+          i.disabled,
+        ]);
+      const note = () => view.get('#repo-note').textContent!.trim();
+      return { ...view, save, report, branches, applying, busy, shown, switches, note };
+    }
+
+    it('takes other repositories and leaves the ones that it has as they are', async () => {
+      const run = showRun({ removed: [checkout('infra')] });
+      const { host, get, act, open, names, offered, add, save } = run;
+      expect(get('.studio-run-picker').textContent).toContain('update/r1');
+      await open();
+      expect(get('.gw-dialog__description').textContent).toContain('are fixed for this run');
+      expect(names()).toEqual(['api', 'web']);
+      expect(run.switches()).toEqual([
+        [true, true],
+        [true, true],
+      ]);
+      expect(host.querySelector('[data-branch-control], #repo-toggle-all')).toBeNull();
+      expect(get('[data-remove-repo="api"]')).toBeNull();
+      expect(offered()).toEqual(['docs', 'tools', 'infra']);
+      // A repository that the run has says all of this by itself.
+      expect(run.branches).not.toHaveBeenCalled();
+      expect(run.note()).toContain('Your files stay unchanged.');
+      act(() => get('[data-remove-repo="web"]').click());
+      expect(run.note()).toContain('Removed repositories keep their branch and changes.');
+      // The project's folders come first, and the ones of this run alone last.
+      expect(offered()).toEqual(['docs', 'web', 'tools', 'infra']);
+      await add('docs');
+      expect(names()).toEqual(['api', 'docs']);
+      act(() => host.querySelector<HTMLElement>('[data-branch-control]')!.click());
+      act(() => get('#pick-source-1 [data-value="develop"]').click());
+      const { done } = run.applying();
+      expect(run.busy()).toBe(true);
+      act(() => get(apply).click());
+      done();
+      await vi.waitFor(() => expect(run.shown()).toBe(false));
+      expect(save).toHaveBeenCalledExactlyOnceWith(started({ removed: [checkout('infra')] }), [
+        { id: 'api', base: 'main', head: '', direct: false },
+        { id: 'docs', base: 'develop', head: 'ddd', direct: false },
+      ]);
+      expect(run.report).not.toHaveBeenCalled();
+    });
+
+    it('asks for nothing when it has the same repositories again', async () => {
+      const { get, act, open, add, branches, save, note, shown } = showRun();
+      await open();
+      act(() => get('[data-remove-repo="web"]').click());
+      await add('web');
+      expect(note()).toContain('Your files stay unchanged.');
+      act(() => get(apply).click());
+      expect(shown()).toBe(false);
+      expect(branches).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('brings a repository back as it was', async () => {
+      const removed = [checkout('docs', { base: 'release', branch: 'release', direct: true })];
+      const { host, get, act, open, names, settled, save, switches, shown } = showRun({ removed });
+      await open();
+      get('#repo-restore').focus();
+      act(() => get('#repo-restore').click());
+      await settled();
+      // The project does not have the other repository.
+      expect(names()).toEqual(['api', 'docs']);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(document.activeElement?.id).toBe('repo-restore');
+      expect(switches()).toEqual([
+        [true, true],
+        [false, true],
+      ]);
+      expect(host.querySelector('[data-branch-control]')).toBeNull();
+      expect(get('#repo-policy').textContent).toContain('Direct edits in docs.');
+      act(() => get(apply).click());
+      await vi.waitFor(() => expect(shown()).toBe(false));
+      expect(save.mock.calls[0][1]).toMatchObject([
+        { id: 'api' },
+        { id: 'docs', base: 'release', head: 'rrr', direct: true },
+      ]);
+    });
+
+    it('restores the other folders when one does not open', async () => {
+      const { get, act, open, names, settled, branches } = showRun({}, ['api', 'docs', 'web', 'x']);
+      branches.mockResolvedValueOnce({ error: 'DENIED' });
+      branches.mockResolvedValueOnce({ error: 'BUSY' });
+      await open();
+      act(() => get('#repo-restore').click());
+      await settled();
+      expect(names()).toEqual(['api', 'web']);
+      expect(get('#repo-error').textContent).toContain('Could not open docs as a Git repository.');
+    });
+
+    it('waits until the agent has finished', async () => {
+      const { fixture, get, act, open, add, note } = showRun({ status: 'Running' });
+      await open();
+      await add('docs');
+      expect(note()).toContain('when it has finished');
+      expect(get<HTMLButtonElement>(apply).disabled).toBe(true);
+      act(() => fixture.componentRef.setInput('run', started()));
+      expect(note()).toContain('starts a new session and reads this conversation');
+      expect(get<HTMLButtonElement>(apply).disabled).toBe(false);
+    });
+
+    it.each([
+      ['STALE', /^Could not add infra, docs\. Something has changed .* apply again\.$/],
+      ['BUSY', /^Could not add infra, docs\. Something else is working/],
+      ['DENIED', /^Could not add infra, docs\. Each folder has to be a Git repository/],
+      ['WORKTREE_CHANGED', /^Could not add infra\. The worktree is on another branch/],
+      ['OUTCOME_UNKNOWN', /^This took too long\. Check the repositories of the run/],
+      ['UNAVAILABLE', /^Could not add infra, docs\. Unavailable\.$/],
+    ])('says why it kept its repositories: %s', async (code, reason) => {
+      const run = showRun({ removed: [checkout('infra')] });
+      const { get, act, open, add, branches, save, applying, busy, shown } = run;
+      await open();
+      await add('infra');
+      await add('docs');
+      branches.mockResolvedValue({
+        value: { ...row('x').repo, heads: { ...heads, main: 'bbb' } },
+      });
+      applying().fail(code);
+      await vi.waitFor(() => {
+        act(() => {});
+        expect(get('#repo-error').textContent!.trim()).toMatch(reason);
+        expect(busy()).toBe(false);
+      });
+      expect(shown()).toBe(true);
+      expect(run.report).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(document.activeElement?.id).toBe('repo-choose'));
+      act(() => get(apply).click());
+      await vi.waitFor(() => expect(shown()).toBe(false));
+      // Only what has changed is read again.
+      const head = code === 'STALE' ? 'bbb' : 'aaa';
+      const joined = [
+        { id: 'infra', head },
+        { id: 'docs', head },
+      ];
+      expect(save.mock.calls[1][1]).toMatchObject([{ id: 'api' }, { id: 'web' }, ...joined]);
+      expect(branches).toHaveBeenCalledTimes(code === 'STALE' ? 4 : 2);
+    });
+
+    it('says what an original folder needs, and stays quiet after a no', async () => {
+      const { get, act, open, add, applying, busy, shown } = showRun();
+      await open();
+      await add('docs');
+      act(() => get('[aria-label="Use a worktree for docs"]').click());
+      applying().fail('CANCELLED');
+      const answered = () =>
+        vi.waitFor(() => {
+          act(() => {});
+          expect(busy()).toBe(false);
+        });
+      await answered();
+      expect(shown()).toBe(true);
+      expect(get('#repo-error').hidden).toBe(true);
+      applying().fail('STALE');
+      await answered();
+      expect(get('#repo-error').textContent).toContain('without uncommitted changes');
+    });
+
+    it('keeps a change in the window that is opened again before the answer', async () => {
+      const { fixture, get, act, open, add, names, applying, busy, shown } = showRun();
+      const close = () => act(() => get('.gw-dialog__close').click());
+      await open();
+      await add('docs');
+      const first = applying();
+      close();
+      await open();
+      expect(names()).toEqual(['api', 'web', 'docs']);
+      expect(busy()).toBe(true);
+      first.fail('BUSY');
+      await vi.waitFor(() => {
+        act(() => {});
+        expect(get('#repo-error').textContent).toContain('Something else is working');
+      });
+      expect(shown()).toBe(true);
+      const second = applying();
+      close();
+      // The window of another run does not wait for this one.
+      act(() => fixture.componentRef.setInput('run', started({ id: 'r2' })));
+      await open();
+      expect(names()).toEqual(['api', 'web']);
+      expect(busy()).toBe(false);
+      second.done();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(shown()).toBe(true);
+    });
+
+    it.each(['closed the window', 'left the page'])(
+      'tells the page about a failure after the person %s',
+      async (where) => {
+        const { fixture, get, act, open, add, applying, report } = showRun();
+        await open();
+        await add('docs');
+        const { fail } = applying();
+        if (where === 'left the page') fixture.destroy();
+        else act(() => get('.gw-dialog__close').click());
+        fail('BUSY');
+        await vi.waitFor(() =>
+          expect(report).toHaveBeenCalledExactlyOnceWith(
+            expect.stringMatching(/^PAY-1 · Refunds: Could not add docs\. Something else is/),
+          ),
+        );
+      },
+    );
   });
 });
 

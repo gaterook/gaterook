@@ -259,6 +259,13 @@
     </div>
   </div>
 }
-<button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
-  <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
-</button>
+@for (name of unread(); track $index) {
+  <p class="gw-text-small gw-fg-muted">
+    Changes in {{ name }} are not shown. Its worktree is on another branch or cannot be read.
+  </p>
+}
+@if (repos().length) {
+  <button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
+  </button>
+}

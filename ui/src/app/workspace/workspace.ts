@@ -39,7 +39,7 @@ import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
-import { RunRepos, repositoriesOf } from './run-repos';
+import { RunRepos, repositoriesOf, type SaveRepos } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import {
@@ -94,6 +94,7 @@ const titles: Readonly<Record<string, string>> = {
   usage: 'Usage & limits',
 };
 const NO_EFFORTS: readonly string[] = [];
+const NO_FOLDERS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
@@ -1072,10 +1073,7 @@ export class Workspace {
     const change = this.changes.then(async () => {
       await this.attempt(async () => {
         const revision = this.state?.runs.find((r) => r.id === id)?.revision;
-        const saved = await request<Run>('run.configure', { id, revision, ...settings });
-        if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === id ? saved : r));
-        // A snapshot that was asked for before this does not know it yet.
-        this.loaded = this.loads + 1;
+        this.replaceRun(await request<Run>('run.configure', { id, revision, ...settings }));
       });
       if (this.changes !== change) return;
       this.configuring = '';
@@ -1087,6 +1085,25 @@ export class Workspace {
     });
     this.changes = change;
   }
+  /** Shows what a command answered. A snapshot that was asked for before it does not know that yet. */
+  private replaceRun(saved: Run) {
+    if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === saved.id ? saved : r));
+    this.loaded = this.loads + 1;
+    this.change.markForCheck();
+  }
+  /** The run works in other repositories from its next message on. */
+  readonly saveRepos: SaveRepos = async ({ id, revision }, checkouts) => {
+    try {
+      this.replaceRun(await request<Run>('run.checkouts.set', { id, revision, checkouts }));
+    } finally {
+      // After a refusal, or without an answer, the run can be different from what is shown here.
+      void this.poll();
+    }
+  };
+  readonly showProblem = (problem: string) => {
+    this.error = problem;
+    this.change.markForCheck();
+  };
   /** The levels of every model without a list of its own. */
   commonEfforts(app: Agent) {
     return modelAge(app) < MODEL_TTL_MS ? app.efforts ?? NO_EFFORTS : NO_EFFORTS;
@@ -1320,6 +1337,10 @@ export class Workspace {
       if (this.run) return this.run.checkouts ?? [];
       return this.selectedRows.map(({ name, base, direct }) => ({ name, base, direct, branch: '' }));
     });
+  }
+  /** The folders that a run in the project of this one starts with. */
+  get projectFolders() {
+    return this.state?.projects.find((p) => p.id === this.run?.project)?.folders ?? NO_FOLDERS;
   }
   get projectName() {
     const id = this.run?.project ?? this.draft.project;

@@ -49,6 +49,8 @@ export interface Selection {
   included: boolean;
   /** Added for this run. The project does not have it. */
   extra?: boolean;
+  /** The run has worked in it. Its base and its place of work stay. */
+  fixed?: boolean;
 }
 /** What a run was charged for, in millionths of a US dollar. */
 export interface Cost {
@@ -101,6 +103,8 @@ export interface Run extends Choice, Share {
   /** The accounts that worked on the run, once there can be several. The totals of the run cover all of them. */
   shares?: Share[];
   checkouts?: Checkout[];
+  /** The repositories that left the run. They can come back. */
+  removed?: Checkout[];
   queued?: { id: string; text: string }[];
   /** When the agent last reported its usage. Other changes of the run move only `updated`. */
   used?: string;
@@ -263,10 +267,12 @@ export interface Branches {
   dirty: boolean;
 }
 export interface Review {
-  checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean })[];
+  checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean; removed?: boolean })[];
   diff: { digest: string; patch: string; truncated: boolean };
   /** The other changed repositories that fit into the same answer, by folder. */
   others?: Record<string, Review['diff']>;
+  /** The names of the repositories that left the run and whose worktree cannot be read. */
+  unread?: string[] | null;
   head: string;
   branch: string;
   dirty: boolean;

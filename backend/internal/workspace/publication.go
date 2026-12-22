@@ -34,13 +34,19 @@ func (s *Service) reservePull(id string) (*state, *run, error) {
 	if r == nil || !r.finished() || len(r.Queued) > 0 {
 		return nil, nil, denied
 	}
+	s.hold(id)
+	return st, r, nil
+}
+
+// hold keeps turns and other changes away from a run until its release. The
+// caller has the lock.
+func (s *Service) hold(id string) {
 	if s.publishing == nil {
 		s.publishing = map[string]bool{}
 	}
 	s.publishing[id] = true
-	return st, r, nil
 }
-func (s *Service) releasePull(id string) {
+func (s *Service) release(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.publishing, id)
@@ -64,13 +70,14 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	if err != nil {
 		return nil, err
 	}
-	defer s.releasePull(p.ID)
+	defer s.release(p.ID)
 	set, err := inspectSet(ctx, st, r, p.Folder)
 	if err != nil {
 		return nil, err
 	}
-	g, row := r.Grants[set.selected], set.rows[set.selected]
-	if row.Direct || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
+	row := set.rows[set.selected]
+	g := row.grant
+	if row.Removed || row.Direct || row.Dirty || !row.Changed || set.diff.Truncated || set.diff.Digest != p.Digest {
 		return nil, stale
 	}
 	scope, err := git.GitHubScope(ctx, g.Root)
@@ -157,13 +164,13 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 		return nil, err
 	}
 	if !reading {
-		defer s.releasePull(p.ID)
+		defer s.release(p.ID)
 	}
-	i := slices.IndexFunc(r.Checkouts, func(c checkout) bool { return c.ID == p.Folder })
-	if i < 0 || i >= len(r.Grants) || r.Checkouts[i].Pull <= 0 {
+	v, away, ok := r.repository(p.Folder)
+	c, g := v.Checkout, v.Grant
+	if !ok || away && !reading || c.Pull <= 0 {
 		return nil, denied
 	}
-	c, g := r.Checkouts[i], r.Grants[i]
 	if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root {
 		return nil, denied
 	}
@@ -188,14 +195,14 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 	if !reading {
 		defer s.trackersMu.Unlock()
 	}
-	v, err := act(ctx, bindings, trackers.PullRef{Scope: scope, Head: c.Branch, Number: c.Pull, HeadSHA: p.HeadSHA, Base: p.Base, Method: p.Method})
+	pull, err := act(ctx, bindings, trackers.PullRef{Scope: scope, Head: c.Branch, Number: c.Pull, HeadSHA: p.HeadSHA, Base: p.Base, Method: p.Method})
 	if err != nil {
 		return nil, err
 	}
 	if now, err := s.DB.Get("bindings", &bindings); reading && (err != nil || now != rev) {
 		return nil, stale
 	}
-	return v, nil
+	return pull, nil
 }
 
 // pullRun reserves the run for an action. Reading its state needs no

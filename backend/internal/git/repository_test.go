@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sample(t *testing.T) (string, string, func(...string) string) {
@@ -73,6 +74,55 @@ func TestIsolationAndReview(t *testing.T) {
 	merged, err := Merge(ctx, root, dest, head, committed.Digest, "main")
 	if err != nil || merged == head {
 		t.Fatal(merged, err)
+	}
+}
+
+func TestDiscardTakesBackAWorktreeButNoCommit(t *testing.T) {
+	root, head, run := sample(t)
+	dest := filepath.Join(filepath.Dir(root), "run")
+	attempt := func(use func()) (kept bool, branches string) {
+		t.Helper()
+		if _, err := Prepare(t.Context(), root, "main", head, "update/test", dest); err != nil {
+			t.Fatal(err)
+		}
+		use()
+		Discard(t.Context(), root, "update/test", head, dest)
+		_, err := os.Lstat(dest)
+		return !os.IsNotExist(err), run("branch", "--format=%(refname:short)")
+	}
+	if kept, branches := attempt(func() {}); kept || branches != "main" {
+		t.Fatal("left something behind", kept, branches)
+	}
+	kept, branches := attempt(func() {
+		if _, err := command(t.Context(), dest, "commit", "--allow-empty", "-m", "work"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if kept || branches != "main\nupdate/test" {
+		t.Fatal("lost a commit", kept, branches)
+	}
+	run("branch", "-D", "update/test")
+
+	// The repository asks for other line endings than this file has had since before.
+	for _, file := range [][2]string{{"text.txt", "one\r\ntwo\r\n"}, {".gitattributes", "*.txt text\n"}} {
+		if err := os.WriteFile(filepath.Join(root, file[0]), []byte(file[1]), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run("-c", "core.autocrlf=false", "add", file[0])
+		run("commit", "-m", file[0])
+	}
+	head = run("rev-parse", "HEAD")
+	kept, branches = attempt(func() {
+		// Git reads a file again only when its time differs from the recorded one, or is as new as the index.
+		if err := os.Chtimes(filepath.Join(dest, "text.txt"), time.Time{}, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := command(t.Context(), dest, "status", "--porcelain"); err != nil || changed != " M text.txt\n" {
+			t.Fatalf("%q %v", changed, err)
+		}
+	})
+	if kept || branches != "main" {
+		t.Fatal("left a worktree that Git calls changed", kept, branches)
 	}
 }
 

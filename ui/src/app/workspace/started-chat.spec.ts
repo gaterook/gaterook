@@ -570,6 +570,128 @@ describe('A started chat', () => {
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ fast: false, ultra: false }));
   });
 
+  describe('with repositories', () => {
+    const checkout = (id: string) => ({
+      ...{ id, name: id, base: 'main', branch: 'update/r1', direct: false, merged: false },
+    });
+    const [api, web, docs] = [checkout('api'), checkout('web'), checkout('docs')];
+    const picker = '.studio-run-picker';
+
+    beforeEach(() => {
+      snapshot.folders = { api: 'api', web: 'web', docs: 'docs' };
+      const project = { id: 'p', name: 'Payments', folders: ['api', 'docs'], sources: [] };
+      const filter = { assignee: '', status: '', keyword: '', memory: '', revision: 1 };
+      snapshot.projects = [{ ...project, ...filter }];
+      snapshot.runs = [started({ project: 'p', checkouts: [api, web] })];
+      const heads = { main: 'a' };
+      const branches = { branch: 'main', head: 'a', heads, branches: ['main'], dirty: false };
+      window.workspace!['repository.branches'] = async () => ({ value: branches });
+    });
+
+    it('works in other repositories from the next message on', async () => {
+      const change = vi.fn(async (_: object) => {
+        const [run] = snapshot.runs;
+        const next = { ...run, revision: run.revision + 1, checkouts: [api], removed: [web] };
+        snapshot = { ...snapshot, runs: [next] };
+        return { value: next };
+      });
+      window.workspace!['run.checkouts.set'] = change;
+      const { root, host, settled, click, get, text } = await open();
+      const dialog = () => host.querySelector<HTMLDialogElement>('dialog[open]');
+      await settled(() => expect(text(picker)).toContain('2 repos'));
+      click('#details-toggle');
+      const manage = Array.from(host.querySelectorAll<HTMLElement>('#details button')).find((b) =>
+        b.textContent!.includes('Manage repos'),
+      )!;
+      manage.click();
+      await settled(() => expect(dialog()?.querySelector('[data-remove-repo]')).toBeTruthy());
+      const offered = [...dialog()!.querySelectorAll('[data-add-repo]')];
+      expect(offered.map((b) => b.textContent!.trim())).toEqual(['docs']);
+      click('[data-remove-repo="web"]');
+      // A snapshot that was asked for before the change must not bring the old folders back.
+      const before = structuredClone(snapshot);
+      let late = (_: { value: unknown }) => {};
+      const read = window.workspace!['workspace.snapshot'];
+      window.workspace!['workspace.snapshot'] = () => new Promise((resolve) => (late = resolve));
+      const poll = root.poll();
+      window.workspace!['workspace.snapshot'] = read;
+      click('dialog[open] .gw-btn--primary');
+      await settled(() => expect(text(picker)).toContain('1 repo'));
+      late({ value: before });
+      await poll;
+      await settled(() => expect(text(picker)).toContain('1 repo'));
+      expect(change).toHaveBeenCalledExactlyOnceWith({
+        id: 'r1',
+        revision: 7,
+        checkouts: [{ id: 'api', base: 'main', head: '', direct: false }],
+      });
+      expect(dialog()).toBeNull();
+      expect(get('#details').textContent).not.toContain('web');
+
+      // A refusal can come after the person has gone. It means that something here is out of date.
+      let refuse = (_: { error: string }) => {};
+      window.workspace!['run.checkouts.set'] = () => new Promise((resolve) => (refuse = resolve));
+      click(picker);
+      await settled(() => expect(dialog()?.querySelector('[data-add-repo="docs"]')).toBeTruthy());
+      click('[data-add-repo="docs"]');
+      await settled(() =>
+        expect(dialog()?.querySelector('[data-remove-repo="docs"]')).toBeTruthy(),
+      );
+      click('dialog[open] .gw-btn--primary');
+      root.go('chats');
+      await settled(() => expect(host.querySelector(picker)).toBeNull());
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], revision: 9 }] };
+      refuse({ error: 'BUSY' });
+      await settled(() =>
+        expect(host.textContent).toContain('Explain the parser: Could not add docs.'),
+      );
+      await settled(() => expect(root.state!.runs[0].revision).toBe(9));
+    });
+
+    it('goes on with a change while the person is elsewhere, and tells how it ended', async () => {
+      const answers: ((reply: Reply) => void)[] = [];
+      const change = vi.fn((_: object) => new Promise<Reply>((resolve) => answers.push(resolve)));
+      window.workspace!['run.checkouts.set'] = change;
+      const { root, host, settled, click, get, text } = await open();
+      const dialog = () => host.querySelector<HTMLDialogElement>('dialog[open]');
+      const names = () =>
+        [...dialog()!.querySelectorAll('.studio-repo-name .gw-text-h3')].map((n) => n.textContent);
+      const all = ['api', 'web', 'docs'];
+      const apply = 'dialog[open] .gw-dialog__footer .gw-btn--primary';
+      /** Adds a folder, leaves the run and is back in the window before the answer. */
+      const leave = async () => {
+        await settled(() => expect(text(picker)).toContain('2 repos'));
+        click(picker);
+        await settled(() => expect(dialog()?.querySelector('[data-add-repo="docs"]')).toBeTruthy());
+        click('[data-add-repo="docs"]');
+        await settled(() => expect(names()).toEqual(all));
+        click(apply);
+        root.go('chats');
+        await settled(() => expect(host.querySelector(picker)).toBeNull());
+        root.go('chat/r1');
+        await settled(() => expect(get(picker)).toBeTruthy());
+        click(picker);
+        await settled(() => expect(names()).toEqual(all));
+        expect(get(apply).getAttribute('aria-busy')).toBe('true');
+        click(apply);
+      };
+
+      await leave();
+      answers[0]({ error: 'BUSY' });
+      await settled(() => expect(dialog()).toBeNull());
+      expect(host.textContent).toContain('Explain the parser: Could not add docs.');
+      expect(text(picker)).toContain('2 repos');
+
+      await leave();
+      const next = { ...snapshot.runs[0], revision: 8, checkouts: [api, web, docs] };
+      snapshot = { ...snapshot, runs: [next] };
+      answers[1]({ value: next });
+      await settled(() => expect(dialog()).toBeNull());
+      expect(text(picker)).toContain('3 repos');
+      expect(change).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('with subagents', () => {
     const helper = (id: string, state: Subagent['state'] = 'working'): Subagent => ({
       id,

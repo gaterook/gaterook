@@ -24,10 +24,14 @@ import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
 import {
+  confirmEdits,
   confirmMerge,
   confirmNewPull,
   confirmPull,
+  confirmRepositories,
   confirmSettings,
+  latest,
+  selections,
   type KnownRun,
   type NewPull,
 } from './review-actions.ts';
@@ -212,6 +216,8 @@ async function launch() {
     event.sender === wc &&
     event.senderFrame === wc.mainFrame &&
     isAppPage(wc.getURL());
+  const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
+  const path = (id: string) => core.call('private.repository.path', { id });
   const failure = (e: unknown) => ({
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });
@@ -334,7 +340,7 @@ async function launch() {
           const { id, enabled } = input;
           if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('INVALID_INPUT');
           if (enabled) {
-            const directory = await core.call('private.repository.path', { id });
+            const directory = await path(id);
             const choice = await dialog.showMessageBox(win, {
               message: 'Allow indexing for ' + JSON.stringify(directory) + '?',
               detail:
@@ -376,48 +382,12 @@ async function launch() {
             !['auto', 'manual'].includes(String(input['mode']))
           )
             throw new Error('INVALID_INPUT');
-          const rows = input['checkouts'] ?? [];
-          if (!Array.isArray(rows) || rows.length > 16) throw new Error('INVALID_INPUT');
-          const checkouts = rows.map((r) => {
-            if (
-              !r ||
-              typeof r.id !== 'string' ||
-              typeof r.base !== 'string' ||
-              typeof r.head !== 'string' ||
-              typeof r.direct !== 'boolean'
-            )
-              throw new Error('INVALID_INPUT');
-            return { id: r.id, base: r.base, head: r.head, direct: r.direct };
-          });
+          const checkouts = selections(input['checkouts'] ?? []);
           const direct = checkouts.filter((c) => c.direct);
-          const automatic = input['mode'] === 'auto';
-          if (direct.length || automatic) {
-            const names = await Promise.all(
-              direct.map(
-                async (c) =>
-                  JSON.stringify(await core.call('private.repository.path', { id: c.id })) +
-                  ' · ' +
-                  JSON.stringify(c.base),
-              ),
-            );
-            const choice = await dialog.showMessageBox(win, {
-              message: direct.length
-                ? 'Allow direct edits in the original folders?'
-                : 'Allow automatic text edits in isolated worktrees?',
-              detail: [
-                ...names,
-                automatic
-                  ? 'The agent can edit text without asking again during this run.'
-                  : 'Each edit requires your approval.',
-              ].join('\n'),
-              buttons: ['Cancel', 'Allow edits'],
-              defaultId: 0,
-              cancelId: 0,
-            });
-            if (choice.response !== 1) throw new Error('CANCELLED');
-          }
+          await confirmEdits(confirm, direct, input['mode'] === 'auto', path);
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
+        if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
         if (method === 'run.stop') {
           const choice = await dialog.showMessageBox(win, {
             message: 'Stop this run?',
@@ -428,7 +398,6 @@ async function launch() {
           });
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
-        const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') await confirmMerge(confirm, input, known);
         if (method === 'pull.create') {
@@ -442,8 +411,10 @@ async function launch() {
         if (!valid()) throw new Error('DENIED');
         const value = await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;
-        if (method === 'workspace.snapshot')
-          known = new Map((value as { runs: KnownRun[] }).runs.map((r) => [r.id, r]));
+        if (method === 'workspace.snapshot') known = latest(known, (value as { runs: KnownRun[] }).runs);
+        // The next question has to describe the run as it is from now on.
+        if (method === 'run.configure' || method === 'run.checkouts.set')
+          known = new Map([...known, ...latest(known, [value as KnownRun])]);
         return { value };
       } catch (e) {
         return failure(e);

@@ -86,9 +86,13 @@ function pullLook(pull: Pull) {
 const FILES = 20;
 const QUOTE = 60;
 
-/** Repositories that GateRook can publish: the change is complete and on its own branch. */
+/** Repositories that GateRook can publish: the change is complete and on its own branch in this run. */
 function open(repos: readonly RepoChanges[]) {
-  return repos.filter((r) => !r.direct && !r.truncated);
+  return repos.filter((r) => !r.direct && !r.truncated && !r.removed);
+}
+/** Whether a repository left the run with work that no merge has. It has to come back first. */
+function away(repos: readonly RepoChanges[]) {
+  return repos.some((r) => r.removed);
 }
 /** Whether a merge is left: the branch that the run started from does not have the work yet. */
 function apart(repo: RepoChanges) {
@@ -198,7 +202,7 @@ export class ReviewActions {
   private readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
   private readonly ready = computed(() => open(this.repos()));
-  protected readonly mergeable = computed(() => this.ready().some(apart));
+  protected readonly mergeable = computed(() => away(this.repos()) || this.ready().some(apart));
   protected readonly merged = computed(() =>
     this.repos()
       .filter((r) => r.merged)
@@ -210,7 +214,7 @@ export class ReviewActions {
   );
   protected readonly pull = computed(() => {
     if (this.existing().length) return this.repos().length === 1 ? 'View PR' : 'Pull requests';
-    return this.github() && this.ready().length ? 'Create PR' : '';
+    return this.github() && this.ready().length && !away(this.repos()) ? 'Create PR' : '';
   });
   protected publish() {
     const [first] = this.existing();
@@ -248,6 +252,7 @@ export class RunChanges {
   protected readonly doing = signal('');
   protected readonly errors = signal<Readonly<Record<string, string>>>({});
   protected readonly look = pullLook;
+  protected readonly unread = computed(() => this.reviews.unread(this.run()));
   protected readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
 
@@ -265,6 +270,7 @@ export class RunChanges {
   protected reason(repo: RepoChanges) {
     if (!this.github()) return 'connect';
     if (repo.direct) return 'Choose a source branch different from the PR target.';
+    if (repo.removed) return 'Add this repository back to the run to create a PR.';
     if (repo.truncated)
       return 'This change is too large to check here. Create the PR in your Git client.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
@@ -275,6 +281,7 @@ export class RunChanges {
   protected held(repo: RepoChanges, pull: Pull) {
     if (pull.state !== 'open' || pull.draft) return '';
     if (!this.github()) return 'connect';
+    if (repo.removed) return 'Add this repository back to the run to change this PR.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
     if (this.run().status === 'Running') return 'Change this PR when the agent finishes.';
     if (!finished(this.run())) return 'Change this PR on GitHub.';
@@ -452,6 +459,9 @@ export class RunDialogs {
       ),
     })),
   );
+  protected readonly incomplete = computed(
+    () => this.step().kind === 'merge' && away(this.repos()),
+  );
   protected readonly commonHead = computed(() => {
     const [first, ...rest] = this.targets();
     return first && rest.every((r) => r.branch === first.branch) ? first.branch : '';
@@ -478,6 +488,7 @@ export class RunDialogs {
       case 'changes':
         return { title: 'Review changes', wide: true };
       case 'merge':
+        if (this.incomplete()) return { title: 'Check the source folders' };
         return {
           title: 'Merge to local branches',
           agent: this.run().agent,
@@ -544,7 +555,7 @@ export class RunDialogs {
     this.text.set(step.kind === 'manual' ? this.body()() : '');
     this.checked.set(step.kind === 'check' ? this.reviews.done(this.run(), step.env) : []);
     this.dialog().openAfterRender(opener);
-    if (step.kind === 'merge') this.loadBranches();
+    if (step.kind === 'merge' && !this.incomplete()) this.loadBranches();
   }
   private loadBranches() {
     this.branches.set({});

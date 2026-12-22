@@ -63,13 +63,16 @@ class Reviews {
   readonly open = signal<Readonly<Record<string, Pull>>>({});
   /** Pull requests that GitHub did not describe yet, and the ones it could not describe. */
   readonly numbers = signal<Readonly<Record<string, number>>>({});
-  readonly unread = signal<readonly string[]>([]);
+  readonly failing = signal<readonly string[]>([]);
+  /** Repositories that left the run and whose worktree cannot be read. */
+  readonly lost = signal<readonly string[]>([]);
   readonly steps = signal<readonly string[]>([]);
   readonly repos = () => this.rows();
+  readonly unread = () => this.lost();
   readonly pull = (_run: Run, folder: string) => this.open()[folder];
   readonly pullNumber = (_run: Run, folder: string) =>
     this.open()[folder]?.number ?? this.numbers()[folder];
-  readonly pullFailed = (_run: Run, folder: string) => this.unread().includes(folder);
+  readonly pullFailed = (_run: Run, folder: string) => this.failing().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
   readonly done = () => this.steps();
@@ -146,6 +149,18 @@ describe('Finished run', () => {
       expect(buttons(host)).not.toContain('Create PR');
     });
 
+    it('waits for a repository that left the run with its changes', () => {
+      const { fixture, host } = show(true);
+      const offered = (...rows: RepoChanges[]) => {
+        reviews.rows.set(rows);
+        fixture.detectChanges();
+        return buttons(host).slice(1, -2);
+      };
+      const away = { removed: true };
+      expect(offered(repo('api', away), repo('web'))).toEqual(['Merge to…', 'Code review']);
+      expect(offered(repo('api', away))).toEqual(['Merge to…', 'Code review']);
+    });
+
     it('keeps the rest at hand after a merge', () => {
       const { fixture, host } = show(true);
       const after = (into?: string) => {
@@ -218,6 +233,7 @@ describe('Finished run', () => {
       ['the agent works', { status: 'Running' }, true, {}, 'when the agent finishes'],
       ['the edits are direct', {}, true, { direct: true }, 'Choose a source branch different'],
       ['the change was cut', {}, true, { truncated: true }, 'too large to check here'],
+      ['the repository left', {}, true, { removed: true }, 'Add this repository back to the run'],
     ])('says why there is no pull request when %s', (_when, over, github, change, reason) => {
       reviews.rows.set([repo('api', change)]);
       const { host, steps } = show(over, github);
@@ -228,6 +244,22 @@ describe('Finished run', () => {
       button.click();
       expect(reviews.publish).not.toHaveBeenCalled();
       expect(steps).toEqual([]);
+    });
+
+    it('says which repositories cannot be read, beside the changes of the others', () => {
+      reviews.lost.set(['docs', 'web']);
+      const { fixture, host } = show();
+      const notes = () =>
+        [...host.querySelectorAll(':scope > p')].map((note) => note.textContent!.trim());
+      const note = (name: string) =>
+        `Changes in ${name} are not shown. Its worktree is on another branch or cannot be read.`;
+      expect(notes()).toEqual([note('docs'), note('web')]);
+      expect(buttons(host)).toEqual([]);
+      reviews.rows.set([repo('api')]);
+      fixture.detectChanges();
+      expect(notes()).toEqual([note('docs'), note('web')]);
+      expect(create(host).getAttribute('aria-disabled')).toBeNull();
+      expect(buttons(host).at(-1)).toBe('Review changes');
     });
 
     it('publishes work that a local branch has already', async () => {
@@ -336,6 +368,7 @@ describe('Finished run', () => {
       ['the run was stopped', { status: 'Stopped' }, true, {}, 'Change this PR on GitHub.'],
       ['there is newer work', {}, true, { head: 'another' }, 'has changed since this PR'],
       ['a file changed', {}, true, { dirty: true }, 'has changed since this PR'],
+      ['the repository left', {}, true, { removed: true }, 'back to the run to change this PR'],
     ])('leaves an open pull request alone when %s', (_when, over, github, change, reason) => {
       reviews.rows.set([repo('api', change)]);
       reviews.open.set({ api: pull });
@@ -428,7 +461,7 @@ describe('Finished run', () => {
       expect(host.querySelector('.studio-pr')?.textContent).toContain('#7');
       expect(status(host)).toBe('Checking…');
       expect(host.querySelector('.gw-btn-group')).toBeNull();
-      reviews.unread.set(['api']);
+      reviews.failing.set(['api']);
       fixture.detectChanges();
       expect(status(host)).toBe('Unavailable');
       named(host, 'Try again').click();
@@ -508,6 +541,24 @@ describe('Finished run', () => {
       type(open.dialog.querySelector('input[required]')!, '  ');
       open.fixture.detectChanges();
       expect(open.confirm().disabled).toBe(true);
+    });
+
+    it('asks for the repositories that left the run before a merge', async () => {
+      const branches = vi.fn(async () => ({ error: 'DENIED' }));
+      window.workspace = { 'repository.branches': branches };
+      reviews.rows.set([repo('api', { removed: true }), repo('web')]);
+      const { dialog, confirm } = await show({ kind: 'merge' });
+      expect(dialog.querySelector('h2')?.textContent).toBe('Check the source folders');
+      expect(dialog.querySelector('.gw-dialog__body')?.textContent?.trim()).toBe(
+        'Restore the changed repositories in Manage repos before merging.',
+      );
+      expect(confirm()).toBeNull();
+      expect(named(dialog, 'Close')).toBeTruthy();
+      expect(branches).not.toHaveBeenCalled();
+      // The others can still have pull requests of their own.
+      const pulls = await show({ kind: 'pull' });
+      expect(pulls.dialog.textContent).not.toContain('api');
+      expect(pulls.confirm().textContent?.trim()).toBe('Create PR');
     });
 
     it('merges a repository into another branch that the person chose', async () => {

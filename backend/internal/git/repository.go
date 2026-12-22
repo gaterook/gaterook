@@ -209,6 +209,18 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 	return result, nil
 }
 
+// Discard takes back a worktree that Prepare has just made, with its branch.
+// Nobody knows its folder yet. Changes in it come from Git, which can call files
+// changed as soon as it has written them, as with other line endings than the
+// repository asks for. A branch that has moved on stays.
+func Discard(ctx context.Context, root, branch, head, worktree string) {
+	writers.Lock()
+	defer writers.Unlock()
+	if _, err := command(ctx, root, "worktree", "remove", "--force", "--", worktree); err == nil {
+		command(ctx, root, "update-ref", "-d", "refs/heads/"+branch, head)
+	}
+}
+
 // Settle makes later commands in a new worktree faster. Git reads every file
 // that is as new as its index, to the second, again in each of them.
 func Settle(ctx context.Context, worktree string) {

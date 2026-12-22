@@ -139,7 +139,7 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 			t.Fatal(method, "while publishing")
 		}
 	}
-	s.releasePull(r.ID)
+	s.release(r.ID)
 	s.turns[r.ID] = &turn{}
 	concurrent := newRun()
 	concurrent.ID = "another"

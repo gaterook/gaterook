@@ -23,11 +23,11 @@ export function droppedFolders({ dataTransfer }: DragEvent) {
 export const FOLDERS_ONLY = 'Drop folders only. Remove any individual files and try again.';
 
 /** Why a folder did not open. Closing the folder window is an answer, not a problem. */
-export function folderProblem(e: unknown) {
+export function folderProblem(e: unknown, name = 'this folder') {
   const code = e instanceof Error && 'code' in e ? e.code : '';
   if (code === 'CANCELLED') return '';
   if (code !== 'DENIED' && e instanceof Error) return e.message;
-  return 'Could not open this folder as a Git repository. Choose another folder or drag it here.';
+  return `Could not open ${name} as a Git repository. Choose another folder or drag it here.`;
 }
 
 /** The github.com repositories that the folders come from. */
