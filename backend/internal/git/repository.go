@@ -181,7 +181,7 @@ func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, e
 func Prepare(ctx context.Context, root, base, expectedHead, branch, destination string) (Repository, error) {
 	writers.Lock()
 	defer writers.Unlock()
-	r, err := Inspect(ctx, root)
+	r, err := inspect(ctx, root, false)
 	if err != nil {
 		return Repository{}, err
 	}
@@ -197,14 +197,27 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 	if _, err := command(ctx, root, "check-ref-format", "--branch", branch); err != nil {
 		return Repository{}, invalid
 	}
-	if _, err := command(ctx, root, "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
+	// One worker for each processor writes the files of a large repository.
+	if _, err := command(ctx, root, "-c", "checkout.workers=0", "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
 		return Repository{}, err
 	}
-	result, err := Inspect(ctx, destination)
+	result, err := inspect(ctx, destination, false)
 	if err != nil || result.Head != expectedHead || result.Branch != branch || result.common != r.common {
 		return Repository{}, stale
 	}
 	return result, nil
+}
+
+// Settle makes later commands in a new worktree faster. Git reads every file
+// that is as new as its index, to the second, again in each of them.
+func Settle(ctx context.Context, worktree string) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Until(time.Now().Truncate(time.Second).Add(time.Second))):
+	}
+	// A command that is stopped halfway would leave the index locked.
+	command(context.WithoutCancel(ctx), worktree, "update-index", "-q", "--refresh")
 }
 
 // added writes a file Git does not track yet as its own patch. Every content line
@@ -268,10 +281,22 @@ func pathname(name string) string {
 // Review fingerprints the complete tracked patch, index, and new file bytes
 // before imposing the text preview limit. Reject unsupported special files.
 func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
+	_, d, err := Changes(ctx, root, baseSHA)
+	return d, err
+}
+
+// Changes also returns the state of the repository that the review belongs to.
+func Changes(ctx context.Context, root, baseSHA string) (Repository, Diff, error) {
 	r, err := Inspect(ctx, root)
 	if err != nil {
-		return Diff{}, err
+		return Repository{}, Diff{}, err
 	}
+	d, err := r.changes(ctx, baseSHA)
+	return r, d, err
+}
+
+func (r Repository) changes(ctx context.Context, baseSHA string) (Diff, error) {
+	root := r.Root
 	if !object.MatchString(baseSHA) {
 		return Diff{}, invalid
 	}

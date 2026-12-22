@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
@@ -46,7 +48,13 @@ type reviewSet struct {
 	localDigest string
 	digest      string
 	incomplete  bool
+	// others has the patches of the remaining repositories that fit into the
+	// same answer, by folder.
+	others map[string]git.Diff
 }
+
+// answerRoom is how much of an answer all patches of a run may take together.
+const answerRoom = 320000
 
 // A displayed patch authorizes only the selected repository. Both manual
 // checklists use the complete ordered set, regardless of the visible tab.
@@ -59,20 +67,31 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	if folder == "" {
 		folder = r.Checkouts[0].ID
 	}
-	hash := sha256.New()
-	fmt.Fprintf(hash, "v1/%s/%d\n", r.ID, len(r.Checkouts))
-	set.selected = -1
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
 		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity {
 			return set, denied
 		}
-		repo, e := git.Inspect(ctx, g.Directory)
-		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
-			return set, stale
-		}
-		d, e := git.Review(ctx, g.Directory, g.BaseSHA)
-		if e != nil {
+	}
+	// Each repository takes a dozen Git commands, so they are read side by side.
+	found := make([]struct {
+		repo git.Repository
+		diff git.Diff
+		err  error
+	}, len(r.Grants))
+	var jobs sync.WaitGroup
+	for i, g := range r.Grants {
+		jobs.Go(func() {
+			found[i].repo, found[i].diff, found[i].err = git.Changes(ctx, g.Directory, g.BaseSHA)
+		})
+	}
+	jobs.Wait()
+	hash := sha256.New()
+	fmt.Fprintf(hash, "v1/%s/%d\n", r.ID, len(r.Checkouts))
+	set.selected = -1
+	for i, c := range r.Checkouts {
+		g, repo, d := r.Grants[i], found[i].repo, found[i].diff
+		if found[i].err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return set, stale
 		}
 		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, g.BaseSHA, d.Digest)
@@ -88,9 +107,85 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		return set, denied
 	}
 	set.digest = hex.EncodeToString(hash.Sum(nil))
-	token := sha256.Sum256([]byte(fmt.Sprintf("%s/%q/%d", set.digest, folder, r.Revision)))
-	set.diff.Digest = hex.EncodeToString(token[:])
+	sign := func(d git.Diff, folder string) git.Diff {
+		token := sha256.Sum256([]byte(fmt.Sprintf("%s/%q/%d", set.digest, folder, r.Revision)))
+		d.Digest = hex.EncodeToString(token[:])
+		return d
+	}
+	set.diff = sign(set.diff, folder)
+	set.others = map[string]git.Diff{}
+	room := answerRoom - encoded(set.diff.Patch)
+	for i, c := range r.Checkouts {
+		d := found[i].diff
+		if size := encoded(d.Patch); i != set.selected && d.Patch != "" && size <= room {
+			room -= size
+			set.others[c.ID] = sign(d, c.ID)
+		}
+	}
 	return set, nil
+}
+
+// encoded is the length of a text in an answer. Markup grows several times there.
+func encoded(text string) int {
+	data, _ := json.Marshal(text)
+	return len(data)
+}
+
+// answer is what the page shows of the changes and of the checks saved for them.
+func (set reviewSet) answer(r *run) map[string]any {
+	row := set.rows[set.selected]
+	saved := map[string]checklist{}
+	for _, env := range []string{"Dev", "Production"} {
+		if v, ok := r.Checks[env+"/v1/"+set.digest]; ok {
+			saved[env] = v
+		}
+	}
+	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}
+}
+
+// reviewable finds a run that no turn or publication holds. The work so far can
+// be read while the agent waits for an answer. Acting on it cannot.
+func (s *Service) reviewable(id string, reading bool) (*state, int64, *run, error) {
+	st, n, e := s.read()
+	if e != nil {
+		return nil, 0, nil, e
+	}
+	r := st.find(id)
+	waiting := reading && r != nil && r.Status == "Needs you"
+	if s.publishing[id] || s.turns[id] != nil && !waiting {
+		return nil, 0, nil, busy
+	}
+	if r == nil {
+		return nil, 0, nil, denied
+	}
+	return st, n, r, nil
+}
+
+// readReview only shows the changes, and that takes seconds in large
+// repositories. Nothing else waits for it: each action inspects them again.
+func (s *Service) readReview(ctx context.Context, id, folder string, inspect func(context.Context, *state, *run, string) (reviewSet, error)) (any, error) {
+	find := func() (*state, *run, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st, _, r, e := s.reviewable(id, true)
+		return st, r, e
+	}
+	st, r, e := find()
+	if e != nil {
+		return nil, e
+	}
+	set, failed := inspect(ctx, st, r, folder)
+	_, now, e := find()
+	switch {
+	case e != nil:
+		return nil, e
+	case now.Revision != r.Revision:
+		// The run moved on in the meantime. The page reads it again.
+		return nil, busy
+	case failed != nil:
+		return nil, failed
+	}
+	return set.answer(now), nil
 }
 
 func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error) {
@@ -103,20 +198,14 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
+	if m == "review.diff" {
+		return s.readReview(ctx, p.ID, p.Folder, inspectSet)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, n, e := s.read()
+	st, n, r, e := s.reviewable(p.ID, false)
 	if e != nil {
 		return nil, e
-	}
-	r := st.find(p.ID)
-	// The work so far can be read while the agent waits for an answer. Acting on it cannot.
-	reading := m == "review.diff" && r != nil && r.Status == "Needs you"
-	if s.publishing[p.ID] || s.turns[p.ID] != nil && !reading {
-		return nil, busy
-	}
-	if r == nil {
-		return nil, denied
 	}
 	set, e := inspectSet(ctx, st, r, p.Folder)
 	if e != nil {
@@ -177,11 +266,5 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			return nil, e
 		}
 	}
-	saved := map[string]checklist{}
-	for _, env := range []string{"Dev", "Production"} {
-		if v, ok := r.Checks[env+"/v1/"+set.digest]; ok {
-			saved[env] = v
-		}
-	}
-	return map[string]any{"diff": set.diff, "checkouts": set.rows, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}, nil
+	return set.answer(r), nil
 }

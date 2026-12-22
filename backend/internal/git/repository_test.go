@@ -36,12 +36,12 @@ func TestIsolationAndReview(t *testing.T) {
 	root, head, _ := sample(t)
 	ctx := t.Context()
 	dest := filepath.Join(filepath.Dir(root), "run")
-	repo, err := Prepare(ctx, root, "main", head, "update/test", dest)
-	if err != nil {
+	if _, err := Prepare(ctx, root, "main", head, "update/test", dest); err != nil {
 		t.Fatal(err)
 	}
-	if repo.Branch != "update/test" || repo.Dirty {
-		t.Fatalf("unexpected checkout: %+v", repo)
+	repo, err := Inspect(ctx, dest)
+	if err != nil || repo.Branch != "update/test" || repo.Dirty {
+		t.Fatalf("unexpected checkout: %+v %v", repo, err)
 	}
 	initial, err := Review(ctx, dest, head)
 	if err != nil {
@@ -75,6 +75,44 @@ func TestIsolationAndReview(t *testing.T) {
 		t.Fatal(merged, err)
 	}
 }
+
+// Git trusts the recorded state of a file only when its index is newer.
+func TestASettledWorktreeIsOlderThanItsIndex(t *testing.T) {
+	root, _, run := sample(t)
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "file")
+	run("commit", "-m", "file")
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(t.Context(), root, "main", run("rev-parse", "HEAD"), "update/test", dest); err != nil {
+		t.Fatal(err)
+	}
+	second := func(path string) int64 {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime().Unix()
+	}
+	Settle(t.Context(), dest)
+	if file, index := second(filepath.Join(dest, "file")), second(filepath.Join(root, ".git/worktrees/run/index")); index <= file {
+		t.Fatal("each command compares the content again", file, index)
+	}
+	if r, err := Inspect(t.Context(), dest); err != nil || r.Dirty {
+		t.Fatal(r, err)
+	}
+	// A stop does not wait for it.
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	before := second(filepath.Join(root, ".git/worktrees/run/index"))
+	Settle(stopped, dest)
+	if second(filepath.Join(root, ".git/worktrees/run/index")) != before {
+		t.Fatal("a stopped run changed its index")
+	}
+}
+
 func TestNoImplicitRepositoryOrExecutable(t *testing.T) {
 	root, head, run := sample(t)
 	ctx := t.Context()

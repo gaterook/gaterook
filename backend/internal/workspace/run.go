@@ -538,6 +538,15 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		answer, e := ask(ctx, []agents.Question{{ID: id, Title: "Review file change: " + title + "\nBefore\n" + before + "\nAfter\n" + after, Options: []string{"Deny", "Approve"}}}, true)
 		return e == nil && answer[id] == "Approve" && ctx.Err() == nil
 	}
+	if r.Session == "" {
+		var folders sync.WaitGroup
+		for i, c := range r.Checkouts {
+			if !c.Direct {
+				folders.Go(func() { git.Settle(ctx, r.Grants[i].Directory) })
+			}
+		}
+		folders.Wait()
+	}
 	for {
 		var err error
 		if req.Session == "" && r.Agent != "codex" {

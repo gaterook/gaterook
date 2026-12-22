@@ -563,6 +563,14 @@ function install({
       const run = state.runs.find((r) => r.id === id);
       if (run.status === "Running") return { error: "BUSY" };
       const patches = changes[id];
+      const diff = (of) => ({
+        digest: of,
+        patch: patches[of] ?? "",
+        truncated: false,
+      });
+      const others = run.checkouts.filter(
+        (c) => c.id !== folder && patches[c.id],
+      );
       return {
         value: {
           checkouts: run.checkouts.map((c) => ({
@@ -574,11 +582,8 @@ function install({
           branch: run.branch,
           head,
           dirty: false,
-          diff: {
-            digest: folder,
-            patch: patches[folder] ?? "",
-            truncated: false,
-          },
+          diff: diff(folder),
+          others: Object.fromEntries(others.map((c) => [c.id, diff(c.id)])),
           saved: {},
           outdated: false,
         },
