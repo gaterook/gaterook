@@ -26,6 +26,8 @@ export interface Checkout {
   merged: boolean;
   /** The branch that received the work. */
   into?: string;
+  /** The number of the pull request that the run opened. */
+  pull?: number;
 }
 export interface Selection {
   id: string;

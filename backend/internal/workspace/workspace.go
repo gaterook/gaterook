@@ -327,6 +327,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return true, nil
 	case "pull.preview", "pull.create":
 		return s.pull(ctx, m, b)
+	case "pull.read", "pull.merge", "pull.draft":
+		return s.openedPull(ctx, m, b)
 	case "preferences.get", "preferences.save":
 		var p struct {
 			ID    string

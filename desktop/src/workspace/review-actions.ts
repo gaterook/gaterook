@@ -1,0 +1,106 @@
+import type { MessageBoxOptions } from 'electron';
+import type { Core } from './core.ts';
+
+/** The core's own record of a run. The page supplies only its identifier. */
+export interface KnownRun {
+  id: string;
+  title: string;
+  checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
+}
+type Confirm = (options: MessageBoxOptions) => Promise<{ response: number }>;
+
+/** The pull request as GitHub has it now. Its texts come from other people. */
+interface OpenedPull {
+  number: number;
+  state: string;
+  draft: boolean;
+  scope: string;
+  account: string;
+  title: string;
+  head: string;
+  headSHA: string;
+  base: string;
+  method?: string;
+}
+const results: Record<string, string> = {
+  merge: 'GitHub adds a merge commit to that branch.',
+  squash: 'GitHub squashes the commits into one on that branch.',
+  rebase: 'GitHub rebases the commits onto that branch.',
+};
+
+async function ask(confirm: Confirm, message: string, detail: string[], action: string) {
+  const answer = await confirm({
+    message,
+    detail: detail.join('\n'),
+    buttons: ['Cancel', action],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (answer.response !== 1) throw new Error('CANCELLED');
+}
+
+/** Asks before a run's reviewed commits go into a local branch. */
+export async function confirmMerge(
+  confirm: Confirm,
+  input: Record<string, unknown>,
+  known: ReadonlyMap<string, KnownRun>,
+) {
+  const run = known.get(String(input['id']));
+  const checkout = run?.checkouts?.find((c) => c.id === input['folder']);
+  const target = input['target'];
+  if (!run || !checkout || typeof target !== 'string' || !target || target.length > 250)
+    throw new Error('INVALID_INPUT');
+  await ask(
+    confirm,
+    'Merge the reviewed commits into ' + JSON.stringify(target) + '?',
+    [
+      run.title,
+      JSON.stringify(checkout.name) + ' · ' + JSON.stringify(checkout.branch),
+      'A branch with newer work gets a merge commit. Nothing is pushed.',
+    ],
+    'Merge',
+  );
+}
+
+/**
+ * Asks before the pull request of a run changes on GitHub. The page names only the run and the
+ * folder. The question shows what GitHub has now, and the core acts on exactly that.
+ */
+export async function confirmPull(
+  confirm: Confirm,
+  method: 'pull.merge' | 'pull.draft',
+  input: Record<string, unknown>,
+  core: Pick<Core, 'call'>,
+) {
+  const { id, folder } = input;
+  if (Object.keys(input).length !== 2 || typeof id !== 'string' || typeof folder !== 'string')
+    throw new Error('INVALID_INPUT');
+  const pull = (await core.call('pull.read', { id, folder })) as OpenedPull;
+  if (pull.state !== 'open' || pull.draft) throw new Error('STALE');
+  const merge = method === 'pull.merge';
+  if (merge && !Object.hasOwn(results, pull.method ?? '')) throw new Error('REFUSED');
+  await ask(
+    confirm,
+    (merge
+      ? 'Merge pull request #' + pull.number + ' into ' + JSON.stringify(pull.base)
+      : 'Convert pull request #' + pull.number + ' to a draft') +
+      ' as ' +
+      pull.account +
+      '?',
+    [
+      pull.scope,
+      pull.head + ' (' + pull.headSHA + ') → ' + pull.base,
+      pull.title,
+      ...(merge ? [results[pull.method!]!] : []),
+    ],
+    merge ? 'Merge pull request' : 'Convert to draft',
+  );
+  return {
+    id,
+    folder,
+    number: pull.number,
+    headSHA: pull.headSHA,
+    base: pull.base,
+    ...(merge ? { method: pull.method } : {}),
+  };
+}

@@ -21,7 +21,7 @@ import { request } from '../client';
 import type { Project } from '../model';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from '../parts';
 import { ProjectPicker } from '../project-picker';
-import { briefOf } from '../run-view';
+import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
@@ -121,11 +121,9 @@ export class Ticket {
     return source === 'jira' ? 'Jira' : source === 'github' ? 'GitHub' : '';
   });
   /** A run keeps the key and title it started with, even without access to its ticket. */
-  private readonly started = computed(() => {
-    const title = (this.run() ?? this.runs()[0])?.title ?? '';
-    const at = title.indexOf(' · ');
-    return at > 0 ? { key: title.slice(0, at), title: title.slice(at + 3) } : { key: '', title };
-  });
+  private readonly started = computed(() =>
+    splitTitle((this.run() ?? this.runs()[0])?.title ?? ''),
+  );
   readonly key = computed(() => this.head()?.key || this.started().key);
   readonly title = computed(() => this.head()?.title || this.started().title);
   readonly wait = computed(

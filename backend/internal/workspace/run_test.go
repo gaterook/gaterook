@@ -212,27 +212,30 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	}
 }
 
-func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
-	s := runWorkspace(t)
-	ctx := t.Context()
+// changedRun prepares a run in a worktree of its own repository and leaves one
+// changed file there. The repository also has the branch develop.
+func changedRun(t *testing.T, s *Service) (r *run, root, head string) {
+	t.Helper()
 	st, n, err := s.read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, head := setupRepository(t)
-	repo, err := git.Inspect(ctx, root)
+	root, head = setupRepository(t)
+	repo, err := git.Inspect(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", "branch", "develop")
-	cmd.Dir = root
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{{"branch", "develop"}, {"remote", "add", "origin", "https://github.com/example/app.git"}} {
+		cmd := exec.CommandContext(t.Context(), "/usr/bin/git", args...)
+		cmd.Dir = root
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	st.Roots["one"] = folder{Path: root, Name: "One", Identity: repo.Identity()}
 	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one"}}}
-	r := &run{summary: summary{ID: "safe123", Project: "project", Revision: 1, Status: "In review"}}
-	if err := s.prepare(ctx, st, r, command{Project: "project", ProjectRevision: 1, Checkouts: []selection{{ID: "one", Base: "main", Head: head}}}); err != nil {
+	r = &run{summary: summary{ID: "safe123", Project: "project", Revision: 1, Status: "In review"}}
+	if err := s.prepare(t.Context(), st, r, command{Project: "project", ProjectRevision: 1, Checkouts: []selection{{ID: "one", Base: "main", Head: head}}}); err != nil {
 		t.Fatal(err)
 	}
 	st.Runs = append(st.Runs, *r)
@@ -242,6 +245,35 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.directories()[0], "work"), []byte("done"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return r, root, head
+}
+
+// change edits the stored state directly.
+func change(t *testing.T, s *Service, edit func(*state)) {
+	t.Helper()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(st)
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stored(t *testing.T, s *Service, id string) *run {
+	t.Helper()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.find(id)
+}
+
+func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	r, root, head := changedRun(t, s)
 	act := func(method, target string) (any, error) {
 		t.Helper()
 		shown, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
@@ -263,14 +295,9 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 		}
 	}
 	// Another agent edits the original folder at this moment.
-	st, n, err = s.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
-	if err := s.DB.Put("state", n, st); err != nil {
-		t.Fatal(err)
-	}
+	change(t, s, func(st *state) {
+		st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
+	})
 	s.turns["direct"] = &turn{}
 	if _, err := act("review.execute", "develop"); !errors.Is(err, busy) {
 		t.Fatal("merged under another agent", err)
@@ -280,20 +307,118 @@ func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, err = s.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := st.find(r.ID)
+	done := stored(t, s, r.ID)
 	if done.Status != "Merged" || !done.Checkouts[0].Merged || done.Checkouts[0].Into != "develop" || done.Checkouts[0].Base != "main" {
 		t.Fatal(done.summary)
 	}
-	if repo, err = git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
+	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
 		t.Fatal(repo, err)
 	}
 	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
 		t.Fatal("merged twice", err)
 	}
+}
+
+// The page names a run and a folder. Everything that selects a pull request
+// comes from the run's own record.
+func TestOpenedPullBelongsToItsRun(t *testing.T) {
+	s := runWorkspace(t)
+	r, root, _ := changedRun(t, s)
+	if scope, err := git.GitHubScope(t.Context(), root); err != nil || scope != "example/app" {
+		t.Fatal(scope, err)
+	}
+	call := func(method string, input map[string]any) error {
+		t.Helper()
+		if input["id"] == nil {
+			input["id"] = r.ID
+		}
+		if input["folder"] == nil {
+			input["folder"] = "one"
+		}
+		_, err := s.Handle(t.Context(), method, encodeRun(t, input))
+		return err
+	}
+	expect := func(what string, want, got error) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatal(what, got)
+		}
+	}
+	confirmed := func() map[string]any {
+		repo, err := git.Inspect(t.Context(), r.directories()[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"number": 15, "headSHA": repo.Head, "base": "main", "method": "merge"}
+	}
+	actions := []string{"pull.merge", "pull.draft"}
+	for _, method := range append(actions, "pull.read") {
+		expect(method+" without a pull request", denied, call(method, confirmed()))
+	}
+	before := stored(t, s, r.ID).Revision
+	s.recordPull(r.ID, "one", 15)
+	s.recordPull(r.ID, "one", 0)
+	s.recordPull(r.ID, "other", 16)
+	s.recordPull("other", "one", 16)
+	if kept := stored(t, s, r.ID); kept.Checkouts[0].Pull != 15 || kept.Revision != before {
+		t.Fatal(kept.summary)
+	}
+	if !strings.Contains(string(encodeRun(t, stored(t, s, r.ID).summary)), `"pull":15`) {
+		t.Fatal("the page does not learn about the pull request")
+	}
+	for _, method := range actions {
+		// The folder has work that nobody committed, so no commit was reviewed.
+		expect(method+" with uncommitted work", stale, call(method, confirmed()))
+	}
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", "commit", "-q", "-a", "-m", "Work")
+	add := exec.CommandContext(t.Context(), "/usr/bin/git", "add", "-A")
+	for _, c := range []*exec.Cmd{add, cmd} {
+		c.Dir = r.directories()[0]
+		if err := c.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, method := range actions {
+		// No account is connected: a call that passes every local check ends here,
+		// before GateRook contacts GitHub.
+		expect(method, denied, call(method, confirmed()))
+		other := confirmed()
+		other["number"] = 16
+		expect(method+" of another pull request", stale, call(method, other))
+		older := confirmed()
+		older["headSHA"] = strings.Repeat("a", 40)
+		expect(method+" of another commit", stale, call(method, older))
+		outside := confirmed()
+		outside["folder"] = "other"
+		expect(method+" of another folder", denied, call(method, outside))
+		outside = confirmed()
+		outside["id"] = "other"
+		expect(method+" of another run", denied, call(method, outside))
+		scoped := confirmed()
+		scoped["scope"] = "example/other"
+		expect(method+" with a repository from the page", invalid, call(method, scoped))
+		s.turns[r.ID] = &turn{}
+		expect(method+" while the agent works", busy, call(method, confirmed()))
+		delete(s.turns, r.ID)
+		if s.publishing[r.ID] {
+			t.Fatal("the run stays reserved")
+		}
+	}
+	change(t, s, func(st *state) { st.find(r.ID).Status = "Done" })
+	for _, method := range actions {
+		expect(method+" outside a review", denied, call(method, confirmed()))
+	}
+	// The state can always be read, also while the agent works on.
+	s.turns[r.ID] = &turn{}
+	expect("read without an account", denied, call("pull.read", map[string]any{}))
+	expect("read of another run", denied, call("pull.read", map[string]any{"id": "other"}))
+	if s.publishing[r.ID] {
+		t.Fatal("reading reserved the run")
+	}
+	if !s.trackersMu.TryLock() {
+		t.Fatal("the accounts stay locked")
+	}
+	s.trackersMu.Unlock()
 }
 
 // A run can take a folder that its project does not have. The developer must

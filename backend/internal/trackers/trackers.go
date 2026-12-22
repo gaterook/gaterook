@@ -25,6 +25,7 @@ var (
 	stale       = errors.New("STALE")
 	unavailable = errors.New("UNAVAILABLE")
 	unknown     = errors.New("OUTCOME_UNKNOWN")
+	refused     = errors.New("REFUSED")
 	site        = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.atlassian\\.net$")
 	repo        = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
 	project     = regexp.MustCompile("^[A-Z][A-Z0-9_]{1,63}$")
@@ -160,6 +161,8 @@ type client struct {
 	transport    http.RoundTripper
 	Binding
 	scope, container, issueID, issueNumber string
+	// How the selected GitHub repository merges a pull request.
+	mergeMethod string
 }
 
 func Mutates(method string) bool {
@@ -576,6 +579,8 @@ func (c *client) call(method, path string, in, out any) error {
 		return stale
 	case 400, 422:
 		return invalid
+	case 405:
+		return refused
 	case 429:
 		return rateLimited
 	}
@@ -662,6 +667,10 @@ func (c *client) selectScope(scope string, initial bool) error {
 		ID        json.Number
 		FullName  string `json:"full_name"`
 		Key, Name string
+		// GitHub leaves these out for an account that cannot merge.
+		Merge  *bool `json:"allow_merge_commit"`
+		Squash *bool `json:"allow_squash_merge"`
+		Rebase *bool `json:"allow_rebase_merge"`
 	}
 	if err := c.call("GET", path, nil, &target); err != nil {
 		return err
@@ -679,6 +688,17 @@ func (c *client) selectScope(scope string, initial bool) error {
 		// A display label must never participate in authorization or request paths.
 		c.ScopeNames[scope] = target.Name
 	}
-	c.scope, c.container = scope, id
+	c.scope, c.container, c.mergeMethod = scope, id, ""
+	if c.Provider == "github" {
+		allowed := func(v *bool) bool { return v != nil && *v }
+		switch {
+		case target.Merge == nil || *target.Merge:
+			c.mergeMethod = "merge"
+		case allowed(target.Squash):
+			c.mergeMethod = "squash"
+		case allowed(target.Rebase):
+			c.mergeMethod = "rebase"
+		}
+	}
 	return nil
 }

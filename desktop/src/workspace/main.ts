@@ -1,4 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  protocol,
+  safeStorage,
+  session,
+  type MessageBoxOptions,
+} from 'electron';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -12,6 +21,7 @@ import { installGrai } from './grai.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
+import { confirmMerge, confirmPull, type KnownRun } from './review-actions.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { isRunnerButton } from './runner-click.ts';
@@ -115,12 +125,6 @@ async function trackerToken(args: Record<string, unknown>) {
   } catch {
     throw new Error('CANCELLED');
   }
-}
-// The core's own record of a run. The renderer supplies only its identifier.
-interface KnownRun {
-  id: string;
-  title: string;
-  checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
 }
 async function launch() {
   const credentials = await key();
@@ -464,25 +468,10 @@ async function launch() {
           });
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
-        if (method === 'review.execute') {
-          const run = known.get(String(input['id']));
-          const checkout = run?.checkouts?.find((c) => c.id === input['folder']);
-          const target = input['target'];
-          if (!run || !checkout || typeof target !== 'string' || !target || target.length > 250)
-            throw new Error('INVALID_INPUT');
-          const answer = await dialog.showMessageBox(win, {
-            message: 'Merge the reviewed commits into ' + JSON.stringify(target) + '?',
-            detail: [
-              run.title,
-              JSON.stringify(checkout.name) + ' · ' + JSON.stringify(checkout.branch),
-              'A branch with newer work gets a merge commit. Nothing is pushed.',
-            ].join('\n'),
-            buttons: ['Cancel', 'Merge'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          if (answer.response !== 1) throw new Error('CANCELLED');
-        }
+        const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
+        if (method === 'review.execute') await confirmMerge(confirm, input, known);
+        if (method === 'pull.merge' || method === 'pull.draft')
+          data = await confirmPull(confirm, method, input, core);
         if (!valid()) throw new Error('DENIED');
         const value = await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;

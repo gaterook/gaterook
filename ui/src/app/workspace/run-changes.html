@@ -7,7 +7,9 @@
 @for (repo of repos(); track repo.id) {
   @let id = 'studio-pr-' + $index;
   @let pull = reviews.pull(run(), repo.id);
-  @let why = pull || repo.merged ? '' : reason(repo);
+  @let number = reviews.pullNumber(run(), repo.id);
+  @let published = reviews.published(run(), repo);
+  @let why = pull && published ? held(repo, pull) : published || repo.merged ? '' : reason(repo);
   <div class="studio-repo-changes gw-stack gw-stack--sm">
     <div class="gw-toolbar studio-pr-head">
       <button
@@ -20,9 +22,16 @@
         ><span class="gw-truncate">{{ repo.name }}</span>
       </button>
       <div class="gw-toolbar__end">
-        @if (pull && hidden().has(repo.id)) {
-          <button type="button" class="gw-btn gw-btn--sm" (click)="toggle(repo.id)">Show PR</button>
-        } @else if (pull || repo.merged) {
+        @if (number && hidden().has(repo.id)) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            data-pr="restore"
+            (click)="toggle(repo.id)"
+          >
+            Show PR
+          </button>
+        } @else if (published || repo.merged) {
           <gw-diff-stats [files]="repo.files" />
         } @else {
           <div class="gw-menu-host">
@@ -34,6 +43,7 @@
               <button
                 type="button"
                 class="gw-btn gw-btn--sm"
+                data-pr="create"
                 [attr.aria-disabled]="why || busy() ? 'true' : null"
                 [attr.aria-describedby]="why ? id + '-reason' : null"
                 (click)="create(repo)"
@@ -102,8 +112,30 @@
     @if (errors()[repo.id]; as text) {
       <p class="gw-field__error" role="alert">{{ text }}</p>
     }
+    @if (number && !pull && !hidden().has(repo.id)) {
+      @let failed = reviews.pullFailed(run(), repo.id);
+      <div class="studio-pr gw-toolbar" [attr.aria-busy]="!failed">
+        <span class="studio-meta gw-text-small"
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg>#{{ number }}</span
+        ><span class="gw-status gw-status--neutral"
+          ><span class="gw-status__dot" aria-hidden="true"></span
+          ><span class="gw-status__label">{{ failed ? 'Unavailable' : 'Checking…' }}</span></span
+        >
+        @if (failed) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-toolbar__end"
+            [attr.aria-label]="'Check pull request ' + number + ' again'"
+            (click)="reread()"
+          >
+            Try again
+          </button>
+        }
+      </div>
+    }
     @if (pull && !hidden().has(repo.id)) {
-      @let glyph = pull.draft ? 'git-pull-request-draft' : 'git-pull-request';
+      @let state = look(pull);
+      @let acting = busy() === repo.id && doing();
       <div class="studio-pr gw-stack gw-stack--xs">
         <div class="gw-toolbar">
           <button
@@ -111,18 +143,18 @@
             class="gw-btn gw-btn--sm gw-btn--ghost"
             (click)="show.emit({ kind: 'view', folder: repo.id })"
           >
-            <svg class="gw-icon gw-icon--sm" [lucideIcon]="glyph"></svg>#{{ pull.number }}</button
-          ><span
-            class="gw-status"
-            [class.gw-status--neutral]="pull.draft"
-            [class.gw-status--success]="!pull.draft"
+            <svg class="gw-icon gw-icon--sm" [lucideIcon]="state.icon"></svg>#{{
+              pull.number
+            }}</button
+          ><span class="gw-status" [class]="'gw-status--' + state.tone" role="status"
             ><span class="gw-status__dot" aria-hidden="true"></span
-            ><span class="gw-status__label">{{ pull.draft ? 'Draft' : 'Open' }}</span></span
+            ><span class="gw-status__label">{{ acting || state.label }}</span></span
           >
           <div class="gw-toolbar__end gw-menu-host">
             <button
               type="button"
               class="gw-btn gw-btn--sm gw-btn--icon gw-btn--ghost"
+              data-pr="more"
               aria-haspopup="menu"
               [attr.aria-label]="'Pull request actions for ' + repo.name"
               [gwMenuTrigger]="more"
@@ -166,6 +198,28 @@
                 <svg class="gw-icon gw-icon--sm" lucideIcon="file-diff"></svg
                 ><span class="gw-menu__label">View changes</span>
               </button>
+              @if (pull.state === 'open' && !pull.draft && !why && !busy()) {
+                <div class="gw-menu__divider" role="separator"></div>
+                <button
+                  type="button"
+                  class="gw-menu__item"
+                  role="menuitem"
+                  tabindex="-1"
+                  (click)="change(repo, 'pull.merge')"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
+                  ><span class="gw-menu__label">Merge PR</span></button
+                ><button
+                  type="button"
+                  class="gw-menu__item"
+                  role="menuitem"
+                  tabindex="-1"
+                  (click)="change(repo, 'pull.draft')"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request-draft"></svg
+                  ><span class="gw-menu__label">Convert to draft</span>
+                </button>
+              }
               <div class="gw-menu__divider" role="separator"></div>
               <button
                 type="button"
@@ -187,7 +241,7 @@
         >
           {{ pull.title }}
         </button>
-        @if (pull.draft) {
+        @if (pull.state === 'open' && pull.draft) {
           <p class="gw-text-caption gw-fg-muted">Mark as ready on GitHub before merging.</p>
         }
       </div>

@@ -2,6 +2,7 @@ package trackers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -166,5 +167,241 @@ func TestPullOutcomeReconciliation(t *testing.T) {
 	f.wrongRepo = true
 	if _, e := f.run(f.target, false); e != conflict || f.posted != 0 {
 		t.Fatal("cross-repository PR accepted")
+	}
+}
+
+// openedFixture answers for one pull request that a run opened earlier.
+type openedFixture struct {
+	t        *testing.T
+	bindings []Binding
+	ref      PullRef
+	// What GitHub has. An action changes it, unless the fixture stops it.
+	state, head, headSHA, base string
+	draft, merged              bool
+	repo                       int
+	settings                   string
+	// Replaces the answer to an action.
+	answer func() (*http.Response, error)
+	// Whether an action took effect.
+	applies  bool
+	requests []string
+}
+
+func testOpened(t *testing.T) *openedFixture {
+	t.Helper()
+	made := testPull(t)
+	sha := made.target.HeadSHA
+	return &openedFixture{
+		t: t, bindings: made.bindings, ref: PullRef{Scope: "Example/App", Head: "work/issue", HeadSHA: sha, Base: "main", Method: "merge", Number: 15},
+		state: "open", head: "work/issue", headSHA: sha, base: "main", repo: 3, applies: true,
+	}
+}
+
+func (f *openedFixture) client() *client {
+	return &client{ctx: f.t.Context(), transport: transport(f.serve)}
+}
+
+// writes lists the requests that could change something.
+func (f *openedFixture) writes() (list []string) {
+	for _, r := range f.requests {
+		if !strings.HasPrefix(r, "GET ") {
+			list = append(list, r)
+		}
+	}
+	return list
+}
+
+func (f *openedFixture) serve(r *http.Request) (*http.Response, error) {
+	request := r.Method + " " + r.URL.Path
+	f.requests = append(f.requests, request)
+	if r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer dummy" || r.URL.RawQuery != "" {
+		f.t.Fatal("unexpected host, actor or query")
+	}
+	var body map[string]any
+	if r.Body != nil && json.NewDecoder(r.Body).Decode(&body) != nil {
+		f.t.Fatal("unreadable request")
+	}
+	act := func(done func(), answer string) (*http.Response, error) {
+		if f.applies {
+			done()
+		}
+		if f.answer != nil {
+			return f.answer()
+		}
+		return ok(answer)
+	}
+	switch request {
+	case "GET /user":
+		return ok(`{"id":5,"login":"developer"}`)
+	case "GET /repos/example/app":
+		return ok(`{"id":3,"full_name":"example/app"` + f.settings + `}`)
+	case "GET /repos/example/app/pulls/15":
+		return ok(fmt.Sprintf(`{"number":15,"node_id":"PR_1","state":%q,"merged":%t,"draft":%t,"html_url":"https://invalid.example","title":"Improve lookup","body":"Reviewed details","user":{"id":9},"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":"example/app"}},"base":{"ref":%q,"sha":"%s","repo":{"id":3,"full_name":"example/app"}}}`,
+			f.state, f.merged, f.draft, f.head, f.headSHA, f.repo, f.base, strings.Repeat("b", 40)))
+	case "PUT /repos/example/app/pulls/15/merge":
+		if len(body) != 2 || body["sha"] != f.ref.HeadSHA || body["merge_method"] != f.ref.Method {
+			f.t.Fatal("the merge is not bound to the confirmed commit", body)
+		}
+		return act(func() { f.state, f.merged = "closed", true }, `{"merged":true}`)
+	case "POST /graphql":
+		if len(body) != 2 || body["query"] != toDraft || fmt.Sprint(body["variables"]) != "map[id:PR_1]" {
+			f.t.Fatal("unexpected query", body)
+		}
+		return act(func() { f.draft = true }, `{"data":{"convertPullRequestToDraft":{"clientMutationId":null}}}`)
+	}
+	f.t.Fatalf("unexpected request %s", request)
+	return nil, nil
+}
+
+func TestReadOpenedPull(t *testing.T) {
+	for name, test := range map[string]struct {
+		arrange func(*openedFixture)
+		state   string
+		method  string
+	}{
+		"open":   {func(f *openedFixture) {}, "open", "merge"},
+		"draft":  {func(f *openedFixture) { f.draft = true }, "open", "merge"},
+		"merged": {func(f *openedFixture) { f.state, f.merged = "closed", true }, "merged", "merge"},
+		"closed": {func(f *openedFixture) { f.state = "closed" }, "closed", "merge"},
+		// The commit and the base can move on GitHub. Reading shows them as they are.
+		"moved": {func(f *openedFixture) { f.headSHA, f.base = strings.Repeat("c", 40), "develop" }, "open", "merge"},
+		"squash only": {func(f *openedFixture) {
+			f.settings = `,"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":true`
+		}, "open", "squash"},
+		"rebase only": {func(f *openedFixture) {
+			f.settings = `,"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":true`
+		}, "open", "rebase"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := testOpened(t)
+			test.arrange(f)
+			p, err := f.client().readPull(f.bindings, f.ref)
+			if err != nil || p.State != test.state || p.Method != test.method || p.Draft != f.draft || p.HeadSHA != f.headSHA || p.Base != f.base {
+				t.Fatal(p, err)
+			}
+			if p.Number != 15 || p.URL != "https://github.com/example/app/pull/15" || p.Account != "developer" || p.Scope != "example/app" || p.Title != "Improve lookup" {
+				t.Fatal(p)
+			}
+			if len(f.writes()) != 0 {
+				t.Fatal("reading changed something", f.requests)
+			}
+		})
+	}
+	for name, arrange := range map[string]func(*openedFixture){
+		"another branch":      func(f *openedFixture) { f.head = "work/other" },
+		"a fork":              func(f *openedFixture) { f.repo = 8 },
+		"an unexpected state": func(f *openedFixture) { f.state, f.merged = "open", true },
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			f := testOpened(t)
+			arrange(f)
+			if p, err := f.client().readPull(f.bindings, f.ref); err != conflict {
+				t.Fatal(p, err)
+			}
+		})
+	}
+	f := testOpened(t)
+	if _, err := f.client().readPull(nil, f.ref); err != denied || len(f.requests) != 0 {
+		t.Fatal("read without an account", err, f.requests)
+	}
+	f.ref.Number = 0
+	if _, err := f.client().readPull(f.bindings, f.ref); err != invalid || len(f.requests) != 0 {
+		t.Fatal("read without a number", err, f.requests)
+	}
+}
+
+func TestActOnOpenedPull(t *testing.T) {
+	merge := func(f *openedFixture) (PullPreview, error) { return f.client().mergePull(f.bindings, f.ref) }
+	convert := func(f *openedFixture) (PullPreview, error) { return f.client().draftPull(f.bindings, f.ref) }
+	actions := map[string]func(*openedFixture) (PullPreview, error){"merge": merge, "draft": convert}
+
+	f := testOpened(t)
+	f.ref.Method = "squash"
+	if p, err := merge(f); err != nil || p.State != "merged" || p.Number != 15 {
+		t.Fatal(p, err)
+	}
+	if got := f.writes(); len(got) != 1 || got[0] != "PUT /repos/example/app/pulls/15/merge" {
+		t.Fatal(got)
+	}
+	f = testOpened(t)
+	if p, err := convert(f); err != nil || p.State != "open" || !p.Draft {
+		t.Fatal(p, err)
+	}
+	if got := f.writes(); len(got) != 1 || got[0] != "POST /graphql" {
+		t.Fatal(got)
+	}
+
+	// Anything else than what the person confirmed stops before the first write.
+	for name, test := range map[string]struct {
+		arrange func(*openedFixture)
+		want    error
+	}{
+		"a draft":                {func(f *openedFixture) { f.draft = true }, stale},
+		"a merged one":           {func(f *openedFixture) { f.state, f.merged = "closed", true }, stale},
+		"a closed one":           {func(f *openedFixture) { f.state = "closed" }, stale},
+		"a newer commit":         {func(f *openedFixture) { f.headSHA = strings.Repeat("c", 40) }, stale},
+		"another base":           {func(f *openedFixture) { f.base = "release" }, stale},
+		"another branch":         {func(f *openedFixture) { f.head = "work/other" }, conflict},
+		"a fork":                 {func(f *openedFixture) { f.repo = 8 }, conflict},
+		"a disconnected account": {func(f *openedFixture) { f.bindings = nil }, denied},
+		"a recreated repository": {func(f *openedFixture) { f.bindings[0].Containers["example/app"] = "4" }, denied},
+		"another person":         {func(f *openedFixture) { f.bindings[0].Principal = "6" }, denied},
+		"no commit":              {func(f *openedFixture) { f.ref.HeadSHA = "" }, invalid},
+		"an unsafe base":         {func(f *openedFixture) { f.ref.Base = "../main" }, invalid},
+	} {
+		for action, act := range actions {
+			t.Run("refuses to "+action+" "+name, func(t *testing.T) {
+				f := testOpened(t)
+				test.arrange(f)
+				if p, err := act(f); err != test.want || len(f.writes()) != 0 {
+					t.Fatal(p, err, f.writes())
+				}
+			})
+		}
+	}
+	f = testOpened(t)
+	f.ref.Method = "force"
+	if _, err := merge(f); err != invalid || len(f.requests) != 0 {
+		t.Fatal("unknown method", err)
+	}
+
+	// GitHub's record decides what happened. The request is never sent twice.
+	status := func(code int, body string) func() (*http.Response, error) {
+		return func() (*http.Response, error) {
+			res, err := ok(body)
+			res.StatusCode = code
+			return res, err
+		}
+	}
+	lost := func() (*http.Response, error) { return nil, fmt.Errorf("simulated transport interruption") }
+	for name, test := range map[string]struct {
+		act     func(*openedFixture) (PullPreview, error)
+		answer  func() (*http.Response, error)
+		applies bool
+		want    error
+	}{
+		"merge that GitHub does not allow yet":   {merge, status(405, `{"message":"Required status check"}`), false, refused},
+		"merge of a head that moved meanwhile":   {merge, status(409, `{}`), false, stale},
+		"merge without write access":             {merge, status(403, `{}`), false, denied},
+		"merge with a lost answer":               {merge, lost, true, nil},
+		"merge with a lost request":              {merge, lost, false, unknown},
+		"merge that is only announced":           {merge, status(200, `{"merged":true}`), false, unknown},
+		"draft that the plan does not offer":     {convert, status(200, `{"data":null,"errors":[{"type":"UNPROCESSABLE"}]}`), false, refused},
+		"draft with a lost answer":               {convert, lost, true, nil},
+		"draft with a lost request":              {convert, lost, false, unknown},
+		"draft with an answer that is not JSON":  {convert, status(200, `<html>`), false, unknown},
+		"draft that failed on GitHub's side":     {convert, status(502, ``), false, unknown},
+		"draft that is only announced":           {convert, status(200, `{"data":{}}`), false, unknown},
+		"draft with a revoked token":             {convert, status(401, `{}`), false, errors.New("AUTH_REQUIRED")},
+		"merge while GitHub limits the requests": {merge, status(429, `{}`), false, rateLimited},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := testOpened(t)
+			f.answer, f.applies = test.answer, test.applies
+			p, err := test.act(f)
+			if fmt.Sprint(err) != fmt.Sprint(test.want) || len(f.writes()) != 1 {
+				t.Fatal(p, err, f.writes())
+			}
+		})
 	}
 }

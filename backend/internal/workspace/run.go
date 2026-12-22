@@ -30,6 +30,8 @@ type checkout struct {
 	Merged bool   `json:"merged"`
 	// The branch that received the work.
 	Into string `json:"into,omitempty"`
+	// The number of the pull request that this run opened. GitHub holds its state.
+	Pull int `json:"pull,omitempty"`
 }
 type grant struct{ Folder, Directory, Root, BaseSHA, Identity string }
 type selection struct {

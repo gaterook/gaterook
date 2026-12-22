@@ -359,6 +359,9 @@ function snapshot({ usage: reports, answers, ask }) {
   };
   return {
     bindings,
+    pulls: Object.fromEntries(
+      Object.entries(pullTargets).map(([repo, { number }]) => [repo, number]),
+    ),
     proposal,
     rows,
     systems,
@@ -390,6 +393,7 @@ function snapshot({ usage: reports, answers, ask }) {
 
 function install({
   bindings,
+  pulls,
   proposal,
   rows,
   state,
@@ -501,7 +505,42 @@ function install({
     };
   }
   const head = "0f3c9d2b7a6e4c1d8b5a90e2f7c3d6a1b4e8f905";
+  // Actions change only these records. No repository and no GitHub account exists here.
+  const requests = new Map();
+  const part = ({ id, folder }) =>
+    state.runs.find((r) => r.id === id).checkouts.find((c) => c.id === folder);
+  const alter = (change) => async (input) => {
+    const key = input.id + "/" + input.folder;
+    requests.set(key, { ...requests.get(key), ...change });
+    return { value: requests.get(key) };
+  };
   window.workspace = {
+    "review.execute": async (input) => {
+      Object.assign(part(input), { merged: true, into: input.target });
+      return { value: head };
+    },
+    "pull.preview": async (input) => {
+      const { base, branch, name } = part(input);
+      const { id, folder, title, body, draft } = input;
+      requests.set(id + "/" + folder, {
+        ...{ title, body, draft, base, head: branch, headSHA: head },
+        ...{ scope: "acme/" + name, account: "alex-acme", state: "open" },
+        ...{ number: 0, method: "merge" },
+      });
+      return {
+        value: { preview: "sample", pull: requests.get(id + "/" + folder) },
+      };
+    },
+    "pull.create": async (input) => {
+      const { name } = part(input);
+      const number = pulls[name];
+      part(input).pull = number;
+      const url = `https://github.com/acme/${name}/pull/${number}`;
+      return alter({ number, url })(input);
+    },
+    "pull.read": alter({}),
+    "pull.merge": alter({ state: "merged" }),
+    "pull.draft": alter({ draft: true }),
     "workspace.snapshot": ok(state),
     "run.items": async ({ id }) => ({
       value: { run: state.runs.find((r) => r.id === id), ...threads[id] },

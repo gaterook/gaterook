@@ -10,6 +10,7 @@ import { changedFiles, type RepoChanges } from './run-view';
 const run = {
   id: 'r1',
   title: 'PAY-318 · Show the refund reason',
+  ticket: 'jira.PAY-318',
   agent: 'codex',
   status: 'In review',
   revision: 1,
@@ -42,6 +43,7 @@ const repo = (name: string, over: Partial<RepoChanges> = {}): RepoChanges => ({
 });
 const pull: Pull = {
   number: 7,
+  state: 'open',
   url: 'https://github.example/acme/api/pull/7',
   title: 'Show the refund reason',
   body: 'Support needs it.',
@@ -57,13 +59,23 @@ const pull: Pull = {
 class Reviews {
   readonly rows = signal<readonly RepoChanges[]>([]);
   readonly open = signal<Readonly<Record<string, Pull>>>({});
+  /** Pull requests that GitHub did not describe yet, and the ones it could not describe. */
+  readonly numbers = signal<Readonly<Record<string, number>>>({});
+  readonly unread = signal<readonly string[]>([]);
   readonly steps = signal<readonly string[]>([]);
   readonly repos = () => this.rows();
   readonly pull = (_run: Run, folder: string) => this.open()[folder];
+  readonly pullNumber = (_run: Run, folder: string) =>
+    this.open()[folder]?.number ?? this.numbers()[folder];
+  readonly pullFailed = (_run: Run, folder: string) => this.unread().includes(folder);
+  readonly published = (changed: Run, { id }: RepoChanges) =>
+    !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
   readonly done = () => this.steps();
   readonly commit = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly publish = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly changePull = vi.fn(async (..._args: unknown[]) => undefined);
   readonly check = vi.fn(async (..._args: unknown[]) => undefined);
 }
 
@@ -201,8 +213,9 @@ describe('Finished run', () => {
       expect(changed).not.toHaveBeenCalled();
       create(host).click();
       await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      // The key of the ticket is in the text.
       expect(reviews.publish).toHaveBeenLastCalledWith(run, reviews.rows()[0], {
-        title: run.title,
+        title: 'Show the refund reason',
         body: 'The last answer',
         draft: true,
       });
@@ -225,9 +238,112 @@ describe('Finished run', () => {
         .click();
       fixture.detectChanges();
       expect(web.querySelector('.studio-pr')).toBeNull();
-      named(web as HTMLElement, 'Show PR').click();
+      const restore = named(web as HTMLElement, 'Show PR');
+      expect(document.activeElement).toBe(restore);
+      restore.click();
       fixture.detectChanges();
       expect(web.querySelector('.studio-pr')).toBeTruthy();
+      expect(document.activeElement).toBe(web.querySelector('[data-pr="more"]'));
+    });
+
+    const items = (host: HTMLElement) =>
+      Array.from(host.querySelectorAll<HTMLElement>('.studio-pr [role="menuitem"]'), (item) =>
+        item.textContent!.trim(),
+      );
+    const pick = (host: HTMLElement, name: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>('.studio-pr [role="menuitem"]'))
+        .find((item) => item.textContent!.trim() === name)!
+        .click();
+    const status = (host: HTMLElement) =>
+      host.querySelector('.studio-pr .gw-status')?.textContent?.trim();
+
+    it.each([
+      ['Open', 'success', {}, ['Merge PR', 'Convert to draft']],
+      ['Draft', 'neutral', { draft: true }, []],
+      ['Merged', 'brand', { state: 'merged' as const }, []],
+      ['Closed', 'danger', { state: 'closed' as const }, []],
+    ])('shows a pull request as %s', (label, tone, over, offered) => {
+      reviews.rows.set([repo('api')]);
+      reviews.open.set({ api: { ...pull, ...over } });
+      const { host } = show();
+      expect(status(host)).toBe(label);
+      expect(host.querySelector('.studio-pr .gw-status--' + tone)).toBeTruthy();
+      expect(items(host)).toEqual([
+        'View pull request',
+        'Copy link',
+        'View changes',
+        ...offered,
+        'Dismiss',
+      ]);
+      expect(host.textContent!.includes('Mark as ready on GitHub')).toBe(label === 'Draft');
+      // Work whose pull request was closed can have another one.
+      expect(!!host.querySelector('.gw-btn-group')).toBe(label === 'Closed');
+    });
+
+    it.each([
+      ['GitHub is not connected', {}, false, {}, 'Connect GitHub to manage pull requests.'],
+      ['the agent asks', { status: 'Needs you' }, true, {}, 'Answer the agent first'],
+      ['the agent works', { status: 'Running' }, true, {}, 'when the agent finishes'],
+      ['the run is over', { status: 'Merged' }, true, {}, 'Change this PR on GitHub.'],
+      ['there is newer work', {}, true, { head: 'another' }, 'has changed since this PR'],
+      ['a file changed', {}, true, { dirty: true }, 'has changed since this PR'],
+    ])('leaves an open pull request alone when %s', (_when, over, github, change, reason) => {
+      reviews.rows.set([repo('api', change)]);
+      reviews.open.set({ api: pull });
+      const { host } = show(over, github);
+      expect(host.querySelector('.studio-repo-changes > p')?.textContent).toContain(reason);
+      expect(items(host)).not.toContain('Merge PR');
+      expect(items(host)).not.toContain('Convert to draft');
+    });
+
+    it('changes an open pull request and says why GitHub refused', async () => {
+      reviews.rows.set([repo('api'), repo('web')]);
+      reviews.open.set({ api: pull });
+      const { fixture, host } = show();
+      let refuse = (_reason: Error) => {};
+      reviews.changePull.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      pick(host, 'Merge PR');
+      fixture.detectChanges();
+      expect(reviews.changePull).toHaveBeenCalledExactlyOnceWith(run, 'api', 'pull.merge');
+      expect(status(host)).toBe('Merging…');
+      expect(items(host)).not.toContain('Convert to draft');
+      // An answer that takes long must not take the focus from what the person does meanwhile.
+      const field = document.body.appendChild(document.createElement('input'));
+      field.focus();
+      refuse(new Error('Reviews are missing.'));
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe('Reviews are missing.');
+        expect(status(host)).toBe('Open');
+      });
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(field);
+      field.remove();
+      reviews.changePull.mockRejectedValueOnce(
+        Object.assign(new Error('Cancelled.'), { code: 'CANCELLED' }),
+      );
+      pick(host, 'Convert to draft');
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(status(host)).toBe('Open');
+      });
+      expect(reviews.changePull).toHaveBeenLastCalledWith(run, 'api', 'pull.draft');
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(host.querySelector('[data-pr="more"]'));
+    });
+
+    it('shows the number before GitHub answers and asks again after a failure', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.numbers.set({ api: 7 });
+      const { fixture, host } = show();
+      expect(host.querySelector('.studio-pr')?.textContent).toContain('#7');
+      expect(status(host)).toBe('Checking…');
+      expect(host.querySelector('.gw-btn-group')).toBeNull();
+      reviews.unread.set(['api']);
+      fixture.detectChanges();
+      expect(status(host)).toBe('Unavailable');
+      named(host, 'Try again').click();
+      expect(reviews.readPulls).toHaveBeenCalledExactlyOnceWith(run, 0);
     });
   });
 
@@ -373,10 +489,26 @@ describe('Finished run', () => {
       await send();
       await vi.waitFor(() => expect(dialog.open).toBe(false));
       expect(reviews.publish).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0], {
-        title: run.title,
+        title: 'Show the refund reason',
         body: 'The last answer',
         draft: false,
       });
+    });
+
+    it('shows a pull request as GitHub has it', async () => {
+      reviews.rows.set([repo('api')]);
+      reviews.open.set({ api: { ...pull, state: 'merged' } });
+      const { dialog } = await show({ kind: 'view', folder: 'api' });
+      expect(dialog.querySelector('h2')?.textContent).toBe('api #7 · Merged');
+      const rows = Array.from(dialog.querySelectorAll('.gw-kv__row'), (row) =>
+        Array.from(row.children, (cell) => cell.textContent!.trim()),
+      );
+      expect(rows).toEqual([
+        ['Repository', 'acme/api'],
+        ['Head', 'update/r1'],
+        ['Commit', '0f3c9d2b7a6e'],
+        ['Base', 'main'],
+      ]);
     });
 
     it('saves a checklist step by step and never marks it done by itself', async () => {

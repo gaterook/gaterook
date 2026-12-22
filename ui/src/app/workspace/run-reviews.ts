@@ -4,9 +4,10 @@ import { steps, type Review, type Run } from './model';
 import { repoChanges, type RepoChanges } from './run-view';
 
 export type Environment = 'Dev' | 'Production';
-/** A pull request opened from this window. GitHub holds its current state. */
+/** A pull request that a run opened, as GitHub had it when it was read last. */
 export interface Pull {
   readonly number: number;
+  readonly state: 'open' | 'merged' | 'closed';
   readonly url: string;
   readonly title: string;
   readonly body: string;
@@ -22,6 +23,11 @@ interface Reading {
   readonly saved: Review['saved'];
   readonly folder: string;
   readonly digest: string;
+}
+interface PullReading {
+  /** What was asked for: the run's revision and the numbers of its pull requests. */
+  readonly asked: string;
+  readonly at: number;
 }
 /** Patches take memory, so only the runs opened last keep theirs. */
 const KEPT = 8;
@@ -50,6 +56,18 @@ const refusals: Readonly<Record<string, (branch: string) => string>> = {
     `Another folder has ${branch} open. Switch it to another branch, or choose another one here.`,
 };
 
+/** Why GitHub, or the backend, did not change a pull request. */
+const pullRefusals: Readonly<Record<string, string>> = {
+  REFUSED:
+    'GitHub does not allow this yet. Check the reviews, required checks and conflicts on the pull request.',
+  STALE: 'The pull request or its branch changed. Check the current state and try again.',
+  CONFLICT: 'This pull request does not belong to the branch of this run anymore.',
+  DENIED:
+    'Your GitHub account cannot change this pull request. Check its access to the repository.',
+  OUTCOME_UNKNOWN:
+    'GitHub did not confirm the change. Check the pull request before you try again.',
+};
+
 /**
  * What each run changed, and the actions on it. The backend accepts an action only for the exact
  * content it read last, so every action first checks that the person saw that content.
@@ -58,9 +76,11 @@ const refusals: Readonly<Record<string, (branch: string) => string>> = {
 export class RunReviews {
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
+  /** Runs, and pull requests that were never read, whose last reading failed. */
   private readonly failures = signal<ReadonlySet<string>>(new Set());
   /** The run revision that was asked for last, by run. */
   private readonly asked = new Map<string, number>();
+  private readonly pullsAsked = new Map<string, PullReading>();
 
   repos(run: Run | undefined) {
     return (run && this.readings().get(run.id)?.repos) || NONE;
@@ -78,6 +98,63 @@ export class RunReviews {
   }
   pull(run: Run, folder: string) {
     return this.pulls().get(run.id + '/' + folder);
+  }
+  /** The number is known before GitHub answers. */
+  pullNumber(run: Run, folder: string) {
+    return this.pull(run, folder)?.number ?? run.checkouts?.find((c) => c.id === folder)?.pull;
+  }
+  pullFailed(run: Run, folder: string) {
+    return this.failures().has(run.id + '/' + folder);
+  }
+  /**
+   * Whether a pull request stands for these changes. One that was closed, or that was merged
+   * before the newest work, leaves room for another.
+   */
+  published(run: Run, repo: RepoChanges) {
+    const pull = this.pull(run, repo.id);
+    if (!pull) return !!this.pullNumber(run, repo.id);
+    if (pull.state === 'merged') return pull.headSHA === repo.head && !repo.dirty;
+    return pull.state === 'open';
+  }
+
+  /**
+   * Reads the pull requests of a run on GitHub, once for each of its revisions. A person can also
+   * change them there, so a reading older than `maxAge` milliseconds is repeated.
+   */
+  async readPulls(run: Run, maxAge = Infinity) {
+    const opened = (run.checkouts ?? []).filter((c) => this.pullNumber(run, c.id));
+    const asked = [run.revision, ...opened.map((c) => this.pullNumber(run, c.id))].join();
+    const last = this.pullsAsked.get(run.id);
+    if (!opened.length || (last?.asked === asked && Date.now() - last.at < maxAge)) return;
+    this.pullsAsked.set(run.id, { asked, at: Date.now() });
+    await Promise.all(opened.map((c) => this.readPull(run, c.id)));
+  }
+  private async readPull(run: Run, folder: string) {
+    const key = run.id + '/' + folder;
+    this.fail(key, false);
+    try {
+      this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }));
+    } catch {
+      // What GitHub said last stays useful without a connection.
+      this.fail(key, !this.pulls().has(key));
+    }
+  }
+  private keepPull(key: string, pull: Pull) {
+    this.pulls.update((all) => new Map(all).set(key, pull));
+    this.fail(key, false);
+  }
+  /**
+   * Merges an open pull request on GitHub, or turns it back into a draft. The system asks the
+   * person first, with the details that GitHub has at that moment.
+   */
+  async changePull(run: Run, folder: string, method: 'pull.merge' | 'pull.draft') {
+    try {
+      this.keepPull(run.id + '/' + folder, await request<Pull>(method, { id: run.id, folder }));
+    } catch (e) {
+      const code = String(codeOf(e));
+      if (code !== 'CANCELLED') void this.readPull(run, folder);
+      throw pullRefusals[code] ? Object.assign(new Error(pullRefusals[code]), { code }) : e;
+    }
   }
 
   /** Reads the changes once for each revision of the run. They cannot be read while the agent works. */
@@ -177,7 +254,7 @@ export class RunReviews {
     const pull = found.pull.number
       ? found.pull
       : await request<Pull>('pull.create', { ...target, preview: found.preview });
-    this.pulls.update((all) => new Map(all).set(run.id + '/' + repo.id, pull));
+    this.keepPull(run.id + '/' + repo.id, pull);
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);
@@ -228,6 +305,7 @@ export class RunReviews {
         if (next.size <= KEPT) break;
         next.delete(old);
         this.asked.delete(old);
+        this.pullsAsked.delete(old);
       }
       return next;
     });

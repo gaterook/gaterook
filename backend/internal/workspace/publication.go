@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"crypto/rand"
+	"slices"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
@@ -82,6 +83,7 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		if e != nil {
 			return nil, e
 		}
+		s.recordPull(r.ID, row.ID, v.Number)
 		id := rand.Text()
 		s.pending = publication{ID: id, Run: r.ID, Folder: row.ID, Digest: set.diff.Digest, Expiry: time.Now().Add(2 * time.Minute), BindingRevision: rev, RunRevision: r.Revision, Target: v.PullTarget}
 		return map[string]any{"preview": id, "pull": v}, nil
@@ -95,5 +97,128 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		return nil, stale
 	}
 	s.pending = publication{}
-	return trackers.CreatePull(ctx, bindings, plan.Target)
+	opened, err := trackers.CreatePull(ctx, bindings, plan.Target)
+	if err != nil {
+		return nil, err
+	}
+	s.recordPull(r.ID, row.ID, opened.Number)
+	return opened, nil
+}
+
+// recordPull keeps the number, so that the run still knows its pull request
+// after a restart. GitHub has the pull request either way, and creating it again
+// finds the same one, so a failure to keep the number changes no result.
+func (s *Service) recordPull(id, folder string, number int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil || number <= 0 {
+		return
+	}
+	r := st.find(id)
+	if r == nil {
+		return
+	}
+	i := slices.IndexFunc(r.Checkouts, func(c checkout) bool { return c.ID == folder })
+	if i < 0 || r.Checkouts[i].Pull == number {
+		return
+	}
+	r.Checkouts[i].Pull = number
+	_ = s.DB.Put("state", n, st)
+}
+
+// openedPull shows or changes the pull request that a run opened. The page names
+// only the run and the folder: the number comes from the run's own record and
+// the repository from its checkout.
+func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (any, error) {
+	var p struct {
+		ID, Folder, HeadSHA, Base, Method string
+		Number                            int
+	}
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
+	}
+	act := trackers.ReadPull
+	switch method {
+	case "pull.merge":
+		act = trackers.MergePull
+	case "pull.draft":
+		act = trackers.DraftPull
+	}
+	reading := method == "pull.read"
+	st, r, err := s.pullRun(p.ID, reading)
+	if err != nil {
+		return nil, err
+	}
+	if !reading {
+		defer s.releasePull(p.ID)
+	}
+	i := slices.IndexFunc(r.Checkouts, func(c checkout) bool { return c.ID == p.Folder })
+	if i < 0 || i >= len(r.Grants) || r.Checkouts[i].Pull <= 0 {
+		return nil, denied
+	}
+	c, g := r.Checkouts[i], r.Grants[i]
+	if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root {
+		return nil, denied
+	}
+	if !reading {
+		// The person acts on the reviewed commit, so the folder must hold exactly that.
+		set, err := inspectSet(ctx, st, r, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if row := set.rows[set.selected]; row.Dirty || row.Head != p.HeadSHA || c.Pull != p.Number {
+			return nil, stale
+		}
+	}
+	scope, err := git.GitHubScope(ctx, g.Root)
+	if err != nil {
+		return nil, denied
+	}
+	bindings, rev, err := s.pullBindings(!reading)
+	if err != nil {
+		return nil, err
+	}
+	if !reading {
+		defer s.trackersMu.Unlock()
+	}
+	v, err := act(ctx, bindings, trackers.PullRef{Scope: scope, Head: c.Branch, Number: c.Pull, HeadSHA: p.HeadSHA, Base: p.Base, Method: p.Method})
+	if err != nil {
+		return nil, err
+	}
+	if now, err := s.DB.Get("bindings", &bindings); reading && (err != nil || now != rev) {
+		return nil, stale
+	}
+	return v, nil
+}
+
+// pullRun reserves the run for an action. Reading its state needs no
+// reservation: it neither waits for a turn nor holds one up.
+func (s *Service) pullRun(id string, reading bool) (*state, *run, error) {
+	if !reading {
+		return s.reservePull(id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, _, err := s.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	r := st.find(id)
+	if r == nil {
+		return nil, nil, denied
+	}
+	return st, r, nil
+}
+
+// pullBindings returns the connected accounts. An action keeps the lock, so that
+// no account changes under it. A read releases it and checks afterwards.
+func (s *Service) pullBindings(keep bool) ([]trackers.Binding, int64, error) {
+	s.trackersMu.Lock()
+	var bindings []trackers.Binding
+	rev, err := s.DB.Get("bindings", &bindings)
+	if err != nil || !keep {
+		s.trackersMu.Unlock()
+	}
+	return bindings, rev, err
 }

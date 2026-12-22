@@ -23,6 +23,7 @@ describe('RunReviews', () => {
   let failing: Record<string, string>;
   const pull = {
     number: 0,
+    state: 'open',
     url: '',
     title: 'Retry refunds',
     body: '',
@@ -34,6 +35,8 @@ describe('RunReviews', () => {
     base: 'main',
   };
   let found: typeof pull;
+  /** The numbers that the backend keeps for a run, by folder. */
+  let opened: Record<string, number>;
   let reviews: RunReviews;
 
   const run = (): Run => ({
@@ -60,6 +63,7 @@ describe('RunReviews', () => {
       branch,
       direct,
       merged,
+      pull: opened[id],
     })),
   });
   const rows = () =>
@@ -86,6 +90,7 @@ describe('RunReviews', () => {
     calls = [];
     failing = {};
     found = { ...pull };
+    opened = {};
     repos = {
       api: {
         name: 'API',
@@ -154,6 +159,32 @@ describe('RunReviews', () => {
         calls.push(`create ${folder} ${preview}`);
         return { ...found, number: 7, url: 'https://github.example/7' };
       }),
+      'pull.read': on(
+        'pull',
+        ({ folder }) => {
+          calls.push('read pull ' + folder);
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
+      'pull.merge': on(
+        'merge pull',
+        ({ folder }) => {
+          calls.push('merge pull ' + folder);
+          found = { ...found, state: 'merged' };
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
+      'pull.draft': on(
+        'draft pull',
+        ({ folder }) => {
+          calls.push('draft pull ' + folder);
+          found = { ...found, draft: true };
+          return { ...found, number: opened[folder] };
+        },
+        false,
+      ),
       'checklist.save': on('check', ({ environment, steps, verified, revision: at }) => {
         calls.push(`check ${environment} ${steps} at ${at}`);
         saved = { ...saved, [environment]: { steps, verified, revision: at + 1 } };
@@ -283,6 +314,87 @@ describe('RunReviews', () => {
     );
     failing = { 'preview web': 'RATE_LIMITED' };
     await expect(reviews.publish(run(), web, text)).rejects.toThrow('rate limiting');
+  });
+
+  it('reads the pull requests of a run once for each revision, and again when time passed', async () => {
+    await reviews.readPulls(run());
+    expect(calls).toEqual([]);
+    opened = { api: 7, web: 9 };
+    expect(reviews.pullNumber(run(), 'api')).toBe(7);
+    await reviews.readPulls(run());
+    await reviews.readPulls(run());
+    await reviews.readPulls(run(), 30_000);
+    expect(calls).toEqual(['read pull api', 'read pull web']);
+    expect(reviews.pull(run(), 'web')).toMatchObject({ number: 9, state: 'open' });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    found = { ...found, state: 'closed' };
+    await reviews.readPulls(run());
+    expect(calls).toHaveLength(2);
+    await reviews.readPulls(run(), 30_000);
+    now.mockRestore();
+    expect(calls).toHaveLength(4);
+    expect(reviews.pull(run(), 'web')?.state).toBe('closed');
+    revision++;
+    await reviews.readPulls(run());
+    expect(calls).toHaveLength(6);
+  });
+
+  it('keeps what GitHub said last while it does not answer', async () => {
+    opened = { api: 7 };
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(run());
+    expect(reviews.pullFailed(run(), 'api')).toBe(true);
+    expect(reviews.failed(run())).toBe(false);
+    expect(reviews.pullNumber(run(), 'api')).toBe(7);
+    failing = {};
+    await reviews.readPulls(run(), 0);
+    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(run(), 0);
+    expect(reviews.pullFailed(run(), 'api')).toBe(false);
+    expect(reviews.pull(run(), 'api')?.state).toBe('open');
+  });
+
+  it('changes a pull request on GitHub and explains a refusal', async () => {
+    opened = { api: 7 };
+    await reviews.changePull(run(), 'api', 'pull.draft');
+    expect(reviews.pull(run(), 'api')).toMatchObject({ number: 7, draft: true });
+    await reviews.changePull(run(), 'api', 'pull.merge');
+    expect(reviews.pull(run(), 'api')?.state).toBe('merged');
+    expect(calls).toEqual(['draft pull api', 'merge pull api']);
+    failing = { 'merge pull api': 'CANCELLED' };
+    await expect(reviews.changePull(run(), 'api', 'pull.merge')).rejects.toMatchObject({
+      code: 'CANCELLED',
+    });
+    expect(calls).toHaveLength(2);
+    // Another person may have changed it, so its state is read again.
+    failing = { 'merge pull api': 'REFUSED' };
+    await expect(reviews.changePull(run(), 'api', 'pull.merge')).rejects.toMatchObject({
+      code: 'REFUSED',
+      message: expect.stringContaining('required checks'),
+    });
+    expect(calls.at(-1)).toBe('read pull api');
+  });
+
+  it('lets work whose pull request does not stand for it anymore have another one', async () => {
+    repos['api'].dirty = false;
+    await reviews.load(run());
+    const stands = () => reviews.published(run(), reviews.repos(run())[0]);
+    expect(stands()).toBe(false);
+    opened = { api: 7 };
+    // Until GitHub answers, a second one must not be offered.
+    expect(stands()).toBe(true);
+    for (const [state, headSHA, expected] of [
+      ['open', 'aaa', true],
+      ['open', 'older', true],
+      ['merged', 'aaa', true],
+      ['merged', 'older', false],
+      ['closed', 'aaa', false],
+    ] as const) {
+      found = { ...found, state, headSHA };
+      await reviews.readPulls(run(), 0);
+      expect([state, headSHA, stands()]).toEqual([state, headSHA, expected]);
+    }
   });
 
   it('keeps a checklist for the reviewed content', async () => {

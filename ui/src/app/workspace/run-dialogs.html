@@ -223,11 +223,11 @@
         @case ('view') {
           @if (pull(); as pr) {
             <h3 class="gw-text-h3">{{ pr.title }}</h3>
-            <p class="gw-text-body-read studio-copy">{{ pr.body }}</p>
+            <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ pr.body }}</p>
             <dl class="gw-kv">
               <div class="gw-kv__row">
-                <dt class="gw-kv__key">State</dt>
-                <dd class="gw-kv__value">{{ pr.draft ? 'Draft' : 'Open' }} when created</dd>
+                <dt class="gw-kv__key">Repository</dt>
+                <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.scope }}</dd>
               </div>
               <div class="gw-kv__row">
                 <dt class="gw-kv__key">Head</dt>
@@ -235,15 +235,11 @@
               </div>
               <div class="gw-kv__row">
                 <dt class="gw-kv__key">Commit</dt>
-                <dd class="gw-kv__value gw-mono">{{ pr.headSHA.slice(0, 7) }}</dd>
+                <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
               </div>
               <div class="gw-kv__row">
                 <dt class="gw-kv__key">Base</dt>
                 <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.base }}</dd>
-              </div>
-              <div class="gw-kv__row">
-                <dt class="gw-kv__key">Link</dt>
-                <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.url }}</dd>
               </div>
             </dl>
           }

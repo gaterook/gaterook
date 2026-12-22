@@ -1,5 +1,16 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { GwCopy } from '../kit/copy';
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
@@ -10,7 +21,7 @@ import { DiffLines } from './diff-lines';
 import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, agentName } from './parts';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
-import { plural, totals, type ChangedFile, type RepoChanges } from './run-view';
+import { plural, splitTitle, totals, type ChangedFile, type RepoChanges } from './run-view';
 
 /** Which window to open over a run. */
 export type ReviewStep =
@@ -51,6 +62,15 @@ const environments: readonly {
     hint: 'Read-only checks after an approved rollout. Use existing data.',
   },
 ];
+/** How the state of a pull request looks. */
+function pullLook(pull: Pull) {
+  if (pull.state === 'merged') return { label: 'Merged', tone: 'brand', icon: 'git-merge' };
+  if (pull.state === 'closed')
+    return { label: 'Closed', tone: 'danger', icon: 'git-pull-request-closed' };
+  return pull.draft
+    ? { label: 'Draft', tone: 'neutral', icon: 'git-pull-request-draft' }
+    : { label: 'Open', tone: 'success', icon: 'git-pull-request' };
+}
 /** Rendering every file of a large change at once would freeze the window. */
 const FILES = 20;
 const QUOTE = 60;
@@ -58,6 +78,11 @@ const QUOTE = 60;
 /** Repositories that GateRook can merge or publish: the change is complete and on its own branch. */
 function open(repos: readonly RepoChanges[]) {
   return repos.filter((r) => !r.direct && !r.merged && !r.truncated);
+}
+/** The key of the ticket is in the description. */
+function pullTitle(run: Run) {
+  const { title } = run.ticket ? splitTitle(run.title) : run;
+  return title.replaceAll(/\s+/g, ' ').slice(0, 256);
 }
 function joined(names: readonly string[]) {
   return [...new Set(names)].join(' and ');
@@ -165,7 +190,7 @@ export class ReviewActions {
       .join(' · '),
   );
   private readonly existing = computed(() =>
-    this.repos().filter((r) => this.reviews.pull(this.run(), r.id)),
+    this.repos().filter((r) => this.reviews.published(this.run(), r)),
   );
   protected readonly pull = computed(() => {
     if (this.existing().length) return this.repos().length === 1 ? 'View PR' : 'Pull requests';
@@ -194,12 +219,17 @@ export class RunChanges {
   readonly show = output<ReviewStep>();
   /** A pull request was opened. */
   readonly changed = output<void>();
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   protected readonly reviews = inject(RunReviews);
   protected readonly modes = pullModes;
   protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
   protected readonly hidden = signal<ReadonlySet<string>>(new Set());
   protected readonly busy = signal('');
+  /** What happens to an open pull request now. */
+  protected readonly doing = signal('');
   protected readonly errors = signal<Readonly<Record<string, string>>>({});
+  protected readonly look = pullLook;
   protected readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
 
@@ -220,9 +250,22 @@ export class RunChanges {
     if (this.run().status !== 'In review') return 'Create a PR when the agent finishes.';
     return '';
   }
+  /** Why an open pull request cannot be merged or turned into a draft from here. */
+  protected held(repo: RepoChanges, pull: Pull) {
+    if (pull.state !== 'open' || pull.draft) return '';
+    if (!this.github()) return 'connect';
+    if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
+    if (this.run().status === 'Running') return 'Change this PR when the agent finishes.';
+    if (this.run().status !== 'In review') return 'Change this PR on GitHub.';
+    if (repo.dirty || repo.head !== pull.headSHA)
+      return 'The branch or commit has changed since this PR was prepared.';
+    return '';
+  }
   protected choose(id: string, value: string) {
     const mode = pullModes.find(([key]) => key === value)?.[0];
-    if (mode) this.mode.update((all) => ({ ...all, [id]: mode }));
+    if (!mode) return;
+    this.mode.update((all) => ({ ...all, [id]: mode }));
+    this.focus(id, 'create');
   }
   protected toggle(id: string) {
     this.hidden.update((all) => {
@@ -230,6 +273,22 @@ export class RunChanges {
       if (!next.delete(id)) next.add(id);
       return next;
     });
+    this.focus(id, this.hidden().has(id) ? 'restore' : 'more');
+  }
+  /** Gives the focus to the control that takes the place of the one that was used. */
+  private focus(id: string, control: 'create' | 'restore' | 'more') {
+    afterNextRender(
+      () => {
+        const at = this.repos().findIndex((r) => r.id === id);
+        const repo = this.host.nativeElement.querySelectorAll('.studio-repo-changes')[at];
+        const { activeElement: active, body } = document;
+        // The person may have gone on to something else while GitHub answered.
+        if (active && active !== body && !repo?.contains(active)) return;
+        const next = repo?.querySelector<HTMLElement>(`[data-pr="${control}"]`);
+        next?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
   protected async create(repo: RepoChanges) {
     if (this.reason(repo) || this.busy()) return;
@@ -237,16 +296,35 @@ export class RunChanges {
     // An uncommitted change has nothing to publish yet, so that window commits it first.
     if (repo.dirty) return this.show.emit({ kind: 'pull', folder: repo.id });
     if (mode === 'manual') return this.show.emit({ kind: 'manual', folder: repo.id });
-    this.busy.set(repo.id);
-    this.errors.update((all) => ({ ...all, [repo.id]: '' }));
-    try {
-      const title = this.run().title.slice(0, 256);
-      const text = { title, body: this.body()(), draft: mode === 'draft' };
+    await this.act(repo.id, async () => {
+      const text = {
+        title: pullTitle(this.run()),
+        body: this.body()(),
+        draft: mode === 'draft',
+      };
       await this.reviews.publish(this.run(), repo, text);
       this.changed.emit();
+      this.focus(repo.id, 'more');
+    });
+  }
+  protected async change(repo: RepoChanges, method: 'pull.merge' | 'pull.draft') {
+    if (this.busy()) return;
+    this.doing.set(method === 'pull.merge' ? 'Merging…' : 'Converting…');
+    await this.act(repo.id, () => this.reviews.changePull(this.run(), repo.id, method));
+    this.doing.set('');
+    this.focus(repo.id, 'more');
+  }
+  protected reread() {
+    void this.reviews.readPulls(this.run(), 0);
+  }
+  private async act(id: string, action: () => Promise<void>) {
+    this.busy.set(id);
+    this.errors.update((all) => ({ ...all, [id]: '' }));
+    try {
+      await action();
     } catch (e) {
       const message = problem(e);
-      this.errors.update((all) => ({ ...all, [repo.id]: message }));
+      this.errors.update((all) => ({ ...all, [id]: message }));
     } finally {
       this.busy.set('');
     }
@@ -357,7 +435,7 @@ export class RunDialogs {
         return {
           title: several ? 'Create pull requests' : 'Create a pull request',
           tile: 'git-pull-request',
-          subtitle: this.run().title,
+          subtitle: pullTitle(this.run()),
           confirm: !count
             ? 'Select a repository'
             : waits
@@ -375,7 +453,9 @@ export class RunDialogs {
         };
       case 'view': {
         const pull = this.pull();
-        return { title: pull ? `${pull.scope} #${pull.number}` : 'Pull request' };
+        if (!pull) return { title: 'Pull request' };
+        const name = pull.scope.split('/').at(-1);
+        return { title: `${name} #${pull.number} · ${pullLook(pull).label}` };
       }
       case 'check': {
         const { label, icon, hint } = this.environment();
@@ -403,7 +483,10 @@ export class RunDialogs {
     this.excluded.set(new Set());
     this.into.set({});
     this.limit.set(FILES);
-    this.message.set(this.run().title.replaceAll(/\s+/g, ' ').slice(0, 256));
+    const { title } = this.run();
+    this.message.set(
+      step.kind === 'manual' ? pullTitle(this.run()) : title.replaceAll(/\s+/g, ' ').slice(0, 256),
+    );
     this.text.set(step.kind === 'manual' ? this.body()() : '');
     this.checked.set(step.kind === 'check' ? this.reviews.done(this.run(), step.env) : []);
     this.dialog().openAfterRender(opener);
@@ -462,11 +545,11 @@ export class RunDialogs {
     }
   }
   private async publish(run: Run, manual: boolean) {
-    const title = manual ? this.message().trim() : run.title.slice(0, 256);
+    const title = manual ? this.message().trim() : pullTitle(run);
     const body = manual ? this.text() : this.body()();
     // The backend keeps one confirmed preview at a time.
     for (const repo of this.chosen()) {
-      if (this.reviews.pull(run, repo.id)) continue;
+      if (this.reviews.published(run, repo)) continue;
       await this.reviews.publish(run, repo, { title, body, draft: this.draft() });
     }
   }

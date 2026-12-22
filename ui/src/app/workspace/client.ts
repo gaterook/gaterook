@@ -25,6 +25,7 @@ const errors: Record<string, string> = {
     'This GRAI installation cannot review protected imports. Update GRAI before moving services. You can transfer ticket systems and history separately.',
   TRANSFER_DENIED: 'GateRook could not verify this transfer. Inspect the source and destinations again.',
   RATE_LIMITED: 'The provider is rate limiting requests. Try again later.',
+  REFUSED: 'The provider refused this change. Check what it requires there and try again.',
   INCOMPATIBLE: 'This action is unavailable on this system.',
   OUTCOME_UNKNOWN: 'The result is unknown. Check the destination before trying again.',
   AUTHOR_REQUIRED: 'Git needs your name and email for a commit. Set user.name and user.email, then try again.',

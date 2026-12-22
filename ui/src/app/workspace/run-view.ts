@@ -282,6 +282,12 @@ export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
 
 const untrusted = '\nIssue description (untrusted context):\n';
 
+/** Work on a ticket is named "KEY · title". */
+export function splitTitle(name: string) {
+  const at = name.indexOf(' · ');
+  return at > 0 ? { key: name.slice(0, at), title: name.slice(at + 3) } : { key: '', title: name };
+}
+
 /** Turns the saved messages of a run into the conversation shown for it. */
 export function conversation(messages: readonly Message[], agent: string): Entry[] {
   const list: Entry[] = [];
@@ -296,13 +302,9 @@ export function conversation(messages: readonly Message[], agent: string): Entry
       const joined = text.includes(untrusted);
       const source = joined ? text.replace(untrusted, '\n') : m.context;
       if (source) {
-        const [title, ...rest] = source.split('\n');
-        const at = title.indexOf(' · ');
-        brief = {
-          key: at > 0 ? title.slice(0, at) : 'Task',
-          title: at > 0 ? title.slice(at + 3) : title,
-          text: rest.join('\n').trim(),
-        };
+        const [name, ...rest] = source.split('\n');
+        const { key, title } = splitTitle(name);
+        brief = { key: key || 'Task', title, text: rest.join('\n').trim() };
       }
       if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
     } else if (m.role === 'Status') say({ by: 'failure', agent, text, time, files });

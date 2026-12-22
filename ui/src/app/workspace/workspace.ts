@@ -35,7 +35,16 @@ import { RunRepos, repositoriesOf } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import { RunUsage } from './run-usage';
-import { briefOf, plural, resolveProject, runPath, wide, workBranch, type ChangedFile } from './run-view';
+import {
+  briefOf,
+  plural,
+  resolveProject,
+  runPath,
+  splitTitle,
+  wide,
+  workBranch,
+  type ChangedFile,
+} from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
 import {
@@ -456,7 +465,10 @@ export class Workspace {
     this.change.markForCheck();
   }
   resumeDiscovery() {
-    if (this.state && !document.hidden) void this.probe('resume');
+    if (!this.state || document.hidden) return;
+    void this.probe('resume');
+    // A pull request can be merged or closed on GitHub in the meantime.
+    if (this.run) void this.reviews.readPulls(this.run, 30_000);
   }
   async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
     if (this.checkingHub) return;
@@ -1204,7 +1216,11 @@ export class Workspace {
             if (end) this.toEnd();
           }
         }
-        if (run.status !== 'Running' && run.checkouts?.length) void this.reviews.load(run);
+        // Each part of an answer raises the revision, so both wait for the end of the turn.
+        if (run.status !== 'Running' && run.checkouts?.length) {
+          void this.reviews.load(run);
+          void this.reviews.readPulls(run);
+        }
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Unavailable. Try again.';
@@ -1240,9 +1256,7 @@ export class Workspace {
   }
   /** A run keeps the key it started with, even without access to its ticket. */
   get taskKey() {
-    const title = this.ticketRuns[0]?.title ?? '';
-    const at = title.indexOf(' · ');
-    return this.known(this.id)?.key || (at > 0 ? title.slice(0, at) : '');
+    return this.known(this.id)?.key || splitTitle(this.ticketRuns[0]?.title ?? '').key;
   }
   open(name: string) {
     this.dialog = name;
