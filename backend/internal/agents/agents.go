@@ -51,6 +51,8 @@ type Question struct {
 	ID      string   `json:"id"`
 	Title   string   `json:"title"`
 	Options []string `json:"options"`
+	// What the agent says about each option, in the same order.
+	Details []string `json:"details,omitempty"`
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.

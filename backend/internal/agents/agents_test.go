@@ -99,7 +99,7 @@ func TestStream(t *testing.T) {
 		`{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"b","tokenUsage":{"total":{"totalTokens":32},"last":{"totalTokens":20},"modelContextWindow":100}}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"other","turnId":"b","plan":[{"step":"omit","status":"pending"}]}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"a","turnId":"b","explanation":null,"plan":[{"step":"Read","status":"completed"},{"step":"Change","status":"inProgress"},{"step":" ","status":"pending"},{"step":"Test","status":"unknown"}]}}`,
-		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes"}]}]}}`,
+		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes","description":"Use the new parser."},{"label":"No"}]}]}}`,
 		`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`,
 	}, "\n")
 	out := new(output)
@@ -108,7 +108,7 @@ func TestStream(t *testing.T) {
 	var tokens, used, window int64
 	var plan []PlanStep
 	err := s.stream(t.Context(), Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
-		if len(qs) != 1 || qs[0].Title != "Choose" || qs[0].Options[0] != "Yes" {
+		if len(qs) != 1 || qs[0].Title != "Choose" || !slices.Equal(qs[0].Options, []string{"Yes", "No"}) || !slices.Equal(qs[0].Details, []string{"Use the new parser.", ""}) {
 			t.Fatalf("question %v", qs)
 		}
 		return map[string]string{"foo": "Yes"}, nil

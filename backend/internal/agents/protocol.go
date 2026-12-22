@@ -233,7 +233,7 @@ type notification struct {
 	Questions                                     []struct {
 		ID, Question string
 		IsSecret     bool
-		Options      []struct{ Label string }
+		Options      []struct{ Label, Description string }
 	}
 	TokenUsage struct {
 		Total              struct{ InputTokens, OutputTokens, TotalTokens, CachedInputTokens int64 }
@@ -376,11 +376,17 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 			}
 			used[q.ID] = true
 			item := Question{ID: q.ID, Title: q.Question, Options: []string{}}
-			for _, o := range q.Options {
+			details := make([]string, len(q.Options))
+			for i, o := range q.Options {
 				if len(o.Label) > 800 {
 					return protocolError
 				}
 				item.Options = append(item.Options, o.Label)
+				// The person answers with the label, so a long explanation is left out instead of refused.
+				if o.Description != "" && len(o.Description) <= 800 {
+					details[i] = o.Description
+					item.Details = details
+				}
 			}
 			list = append(list, item)
 		}
