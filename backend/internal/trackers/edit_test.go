@@ -60,6 +60,70 @@ func TestDescriptionKeepsLists(t *testing.T) {
 	}
 }
 
+func TestDescriptionShowsItsFormatting(t *testing.T) {
+	const (
+		text = `{"type":"text","text":"Plain"}`
+		bold = `{"type":"text","text":"Bold","marks":[{"type":"textColor","attrs":{"color":"#fff"}},{"type":"strong"}]}`
+		link = `{"type":"text","text":"report","marks":[{"type":"link","attrs":{"href":"https://example.org/r"}},{"type":"em"}]}`
+	)
+	node := func(kind string, content ...string) string {
+		return `{"type":"` + kind + `","content":[` + strings.Join(content, ",") + `]}`
+	}
+	line := func(content ...string) string { return node("paragraph", content...) }
+	with := func(attrs, node string) string {
+		return strings.Replace(node, `,"content"`, `,"attrs":`+attrs+`,"content"`, 1)
+	}
+	tokens := func(kind string, content ...string) string {
+		return `{"type":"` + kind + `","tokens":[` + strings.Join(content, ",") + `]}`
+	}
+	deep := line(text)
+	for range 40 {
+		deep = node("blockquote", deep)
+	}
+	for name, tc := range map[string]struct{ doc, want string }{
+		"nothing":   {"", "null"},
+		"lines":     {line(text) + "," + line() + "," + line(text, `{"type":"hardBreak"}`, `{"type":"mention","attrs":{"text":"@Sam"}}`), "null"},
+		"heading":   {with(`{"level":2}`, node("heading", text)), `[{"type":"heading","depth":2,"tokens":[` + text + `]}]`},
+		"marks":     {line(bold, link), "[" + tokens("paragraph", tokens("strong", `{"type":"text","text":"Bold"}`), tokens("em", `{"type":"link","href":"https://example.org/r","tokens":[{"type":"text","text":"report"}]}`)) + "]"},
+		"code":      {line(`{"type":"text","text":"a*b","marks":[{"type":"strong"},{"type":"code"}]}`), "[" + tokens("paragraph", tokens("strong", `{"type":"codespan","text":"a*b"}`)) + "]"},
+		"bad marks": {line(`{"type":"text","text":"Plain","marks":[{"type":"link","attrs":{"href":5}}]}`), "null"},
+		"address":   {line(`{"type":"inlineCard","attrs":{"url":"https://example.org/a"}}`), "[" + tokens("paragraph", `{"type":"link","href":"https://example.org/a","tokens":[{"type":"text","text":"https://example.org/a"}]}`) + "]"},
+		"list": {node("bulletList", node("listItem", line(text), with(`{"order":3}`, node("orderedList", node("listItem", line(text), line(text)))))),
+			`[{"type":"list","items":[` + tokens("list_item", tokens("text", text), `{"type":"list","start":3,"ordered":true,"items":[`+tokens("list_item", tokens("text", text), tokens("paragraph", text))+`]}`) + `]}]`},
+		"tasks": {node("taskList", with(`{"state":"DONE"}`, node("taskItem", text)), node("taskList", with(`{"state":"TODO"}`, node("taskItem", text)))),
+			`[{"type":"list","items":[` + tokens("list_item", `{"type":"checkbox","checked":true}`, tokens("text", text), `{"type":"list","items":[`+tokens("list_item", `{"type":"checkbox"}`, tokens("text", text))+`]}`) + `]}]`},
+		"code block": {with(`{"language":"go"}`, node("codeBlock", `{"type":"text","text":"a\n  b"}`)), `[{"type":"code","text":"a\n  b","lang":"go"}]`},
+		"picture":    {node("mediaSingle", `{"type":"media","attrs":{"id":"m","alt":"error.png"}}`, node("caption", text)), "[" + tokens("paragraph", `{"type":"image","text":"error.png"}`) + "," + tokens("paragraph", text) + "]"},
+		"panel":      {node("panel", line(text)) + `,{"type":"rule"}`, "[" + tokens("blockquote", tokens("paragraph", text)) + `,{"type":"hr"}]`},
+		"table": {node("table", node("tableRow", node("tableHeader", line(text)), with(`{"colspan":2}`, node("tableHeader", line(text)))), node("tableRow", node("tableHeader", line(text)), node("tableCell", line(text), line(text)), node("tableCell", node("bulletList", node("listItem", line(text)))))),
+			`[{"type":"table","header":[{"tokens":[` + text + `]},{"tokens":[` + text + `]},{}],"rows":[[{"tokens":[` + tokens("strong", text) + `]},{"tokens":[` + text + `,{"type":"br"},` + text + `]},{"tokens":[{"type":"text","text":"- Plain"}]}]]}]`},
+		"cells across rows": {node("table", node("tableRow", with(`{"rowspan":2}`, node("tableCell", line(text))), node("tableCell", line(text)))) + `,{"type":"rule"}`,
+			"[" + tokens("paragraph", text, `{"type":"br"}`, text) + `,{"type":"hr"}]`},
+	} {
+		var doc adf
+		if err := json.Unmarshal([]byte(node("doc", tc.doc)), &doc); err != nil {
+			t.Fatal(name, err)
+		}
+		if got, _ := json.Marshal(doc.rich()); string(got) != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, tc.want)
+		}
+	}
+	var doc adf
+	if err := json.Unmarshal([]byte(node("doc", deep)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(doc.rich()); strings.Count(string(got), "blockquote") != richDepth || !strings.Contains(string(got), "Plain") {
+		t.Fatal("a deep text is lost", string(got))
+	}
+	// An answer has a limit. The text always gets there, with or without its formatting.
+	large := []token{{Type: "code", Text: strings.Repeat("a", richRoom/2)}}
+	issue := Issue{Rich: large, Comments: []Comment{{Rich: large[:1:1]}, {Rich: large}, {}}}
+	issue.fit()
+	if issue.Rich == nil || issue.Comments[0].Rich != nil || issue.Comments[1].Rich != nil {
+		t.Fatal("formatted texts have no limit")
+	}
+}
+
 func TestEditKeepsUntouchedFormatting(t *testing.T) {
 	read := func(data string) adf {
 		var doc adf

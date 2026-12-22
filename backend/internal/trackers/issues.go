@@ -119,7 +119,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
 	}
 	if !summary {
-		i.Description, i.text = f.Description.plain(), f.Description
+		i.Description, i.Rich, i.text = f.Description.plain(), f.Description.rich(), f.Description
 		i.Due = f.DueDate
 		for _, component := range f.Components {
 			i.Components = append(i.Components, component.Name)
@@ -406,8 +406,9 @@ func (c *client) comments(i *Issue) error {
 		if !number.MatchString(row.ID.String()) || row.Updated == "" {
 			return unavailable
 		}
-		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc})
+		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc.rich(), doc})
 	}
+	i.fit()
 	return nil
 }
 

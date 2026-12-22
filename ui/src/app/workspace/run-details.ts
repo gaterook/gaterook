@@ -9,6 +9,7 @@ import {
   untracked,
 } from '@angular/core';
 import { GwIcon } from '../kit/icons';
+import { Formatted } from './formatted';
 import type { PlanStep, Run } from './model';
 import { Loading, SourceMark } from './parts';
 import { RunChanges, type ReviewStep } from './run-review';
@@ -27,7 +28,7 @@ export interface RunRepository {
 /** What a run works on, what it plans, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [GwIcon, Loading, RunChanges, SourceMark],
+  imports: [Formatted, GwIcon, Loading, RunChanges, SourceMark],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })

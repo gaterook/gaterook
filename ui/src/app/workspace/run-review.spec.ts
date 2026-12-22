@@ -595,9 +595,13 @@ describe('Finished run', () => {
 
     it('shows a pull request as GitHub has it', async () => {
       reviews.rows.set([repo('api')]);
-      reviews.open.set({ api: { ...pull, state: 'merged' } });
-      const { dialog } = await show({ kind: 'view', folder: 'api' });
+      reviews.open.set({ api: { ...pull, state: 'merged', body: 'Support **needs** it.' } });
+      const { fixture, dialog } = await show({ kind: 'view', folder: 'api' });
       expect(dialog.querySelector('h2')?.textContent).toBe('api #7 · Merged');
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(dialog.querySelector('.studio-description strong')?.textContent).toBe('needs');
+      });
       const rows = Array.from(dialog.querySelectorAll('.gw-kv__row'), (row) =>
         Array.from(row.children, (cell) => cell.textContent!.trim()),
       );

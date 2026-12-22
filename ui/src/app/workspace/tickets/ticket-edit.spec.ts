@@ -251,6 +251,20 @@ describe('Editing a ticket', () => {
     return { f, c, host, get, settled, type, press, pick, ready };
   }
 
+  it('says that formatting can get lost only when the description has some', async () => {
+    const hint = () => get('#ticket-editor > .gw-field__hint').textContent?.trim();
+    const { get, press, settled, f } = await open();
+    expect(hint()).toBe('Enter plain text. Only lists keep their formatting in Jira.');
+    press('Cancel');
+    now = { ...issue, rich: [{ type: 'hr', raw: '' }] };
+    await f.componentInstance.reload();
+    f.detectChanges();
+    get('#edit-issue').click();
+    await settled(() =>
+      expect(hint()).toBe('Paragraphs that you change lose their formatting. The others keep it.'),
+    );
+  });
+
   it('takes the place of the text, and closes without a request when nothing changed', async () => {
     const { host, get, settled, press, ready } = await open();
     await settled(() => expect(document.activeElement).toBe(get('#summary')));

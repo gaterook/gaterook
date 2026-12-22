@@ -42,13 +42,15 @@ export interface RepoChanges {
   readonly files: readonly ChangedFile[];
 }
 
+/** The line above the acceptance criteria. */
+export const ACCEPTANCE = /^#{0,6}\s*acceptance criteria:?$/i;
 /** The mark that starts an acceptance criterion. */
 export const CRITERION = /^(?:[-*•]|\d+[.)])\s+/m;
 
 /** Reads the acceptance criteria out of a plain description. Anything ambiguous stays as text. */
 export function briefOf(text: string) {
   const lines = text.split(/\r?\n/);
-  const heading = lines.findIndex((line) => /^#{0,6}\s*acceptance criteria:?$/i.test(line.trim()));
+  const heading = lines.findIndex((line) => ACCEPTANCE.test(line.trim()));
   const criteria = lines.slice(heading + 1).filter((line) => line.trim());
   if (heading < 0 || !criteria.length || criteria.some((line) => !CRITERION.test(line)))
     return { text, criteria: [] };

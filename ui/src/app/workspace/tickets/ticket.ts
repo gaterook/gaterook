@@ -19,6 +19,7 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
+import { Formatted } from '../formatted';
 import type { Project } from '../model';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from '../parts';
 import { ProjectPicker } from '../project-picker';
@@ -49,6 +50,7 @@ const known = {
     GwMenuTrigger,
     GwIcon,
     AgentMark,
+    Formatted,
     Loading,
     ProjectPicker,
     RunState,

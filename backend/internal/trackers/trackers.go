@@ -86,6 +86,8 @@ type Issue struct {
 	Comments    []Comment `json:"comments,omitempty"`
 	Transitions []Option  `json:"transitions,omitempty"`
 	Incomplete  bool      `json:"incomplete,omitempty"`
+	// Rich is the description of a Jira ticket with its formatting, when its lines do not show it.
+	Rich []token `json:"rich,omitempty"`
 	// now holds the options that the ticket has. Names cannot tell two people apart.
 	now Fields
 	// text is the description with its formatting. Only Jira has one that differs from the text.
@@ -107,12 +109,13 @@ type Sprint struct {
 }
 
 type Comment struct {
-	ID       string `json:"id"`
-	Revision string `json:"revision"`
-	Author   string `json:"author"`
-	Body     string `json:"body"`
-	Own      bool   `json:"own"`
-	Edited   bool   `json:"edited"`
+	ID       string  `json:"id"`
+	Revision string  `json:"revision"`
+	Author   string  `json:"author"`
+	Body     string  `json:"body"`
+	Own      bool    `json:"own"`
+	Edited   bool    `json:"edited"`
+	Rich     []token `json:"rich,omitempty"`
 	text     adf
 }
 

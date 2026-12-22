@@ -19,6 +19,7 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
 import { DiffLines } from './diff-lines';
+import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, agentName } from './parts';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
@@ -347,7 +348,16 @@ function problem(e: unknown) {
 /** The windows of a run: the full diff, merging, pull requests and test checklists. */
 @Component({
   selector: 'gw-run-dialogs',
-  imports: [AgentMark, BranchMenu, DiffLines, DiffStats, GwDialog, GwIcon, NgTemplateOutlet],
+  imports: [
+    AgentMark,
+    BranchMenu,
+    DiffLines,
+    DiffStats,
+    Formatted,
+    GwDialog,
+    GwIcon,
+    NgTemplateOutlet,
+  ],
   templateUrl: './run-dialogs.html',
 })
 export class RunDialogs {

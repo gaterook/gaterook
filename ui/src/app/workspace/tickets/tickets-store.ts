@@ -1,4 +1,5 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import type { Token } from 'marked';
 import { request } from '../client';
 import type { TicketEdit } from './ticket-edit';
 
@@ -51,6 +52,7 @@ export interface Comment {
   body: string;
   own: boolean;
   edited: boolean;
+  rich?: readonly Token[];
 }
 export interface Issue {
   id: string;
@@ -66,6 +68,8 @@ export interface Issue {
   milestone?: string;
   title: string;
   description?: string;
+  /** A Jira description with its formatting, when its lines do not show it. GitHub has Markdown. */
+  rich?: readonly Token[];
   status: string;
   phase: 'todo' | 'active' | 'done';
   type: string;

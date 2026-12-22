@@ -30,6 +30,7 @@ import { request } from './client';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
+import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
@@ -118,6 +119,7 @@ const permissions = [
     AddContext,
     AgentMark,
     DiffStats,
+    Formatted,
     GwMenu,
     GwMenuTrigger,
     GwModelPicker,

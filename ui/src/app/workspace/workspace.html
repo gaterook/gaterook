@@ -1549,16 +1549,36 @@
                   >{{ i.source === 'github' ? 'GitHub' : 'Jira' }} · {{ i.status }} · {{ scopeName(i) }}</span
                 >
               }
-              @if (ticketDetail) {
-                <p class="studio-copy">{{ brief.text || 'No description yet.' }}</p>
-              }
-              @if (brief.criteria.length) {
-                <p class="gw-text-h3">Acceptance criteria</p>
-                <ul class="studio-bullets gw-text-small">
-                  @for (item of brief.criteria; track $index) {
-                    <li>{{ item }}</li>
-                  }
-                </ul>
+              @if (ticketDetail; as detail) {
+                <gw-formatted
+                  part="text"
+                  size=""
+                  [source]="detail.source"
+                  [text]="detail.description || ''"
+                  [rich]="detail.rich"
+                  [lines]="words"
+                />
+                <ng-template #words
+                  ><p class="studio-copy">{{ brief.text || 'No description yet.' }}</p></ng-template
+                >
+                @if (brief.criteria.length) {
+                  <p class="gw-text-h3">Acceptance criteria</p>
+                  <gw-formatted
+                    part="criteria"
+                    size="gw-text-small"
+                    [source]="detail.source"
+                    [text]="detail.description || ''"
+                    [rich]="detail.rich"
+                    [lines]="bullets"
+                  />
+                  <ng-template #bullets
+                    ><ul class="studio-bullets gw-text-small">
+                      @for (item of brief.criteria; track $index) {
+                        <li>{{ item }}</li>
+                      }
+                    </ul></ng-template
+                  >
+                }
               }
             </div>
           </details>

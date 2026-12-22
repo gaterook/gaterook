@@ -58,6 +58,7 @@
       <div
         gwTicketText
         existing
+        [kept]="!!issue().rich"
         [source]="issue().source"
         [simulated]="simulated()"
         [disabled]="disabled()"
