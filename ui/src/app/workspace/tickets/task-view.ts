@@ -11,6 +11,8 @@ export interface TaskRun {
   usage?: { contextLeft?: number; contextSize?: number; cents?: number; estimated?: boolean };
   agent: string;
   status: string;
+  updated?: string;
+  messages?: number;
 }
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const count = new Intl.NumberFormat('en-US');
@@ -297,15 +299,35 @@ export class TaskView {
   }
 }
 
+/** Who works on a ticket and who else has taken part in it. The latest comment comes first. */
+export function peopleOf(issue: Issue) {
+  const owners = issue.assignees ?? [];
+  const commenters = [...(issue.comments ?? [])].reverse().map((c) => c.author);
+  const others = [...new Set([...commenters, issue.reporter ?? ''])].filter(
+    (name) => name && name !== 'GateRook' && !owners.includes(name) && !/\[bot\]$/i.test(name),
+  );
+  const reported = others.find((name) => !commenters.includes(name)) ?? '';
+  const commented = others.filter((name) => name !== reported).join(', ');
+  return { owners, others, reported, commented };
+}
+
+/**
+ * The run that a row stands for: the one that the person opened last, or else the latest. A status
+ * tab can bring up another one, such as an earlier unanswered question. A linked chat stands in
+ * while the ticket has no run of its own.
+ */
+export function listedRun<T extends TaskRun>(runs: readonly T[], opened = '', status = 'All') {
+  const fits = (r?: T) => !!r && (status === 'All' || r.status === status);
+  const last =
+    runs.find((r) => r.id === opened) ?? runs.filter((r) => r.ticket).at(-1) ?? runs.at(-1);
+  return fits(last) ? last : runs.find(fits);
+}
+
 interface Row {
   issue: Issue;
   run?: TaskRun;
   status: string;
   usage: ReturnType<typeof taskUsage>;
-  owners: string;
-  others: string[];
-  reported: string;
-  commented: string;
 }
 interface Group {
   id: string;
@@ -403,15 +425,6 @@ export function groupTasks(
     )
       continue;
     const candidates = byTicket.get(issue.id) ?? [];
-    const owners = values(issue, 'assignees').join(', ');
-    const commenters =
-      issue.comments
-        ?.slice()
-        .reverse()
-        .map((c) => c.author) ?? [];
-    const others = [...new Set([...commenters, issue.reporter ?? ''])].filter(
-      (v) => v && v !== 'GateRook' && !issue.assignees?.includes(v) && !/\[bot\]$/i.test(v),
-    );
     if (
       query &&
       ![
@@ -420,8 +433,8 @@ export function groupTasks(
         issue.scope,
         issue.source,
         issue.status,
-        owners,
-        ...others,
+        ...values(issue, 'assignees'),
+        ...peopleOf(issue).others,
         sprint?.name,
         id,
         ...candidates.map((r) => r.agent),
@@ -433,30 +446,12 @@ export function groupTasks(
       continue;
     if (candidates.some((r) => r.status === 'Needs you')) needs++;
     const fallback = issue.phase === 'done' ? 'Done' : 'To do';
-    // A row stands for the run that it opens. A status tab can bring up another one, such as an
-    // earlier unanswered question. A linked chat stands in while the ticket has no run of its own.
-    const fits = (r?: TaskRun) => !!r && (filter.tab === 'All' || r.status === filter.tab);
-    const last =
-      candidates.find((r) => r.id === opened.get(issue.id)) ??
-      candidates.filter((r) => r.ticket).at(-1) ??
-      candidates.at(-1);
-    const run = fits(last) ? last : candidates.find(fits);
+    const run = listedRun(candidates, opened.get(issue.id), filter.tab);
     if (!run && (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))) continue;
     if (!grouped.has(id))
       grouped.set(id, { id, title: sprint?.name || id, sprint, rows: [], active: 0, done: 0 });
     const group = grouped.get(id)!;
-    const reported = others.find((n) => !commenters.includes(n)) ?? '';
-    const commented = others.filter((n) => n !== reported).join(', ');
-    group.rows.push({
-      usage: taskUsage(run),
-      issue,
-      run,
-      status: run?.status ?? fallback,
-      owners,
-      others,
-      reported,
-      commented,
-    });
+    group.rows.push({ issue, run, status: run?.status ?? fallback, usage: taskUsage(run) });
     if (issue.phase === 'done') group.done++;
     if (issue.phase === 'active') group.active++;
     total++;

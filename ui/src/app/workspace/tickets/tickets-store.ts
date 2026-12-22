@@ -134,6 +134,7 @@ export class TicketsStore {
   readonly preferred = signal<Provider>('jira');
   readonly pending = signal<Binding[]>([]);
   readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []));
+  private readonly listed = computed(() => new Map(this.issues().map((i) => [i.id, i])));
   readonly more = computed(() =>
     this.sources()
       .filter((s) => s.page?.next)
@@ -318,6 +319,10 @@ export class TicketsStore {
     this.changes.update((all) => new Map(all).set(id, { ...this.change(id), ...change }));
   }
 
+  /** A ticket from the lists, or one that was opened. */
+  known(id: string) {
+    return this.listed().get(id) ?? this.detail(id);
+  }
   /** The last full version of a ticket, while its connection still allows it. */
   detail(id: string) {
     const issue = this.opened().get(id);
@@ -348,7 +353,11 @@ export class TicketsStore {
   }
 
   source(issue: Issue) {
-    return this.bindings().find((b) => issue.id.startsWith(b.id + '.'));
+    return this.binding(issue.id);
+  }
+  /** The connection that a ticket belongs to. */
+  binding(ticket: string) {
+    return this.bindings().find((b) => ticket.startsWith(b.id + '.'));
   }
   scopeName(issue: Issue) {
     return issue.project || this.source(issue)?.scopeNames?.[issue.scope] || issue.scope;

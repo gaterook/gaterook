@@ -52,6 +52,8 @@ import {
 } from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
+import { Chats } from './work/chats';
+import { RecentWork } from './work/recent-work';
 import {
   blank,
   navigation,
@@ -71,6 +73,14 @@ import {
   type Thread,
 } from './model';
 
+/** The pages with a name of their own. Projects, tasks and chats have the name of what they show. */
+const titles: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(navigation.map(([page, name]) => [page, name])),
+  welcome: 'Welcome',
+  grai: 'GRAI',
+  settings: 'Settings',
+  usage: 'Usage & limits',
+};
 const NO_EFFORTS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_TTL_MS = 60 * 60_000;
@@ -142,6 +152,8 @@ const permissions = [
     WorkspaceBrowser,
     WorkspaceUpgrade,
     BrowserSettings,
+    Chats,
+    RecentWork,
     FormsModule,
     DatePipe,
     NgTemplateOutlet,
@@ -252,6 +264,7 @@ export class Workspace {
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
   private readonly workBranchOnce = remembered<string>();
   private readonly changedFilesOnce = remembered<ChangedFile[]>();
+  private readonly placesOnce = remembered<(readonly [path: string, name: string, icon: string, hint: string])[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
   lastRun: ReadonlyMap<string, string> = new Map();
@@ -939,7 +952,7 @@ export class Workspace {
     return preview && modelAge(preview) < MODEL_TTL_MS ? preview : undefined;
   }
   get project() {
-    return this.state?.projects.find((p) => p.id === this.id);
+    return this.page === 'project' ? this.state?.projects.find((p) => p.id === this.id) : undefined;
   }
   get selected() {
     return this.state?.projects.find((p) => p.id === this.draft.project);
@@ -962,7 +975,7 @@ export class Workspace {
     return this.known(this.run?.linked ?? '');
   }
   private known(id: string) {
-    return this.tickets.issues().find((i) => i.id === id) ?? this.tickets.detail(id);
+    return this.tickets.known(id);
   }
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
@@ -1124,7 +1137,7 @@ export class Workspace {
       if (location.hash !== '#' + this.path) history.replaceState(history.state, '', '#' + this.path);
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
-    }
+    } else this.settle();
     this.thread = this.run && this.threads.get(this.run.id);
     this.threadFailed = '';
     if (!this.state.started && page !== 'welcome') {
@@ -1143,9 +1156,20 @@ export class Workspace {
       void this.poll();
     }
     document.title = this.title() + ' · GateRook';
-    if (page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
+    if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
     this.arriving = '';
     document.querySelector('main')?.scrollTo?.(0, 0);
+  }
+  /** An address that leads nowhere, such as that of a removed project, opens the closest page there is. */
+  private settle() {
+    const sections = [...this.settings.map(([path]) => path), 'usage', 'usage/runs'];
+    let path = this.path;
+    if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
+    else if (['settings', 'usage'].includes(this.page) && !sections.includes(path)) path = this.page;
+    if (path === this.path) return;
+    this.path = path;
+    [this.page, this.id = ''] = path.split('/');
+    history.replaceState(history.state, '', '#' + path);
   }
   /** Shows the latest messages of a run. */
   toEnd() {
@@ -1311,15 +1335,8 @@ export class Workspace {
     }
   }
   title() {
-    if (this.page === 'grai') return 'GRAI';
     if (this.page === 'task') return this.taskKey || 'Task';
-    return (
-      this.run?.title ||
-      this.project?.name ||
-      this.settings.find((a) => a[0] === this.path)?.[1] ||
-      this.nav.find((a) => a[0] === this.page)?.[1] ||
-      (this.page === 'welcome' ? 'Welcome' : 'Usage & limits')
-    );
+    return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   /** A run keeps the key it started with, even without access to its ticket. */
   get taskKey() {
@@ -1339,45 +1356,64 @@ export class Workspace {
     this.dialog = '';
     this.editing = undefined;
   }
+  /** Everything that the search can open: pages, projects, chats and tasks. */
+  private get places() {
+    const { state } = this;
+    const issues = this.tickets.issues();
+    const bindings = this.tickets.bindings();
+    return this.placesOnce([state, issues, bindings], () => {
+      const projects = state?.projects ?? [];
+      const last = new Map<string, Run>();
+      for (const run of state?.runs ?? []) if (run.ticket) last.set(run.ticket, run);
+      const known = new Set(issues.map((i) => i.id));
+      const row = (path: string, name: string, icon: string, hint = '') => [path, name, icon, hint] as const;
+      return [
+        ...navigation.map(([path, name, icon]) => row(path, name, icon)),
+        row('settings/general', 'Settings', 'settings-2'),
+        row('settings', 'Ticket systems', 'blocks', 'Jira · GitHub'),
+        row('settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'),
+        row('settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'),
+        row('grai', 'GRAI', 'database', 'Connections · Approvals · Sharing'),
+        row('usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'),
+        ...(bindings.length ? [] : [row('welcome', 'Workspace setup', 'list-checks')]),
+        ...projects.map((p) => row('project/' + p.id, p.name, 'folder', plural(p.folders.length, 'repo'))),
+        ...this.list
+          .filter((run) => !run.ticket)
+          .map((run) => row(runPath(run), run.title, 'message-square', run.repository)),
+        ...issues.map((i) =>
+          row(TASK + encodeURIComponent(i.id), i.key + '  ' + i.title, 'square-check', this.repositoryOf(i, last)),
+        ),
+        // The ticket is not among the loaded ones, but its runs are here.
+        ...[...last.values()]
+          .filter((run) => !known.has(run.ticket))
+          .map((run) => {
+            const { key, title } = splitTitle(run.title);
+            return row(
+              TASK + encodeURIComponent(run.ticket),
+              (key && key + '  ') + title,
+              'square-check',
+              run.repository,
+            );
+          }),
+      ];
+    });
+  }
+  /** The repository of the last run on a ticket, or else the one that the next run will most likely use. */
+  private repositoryOf(issue: Issue, last: ReadonlyMap<string, Run>) {
+    const used = last.get(issue.id)?.repository;
+    if (used) return used;
+    const { projects = [], folders = {}, assignments = {} } = this.state ?? {};
+    const id = resolveProject(issue, projects, folders, assignments[issue.id]);
+    const project = projects.find((p) => p.id === id);
+    if (project) return folders[project.folders[0]] ?? '';
+    return issue.source === 'github' ? (issue.scope.split('/').at(-1) ?? '') : this.scopeName(issue);
+  }
   get results() {
-    const rows = [
-      ...navigation,
-      ['settings/general', 'Settings', 'settings-2'],
-      ['settings', 'Ticket systems', 'blocks', 'Jira · GitHub'],
-      ['settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'],
-      ['settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'],
-      ['grai', 'GRAI', 'database', 'Connections · Permissions'],
-      ['usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'],
-      ...(!this.tickets.bindings().length ? [['welcome', 'Workspace setup', 'list-checks']] : []),
-      ...(this.state?.projects.map((p) => [
-        'project/' + p.id,
-        p.name,
-        'folder',
-        p.folders.length + (p.folders.length > 1 ? ' repos' : ' repo'),
-      ]) ?? []),
-      ...this.tickets
-        .issues()
-        .map((i) => ['task/' + encodeURIComponent(i.id), i.key + '  ' + i.title, 'square-check', i.scope]),
-      ...this.list.map((r) => [
-        runPath(r),
-        r.title,
-        r.ticket ? 'square-check' : 'message-square',
-        r.repository,
-      ]),
-    ];
-    if (this.query.trim())
-      rows.push(
-        ['add', 'New project', 'folder-plus'],
-        ['create', 'New ticket', 'square-pen'],
-        ['settings/grai', 'GRAI settings', 'database', 'Status · Repository indexing'],
-      );
-    return rows.filter((r) => this.matches(r.join(' '), this.query));
+    return this.places.filter((row) => this.matches(row.join(' '), this.query));
   }
   choose(path: string) {
     this.close();
-    if (path === 'add') this.edit();
-    else if (path === 'create') this.newTicket();
-    else this.go(path);
+    this.go(path);
   }
   paletteKey(e: KeyboardEvent) {
     if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) {

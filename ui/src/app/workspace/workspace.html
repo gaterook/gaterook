@@ -2,8 +2,7 @@
 @let welcome = page === 'welcome' || !state;
 <div class="gw-shell gw-studio" [attr.data-welcome]="welcome ? '' : null">
   <header class="gw-titlebar">
-    @let pageTitle =
-      page === 'settings' ? 'Settings' : page === 'chat' && run ? run.repository || 'Quick chat' : title();
+    @let pageTitle = page === 'chat' && run ? run.repository || 'Quick chat' : title();
     <div class="gw-titlebar__drag">
       @if (welcome) {
         <span class="gw-logo"
@@ -381,7 +380,13 @@
             >
             <ng-container *ngTemplateOutlet="composer"></ng-container>
             @if (page === 'home') {
-              <section class="studio-work"><ng-container *ngTemplateOutlet="runs"></ng-container></section>
+              <section
+                gwRecentWork
+                [runs]="s.runs"
+                [opened]="lastRun"
+                [projects]="s.projects"
+                [assignments]="s.assignments"
+              ></section>
             } @else if (selected && !draft.ticket && !choosing) {
               <section class="studio-suggestions" aria-label="Prompt starters">
                 @for (
@@ -432,7 +437,9 @@
             (assign)="assign(id, $event)"
             (addProject)="addProject('workspace')"
           />
-        } @else if (page === 'chats' || (page === 'project' && project)) {
+        } @else if (page === 'chats') {
+          <div gwChats [runs]="s.runs" (create)="go('new')"></div>
+        } @else if (page === 'project' && project) {
           <div class="gw-page gw-page--narrow studio-catalog" [class.studio-project]="project">
             <header class="gw-page-header"
               ><div class="gw-toolbar"
