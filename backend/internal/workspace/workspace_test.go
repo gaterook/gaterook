@@ -92,6 +92,24 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 			t.Fatalf("%s permitted an unknown repository", method)
 		}
 	}
+	// The developer gave this folder to one run. That is no permission to index it.
+	loose, _ := setupRepository(t)
+	added, err = s.Handle(ctx, "repository.pick", encodeRun(t, map[string]string{"path": loose}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = added.(map[string]string)["id"]
+	if path, err := s.Handle(ctx, "private.repository.path", encodeRun(t, map[string]string{"id": id})); err != nil || path != loose {
+		t.Fatal(path, err)
+	}
+	for method, input := range map[string]any{
+		"repository.index":  map[string]any{"id": id, "enabled": true},
+		"repository.search": map[string]any{"id": id, "query": ""},
+	} {
+		if _, err := s.Handle(ctx, method, encodeRun(t, input)); !errors.Is(err, denied) {
+			t.Fatal(method, err)
+		}
+	}
 }
 
 func TestDraftOwnershipAndRestart(t *testing.T) {

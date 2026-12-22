@@ -212,6 +212,157 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	}
 }
 
+// A run can take a folder that its project does not have. The developer must
+// have given that folder to the application, and it must still be the same one.
+func TestRunTakesFoldersOutsideItsProject(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]string{}
+	add := func(id string) string {
+		root, head := setupRepository(t)
+		repo, err := git.Inspect(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Roots[id] = folder{Path: root, Name: id, Identity: repo.Identity()}
+		heads[id] = head
+		return root
+	}
+	add("main")
+	add("listed")
+	extra := add("extra")
+	replaced := add("replaced")
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"main", "listed"}}}
+	start := func(branch string, direct bool, ids ...string) (*run, error) {
+		t.Helper()
+		r := &run{summary: summary{ID: "RUN" + strings.Repeat("A", len(st.Runs)+1), Project: "project"}}
+		p := command{Project: "project", ProjectRevision: 1, Branch: branch, DirectConfirmed: direct}
+		for _, id := range ids {
+			p.Checkouts = append(p.Checkouts, selection{ID: id, Base: "main", Head: heads[id], Direct: direct && id == "extra"})
+		}
+		return r, s.prepare(ctx, st, r, p)
+	}
+	// Another repository now stands at the path that the developer approved.
+	other, _ := setupRepository(t)
+	if os.RemoveAll(replaced) != nil || os.Rename(other, replaced) != nil {
+		t.Fatal("replace a repository")
+	}
+	repo, err := git.Inspect(ctx, replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads["replaced"] = repo.Head
+	// Reading a missing repository is a different refusal, so this one proves the limit.
+	many := []string{"main"}
+	for i := range maxFolders {
+		id := fmt.Sprint("many-", i)
+		st.Roots[id] = folder{Path: filepath.Join(s.Root, id), Name: id, Identity: id}
+		many, heads[id] = append(many, id), heads["main"]
+	}
+	for name, ids := range map[string][]string{
+		"unknown folder":        {"main", "unknown"},
+		"replaced repository":   {"main", "replaced"},
+		"another first folder":  {"extra", "main"},
+		"only outside folders":  {"extra"},
+		"the same folder twice": {"main", "extra", "extra"},
+		"too many folders":      many,
+	} {
+		if _, err := start("", false, ids...); !errors.Is(err, denied) {
+			t.Fatal(name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(s.Root, "checkouts")); !os.IsNotExist(err) {
+			t.Fatal(name, "left a worktree behind")
+		}
+	}
+	r, err := start("", true, "main", "extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirs := r.directories(); len(dirs) != 2 || dirs[1] != extra || !r.Checkouts[1].Direct || r.Checkouts[1].Name != "extra" {
+		t.Fatal(r.Checkouts, dirs)
+	}
+	st.Runs = append(st.Runs, *r)
+	if err := s.resume(ctx, st, r); err != nil {
+		t.Fatal("a run lost the folder that was added to it", err)
+	}
+}
+
+func TestBranchNameComesFromTheTicketWithoutItsPunctuation(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]string{}
+	for _, id := range []string{"one", "two"} {
+		root, head := setupRepository(t)
+		repo, err := git.Inspect(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Roots[id] = folder{Path: root, Name: id, Identity: repo.Identity()}
+		heads[id] = head
+	}
+	st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one", "two"}}}
+	runs := 0
+	start := func(branch string) ([]checkout, error) {
+		runs++
+		r := &run{summary: summary{ID: fmt.Sprint("run", runs), Project: "project"}}
+		p := command{Project: "project", ProjectRevision: 1, Branch: branch, Checkouts: []selection{
+			{ID: "one", Base: "main", Head: heads["one"]}, {ID: "two", Base: "main", Head: heads["two"]},
+		}}
+		err := s.prepare(ctx, st, r, p)
+		return r.Checkouts, err
+	}
+	for _, name := range []string{
+		"PAY-1", "pay 1", "-pay", "pay-", "pay--1", "pay/1", "../pay", "pay.lock", "pay@{1}", "pay\n1", "сборка", "", strings.Repeat("a", 66),
+	} {
+		if _, err := start("update/" + name); !errors.Is(err, invalid) {
+			t.Fatalf("%q was accepted: %v", name, err)
+		}
+	}
+	for _, name := range []string{"main", "pay-318", "refs/heads/update/pay-318", "Update/pay-318"} {
+		if _, err := start(name); !errors.Is(err, invalid) {
+			t.Fatalf("%q was accepted: %v", name, err)
+		}
+	}
+	const branch = "update/pay-318-export-refunds"
+	rows, err := start(branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rows {
+		if c.Branch != branch {
+			t.Fatal(c)
+		}
+	}
+	// The second repository already has a branch that this name would hide or replace.
+	for existing, name := range map[string]string{"update/Pay-311": "update/pay-311", "update/pay-312/part": "update/pay-312"} {
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", "branch", existing)
+		cmd.Dir = st.Roots["two"].Path
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := start(name); !errors.Is(err, stale) {
+			t.Fatal(name, err)
+		}
+		if repo, err := git.Inspect(ctx, st.Roots["one"].Path); err != nil || repo.Heads[name] != "" {
+			t.Fatal("a refused run left its branch behind", name, err)
+		}
+	}
+	if _, err := start(branch); !errors.Is(err, stale) {
+		t.Fatal("reused the branch of another run", err)
+	}
+	if rows, err = start(""); err != nil || rows[0].Branch != fmt.Sprint("update/run", runs) {
+		t.Fatal(rows, err)
+	}
+}
+
 func TestRunDraftOwnership(t *testing.T) {
 	st := &state{Drafts: map[string]draft{"launch": {Revision: 4}, "run": {Revision: 4}}}
 	for _, start := range []bool{true, false} {

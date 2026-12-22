@@ -377,6 +377,7 @@ async function launch() {
             'files',
             'base',
             'head',
+            'branch',
             'checkouts',
           ];
           if (

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -111,6 +112,7 @@ type command struct {
 	Queue                                                                      bool
 	QueuedID, Action                                                           string
 	ID, Project, Ticket, Agent, Model, Effort, Mode, Text, Base, Head, DraftID string
+	Branch                                                                     string
 	Revision, DraftRevision, ProjectRevision                                   int64
 	Files                                                                      []string
 	Answers                                                                    map[string]string
@@ -652,8 +654,29 @@ func (s *Service) reserved(st *state, except, path string) bool {
 	return false
 }
 
+// A project and a run hold at most this many repositories.
+const maxFolders = 16
+
+// A ticket title supplies the words of a branch name. Nothing in it can reach
+// Git as an option, a path or another ref.
+var branchName = regexp.MustCompile(`^update/[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// branchTaken also finds a name that differs in case, which many disks cannot
+// tell apart, and one that Git keeps as a folder of other branches.
+func branchTaken(heads map[string]string, branch string) bool {
+	for name := range heads {
+		if name = strings.ToLower(name); name == branch || strings.HasPrefix(name, branch+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve all grants and refs before creating the first worktree. Native
 // consent is a separate trusted desktop field, never supplied by an agent.
+// The run always works in the first folder of its project. The others are
+// folders that the developer gave to the application, for this run alone or
+// for the project.
 func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) error {
 	r.Checkouts = []checkout{}
 	r.Queued = []queued{}
@@ -671,16 +694,24 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 	if len(choices) == 0 {
 		choices = []selection{{ID: pr.Folders[0], Base: p.Base, Head: p.Head}}
 	}
-	if len(choices) > len(pr.Folders) || choices[0].ID != pr.Folders[0] {
+	if len(choices) > maxFolders || choices[0].ID != pr.Folders[0] {
 		return denied
+	}
+	// The developer read this name before the start, so it is never replaced.
+	newBranch := p.Branch
+	if newBranch == "" {
+		newBranch = "update/" + strings.ToLower(r.ID)
+	}
+	if len(newBranch) > 72 || !branchName.MatchString(newBranch) {
+		return invalid
 	}
 	seen := map[string]bool{}
 	parent := filepath.Join(s.Root, "checkouts")
 	for i, c := range choices {
-		if c.ID == "" || !slices.Contains(pr.Folders, c.ID) || c.Base == "" || c.Head == "" || c.Direct && !p.DirectConfirmed {
+		f, ok := st.granted(c.ID)
+		if !ok || c.Base == "" || c.Head == "" || c.Direct && !p.DirectConfirmed {
 			return denied
 		}
-		f := st.Roots[c.ID]
 		repo, err := git.Inspect(ctx, f.Path)
 		if err != nil || repo.Heads[c.Base] != c.Head {
 			return stale
@@ -690,7 +721,7 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 			return denied
 		}
 		seen[key] = true
-		branch := "update/" + strings.ToLower(r.ID)
+		branch := newBranch
 		dir := filepath.Join(parent, fmt.Sprintf("%s-%d", r.ID, i))
 		if c.Direct {
 			if repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head || overlaps(f.Path, s.Root) {
@@ -702,7 +733,7 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 			dir = f.Path
 			branch = c.Base
 		} else {
-			if _, e := os.Lstat(dir); !os.IsNotExist(e) || repo.Heads[branch] != "" {
+			if _, e := os.Lstat(dir); !os.IsNotExist(e) || branchTaken(repo.Heads, branch) {
 				return stale
 			}
 		}

@@ -131,6 +131,15 @@ func (st *state) find(id string) *run {
 	}
 	return nil
 }
+
+// granted finds a folder that the developer picked or dropped in the native window.
+func (st *state) granted(id string) (folder, bool) {
+	f, ok := st.Roots[id]
+	if id == "" || !ok || f.Path == "" || f.Identity == "" {
+		return folder{}, false
+	}
+	return f, true
+}
 func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any {
 	folders := map[string]string{}
 	for _, p := range st.Projects {
@@ -296,7 +305,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if err != nil {
 			return nil, err
 		}
-		f, ok := indexFolder(st, input.ID)
+		// A run can work in a folder that belongs to no project.
+		f, ok := st.granted(input.ID)
 		if !ok {
 			return nil, denied
 		}
@@ -577,7 +587,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > 16 || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
+		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
 			return nil, invalid
 		}
 		for i, f := range p.Folders {
