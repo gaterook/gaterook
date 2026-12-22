@@ -189,6 +189,8 @@ export class Workspace {
   search = '';
   error = '';
   busy = false;
+  /** Sending the message takes a moment, as when a run prepares its folders. */
+  sending = false;
   scanFailed = false;
   connecting = false;
   hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
@@ -1775,27 +1777,40 @@ export class Workspace {
       setTimeout(() => document.getElementById('continue')?.focus());
       return;
     }
+    this.busy = true;
+    const slow = window.setTimeout(() => {
+      this.sending = true;
+      this.change.markForCheck();
+    }, 300);
+    try {
+      await this.deliver(id, d, r);
+    } finally {
+      window.clearTimeout(slow);
+      this.busy = this.sending = false;
+      this.change.markForCheck();
+    }
+  }
+  private async deliver(id: string, d: Draft, r?: Run) {
     if (!r && this.branches) {
-      this.busy = true;
       await this.branches;
-      this.busy = false;
       if (id !== this.draftID) return;
     }
+    const agent = this.app;
+    if (!agent) return;
     if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
       this.error = 'Check the repository and selected branch.';
       return;
     }
-    if (!r && (d.model || d.effort) && modelAge(this.app) >= MODEL_TTL_MS) {
+    if (!r && (d.model || d.effort) && modelAge(agent) >= MODEL_TTL_MS) {
       this.error = 'The model list expired. Open the model picker to refresh your selection.';
       return;
     }
-    const model = r ? r.model : this.offeredModel(this.app, d.model);
-    if (!r && ((model && !this.app.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
+    const model = r ? r.model : this.offeredModel(agent, d.model);
+    if (!r && ((model && !agent.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
       this.error = 'This app no longer offers the selected model or effort. Review your selection.';
       return;
     }
-    const app = this.app.id;
-    this.busy = true;
+    const app = agent.id;
     const command = {
       id: r?.id || '',
       revision: r?.revision || 0,
@@ -1859,8 +1874,6 @@ export class Workspace {
         }
       }
     });
-    this.busy = false;
-    this.change.markForCheck();
   }
   stop() {
     const run = this.run;

@@ -1752,17 +1752,19 @@
               id="send"
               class="gw-btn gw-btn--primary"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!app || busy || (run?.status === 'Running' && files.length > 0)"
+              [disabled]="!app || (run?.status === 'Running' && files.length > 0)"
+              [attr.aria-busy]="busy ? 'true' : null"
               [attr.aria-label]="sendLabel"
               [title]="sendLabel + ' (Enter)'"
               [attr.aria-describedby]="app ? null : 'app-needed'"
               (click)="send()"
-              >{{ starting ? sendLabel : ''
-              }}<svg
+              >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{
+                starting ? sendLabel : ''
+              }}@if (!sending) {<svg
                 [lucideIcon]="starting && draft.project === undecided ? 'chevron-down' : 'arrow-up'"
                 class="gw-icon gw-icon--lg"
-              ></svg
-            ></button>
+              ></svg>}</button
+            >
           }
         </div>
       </div>
@@ -1776,13 +1778,21 @@
             <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="open('Link a ticket')"
               ><svg lucideIcon="link-2" class="gw-icon gw-icon--sm"></svg>Link ticket</button
             >
-            <button type="button" class="gw-btn gw-btn--primary" id="continue" [disabled]="!app || busy" (click)="send()"
-              >Continue without a ticket <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg
-            ></button>
+            <button
+              type="button"
+              class="gw-btn gw-btn--primary"
+              id="continue"
+              [disabled]="!app"
+              [attr.aria-busy]="busy ? 'true' : null"
+              (click)="send()"
+              >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Continue without a ticket
+              @if (!sending) {<svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg>}</button
+            >
           </div>
         </div>
       }
     </div>
+    <p class="gw-sr-only" role="status">{{ sending ? (starting ? 'Starting the agent' : 'Sending your message') : '' }}</p>
     <div class="gw-toolbar studio-scope">
       @if (run; as r) {
         <div class="gw-toolbar__start gw-fg-muted gw-text-caption">

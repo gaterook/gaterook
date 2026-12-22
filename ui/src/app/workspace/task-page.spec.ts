@@ -385,7 +385,9 @@ describe('Task page', () => {
         revision: 3,
       },
     };
+    let prepared!: () => void;
     const start = vi.fn(async (_input: object) => {
+      await new Promise<void>((resolve) => (prepared = resolve));
       snapshot.runs = [...snapshot.runs, started('r2', { status: 'Running' })];
       return { value: snapshot.runs[1] };
     });
@@ -420,7 +422,16 @@ describe('Task page', () => {
       expect(get<HTMLTextAreaElement>(prompt).value).toBe('Start with the tests'),
     );
     await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
-    await root.send();
+    expect(get('#composer > [role="status"]').textContent).toBe('');
+    // Preparing the folders takes a while. The button says so and takes no second press.
+    get('#send').click();
+    await settled(() => expect(get('#send .gw-spinner')).not.toBeNull());
+    expect(get('#send').getAttribute('aria-busy')).toBe('true');
+    expect(get('#send').textContent?.trim()).toBe('Start agent');
+    expect(get('#composer > [role="status"]').textContent).toBe('Starting the agent');
+    get('#send').click();
+    prepared();
+    await settled(() => expect(root.busy).toBe(false));
     expect(start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         draftID: 'task/b.10001',
