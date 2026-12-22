@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,22 +131,61 @@ func claudeModelStub(w http.ResponseWriter, r *http.Request, start fields) {
 	send("message_stop", fields{})
 }
 
-// The signed CLI starts subagents under GateRook's own policy. A stub stands in
-// for the model, so this needs no account and nothing leaves the computer.
+// signedClaudeTurn starts a turn of the signed CLI. A stub stands in for the model,
+// so this needs no account and nothing leaves the computer.
+func signedClaudeTurn(t *testing.T, profile string, req Request, emit func(Event), model http.HandlerFunc) (*claudeStream, chan error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	t.Cleanup(cancel)
+	exe, err := claudeBinary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Session, req.Prompt, req.Model = claudeTestSession, "MAIN", "sonnet"
+	b, _, err := openBridge(ctx, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages" {
+			model(w, r)
+			return
+		}
+		r.Host = b.address
+		b.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	port := front.Listener.Addr().(*net.TCPAddr).Port
+	cmd, err := claudeCommand(ctx, exe, profile, temp(t), front.URL+b.path, port, req, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(cmd.Env, "ANTHROPIC_BASE_URL="+front.URL, "ANTHROPIC_API_KEY=for-the-stub")
+	p, err := startClaude(cmd, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.close)
+	if _, err = p.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.bridge(ctx, front.URL+b.path); err != nil {
+		t.Fatal(err)
+	}
+	turn := make(chan error, 1)
+	go func() { turn <- p.turn(ctx, req, 0, emit) }()
+	return p, turn
+}
+
+// The signed CLI starts subagents under GateRook's own policy.
 func TestClaudeSubagentsUnderThePolicy(t *testing.T) {
 	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
 		t.Skip("requires a signed Claude Code installation")
-	}
-	exe, err := claudeBinary(t.Context())
-	if err != nil {
-		t.Fatal(err)
 	}
 	agent := func(name string) fields {
 		return fields{"type": "tool_use", "name": "Agent", "input": fields{"description": "Read " + name, "prompt": "READ-" + name, "subagent_type": "general-purpose"}}
 	}
 	run := func(t *testing.T, ultra bool, start fields, meanwhile func(stop func(string) error, log *report, asked, dropped chan string)) string {
-		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-		defer cancel()
 		var log report
 		asked, dropped := make(chan string, 10), make(chan string, 10)
 		req := log.request(func(ctx context.Context, _ string, raw json.RawMessage) (string, error) {
@@ -158,41 +199,10 @@ func TestClaudeSubagentsUnderThePolicy(t *testing.T) {
 			}
 			return "rows", nil
 		})
-		req.Session, req.Prompt, req.Model, req.Ultra = "d09948e4-4709-4f83-8810-77aedb25fa18", "MAIN", "sonnet", ultra
-		b, _, err := openBridge(ctx, req, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/messages" {
-				claudeModelStub(w, r, start)
-				return
-			}
-			r.Host = b.address
-			b.ServeHTTP(w, r)
-		}))
-		defer front.Close()
-		port := front.Listener.Addr().(*net.TCPAddr).Port
-		cmd, err := claudeCommand(ctx, exe, temp(t), temp(t), front.URL+b.path, port, req, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd.Env = append(cmd.Env, "ANTHROPIC_BASE_URL="+front.URL, "ANTHROPIC_API_KEY=for-the-stub")
-		p, err := startClaude(cmd, cancel)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer p.close()
-		if _, err = p.initialize(); err != nil {
-			t.Fatal(err)
-		}
-		if err = p.bridge(ctx, front.URL+b.path); err != nil {
-			t.Fatal(err)
-		}
-		turn := make(chan error, 1)
-		go func() { turn <- p.turn(ctx, req, 0, log.emit) }()
+		req.Ultra = ultra
+		p, turn := signedClaudeTurn(t, temp(t), req, log.emit, func(w http.ResponseWriter, r *http.Request) { claudeModelStub(w, r, start) })
 		meanwhile(req.stopper(p.stop), &log, asked, dropped)
-		if err = ends(t, turn); err != nil {
+		if err := ends(t, turn); err != nil {
 			t.Fatal(err, log.summary(), log.main)
 		}
 		if len(log.main) == 0 || log.main[len(log.main)-1] != "All read." || log.usage.TotalTokens == 0 {
@@ -231,6 +241,199 @@ func TestClaudeSubagentsUnderThePolicy(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+}
+
+// claudeSignedIn puts a made-up account into a profile.
+func claudeSignedIn(t *testing.T, profile, name string, until ...time.Time) {
+	t.Helper()
+	login := fields{"accessToken": "made-up", "refreshToken": "made-up", "expiresAt": time.Now().Add(time.Hour).UnixMilli(), "scopes": []string{"user:inference", "user:profile"}, "subscriptionType": "max"}
+	for _, end := range until {
+		login["refreshTokenExpiresAt"] = end.UnixMilli()
+	}
+	for file, content := range map[string]fields{
+		".credentials.json": {"claudeAiOauth": login},
+		".claude.json":      {"oauthAccount": fields{"accountUuid": "00000000-0000-4000-8000-000000000001", "emailAddress": name + "@example.org", "organizationUuid": "00000000-0000-4000-8000-0000000000aa", "organizationName": "Example"}},
+	} {
+		raw, _ := json.Marshal(content)
+		if err := os.WriteFile(filepath.Join(profile, file), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func claudeSignedOut(t *testing.T, profile string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(profile, ".credentials.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeAccountState(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS tells the state of a file")
+	}
+	dir := temp(t)
+	claudeSignedIn(t, dir, "one")
+	id := claudeIdentity{ConfigDirectory: dir, Email: "one@example.org", APIProvider: "firstParty", AuthMethod: "claude.ai", LoggedIn: true}
+	first := id.state(dir)
+	if first == "" || id.state(dir) != first {
+		t.Fatal("unchanged files need another check")
+	}
+	for _, name := range []string{".claude.json", ".credentials.json"} {
+		before, path := id.state(dir), filepath.Join(dir, name)
+		raw, err := os.ReadFile(path)
+		if err != nil || os.WriteFile(path, raw, 0600) != nil {
+			t.Fatal("cannot rewrite", name)
+		}
+		if after := id.state(dir); after == "" || after == before {
+			t.Fatal("goes unnoticed when rewritten:", name)
+		}
+	}
+	ended := id
+	ended.LoginExpiresAt = []byte("1")
+	if ended.state(dir) != "" {
+		t.Fatal("a login that has ended needs no check")
+	}
+	settings := filepath.Join(dir, "settings.json")
+	if os.WriteFile(settings, []byte("{}"), 0600) != nil || id.state(dir) != "" || os.Remove(settings) != nil || id.state(dir) == "" {
+		t.Fatal("added configuration needs no check")
+	}
+	claudeSignedOut(t, dir)
+	if id.state(dir) != "" {
+		t.Fatal("a profile without a login needs no check")
+	}
+}
+
+// The signed CLI itself says whose account a profile has, and it is asked again
+// only after a change. The account is made up, so nothing leaves the computer.
+func TestClaudeNoticesAnotherAccount(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	exe, err := claudeBinary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := temp(t)
+	claudeSignedIn(t, profile, "one")
+	account, err := claudeStatus(t.Context(), exe, profile)
+	if err != nil || account.Email != "one@example.org" {
+		t.Fatal(account, err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	current := account.current(ctx, exe, profile)
+	// The CLI gets a scratch folder in the profile each time it is asked.
+	touched := func() time.Time {
+		st, err := os.Stat(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.ModTime()
+	}
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   bool
+	}{
+		{"same files", func() {}, true},
+		{"rewritten files", func() { claudeSignedIn(t, profile, "one") }, true},
+		{"another account", func() { claudeSignedIn(t, profile, "two") }, false},
+		{"the first account again", func() { claudeSignedIn(t, profile, "one") }, true},
+		{"signed out", func() { claudeSignedOut(t, profile) }, false},
+		{"signed in again", func() { claudeSignedIn(t, profile, "one") }, true},
+	} {
+		step.change()
+		// The CLI may complete new files when it first reads them.
+		var asked []bool
+		for range 3 {
+			before, start := touched(), time.Now()
+			if current() != step.want {
+				t.Fatal(step.name)
+			}
+			asked = append(asked, touched() != before)
+			t.Log(step.name, time.Since(start).Round(time.Millisecond/10))
+		}
+		if !asked[0] || asked[2] == step.want {
+			t.Error(step.name, "asked the CLI:", asked)
+		}
+	}
+	if stop(); current() {
+		t.Error("a stopped turn still has its account")
+	}
+}
+
+// The end of a login is no change of a file. The CLI names it beforehand.
+func TestClaudeLoginEnds(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	exe, err := claudeBinary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, end := temp(t), time.Now().Add(2*time.Second)
+	claudeSignedIn(t, profile, "one", end)
+	account, err := claudeStatus(t.Context(), exe, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := account.current(t.Context(), exe, profile)
+	if !current() || !current() || time.Now().After(end) {
+		t.Fatal("the login has not ended yet")
+	}
+	time.Sleep(time.Until(end) + 10*time.Millisecond)
+	if current() {
+		t.Fatal("the login has ended")
+	}
+}
+
+// Another account ends the turn, and what a tool has returned stays here.
+func TestClaudeTurnStopsWithItsAccount(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, profile string)
+		goesOn bool
+	}{
+		{"same account", func(t *testing.T, profile string) { claudeSignedIn(t, profile, "one") }, true},
+		{"another account", func(t *testing.T, profile string) { claudeSignedIn(t, profile, "two") }, false},
+		{"signed out", claudeSignedOut, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exe, err := claudeBinary(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := temp(t)
+			claudeSignedIn(t, profile, "one")
+			account, err := claudeStatus(t.Context(), exe, profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log report
+			var released atomic.Bool
+			req := log.request(func(context.Context, string, json.RawMessage) (string, error) {
+				tc.change(t, profile)
+				return "private rows", nil
+			})
+			req.current = account.current(t.Context(), exe, profile)
+			_, turn := signedClaudeTurn(t, profile, req, log.emit, func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if bytes.Contains(body, []byte("private rows")) {
+					released.Store(true)
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				claudeModelStub(w, r, fields{"type": "tool_use", "name": "mcp__gaterook__call_tool", "input": fields{"tool": "rows"}})
+			})
+			err = ends(t, turn)
+			if tc.goesOn && err != nil || !tc.goesOn && err != accountChanged || released.Load() != tc.goesOn {
+				t.Fatal(err, released.Load(), log.main)
+			}
+		})
+	}
 }
 
 // Claude Code continues a saved session with the model of its last turn unless
@@ -380,6 +583,29 @@ func TestClaudeOnlyManagedTools(t *testing.T) {
 		if strings.Contains(input.String(), `"behavior":"allow"`) != test.allow {
 			t.Fatal("untrusted tool permission", test.name, test.current, test.req.Ultra, test.req.Once)
 		}
+	}
+}
+
+// The signature is not checked again until the file changes, and then it is.
+func TestClaudeRunnerIsKnownUntilItsFileChanges(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	exe, err := claudeBinary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(temp(t), "claude")
+	cloned(t, exe, program)
+	for _, want := range []bool{true, false, true} {
+		for range 2 {
+			start := time.Now()
+			if verifiedClaudeCLI(t.Context(), program) != want {
+				t.Fatal("expected", want)
+			}
+			t.Log(want, time.Since(start).Round(time.Millisecond/10))
+		}
+		flipped(t, program)
 	}
 }
 

@@ -202,7 +202,8 @@ func profilePath(selected ...string) string {
 func existing(p string) bool { _, e := os.Stat(p); return e == nil }
 
 // Native selections are hints for this session only. Discovery never launches
-// an app based on a basename. Every execution rechecks the provider signature.
+// an app based on a basename. A runner that changed is not used until its
+// provider's signature is checked again.
 var locations sync.Map
 
 func Locate(ctx context.Context, id, path string) error {
@@ -255,9 +256,7 @@ func verifyBinary(ctx context.Context, paths []string) (string, error) {
 		if info, e := os.Stat(path); e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			continue
 		}
-		check := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", `-R=anchor apple generic and identifier "codex" and certificate leaf[subject.OU] = "2DC432GLL2"`, path)
-		check.Env = []string{"PATH=/usr/bin:/bin"}
-		if check.Run() == nil {
+		if verifiedCode(ctx, path, "codex", "2DC432GLL2") {
 			return path, nil
 		}
 	}

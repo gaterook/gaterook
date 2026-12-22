@@ -13,9 +13,9 @@ import (
 	"strings"
 )
 
-// A GUI application and its compatible ACP executable have independent
-// verification chains. Never select a shell wrapper by its command name.
-type desktopSpec struct{ name, identifier, team string }
+// A GUI application is recognized by its identifier, its compatible ACP
+// executable by a signature. Never select a shell wrapper by its command name.
+type desktopSpec struct{ name, identifier string }
 type providerSpec struct {
 	id, name, runner, version, binary string
 	apps                              []desktopSpec
@@ -27,19 +27,19 @@ var antigravityACP = []string{"acp", "--process-per-session", "--disable-telemet
 var providers = map[string]providerSpec{
 	"cursor": {
 		id: "cursor", name: "Cursor", runner: "Cursor Agent CLI", version: "2026.12.15-99da7c2", binary: "cursor-agent",
-		apps:  []desktopSpec{{"Cursor.app", "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9"}},
+		apps:  []desktopSpec{{"Cursor.app", "com.todesktop.230313mzl4w4u92"}},
 		hosts: []string{"api2.cursor.sh", "api3.cursor.sh", "api4.cursor.sh", "api.cursor.com", "cursor.com", "authenticator.cursor.sh", "api.gcpp.cursor.sh"},
 		args:  []string{"--disable-auto-update", "acp"}, login: []string{"--disable-auto-update", "login"},
 	},
 	"antigravity": {
 		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", binary: "agy",
-		apps:  []desktopSpec{{"Antigravity.app", "com.google.antigravity", "EQHXZ8M8AV"}, {"Antigravity IDE.app", "com.google.antigravity-ide", "EQHXZ8M8AV"}},
+		apps:  []desktopSpec{{"Antigravity.app", "com.google.antigravity"}, {"Antigravity IDE.app", "com.google.antigravity-ide"}},
 		hosts: []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com", "www.googleapis.com", "antigravity-pa.googleapis.com"},
 		args:  antigravityACP, login: antigravityACP,
 	},
 	"copilot": {
 		id: "copilot", name: "GitHub Copilot", runner: "GitHub Copilot CLI", version: "1.0.129", binary: "copilot",
-		apps:  []desktopSpec{{"GitHub Copilot.app", "com.github.githubapp", "VEKTX9H2N7"}},
+		apps:  []desktopSpec{{"GitHub Copilot.app", "com.github.githubapp"}},
 		hosts: []string{"github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "api.business.githubcopilot.com", "api.enterprise.githubcopilot.com", "copilot-proxy.githubusercontent.com"},
 		args:  []string{"--acp", "--disable-builtin-mcps", "--disable-client-telemetry", "--no-auto-update", "--disallow-temp-dir", "--allow-tool=gaterook", "--deny-tool=shell", "--deny-tool=read", "--deny-tool=write"},
 		login: []string{"login", "--web-flow", "--host", "https://github.com"},
@@ -55,7 +55,7 @@ func (p providerSpec) desktop(ctx context.Context) (desktopSpec, string, bool) {
 				continue
 			}
 		}
-		if verifyApp(ctx, path, app.identifier, app.team) {
+		if isApp(ctx, path, app.identifier) {
 			return app, path, true
 		}
 	}
@@ -74,12 +74,12 @@ func LaunchDesktop(ctx context.Context, id string) error {
 	if !ok {
 		return unavailable
 	}
-	return launchApp(ctx, path, app.identifier, app.team)
+	return launchApp(ctx, path, app.identifier)
 }
 
 func (p providerSpec) locate(ctx context.Context, path string) error {
 	for _, app := range p.apps {
-		if filepath.Base(path) == app.name && verifyApp(ctx, path, app.identifier, app.team) {
+		if filepath.Base(path) == app.name && isApp(ctx, path, app.identifier) {
 			locations.Store(p.id, path)
 			return nil
 		}
@@ -167,7 +167,39 @@ func (p providerSpec) verifyRunner(ctx context.Context, path string) (string, bo
 // SHA-256 of each file and LF. The runtime's .running markers are excluded.
 func cursorPackage(ctx context.Context, dir string) bool {
 	const expected = "e78ebe5906afb0631e12f5603e012d57a57f3c15a2cd1f70585b18aee2261e89"
-	names := []string{}
+	return unchanged(ctx, dir, func() string {
+		_, state := cursorFiles(ctx, dir)
+		return state
+	}, func() bool {
+		names, _ := cursorFiles(ctx, dir)
+		if len(names) == 0 {
+			return false
+		}
+		sum := sha256.New()
+		for _, name := range names {
+			if ctx.Err() != nil {
+				return false
+			}
+			file, e := os.Open(filepath.Join(dir, name))
+			if e != nil {
+				return false
+			}
+			digest := sha256.New()
+			_, e = io.Copy(digest, io.LimitReader(file, 600<<20))
+			file.Close()
+			if e != nil {
+				return false
+			}
+			io.WriteString(sum, name+"\x00"+hex.EncodeToString(digest.Sum(nil))+"\n")
+		}
+		return hex.EncodeToString(sum.Sum(nil)) == expected
+	})
+}
+
+// cursorFiles names the files of a package and sums up the state of them all.
+// It returns neither when the package is not laid out as published.
+func cursorFiles(ctx context.Context, dir string) ([]string, string) {
+	names, states := []string{}, sha256.New()
 	var bytes int64
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil || d.Type()&os.ModeSymlink != 0 {
@@ -190,31 +222,19 @@ func cursorPackage(ctx context.Context, dir string) bool {
 		if bytes > 600<<20 {
 			return unavailable
 		}
+		state := fileState(i)
+		if state == "" {
+			return unavailable
+		}
 		names = append(names, strings.TrimPrefix(path, dir+"/"))
+		io.WriteString(states, path+"\x00"+state+"\n")
 		return nil
 	})
 	if err != nil || len(names) != 361 {
-		return false
+		return nil, ""
 	}
 	slices.Sort(names)
-	sum := sha256.New()
-	for _, name := range names {
-		if ctx.Err() != nil {
-			return false
-		}
-		file, e := os.Open(filepath.Join(dir, name))
-		if e != nil {
-			return false
-		}
-		digest := sha256.New()
-		_, e = io.Copy(digest, io.LimitReader(file, 600<<20))
-		file.Close()
-		if e != nil {
-			return false
-		}
-		io.WriteString(sum, name+"\x00"+hex.EncodeToString(digest.Sum(nil))+"\n")
-	}
-	return hex.EncodeToString(sum.Sum(nil)) == expected
+	return names, hex.EncodeToString(states.Sum(nil))
 }
 
 func (p providerSpec) currentExecutable(ctx context.Context, exe string) bool {
