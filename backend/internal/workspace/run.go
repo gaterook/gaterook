@@ -82,7 +82,13 @@ type message struct {
 	Time    time.Time `json:"time,omitzero"`
 	Context string    `json:"context,omitempty"`
 	Files   []string  `json:"files,omitempty"`
+	// What the agent did before it wrote the text.
+	Steps []agents.Step `json:"steps,omitempty"`
 }
+
+// A longer list says no more, and every reader of the conversation loads it.
+const maxSteps = 100
+
 type run struct {
 	Binding string
 	Grants  []grant
@@ -463,10 +469,26 @@ func (r *run) record(ev agents.Event, at time.Time) {
 			role = "Status"
 		}
 		last := len(r.Messages) - 1
-		if ev.Kind == "delta" && last >= 0 && r.Messages[last].Role == role {
+		if last >= 0 && r.Messages[last].Role == role && (ev.Kind == "delta" || r.Messages[last].Text == "") {
 			r.Messages[last].Text += ev.Text
 		} else {
 			r.Messages = append(r.Messages, message{Role: role, Text: ev.Text, Time: at})
+		}
+	case "step":
+		step := *ev.Step
+		if len(r.Checkouts) > 1 && step.Kind != "used" && step.Root < len(r.Checkouts) {
+			step.Name = r.Checkouts[step.Root].Name + "/" + step.Name
+		}
+		step.Root = 0
+		last := len(r.Messages) - 1
+		// Work that follows a text belongs to the next one.
+		if last < 0 || r.Messages[last].Role != r.Agent || r.Messages[last].Text != "" {
+			r.Messages = append(r.Messages, message{Role: r.Agent, Time: at})
+			last++
+		}
+		m := &r.Messages[last]
+		if len(m.Steps) < maxSteps && !slices.Contains(m.Steps, step) {
+			m.Steps = append(m.Steps, step)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -510,5 +511,33 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		text = "Result exceeds the safe output limit. Do not replay the operation."
 		err = invalid
 	}
+	if step, ok := stepOf(tool, args); ok && err == nil && req.did != nil {
+		req.did(step)
+	}
 	return text, err
+}
+
+var serviceTool = regexp.MustCompile(`^[\w.-]{1,128}$`)
+
+// stepOf describes a finished call in the words of the conversation. Looking up
+// services and approvals is not work a person has to follow.
+func stepOf(tool string, args json.RawMessage) (Step, bool) {
+	var p struct {
+		Root       int
+		Path, Tool string
+	}
+	if json.Unmarshal(args, &p) != nil {
+		return Step{}, false
+	}
+	switch tool {
+	case "workspace_read":
+		return Step{"read", p.Path, p.Root}, true
+	case "workspace_write":
+		return Step{"changed", p.Path, p.Root}, true
+	case "workspace_list":
+		return Step{"listed", p.Path, p.Root}, true
+	case "call_read_tool", "call_tool":
+		return Step{Kind: "used", Name: p.Tool}, serviceTool.MatchString(p.Tool)
+	}
+	return Step{}, false
 }

@@ -347,3 +347,46 @@ func TestWindowInputArguments(t *testing.T) {
 		}
 	}
 }
+
+type echo struct{}
+
+func (echo) Call(_ context.Context, name string, _ json.RawMessage) (string, error) {
+	if name == "call_tool" {
+		return "", errors.New("Needs approval in GRAI.")
+	}
+	return "private result", nil
+}
+
+func TestToolsReportFinishedWorkWithoutItsContents(t *testing.T) {
+	dir := temp(t)
+	if err := os.WriteFile(filepath.Join(dir, "app.ts"), []byte("private text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var done []Step
+	req := Request{Mode: "manual", Services: echo{}, did: func(s Step) { done = append(done, s) }}
+	call := func(tool, args string) {
+		invokeTool(t.Context(), req, roots{root}, tool, json.RawMessage(args))
+	}
+	call("workspace_list", `{"root":0,"path":"."}`)
+	call("workspace_read", `{"root":0,"path":"app.ts"}`)
+	call("call_read_tool", `{"connection":"orders-db","tool":"sql_query","arguments":{"sql":"select secret"}}`)
+	want := []Step{{"listed", ".", 0}, {"read", "app.ts", 0}, {"used", "sql_query", 0}}
+	if !slices.Equal(done, want) {
+		t.Fatal(done)
+	}
+	// Refused, failed and unfinished calls are not work, and neither is looking things up.
+	call("workspace_read", `{"root":0,"path":".env"}`)
+	call("workspace_read", `{"root":4,"path":"app.ts"}`)
+	call("workspace_write", `{"root":0,"path":"app.ts","text":"new","revision":"new"}`)
+	call("call_tool", `{"connection":"orders-db","tool":"sql_execute","arguments":{}}`)
+	call("call_read_tool", `{"connection":"orders-db","tool":"<b>spoofed</b> name","arguments":{}}`)
+	call("list_connections", `{}`)
+	if !slices.Equal(done, want) {
+		t.Fatal(done)
+	}
+}

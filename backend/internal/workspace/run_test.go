@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -316,6 +318,45 @@ func TestRunRecordsReportedContextAndPlan(t *testing.T) {
 		r.record(ev, at)
 	}
 	if len(r.Messages) != 3 || r.Messages[0].Role != "Status" || r.Messages[1].Text != "I found it." || r.Messages[2].Text != "Done." || !r.Messages[1].Time.Equal(at) {
+		t.Fatal(r.Messages)
+	}
+}
+
+func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	r := &run{summary: summary{Agent: "codex", Checkouts: []checkout{{Name: "web"}, {Name: "api"}}}, Messages: []message{{Role: "You", Text: "Fix it"}}}
+	step := func(kind, name string, root int) {
+		r.record(agents.Event{Kind: "step", Step: &agents.Step{Kind: kind, Name: name, Root: root}}, at)
+	}
+	step("read", "src/app.ts", 0)
+	step("read", "src/app.ts", 0)
+	step("read", "src/app.ts", 1)
+	step("used", "sql_query", 0)
+	if len(r.Messages) != 2 || r.Messages[1].Role != "codex" || r.Messages[1].Text != "" {
+		t.Fatal(r.Messages)
+	}
+	r.record(agents.Event{Kind: "message", Text: "Found it."}, at.Add(time.Minute))
+	step("changed", "main.go", 1)
+	r.record(agents.Event{Kind: "delta", Text: "Fixed "}, at)
+	r.record(agents.Event{Kind: "delta", Text: "it."}, at)
+	want := []agents.Step{{Kind: "read", Name: "web/src/app.ts"}, {Kind: "read", Name: "api/src/app.ts"}, {Kind: "used", Name: "sql_query"}}
+	if len(r.Messages) != 3 || r.Messages[1].Text != "Found it." || !r.Messages[1].Time.Equal(at) || !slices.Equal(r.Messages[1].Steps, want) {
+		t.Fatal(r.Messages)
+	}
+	if last := r.Messages[2]; last.Text != "Fixed it." || !slices.Equal(last.Steps, []agents.Step{{Kind: "changed", Name: "api/main.go"}}) {
+		t.Fatal(last)
+	}
+	for i := range 2 * maxSteps {
+		step("listed", fmt.Sprint(i), 0)
+	}
+	if last := r.Messages[3]; len(r.Messages) != 4 || len(last.Steps) != maxSteps {
+		t.Fatal(len(r.Messages), len(last.Steps))
+	}
+	// One folder needs no name of its own in front of every path.
+	r.Checkouts = r.Checkouts[:1]
+	r.Messages = nil
+	step("read", "src/app.ts", 0)
+	if r.Messages[0].Steps[0].Name != "src/app.ts" {
 		t.Fatal(r.Messages)
 	}
 }

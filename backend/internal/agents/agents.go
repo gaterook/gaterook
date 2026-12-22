@@ -66,6 +66,18 @@ type Event struct {
 	// The size of the model's context and the part of it that the last request filled.
 	ContextUsed, ContextWindow int64
 	Plan                       []PlanStep
+	Step                       *Step
+}
+
+// Step names one thing that an agent did with a tool GateRook runs for it. It
+// never carries what the tool was given or what it returned.
+type Step struct {
+	// Kind is read, changed, listed or used.
+	Kind string `json:"kind"`
+	// Name is a path inside the granted folder, or the name of a service tool.
+	Name string `json:"name"`
+	// Root is the position of that folder among the granted ones.
+	Root int `json:"-"`
 }
 
 // PlanStep is one line of the list an agent keeps while it works. The state is
@@ -113,6 +125,7 @@ type Request struct {
 	Binding                                                         string
 	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
 	current                                                         func() bool
+	did                                                             func(Step)
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
 	Directories                                                     []string
 	Ask                                                             func(context.Context, []Question) (map[string]string, error)
@@ -477,6 +490,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Effort != "" && !validEffort(req.Effort) {
 		return invalid
 	}
+	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}
