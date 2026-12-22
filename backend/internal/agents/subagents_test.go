@@ -407,14 +407,14 @@ func TestClaudeTurnWithoutAnAnswerFails(t *testing.T) {
 func TestTeamLimitsWhatItKeeps(t *testing.T) {
 	var log report
 	team := newTeam(log.emit)
-	team.start("a", strings.Repeat("я", 300))
+	team.start("a", strings.Repeat("é", 300))
 	team.start("", "No handle")
 	team.start("empty", " \x00\n")
 	for i := range 40 {
 		team.did("a", Step{Kind: "read", Name: fmt.Sprint(i)})
 	}
 	team.did("a", Step{Kind: "read", Name: "39"})
-	team.end("a", "finished", strings.Repeat("я", 5000))
+	team.end("a", "finished", strings.Repeat("é", 5000))
 	a := log.rows[0]
 	if len(log.rows) != 2 || log.rows[1].Title != "A task" || len([]rune(a.Title)) != maxSubagentTitle || len([]rune(a.Answer)) != maxSubagentAnswer ||
 		len(a.Steps) != maxSubagentSteps || a.Count != 40 || a.Steps[0].Name != "15" || a.Steps[24].Name != "39" {
