@@ -87,6 +87,8 @@ type Issue struct {
 	Incomplete  bool      `json:"incomplete,omitempty"`
 	// now holds the options that the ticket has. Names cannot tell two people apart.
 	now Fields
+	// text is the description with its formatting. Only Jira has one that differs from the text.
+	text adf
 }
 
 type Page struct {
@@ -110,6 +112,7 @@ type Comment struct {
 	Body     string `json:"body"`
 	Own      bool   `json:"own"`
 	Edited   bool   `json:"edited"`
+	text     adf
 }
 
 type Option struct {

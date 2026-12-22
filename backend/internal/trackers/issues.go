@@ -73,14 +73,30 @@ type jiraFields struct {
 }
 
 type adf struct {
-	Type    string         `json:"type"`
-	Text    string         `json:"text,omitempty"`
-	Attrs   map[string]any `json:"attrs,omitempty"`
-	Content []adf          `json:"content,omitempty"`
+	Type    string          `json:"type"`
+	Text    string          `json:"text,omitempty"`
+	Attrs   map[string]any  `json:"attrs,omitempty"`
+	Marks   json.RawMessage `json:"marks,omitempty"`
+	Content []adf           `json:"content,omitempty"`
 }
 
 // plain keeps the lists of a document, so its steps and acceptance criteria stay apart.
-func (a adf) plain() string { return strings.TrimSuffix(a.lines(0), "\n") }
+func (a adf) plain() string {
+	var lines []string
+	for _, block := range a.Content {
+		lines = append(lines, block.rows()...)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// rows returns the lines that a block of a document shows. A picture or a rule has none.
+func (a adf) rows() []string {
+	text := a.lines(0)
+	if text == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
 
 func (a adf) lines(depth int) string {
 	if depth > 64 {
@@ -118,7 +134,7 @@ func (a adf) lines(depth int) string {
 		b.WriteString(attr("url"))
 	case "blockCard", "embedCard":
 		b.WriteString(attr("url") + "\n")
-	case "hardBreak", "heading", "paragraph", "codeBlock", "taskItem", "decisionItem":
+	case "hardBreak", "heading", "paragraph", "codeBlock", "caption", "taskItem", "decisionItem":
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -133,8 +149,65 @@ func item(marker, text string) string {
 var listed = regexp.MustCompile(`^(- |([1-9][0-9]{0,8})\. )\S`)
 
 // document writes plain text for Jira. The lines of a list become a real one, which plain reads back.
-func document(text string) any {
-	return map[string]any{"type": "doc", "version": 1, "content": blocks(strings.Split(text, "\n"), 0)}
+func document(text string) any { return adf{}.revise(text) }
+
+// revise writes new text over a document. Every block that the text still has stays as it is,
+// with the formatting, mentions and pictures that plain text cannot carry.
+func (a adf) revise(text string) any {
+	lines := strings.Split(text, "\n")
+	rows := make([][]string, len(a.Content))
+	for i, block := range a.Content {
+		rows[i] = block.rows()
+	}
+	doc := func(content []adf) any { return map[string]any{"type": "doc", "version": 1, "content": content} }
+	if len(rows)*len(lines) > 1<<22 {
+		return doc(blocks(lines, 0))
+	}
+	// best[i][j] is the most lines from j on that the blocks from i on can keep.
+	best := make([][]int32, len(rows)+1)
+	for i := range best {
+		best[i] = make([]int32, len(lines)+1)
+	}
+	keeps := func(i, j int) int32 {
+		if end := j + len(rows[i]); end <= len(lines) && slices.Equal(rows[i], lines[j:end]) {
+			return int32(len(rows[i])) + best[i+1][end]
+		}
+		return -1
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		for j := len(lines); j >= 0; j-- {
+			best[i][j] = max(best[i+1][j], keeps(i, j))
+			if j < len(lines) {
+				best[i][j] = max(best[i][j], best[i][j+1])
+			}
+		}
+	}
+	var out []adf
+	start, j := 0, 0 // lines[start:j] are new
+	keep := func(i int) {
+		if start < j {
+			out = append(out, blocks(lines[start:j], 0)...)
+		}
+		out = append(out, a.Content[i])
+		j += len(rows[i])
+		start = j
+	}
+	for i := 0; i < len(rows); {
+		switch {
+		case len(rows[i]) > 0 && keeps(i, j) == best[i][j]:
+			keep(i)
+			i++
+		case j < len(lines) && best[i][j+1] == best[i][j]:
+			j++
+		default:
+			// Text cannot show that a block without any is there, so its removal is never meant.
+			if len(rows[i]) == 0 {
+				keep(i)
+			}
+			i++
+		}
+	}
+	return doc(append(out, blocks(lines[start:], 0)...))
 }
 
 func paragraph(line string) adf {
@@ -228,7 +301,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
 	}
 	if !summary {
-		i.Description = f.Description.plain()
+		i.Description, i.text = f.Description.plain(), f.Description
 		i.Due = f.DueDate
 		for _, component := range f.Components {
 			i.Components = append(i.Components, component.Name)
@@ -490,8 +563,8 @@ func (c *client) comments(i *Issue) error {
 	size := len(i.Description)
 	for _, row := range rows {
 		var body string
+		var doc adf
 		if c.Provider == "jira" {
-			var doc adf
 			if json.Unmarshal(row.Body, &doc) != nil {
 				return unavailable
 			}
@@ -512,7 +585,7 @@ func (c *client) comments(i *Issue) error {
 		if !number.MatchString(row.ID.String()) || row.Updated == "" {
 			return unavailable
 		}
-		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated})
+		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc})
 	}
 	return nil
 }
@@ -536,7 +609,7 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 		if jira {
 			fields["summary"] = strings.TrimSpace(*in.Title)
 			if in.Description != nil {
-				fields["description"] = document(*in.Description)
+				fields["description"] = issue.text.revise(*in.Description)
 			}
 			if err := c.fill(fields, in.picks, sprint); err != nil {
 				return err
@@ -580,6 +653,7 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 			if jira {
 				verb = "PUT"
 				path += "/" + in.Comment
+				fields["body"] = issue.Comments[idx].text.revise(in.Body)
 			} else {
 				verb = "PATCH"
 				path = "/repos/" + c.scope + "/issues/comments/" + in.Comment

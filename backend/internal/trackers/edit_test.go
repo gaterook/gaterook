@@ -60,16 +60,85 @@ func TestDescriptionKeepsLists(t *testing.T) {
 	}
 }
 
+func TestEditKeepsUntouchedFormatting(t *testing.T) {
+	read := func(data string) adf {
+		var doc adf
+		if err := json.Unmarshal([]byte(data), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	saved := func(doc adf, text string) adf {
+		data, err := json.Marshal(doc.revise(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read(string(data))
+	}
+	const (
+		linked   = `{"type":"paragraph","content":[{"type":"text","text":"Read the "},{"type":"text","text":"report","marks":[{"type":"link","attrs":{"href":"https://example.org/r"}},{"type":"strong"}]}]}`
+		picture  = `{"type":"mediaSingle","attrs":{"layout":"center","width":66.67},"content":[{"type":"media","attrs":{"id":"m","type":"file","collection":""}}]}`
+		heading  = `{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Acceptance criteria"}]}`
+		criteria = `{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Shows it","marks":[{"type":"em"}]}]}]}]}`
+	)
+	doc := read(`{"type":"doc","version":1,"content":[` + strings.Join([]string{linked, picture, heading, criteria}, ",") + `]}`)
+	blocks := func(doc adf) (list []string) {
+		for _, block := range doc.Content {
+			data, _ := json.Marshal(block)
+			list = append(list, string(data))
+		}
+		return list
+	}
+	own := blocks(doc)
+	plain := func(text string) string { return blocks(saved(adf{}, text))[0] }
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"Read the report\nAcceptance criteria\n- Shows it", own},
+		{"Read the report\nAcceptance criteria\n- Shows it\n- Stays short", []string{own[0], own[1], own[2], own[3], plain("- Stays short")}},
+		{"Read the report\nAcceptance criteria\n- Shows more", []string{own[0], own[1], own[2], plain("- Shows more")}},
+		{"Read it\nAcceptance criteria\n- Shows it", []string{plain("Read it"), own[1], own[2], own[3]}},
+		{"Acceptance criteria\n- Shows it\nRead the report", []string{own[1], own[2], own[3], plain("Read the report")}},
+		{"", []string{plain(""), own[1]}},
+	} {
+		if got := blocks(saved(doc, tc.text)); !slices.Equal(got, tc.want) {
+			t.Errorf("%q was saved as %s", tc.text, got)
+		}
+	}
+	parts := []string{"- a", "1. b", "", "  c", "d", "d"}
+	text := func() string {
+		lines := make([]string, 1+rand.IntN(9))
+		for i := range lines {
+			lines[i] = parts[rand.IntN(len(parts))]
+		}
+		return strings.Join(lines, "\n")
+	}
+	for range 3000 {
+		before, after := saved(adf{}, text()), text()
+		before.Content = slices.Insert(before.Content, rand.IntN(len(before.Content)+1), read(picture))
+		result := saved(before, after)
+		if result.plain() != after || !slices.ContainsFunc(result.Content, func(b adf) bool { return b.Type == "mediaSingle" }) {
+			t.Fatalf("%q over %q was saved as %q", after, before.plain(), result.plain())
+		}
+	}
+	long := saved(adf{}, strings.Repeat("a\n", 15000))
+	if got := saved(long, strings.Repeat("b\n", 15000)); got.plain() != strings.Repeat("b\n", 15000) {
+		t.Fatal("a long description was changed")
+	}
+}
+
 // jiraSiteFake is a Jira site with one ticket. It answers reads that arrive at the same time.
 type jiraSiteFake struct {
-	t       *testing.T
-	mu      sync.Mutex
-	fields  map[string]any
-	meta    map[string]any
-	created []map[string]any
-	edits   []map[string]any
-	ignore  bool
-	calls   []string
+	t        *testing.T
+	mu       sync.Mutex
+	fields   map[string]any
+	meta     map[string]any
+	comments []map[string]any
+	created  []map[string]any
+	edits    []map[string]any
+	ignore   bool
+	calls    []string
 }
 
 func (f *jiraSiteFake) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -91,7 +160,16 @@ func (f *jiraSiteFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "GET /rest/api/3/issue/67":
 		return reply(map[string]any{"id": "67", "key": "APP-5", "fields": f.fields, "names": map[string]any{},
 			"schema": map[string]any{"customfield_42": map[string]string{"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}})
-	case "GET /rest/api/3/issue/67/transitions", "GET /rest/api/3/issue/67/comment":
+	case "GET /rest/api/3/issue/67/transitions":
+		return ok("{}")
+	case "GET /rest/api/3/issue/67/comment":
+		return reply(map[string]any{"comments": f.comments, "total": len(f.comments)})
+	case "PUT /rest/api/3/issue/67/comment/4":
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		maps.Copy(f.comments[0], body)
 		return ok("{}")
 	case "GET /rest/api/3/issue/67/editmeta":
 		return reply(map[string]any{"fields": f.meta})
@@ -209,6 +287,33 @@ func TestJiraEditOffersAndSetsWhatTheTicketTakes(t *testing.T) {
 		return strings.Contains(c, "editmeta") || strings.Contains(c, "agile") || strings.Contains(c, "user")
 	}) {
 		t.Fatalf("needless reads %v", site.calls)
+	}
+}
+
+func TestJiraEditKeepsLinks(t *testing.T) {
+	site, bindings := jiraFixture(t)
+	const link = `{"content":[{"marks":[{"attrs":{"href":"https://example.org/r"},"type":"link"}],"text":"Report","type":"text"}],"type":"paragraph"}`
+	doc := func() map[string]any {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(`{"type":"doc","version":1,"content":[`+link+`,{"type":"paragraph","content":[{"type":"text","text":"Old"}]}]}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	const want = `{"content":[` + link + `,{"content":[{"text":"New","type":"text"}],"type":"paragraph"}],"type":"doc","version":1}`
+	site.fields["description"] = doc()
+	site.comments = []map[string]any{{"id": "4", "author": map[string]string{"accountId": "self"}, "created": "then", "updated": "then", "body": doc()}}
+	if _, err := execute(t, site.RoundTrip, bindings, "issue.edit", args{"id": "j.12.67.67", "revision": "today", "title": "Refund once", "description": "Report\nNew"}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(site.edits[0]["description"]); string(data) != want {
+		t.Errorf("the description became %s", data)
+	}
+	if _, err := execute(t, site.RoundTrip, bindings, "comment.edit", args{"id": "j.12.67.67", "revision": "later 1", "comment": "4", "commentRevision": "then", "body": "Report\nNew"}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(site.comments[0]["body"]); string(data) != want {
+		t.Errorf("the comment became %s", data)
 	}
 }
 
