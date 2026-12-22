@@ -34,7 +34,7 @@ test('console is confined to the same daemon and the sign-in header is only for 
   assert(!graiRequest(origin, signin, 'xhr', 'GET', true));
   assert(!graiRequest(origin, signin, 'mainFrame', 'POST', true));
   assert(!graiRequest(origin, url, 'mainFrame', 'GET', true));
-  for (const path of ['/console#activity', '/connect?type=mysql', '/connections/c_1#tools', '/approvals']) {
+  for (const path of ['/console#activity', '/connect?type=mysql', '/connections/c_1#tools', '/approvals', '/sharing']) {
     assert(graiPage(origin, origin + path));
     assert(!graiRequest(origin, origin + path, 'subFrame', 'GET', false));
   }

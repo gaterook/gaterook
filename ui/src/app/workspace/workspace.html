@@ -334,7 +334,9 @@
                     @if (connecting) {
                       <span class="gw-status gw-status--checking"
                         ><span class="gw-spinner gw-spinner--sm"></span
-                        ><span class="gw-status__label">Checking installation…</span></span
+                        ><span class="gw-status__label">{{
+                            hub.state === 'checking' ? hub.message : 'Checking installation…'
+                          }}</span></span
                       >
                     } @else if (installed) {
                       <span class="gw-badge gw-badge--success">Installed</span>
@@ -742,7 +744,9 @@
                             [class.gw-status--success]="!connecting"
                             ><span class="gw-status__dot"></span
                             ><span class="gw-status__label">{{
-                              connecting ? (hub.version ? 'Checking…' : 'Installing…') : 'Ready'
+                              !connecting
+                                ? 'Ready'
+                                : !hub.version ? 'Installing…' : hub.state === 'checking' ? 'Updating…' : 'Checking…'
                             }}</span></span
                           >
                         } @else if (hub.state === 'authorization') {
@@ -758,7 +762,7 @@
                       s.capabilities?.simulated
                         ? 'GateRook installs the CLI automatically. This preview simulates installation and indexing locally.'
                         : connecting
-                          ? 'GateRook installs the CLI automatically.'
+                          ? 'GateRook installs and updates the CLI automatically.'
                           : hub.message
                     }}</p>
                   </section>
@@ -1336,7 +1340,7 @@
 </ng-template>
 <ng-template #grai>
   <div class="gw-stack gw-stack--sm" role="status">
-    <p class="gw-text-small">{{ connecting ? 'Checking GRAI…' : hub.message }}</p>
+    <p class="gw-text-small">{{ connecting ? graiLabel : hub.message }}</p>
     <div class="gw-toolbar"
       ><span class="gw-badge">{{
         hub.state === 'ready'

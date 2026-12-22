@@ -9,7 +9,10 @@
   (focus)="focus()"
 >
   @if (!available() && (checking() || status().state === 'checking')) {
-    <div class="studio-web-start" role="status"><span class="gw-spinner"></span>Checking GRAI…</div>
+    <div class="studio-web-start" role="status">
+      <span class="gw-spinner"></span
+      >{{ status().state === 'checking' ? status().message : 'Checking GRAI…' }}
+    </div>
   } @else if (!available() || error()) {
     <div class="studio-web-start">
       <h2 class="gw-text-h2">Couldn’t open GRAI</h2>

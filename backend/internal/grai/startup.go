@@ -2,36 +2,36 @@ package grai
 
 import (
 	"context"
-	"encoding/json"
+	stdjson "encoding/json"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
-	"regexp"
-
-	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
+// daemonInfo has the parts of daemon.json that the workspace relies on. Later
+// releases may add more.
 type daemonInfo struct {
-	Version, Instance, Address, StartedAt string
-	PID, ProtocolVersion                  int
-	GoWorkers, PageApproval               bool
-	GateRookConsole                       int
+	Version         string `json:"version"`
+	Instance        string `json:"instance"`
+	Address         string `json:"address"`
+	StartedAt       string `json:"startedAt"`
+	PID             int    `json:"pid"`
+	PageApproval    bool   `json:"pageApproval"`
+	GateRookConsole int    `json:"gateRookConsole"`
 }
 
 type localStatus struct {
 	Running                                         *bool
 	Version, HomeDir, SocketPath, VaultID, Instance string
-	PID, ProtocolVersion                            int
+	PID                                             int
 	Integrity                                       struct {
 		OK            bool
 		RecordProblem string
-		Hold          json.RawMessage
-	}
-	Installation struct {
-		Problem string
-		InPlace bool
-		Record  *struct{ Version string }
+		Hold          stdjson.RawMessage
 	}
 }
+
+const offlineMessage = "GRAI did not start. GateRook tries again automatically. Run grai status in Terminal for details."
 
 func privatePath(path string, kind os.FileMode) bool {
 	st, err := os.Lstat(path)
@@ -47,15 +47,6 @@ func absent(path string) bool {
 	return os.IsNotExist(err)
 }
 
-// In addition to the pinned release, allow signed local builds from that
-// tag only when both the CLI and daemon support the desktop console.
-// The package installer separately requires the exact release bytes.
-var localBuild = regexp.MustCompile(`^` + regexp.QuoteMeta(version) + `\+(dirty|[0-9]{1,10}\.g[0-9a-f]{7,40}(\.dirty)?)$`)
-
-func supportedBuild(build string, console int) bool {
-	return build == version || console == 1 && localBuild.MatchString(build)
-}
-
 func validMetadata(dir string) (daemonInfo, bool) {
 	var meta daemonInfo
 	path := filepath.Join(dir, "daemon.json")
@@ -64,65 +55,60 @@ func validMetadata(dir string) (daemonInfo, bool) {
 		return meta, false
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 4096 || ipc.Decode(raw, &meta) != nil {
+	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &meta) != nil {
 		return meta, false
 	}
-	return meta, supportedBuild(meta.Version, meta.GateRookConsole) && meta.ProtocolVersion == 1 &&
-		meta.GoWorkers && meta.PageApproval && meta.Instance != "" && meta.PID > 1 && meta.Address == filepath.Join(dir, "daemon.sock")
+	return meta, meta.Version != "" && meta.PageApproval && meta.Instance != "" && meta.PID > 1 && meta.Address == filepath.Join(dir, "daemon.sock")
 }
 
-// The status command never starts or upgrades a daemon. An existing home
-// must identify the supported release before we invoke the starting CLI.
+// running returns the daemon of this home and starts it when needed. GRAI's own
+// start command clears what a crash left behind and replaces a daemon older
+// than the CLI. A daemon newer than the CLI is fine: another copy of GRAI, such
+// as the one in Claude Desktop, can start it.
 func running(home, profile, build string, first bool, inspect func(*localStatus) bool, start func() bool) (daemonInfo, string, Status) {
-	offline := Status{State: "offline", Version: build, Message: "GRAI is offline. Check the installation and retry."}
-	incompatible := Status{State: "incompatible", Version: build, Message: "Check the GRAI home and make sure the daemon matches the installed CLI (" + build + ")."}
-	if build != version {
-		incompatible.Message = "Install a signed GRAI build with embedded console support and restart GRAI."
-		offline.Message = "Check that the signed GRAI build supports the embedded console, then restart GRAI and retry."
-	}
+	offline := Status{State: "offline", Version: build, Message: offlineMessage}
 	shared := filepath.Join(home, ".grai")
 	dir := filepath.Join(shared, "run")
 	sock := filepath.Join(dir, "daemon.sock")
-	metaPath := filepath.Join(dir, "daemon.json")
-	if absent(shared) {
-		if !first || !privatePath(profile, os.ModeDir) || !absent(registration(profile)) || os.Mkdir(shared, 0700) != nil || !start() {
-			return daemonInfo{}, "", offline
-		}
-	}
-	if !privatePath(shared, os.ModeDir) || !privatePath(dir, os.ModeDir) || !absent(filepath.Join(dir, "uninstalling")) ||
-		!privatePath(filepath.Join(shared, "grai.db"), 0) || !privatePath(filepath.Join(shared, "vault"), os.ModeDir) ||
-		!privatePath(filepath.Join(shared, "vault", "keyring.json"), 0) || (!absent(sock) && !privatePath(sock, os.ModeSocket)) {
-		return daemonInfo{}, "", incompatible
-	}
-	meta, known := validMetadata(dir)
-	if !known && !absent(metaPath) || known && meta.Version != build {
-		return daemonInfo{}, "", incompatible
-	}
-	check := func(s *localStatus) bool {
-		// GRAI records only the release floor in installed.json. The live
-		// daemon, CLI and MCP handshake must still agree on build metadata.
-		return inspect(s) && s.Running != nil && s.Version == build && s.ProtocolVersion == 1 && s.HomeDir == shared && s.SocketPath == sock &&
-			s.Installation.Problem == "" && (s.Installation.Record == nil || s.Installation.InPlace && s.Installation.Record.Version == version)
-	}
-	var live localStatus
-	if !check(&live) {
+	db, vault := filepath.Join(shared, "grai.db"), filepath.Join(shared, "vault")
+	keyring := filepath.Join(vault, "keyring.json")
+	if !absent(filepath.Join(dir, "uninstalling")) {
+		offline.Message = uninstalling.Error()
 		return daemonInfo{}, "", offline
 	}
-	if !*live.Running {
-		if profile == "" || !absent(sock) || (!known && live.Installation.Record == nil && !knownHome(profile, shared)) {
+	// Without a database and a vault, GRAI is new here or was removed with its
+	// data. GRAI sets up a new home on its first start.
+	if absent(db) && absent(keyring) {
+		if !first || !absent(shared) && !privatePath(shared, os.ModeDir) || !start() {
 			return daemonInfo{}, "", offline
 		}
-		live = localStatus{}
-		if !start() || !check(&live) || !*live.Running {
-			return daemonInfo{}, "", offline
-		}
-		meta, known = validMetadata(dir)
 	}
-	if !known || meta.Version != build || !privatePath(sock, os.ModeSocket) || live.PID != meta.PID || live.Instance != meta.Instance || live.VaultID == "" {
+	// `grai uninstall` keeps the data and removes the run directory.
+	if !privatePath(shared, os.ModeDir) || !privatePath(db, 0) || !privatePath(vault, os.ModeDir) || !privatePath(keyring, 0) ||
+		!absent(dir) && !privatePath(dir, os.ModeDir) || !absent(sock) && !privatePath(sock, os.ModeSocket) {
+		return daemonInfo{}, "", Status{State: "incompatible", Version: build, Message: "GRAI's folder ~/.grai is incomplete or open to other users. Run grai doctor in Terminal for details."}
+	}
+	var meta daemonInfo
+	var live localStatus
+	// The status command never starts or upgrades a daemon.
+	check := func() bool {
+		live = localStatus{}
+		return inspect(&live) && live.Running != nil && live.HomeDir == shared && live.SocketPath == sock
+	}
+	ready := func() bool {
+		var known bool
+		meta, known = validMetadata(dir)
+		return known && *live.Running && live.Version == meta.Version && !older(meta.Version, build) && live.PID == meta.PID &&
+			live.Instance == meta.Instance && live.VaultID != "" && privatePath(sock, os.ModeSocket)
+	}
+	if !check() {
+		return daemonInfo{}, "", offline
+	}
+	if !ready() && (profile == "" || !start() || !check() || !ready()) {
 		return daemonInfo{}, "", offline
 	}
 	if !live.Integrity.OK || live.Integrity.RecordProblem != "" || len(live.Integrity.Hold) > 0 && string(live.Integrity.Hold) != "null" {
-		return daemonInfo{}, "", Status{State: "unavailable", Version: build, Message: "Review integrity warnings in GRAI before using services."}
+		return daemonInfo{}, "", Status{State: "unavailable", Version: meta.Version, Message: "Review integrity warnings in GRAI before using services."}
 	}
 	return meta, live.VaultID, Status{}
 }

@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+func quiet(Status) {}
+
 func TestExistingGrants(t *testing.T) {
 	if authorized(nil) {
 		t.Fatal("implicit grant change")
@@ -204,7 +206,7 @@ func TestSignedHubLifecycle(t *testing.T) {
 	if s := Probe(ctx); s.State != "authorization" {
 		t.Fatal(s)
 	}
-	initial := Probe(ctx, home)
+	initial := Connect(ctx, home, quiet)
 	if initial.State != "ready" || initial.Count != 0 {
 		t.Fatal(initial)
 	}
@@ -226,7 +228,7 @@ func TestSignedHubLifecycle(t *testing.T) {
 	if state.State != "" || !restarted {
 		t.Fatal("restart failed", state)
 	}
-	if s := Probe(ctx, home); s.State != "ready" {
+	if s := Connect(ctx, home, quiet); s.State != "ready" {
 		t.Fatal(s)
 	}
 	grants = nil
@@ -243,7 +245,7 @@ func TestSignedHubLifecycle(t *testing.T) {
 	if err := run("clients", "revoke", "gaterook"); err != nil {
 		t.Fatal(err)
 	}
-	if s := Probe(ctx, home); s.State != "authorization" {
+	if s := Connect(ctx, home, quiet); s.State != "authorization" {
 		t.Fatal(s)
 	}
 	grants = nil

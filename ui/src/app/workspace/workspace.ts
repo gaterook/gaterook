@@ -253,8 +253,8 @@ export class Workspace {
   /** The browser or Details covers the message box, and an error above it with that. */
   private covered = false;
   scanFailed = false;
-  connecting = false;
-  hub: Status = { state: 'checking', count: 0, message: 'Checking the local GRAI CLI…' };
+  private asking = false;
+  hub: Status = { state: 'checking', count: 0, message: 'Checking GRAI…' };
   apps: Agent[] = [];
   // A startup catalog can populate the composer but never establishes a verified app or account.
   private readonly startupModels = new Map<string, Agent>();
@@ -402,6 +402,8 @@ export class Workspace {
     void this.boot();
     const refresh = window.setInterval(() => {
       if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+      // GateRook is installing or updating GRAI.
+      if (!document.hidden && this.state && this.hub.state === 'checking') void this.probe('background');
     }, 1400);
     const status = window.setInterval(() => {
       if (!document.hidden && this.state) void this.probe('background');
@@ -626,7 +628,7 @@ export class Workspace {
   async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
     if (this.checkingHub) return;
     this.checkingHub = true;
-    this.connecting = reason === 'initial' || reason === 'retry';
+    this.asking = reason === 'initial' || reason === 'retry';
     try {
       this.hub = await request<Status>(
         reason === 'retry' || reason === 'resume' ? 'services.refresh' : 'services.status',
@@ -639,7 +641,7 @@ export class Workspace {
       };
     }
     this.checkingHub = false;
-    this.connecting = false;
+    this.asking = false;
     if (reason === 'retry' && this.hub.state === 'ready') this.announcer.announce('GRAI CLI ready');
     this.change.markForCheck();
   }
@@ -649,8 +651,12 @@ export class Workspace {
   indexMatches: string[] = [];
   indexResults = false;
   private searchGeneration = 0;
+  /** The person waits for GRAI: an answer about its state, an installation or an update. */
+  get connecting() {
+    return this.asking || this.hub.state === 'checking';
+  }
   get graiLabel() {
-    if (this.connecting || this.hub.state === 'checking') return 'Checking GRAI…';
+    if (this.connecting) return this.hub.state === 'checking' ? this.hub.message : 'Checking GRAI…';
     if (this.hub.state === 'ready') return 'GRAI';
     return this.hub.state === 'authorization' ? 'GRAI access' : 'GRAI offline';
   }

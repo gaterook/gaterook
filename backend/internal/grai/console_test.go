@@ -10,27 +10,25 @@ import (
 	"testing"
 )
 
-func TestConsoleBuilds(t *testing.T) {
-	for _, build := range []string{version + "+12.g1234abc", version + "+21.gf144fa5.dirty", version + "+dirty"} {
-		if supportedBuild(build, 0) || supportedBuild(build, 2) || !supportedBuild(build, 1) {
-			t.Fatal("unexpected console capability for", build)
+func TestMinimumVersion(t *testing.T) {
+	for _, v := range []string{minimum, "0.7.3", "0.10.0", "1.0.0", minimum + "+3.g7a58d64.dirty"} {
+		if (cliVersion{Version: v}).outdated() {
+			t.Fatal("refused", v)
 		}
 	}
-	for _, build := range []string{"other", version + "-dev", version + "+other", version + "+1.g1234abc.dirty.extra", version + "0+dirty"} {
-		if supportedBuild(build, 1) {
-			t.Fatal("unexpected build", build)
+	for _, v := range []string{"0.7.1", "0.6.9", "0.7.1+21.gf144fa5", "", "dev", "v0.7.3", "0.7", "0.7.3 "} {
+		if !(cliVersion{Version: v}).outdated() {
+			t.Fatal("accepted", v)
 		}
 	}
-	if !supportedBuild(version, 0) {
-		t.Fatal("the pinned release must remain available for discovery")
-	}
-	meta := daemonInfo{Instance: strings.Repeat("a", 32), Version: version}
-	if page, err := openConsole(t.Context(), "", meta, ""); !errors.Is(err, incompatible) || page != (ConsolePage{}) {
-		t.Fatal("legacy daemon should require a console update")
+	// The daemon states what it supports. Its version alone opens nothing.
+	meta := daemonInfo{Instance: strings.Repeat("a", 32), Version: "1.0.0"}
+	if page, err := openConsole(t.Context(), meta, ""); !errors.Is(err, incompatible) || page != (ConsolePage{}) {
+		t.Fatal("a daemon without the console opened it")
 	}
 	meta.GateRookConsole = 1
 	meta.Instance = "invalid"
-	if _, err := openConsole(t.Context(), "", meta, ""); !errors.Is(err, consoleDenied) {
+	if _, err := openConsole(t.Context(), meta, ""); !errors.Is(err, consoleDenied) {
 		t.Fatal("accepted an invalid daemon identity")
 	}
 }

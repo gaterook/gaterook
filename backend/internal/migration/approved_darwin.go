@@ -95,7 +95,7 @@ func Launch(ctx context.Context, db *store.Store, src, root string, req Request)
 			return errors.New("BUSY")
 		}
 		defer release()
-		if !grai.SupportsImport(ctx, root) {
+		if !grai.SupportsImport(ctx) {
 			return errors.New("GRAI_UPGRADE_REQUIRED")
 		}
 	}
