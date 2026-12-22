@@ -21,6 +21,7 @@ test(
     mkdirSync(scratch, { recursive: true });
     const dir = mkdtempSync(join(scratch, 'core-test-'));
     const exe = join(dir, process.platform === 'win32' ? 'gaterook-core.exe' : 'gaterook-core');
+    const code = mkdtempSync(join(scratch, 'core-test-code-'));
     const profile = randomUUID();
     const key = randomBytes(32);
     const launch = async (id: string) => {
@@ -34,6 +35,12 @@ test(
       }
     };
     let active: Core | undefined;
+    const pick = async (path: string) => {
+      const author = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false'];
+      execFileSync('git', ['init', '-q', path]);
+      execFileSync('git', ['-C', path, ...author, 'commit', '-q', '--allow-empty', '-m', 'Start']);
+      return ((await active!.call('repository.pick', { path })) as { id: string }).id;
+    };
     try {
       execFileSync('go', ['build', '-trimpath', '-o', exe, './cmd/gaterook-core'], {
         cwd: join(root, 'backend'),
@@ -47,6 +54,15 @@ test(
       await assert.rejects(active.call('draft.save', update), /STALE/);
       await assert.rejects(active.call('workspace.snapshot', { unexpected: true }), /INVALID_INPUT/);
       await assert.rejects(active.call('repository.branches', { id: 'unknown' }), /DENIED/);
+      // Nobody has said yet whether agents can use a folder everywhere. One with private data of GateRook never can.
+      assert.deepEqual(await active.call('repository.folders', {}), []);
+      await assert.rejects(active.call('repository.trust', { id: 'unknown', trusted: true }), /DENIED/);
+      const own = await pick(join(dir, 'own'));
+      const shop = await pick(join(code, 'shop'));
+      await assert.rejects(active.call('repository.trust', { id: shop }), /INVALID_INPUT/);
+      await assert.rejects(active.call('repository.trust', { id: own, trusted: true }), /DENIED/);
+      assert.deepEqual(await active.call('repository.folders', {}), []);
+      assert.equal(await active.call('repository.trust', { id: shop, trusted: true }), true);
       // Nobody has access to a site at first, and an unknown run cannot get any.
       const site = { id: 'unknown', origin: 'http://localhost:4200' };
       await assert.rejects(active.call('private.sites.inspect', site), /DENIED/);
@@ -69,15 +85,21 @@ test(
       assert.equal(state.drafts.launch.text, update.draft.text);
       assert.equal(state.drafts.launch.revision, 1);
       assert.equal(JSON.stringify(state).includes(key.toString('base64')), false);
+      const folders = (await active.call('repository.folders', {})) as Record<string, unknown>[];
+      assert.deepEqual(
+        folders.map(({ id, name, trusted }) => ({ id, name, trusted })),
+        [{ id: shop, name: 'shop', trusted: true }],
+      );
       await active.stop();
       const db = readFileSync(join(dir, 'workspace', 'v1', 'workspace.db'));
-      assert.equal(db.includes(update.draft.text), false);
+      assert.equal(db.includes(update.draft.text) || db.includes(code), false);
       writeFileSync(join(dir, 'core.sha256'), '0'.repeat(64));
       await assert.rejects(launch(profile), /INTEGRITY/);
     } finally {
       await active?.stop();
       key.fill(0);
       rmSync(dir, { recursive: true, force: true });
+      rmSync(code, { recursive: true, force: true });
     }
   },
 );

@@ -16,11 +16,13 @@ import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
+import { FolderTrust } from './folder-trust';
 import {
   FOLDERS_ONLY,
   MOST_FOLDERS,
   droppedFolders,
   folderProblem,
+  onlyFolders,
   pickFolder,
   type Folder,
   type FolderNames,
@@ -158,6 +160,7 @@ export class RunRepos {
   readonly save = input<SaveRepos>();
   readonly report = input<(problem: string) => void>();
 
+  private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly plural = plural;
   protected readonly shown = signal(false);
@@ -317,7 +320,7 @@ export class RunRepos {
     this.focus('#repo-choose');
   }
   protected choose() {
-    void this.adopt([pickFolder]);
+    void this.adopt(pickFolder);
   }
   protected drag(e: DragEvent) {
     e.preventDefault();
@@ -326,44 +329,55 @@ export class RunRepos {
   protected drop(e: DragEvent) {
     e.preventDefault();
     if (!e.isTrusted || !e.dataTransfer) return;
-    const folders = droppedFolders(e);
-    if (folders) void this.adopt(folders);
+    if (onlyFolders(e)) void this.adopt(droppedFolders);
     else this.refuse(FOLDERS_ONLY);
   }
   protected add(folder: Folder) {
-    void this.adopt([async () => folder]);
+    void this.adopt(async () => [folder]);
   }
   /** Takes new folders one by one. A window that was closed meanwhile takes none of them. */
-  private async adopt(folders: readonly (() => Promise<Folder>)[], next = '#repo-choose') {
+  private async adopt(
+    find: () => Promise<readonly Folder[]>,
+    { next = '#repo-choose', ask = true } = {},
+  ) {
     if (this.adding()) return;
     const opening = this.opening;
     const before = this.chosen().length;
     let problem = 'This folder is already included.';
     this.error.set('');
     this.adding.set(true);
-    for (const find of folders) {
-      let name: string | undefined;
+    let folders: readonly Folder[] = [];
+    try {
+      folders = await find();
+    } catch (e) {
+      problem = folderProblem(e);
+      if (problem && opening === this.opening) this.error.set(problem);
+    }
+    for (const folder of folders) {
+      if (opening !== this.opening) break;
       try {
-        const folder = await find();
-        name = folder.name;
-        if (opening === this.opening) await this.include(folder, opening);
+        await this.include(folder, opening, ask);
       } catch (e) {
+        problem = folderProblem(e, folder.name);
+        // Closing the question about a folder ends the choice.
+        if (!problem) break;
         // The other folders can still come in.
-        problem = folderProblem(e, name);
         if (opening === this.opening) this.error.update((first) => first || problem);
       }
-      if (opening !== this.opening) return;
     }
+    if (opening !== this.opening) return;
     this.adding.set(false);
     if (this.error()) this.focus('#repo-choose');
     else if (problem && this.chosen().length === before) this.refuse(problem);
     else this.focus(next);
   }
-  private async include({ id, name }: Folder, opening: number) {
+  private async include({ id, name }: Folder, opening: number, ask: boolean) {
     const row = this.editing().find((r) => r.id === id);
     if (row?.included) return;
     if (this.chosen().length >= MOST_FOLDERS)
       throw Error(`A run can use up to ${MOST_FOLDERS} repositories.`);
+    if (ask) await this.trust.settle(id, () => opening === this.opening);
+    if (opening !== this.opening) return;
     if (row) {
       this.update((r) => (r.id === id ? { included: true } : {}));
       return;
@@ -393,8 +407,9 @@ export class RunRepos {
       const [primary] = this.editing();
       const others = this.defaults().filter((id) => id !== primary.id);
       this.editing.set([primary]);
-      const folders = others.map((id) => async () => ({ id, name: this.names()[id] }));
-      if (folders.length) void this.adopt(folders, '#repo-restore');
+      // The folders of the project are no new choice, so there is nothing to ask about them.
+      const own = async () => others.map((id) => ({ id, name: this.names()[id] }));
+      if (others.length) void this.adopt(own, { next: '#repo-restore', ask: false });
       return;
     }
     this.editing.update((rows) =>

@@ -1,0 +1,72 @@
+<section class="gw-section" id="trusted-folders" aria-labelledby="folders-title">
+  <div class="gw-toolbar">
+    <h2 class="gw-section__title" id="folders-title">Trusted folders</h2>
+    <div class="gw-toolbar__end">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm"
+        id="folder-add"
+        [attr.aria-disabled]="busy() || null"
+        (click)="add()"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="folder-plus"></svg>Add folder
+      </button>
+    </div>
+  </div>
+  <p class="gw-text-small gw-fg-secondary">
+    Agents in every task and chat can read a trusted folder. Where you did not add it, they ask
+    before they change a file, also in Auto and Bypass.
+  </p>
+  @if (error()) {
+    <p class="gw-field__error" role="alert">{{ error() }}</p>
+  }
+  @if (rows(); as folders) {
+    <div class="gw-card">
+      <div class="gw-card__body gw-stack" id="folder-list">
+        @for (folder of folders; track folder.id) {
+          <div class="studio-web-setting">
+            <span class="gw-icon-tile gw-icon-tile--sm"
+              ><svg class="gw-icon" lucideIcon="folder-git-2"></svg
+            ></span>
+            <div class="gw-card__heading">
+              <h3 class="gw-text-h3 gw-wrap-anywhere">{{ folder.name }}</h3>
+              <p class="gw-text-small gw-fg-muted gw-wrap-anywhere" [id]="'folder-' + folder.id">
+                <span class="gw-mono">{{ folder.place }}</span> · {{ used(folder) }}
+              </p>
+            </div>
+            <label class="gw-switch"
+              ><input
+                #control
+                type="checkbox"
+                role="switch"
+                class="gw-switch__input"
+                [attr.aria-label]="'Trust ' + folder.name"
+                [attr.aria-describedby]="'folder-' + folder.id"
+                [checked]="!!folder.trusted"
+                (change)="toggle(folder, control)" /><span
+                class="gw-switch__control"
+                aria-hidden="true"
+              ></span
+            ></label>
+          </div>
+        } @empty {
+          <div class="studio-web-setting">
+            <span class="gw-icon-tile gw-icon-tile--sm"
+              ><svg class="gw-icon" lucideIcon="folder-git-2"></svg
+            ></span>
+            <div class="gw-card__heading">
+              <h3 class="gw-text-h3">No folders yet</h3>
+              <p class="gw-text-small gw-fg-muted">
+                Add one here, or choose it for a project or a task.
+              </p>
+            </div>
+          </div>
+        }
+      </div>
+    </div>
+  }
+  <p class="studio-meta gw-text-caption gw-fg-muted">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="info"></svg>Commands in Bypass have your user
+    rights. This list does not limit them.
+  </p>
+</section>

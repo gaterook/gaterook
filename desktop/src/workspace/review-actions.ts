@@ -106,33 +106,49 @@ export function selections(value: unknown): Selection[] {
   });
 }
 
-/** Asks before an agent edits original folders, or edits text without asking. */
+/** Asks before an agent edits original folders, or edits text or runs commands without asking. */
 export async function confirmEdits(
   confirm: Confirm,
   direct: Selection[],
-  automatic: boolean,
+  mode: unknown,
   path: (id: string) => Promise<unknown>,
 ) {
-  if (!direct.length && !automatic) return;
+  const bypass = mode === 'bypass';
+  const automatic = mode === 'auto';
+  if (!direct.length && !automatic && !bypass) return;
   const folders = await Promise.all(
     direct.map(async (c) => JSON.stringify(await path(c.id)) + ' · ' + JSON.stringify(c.base)),
   );
   await ask(
     confirm,
-    direct.length
-      ? 'Allow direct edits in the original folders?'
-      : 'Allow automatic text edits in isolated worktrees?',
-    [
-      ...folders,
-      automatic
-        ? 'The agent can edit text without asking again during this run.'
-        : 'Each edit requires your approval.',
-    ],
-    'Allow edits',
+    bypass
+      ? 'Allow commands without approval for this run?'
+      : direct.length
+        ? 'Allow direct edits in the original folders?'
+        : 'Allow automatic text edits in isolated worktrees?',
+    bypass
+      ? [...folders.map((folder) => 'Original folder: ' + folder), ...bypassDetail]
+      : [
+          ...folders,
+          automatic
+            ? 'The agent can edit text without asking again during this run.'
+            : 'Each edit requires your approval.',
+        ],
+    bypass ? 'Allow commands' : 'Allow edits',
   );
 }
 
 const repositories = ['id', 'revision', 'checkouts'];
+
+/** What an agent may do without a review: nothing, edit text, or also run commands. */
+export const modes: readonly unknown[] = ['manual', 'auto', 'bypass'];
+
+/** What Bypass opens, for the native question. */
+export const bypassDetail = [
+  'The agent can edit text and run shell commands without asking again.',
+  'Commands run with your user rights, also outside the working folder and on the network. They can change or delete your files and read keys and sign-ins of other tools.',
+  'The private data of GateRook and GRAI stays closed to them. Services still follow their approvals in GRAI.',
+];
 
 /**
  * Checks a change of a run's repositories. An original folder that the run does not have yet
@@ -147,13 +163,13 @@ export async function confirmRepositories(
   const run = described(input, known, repositories);
   const checkouts = selections(input['checkouts']);
   const added = checkouts.filter((c) => c.direct && !run.checkouts?.some((own) => own.id === c.id));
-  if (added.length) await confirmEdits(confirm, added, run.mode === 'auto', path);
+  if (added.length) await confirmEdits(confirm, added, run.mode, path);
   return { ...input, checkouts, confirmed: added.map((c) => c.id) };
 }
 
 const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
 
-/** Checks a change of a run's settings. Automatic edits need the same consent as at the start of a run. */
+/** Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start of a run. */
 export async function confirmSettings(
   confirm: Confirm,
   input: Record<string, unknown>,
@@ -161,19 +177,20 @@ export async function confirmSettings(
 ) {
   const run = described(input, known, settings);
   const mode = input['mode'];
-  if (mode !== undefined && mode !== 'auto' && mode !== 'manual') throw new Error('INVALID_INPUT');
-  if (mode !== 'auto') return;
+  if (mode !== undefined && !modes.includes(mode)) throw new Error('INVALID_INPUT');
+  if (mode === undefined || mode === 'manual') return;
+  const bypass = mode === 'bypass';
   await ask(
     confirm,
-    'Allow automatic text edits for this run?',
+    bypass ? 'Allow commands without approval for this run?' : 'Allow automatic text edits for this run?',
     [
       run.title,
       ...(run.checkouts ?? [])
         .filter((c) => c.direct)
         .map((c) => 'Original folder: ' + JSON.stringify(c.name) + ' · ' + JSON.stringify(c.base)),
-      'From now on the agent can edit text in this run without asking again.',
+      ...(bypass ? bypassDetail : ['From now on the agent can edit text in this run without asking again.']),
     ],
-    'Allow edits',
+    bypass ? 'Allow commands' : 'Allow edits',
   );
 }
 

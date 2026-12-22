@@ -221,8 +221,8 @@ export interface PlanStep {
 }
 /** Something an agent did with a tool that GateRook runs for it. */
 export interface Step {
-  kind: 'read' | 'changed' | 'listed' | 'used';
-  /** A path in the project, or the name of a tool. */
+  kind: 'read' | 'changed' | 'listed' | 'used' | 'ran';
+  /** A path in the project, the name of a tool, or a command. */
   name: string;
 }
 export interface Message {
@@ -306,6 +306,7 @@ export const navigation = [
 export const settings = [
   ['settings', 'Ticket systems', 'blocks'],
   ['settings/apps', 'AI apps', 'bot'],
+  ['settings/folders', 'Folders', 'folder-git-2'],
   ['settings/browser', 'Browser', 'globe'],
   ['settings/general', 'General', 'settings-2'],
   ['settings/grai', 'GRAI', 'database'],

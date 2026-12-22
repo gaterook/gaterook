@@ -118,17 +118,25 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
     [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
     [['Cancel', 'Allow edits'], 0, 0],
   );
-  await assert.rejects(
-    confirmSettings(setup(0).confirm, { id: 'run-1', revision: 3, mode: 'auto' }, runs),
-    /CANCELLED/,
+  await confirmSettings(confirm, { id: 'run-2', revision: 3, mode: 'bypass' }, runs);
+  assert.equal(dialogs[2]!.message, 'Allow commands without approval for this run?');
+  assert.match(dialogs[2]!.detail!, /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/);
+  assert.match(dialogs[2]!.detail!, /with your user rights, also outside the working folder/);
+  assert.deepEqual(
+    [dialogs[2]!.buttons, dialogs[2]!.defaultId, dialogs[2]!.cancelId],
+    [['Cancel', 'Allow commands'], 0, 0],
   );
+  for (const mode of ['auto', 'bypass']) {
+    await assert.rejects(confirmSettings(setup(0).confirm, { id: 'run-1', revision: 3, mode }, runs), /CANCELLED/);
+  }
   for (const input of [
     { id: 'run-3', mode: 'auto' },
     { id: 'run-1', Mode: 'auto' },
     { id: 'run-1', mode: 'manual', MODE: 'auto' },
     { id: 'run-1', mode: 'manual', Revision: 9 },
     { id: 'run-1', mode: 'Auto' },
-    { id: 'run-1', mode: 'bypass' },
+    { id: 'run-1', mode: 'Bypass' },
+    { id: 'run-1', mode: ['bypass'] },
     { id: 'run-1', mode: ['auto'] },
   ]) {
     const asked = setup();
@@ -179,6 +187,19 @@ test('only an original folder that a run does not have yet needs consent', async
     '"/example/docs" · "main"\nThe agent can edit text without asking again during this run.',
   );
   await assert.rejects(change('run-1', [row('orders'), row('docs', true)], {}, 0).sent, /CANCELLED/);
+
+  // A run with commands asks for them again for a new original folder, and only for that.
+  runs.set('run-4', { ...run, id: 'run-4', mode: 'bypass' });
+  const isolated = change('run-4', [row('orders'), row('docs')]);
+  assert.deepEqual([(await isolated.sent).confirmed, isolated.dialogs.length], [[], 0]);
+  const commands = change('run-4', [row('orders'), row('docs', true)]);
+  assert.deepEqual((await commands.sent).confirmed, ['docs']);
+  assert.equal(commands.dialogs[0]!.message, 'Allow commands without approval for this run?');
+  assert.match(commands.dialogs[0]!.detail!, /^Original folder: "\/example\/docs" · "main"\nThe agent can edit text and run shell/);
+  assert.deepEqual(
+    [commands.dialogs[0]!.buttons, commands.dialogs[0]!.defaultId, commands.dialogs[0]!.cancelId],
+    [['Cancel', 'Allow commands'], 0, 0],
+  );
 
   for (const [id, checkouts, more] of [
     ['run-3', [row('orders')]],

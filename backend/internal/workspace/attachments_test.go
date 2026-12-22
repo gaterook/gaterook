@@ -183,11 +183,7 @@ func TestNamesOfFilesDoNotLeadToTheirPaths(t *testing.T) {
 		{[]string{"/Users/alice/a/b/c/x.md", "/Volumes/USB/a/b/c/x.md", "/x.md"}, []string{"b/c/x.md", "b/c/x.md (2)", "x.md"}},
 		{[]string{"/x/a/m.ts", "/y/a/m.ts", "/y/b/m.ts", "/y/b/n.ts"}, []string{"x/a/m.ts", "y/a/m.ts", "b/m.ts", "n.ts"}},
 	} {
-		files := make([]attachment, len(tc.paths))
-		for i, path := range tc.paths {
-			files[i].Path = path
-		}
-		if got := titles(files); !reflect.DeepEqual(got, tc.want) {
+		if got := titles(tc.paths); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%v became %v", tc.paths, got)
 		}
 	}

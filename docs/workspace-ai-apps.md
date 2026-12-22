@@ -73,7 +73,24 @@ The new agent starts its own session. With your next message it receives the tas
 
 If the account of a conversation is no longer in use, switch back to it or choose the agent that goes on. Without a choice GateRook sends nothing.
 
-**Permissions** decides about the text edits of an agent. **Manual** asks you to review each one, and **Auto** applies them after a system confirmation. A change counts from the next edit, also during a turn. No mode gives an agent a terminal.
+**Permissions** decides what an agent may do in the project without asking you. A change counts from the next edit or command, also during a turn.
+
+| Mode | Text edits | Commands |
+| --- | --- | --- |
+| **Manual** | You review each one | None |
+| **Auto** | Applied after one system confirmation | None |
+| **Bypass** | Applied after one system confirmation | Run after the same confirmation |
+
+The modes count for the folders of the run. A change in a [trusted folder](workspace.md#trust-folders) outside the run waits for your answer in each of them.
+
+In **Bypass** an agent can run shell commands, for example to build and test the project. Choose it only for work and sources that you trust.
+
+- A command starts in a folder of the run, so a chat without a project has none. It has your user rights, also outside that folder and on the network. It can change or delete files and read keys and sign-ins of other tools. The AI app and its provider receive its output.
+- On macOS a sandbox keeps commands away from the private data of GateRook and GRAI, other runs, other applications and the screen. Requests to services still wait for their approvals in GRAI. The sandbox stops accidents. It does not hold back a program that sets out to escape it.
+- `sudo`, `ps` and tools that start a sandbox of their own do not work inside it.
+- A command runs in a login `zsh` without a terminal or input, for at most 10 minutes. When it ends, or when you choose **Stop**, everything that it started ends too, unless a program detached itself. Taking Bypass back stops the next command, not one at work.
+- The conversation shows the first 200 characters of each command. GateRook does not keep the output.
+- Codex conversations keep the tools that they started with. Start a new run if an older one says that it cannot run commands or reach your trusted folders.
 
 ## Follow subagents
 
@@ -109,7 +126,7 @@ The app receives only the words of your request and your answer. It gets no proj
 - Cursor works only in a folder that it trusts. GateRook gives it this trust for the new empty folder in which each run starts, never for a project.
 - If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
-- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
+- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool refuses every call unless the run is in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
 ## Let an agent use a site

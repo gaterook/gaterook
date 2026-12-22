@@ -513,6 +513,14 @@ describe('A started chat', () => {
       await settled(() => expect(text(permissions)).toBe('Auto'));
       expect(checked()).toBe('Auto');
       expect(get(permissions).disabled).toBe(false);
+      click(permissions);
+      click('#pick-mode [data-value="bypass"]');
+      await vi.waitFor(() =>
+        expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1', mode: 'bypass' })),
+      );
+      answer({ value: apply({ mode: 'bypass' }) });
+      await settled(() => expect(text(permissions)).toBe('Bypass'));
+      expect(checked()).toBe('Bypass');
     });
   });
 
@@ -602,6 +610,10 @@ describe('A started chat', () => {
       const heads = { main: 'a' };
       const branches = { branch: 'main', head: 'a', heads, branches: ['main'], dirty: false };
       window.workspace!['repository.branches'] = async () => ({ value: branches });
+      // The person has decided about every folder before.
+      window.workspace!['repository.folders'] = async (input) => ({
+        value: (input as { ids: string[] }).ids.map((id) => ({ id, name: id, place: '~/' + id, trusted: false, projects: [] })),
+      });
     });
 
     it('works in other repositories from the next message on', async () => {

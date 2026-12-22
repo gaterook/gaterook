@@ -124,6 +124,25 @@ type turn struct {
 	// Ends one subagent, when the app can do that.
 	halt func(string) error
 }
+
+// live returns the run of a turn that still goes on with the app and the account
+// it began with. The run is the one from the start of the turn. The caller holds
+// s.mu.
+func (s *Service) live(job context.Context, own *run, t *turn) (*state, *run) {
+	if job.Err() != nil || s.turns[own.ID] != t || t.finishing {
+		return nil, nil
+	}
+	st, _, err := s.read()
+	if err != nil {
+		return nil, nil
+	}
+	r := st.find(own.ID)
+	if r == nil || r.Status != "Running" && r.Status != "Needs you" || r.Agent != own.Agent || r.Binding != own.Binding || !siteAccount(st, r) {
+		return nil, nil
+	}
+	return st, r
+}
+
 type command struct {
 	Checkouts                                                                  []selection
 	DirectConfirmed                                                            bool
@@ -302,7 +321,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	first.Files = names
 	r := st.find(p.ID)
 	if start {
-		if p.ID != "" || p.Queue || p.Action != "" || p.Mode != "manual" && p.Mode != "auto" || len(p.Model) > 128 || len(p.Effort) > 24 {
+		if p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24 {
 			return nil, invalid
 		}
 		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}, Checks: map[string]checklist{}}
@@ -353,8 +372,9 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 }
 
 // place names the repository in front of a path when the run works in several.
+// The name of a step outside the run has its folder already.
 func (r *run) place(step agents.Step) agents.Step {
-	if len(r.Checkouts) > 1 && step.Kind != "used" && step.Root < len(r.Checkouts) {
+	if len(r.Checkouts) > 1 && step.Kind != "used" && step.Kind != "ran" && step.Root >= 0 && step.Root < len(r.Checkouts) {
 		step.Name = r.Checkouts[step.Root].Name + "/" + step.Name
 	}
 	step.Root = 0
@@ -489,14 +509,17 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 	}
 	confirm := func(call context.Context, e agents.Edit) bool {
-		if s.automatic(r.ID, t) {
+		title := "Review file change: "
+		if e.Outside {
+			title = "Review file change outside this run: "
+		} else if mode := s.mode(r.ID, t); mode == "auto" || mode == "bypass" {
 			return call.Err() == nil
 		}
 		if len(e.Before)+len(e.After) > 160000 {
 			return false
 		}
 		id := rand.Text()
-		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: "Review file change: " + e.Title + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, Options: []string{"Deny", "Approve"}}}, true)
+		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: title + e.Title + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, Options: []string{"Deny", "Approve"}}}, true)
 		return err == nil && answer[id] == "Approve" && call.Err() == nil
 	}
 	if r.Session == "" && len(r.Messages) == 1 {
@@ -505,11 +528,12 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 	for {
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, false)
-		}, Confirm: confirm, Services: &grai.Client{Profile: s.Root}}
+		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: &grai.Client{Profile: s.Root}}
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
 		req.Sites = s.useSites(ctx, r, t)
+		req.Trusted = s.useTrusted(ctx, r, t)
 		before := r.spent()
 		var err error
 		if req.Session == "" && r.Agent != "codex" {

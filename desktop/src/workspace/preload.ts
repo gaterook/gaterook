@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { FileDrop } from './context.ts';
+import { FileDrop, SENT_FOLDERS } from './context.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { isRunnerButton, RunnerClick } from './runner-click.ts';
 
@@ -20,7 +20,10 @@ contextBridge.exposeInMainWorld(
   Object.fromEntries([
     [
       'repository.drop',
-      ({ file }: { file: File }) => ipcRenderer.invoke('workspace:drop', webUtils.getPathForFile(file)),
+      () => {
+        const paths = drops.take(SENT_FOLDERS).map((file) => webUtils.getPathForFile(file));
+        return ipcRenderer.invoke('workspace:drop', paths);
+      },
     ],
     [
       'context.drop',
@@ -33,8 +36,10 @@ contextBridge.exposeInMainWorld(
       method,
       (input: object) => {
         const browserLogin = method === 'integration.begin' && input && Object.hasOwn(input, 'method');
+        // Only taking trust in a folder away needs no click.
+        const trust = method === 'repository.trust' && (input as { trusted?: unknown } | null)?.trusted !== false;
         if (
-          (isRunnerButton(method) || browserLogin || method === 'integration.result') &&
+          (isRunnerButton(method) || browserLogin || trust || method === 'integration.result') &&
           !clicks.take(method, input)
         )
           return Promise.resolve({ error: 'DENIED' });
@@ -80,7 +85,7 @@ const browserActions = new Set([
   'siteAllow',
   'siteRevoke',
 ]);
-const clicked = new Set(['excludeSite', 'siteAllow']);
+const clicked = new Set(['profiles', 'import', 'excludeSite', 'siteAllow']);
 contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: unknown) =>
   browserActions.has(action) && (!clicked.has(action) || clicks.take('browser.' + action, payload))
     ? ipcRenderer.invoke('workspace:browser', action, payload)

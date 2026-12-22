@@ -22,6 +22,17 @@ export class RunnerClick {
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
+    const { web, importProfile, trustFolder } = button.dataset;
+    if (web === 'import') {
+      this.pending = { event, method: 'browser.profiles', id: '' };
+      return;
+    }
+    if (importProfile) {
+      // The answer counts only under the list of sites that it copies.
+      if (button.closest('dialog[open]')?.querySelector('#signin-review'))
+        this.pending = { event, method: 'browser.import', id: importProfile };
+      return;
+    }
     if (excludeSite) {
       const dialog = button.closest('#signin-sites')?.closest('dialog[open]');
       const profile = dialog?.querySelector<HTMLSelectElement>('select#signin-profile:enabled')?.value;
@@ -32,6 +43,13 @@ export class RunnerClick {
       // The question names the site and the account, so the answer counts only there.
       if (runId && button.closest('dialog[open]'))
         this.pending = { event, method: 'browser.siteAllow', id: allowSite, run: runId };
+      return;
+    }
+    if (trustFolder) {
+      // The question shows where the folder is, so the answer counts only there. The second click of a double
+      // click still belongs to what opened the question.
+      if (event.detail < 2 && button.closest('dialog[open]')?.querySelector('#trust-place'))
+        this.pending = { event, method: 'repository.trust', id: trustFolder };
       return;
     }
     if (trackerAction === 'signin' && trackerProvider) {
@@ -56,7 +74,9 @@ export class RunnerClick {
     this.pending = undefined;
     if (!p || p.event.eventPhase === Event.NONE || p.method !== method || !input || typeof input !== 'object')
       return false;
+    if (method === 'browser.profiles') return true;
     const args = input as Record<string, unknown>;
+    if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
     if (method === 'integration.begin') return args['provider'] === p.id && args['method'] === 'signin';

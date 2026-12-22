@@ -29,6 +29,7 @@ import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
 import { fileIcon } from './file-view';
 import { request } from './client';
@@ -145,6 +146,7 @@ const SEARCH = 'Search workspace';
 const permissions = [
   ['manual', 'Manual'],
   ['auto', 'Auto'],
+  ['bypass', 'Bypass'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
 const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));
@@ -189,6 +191,8 @@ interface Setup {
     UsageDialog,
     UsagePage,
     BrowserSettings,
+    FolderSettings,
+    FolderTrustDialog,
     Chats,
     RecentWork,
     FormsModule,
@@ -1756,6 +1760,7 @@ export class Workspace {
         row('settings/general', 'Settings', 'settings-2'),
         row('settings', 'Ticket systems', 'blocks', 'Jira · GitHub'),
         row('settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'),
+        row('settings/folders', 'Folders', 'folder-git-2', 'Trusted folders'),
         row('settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'),
         row('grai', 'GRAI', 'database', 'Connections · Approvals · Sharing'),
         row('usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'),

@@ -265,23 +265,24 @@ export interface Entry {
 
 /** The core keeps this many steps of one message. */
 const STEPS = 100;
-const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used' };
+const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used', ran: 'Ran' };
 
 /** What a step did, and with which file or tool. */
 export const stepWords = ({ kind, name }: Step) =>
-  [verbs[kind], name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
+  [verbs[kind], kind === 'ran' ? name : name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
 
 /** Sums up the work of an agent in one line. The details name every file and tool. */
 export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
   if (!steps.length) return undefined;
   const of = (kind: Step['kind']) => steps.filter((s) => s.kind === kind).length;
-  const [read, changed, listed, used] = [of('read'), of('changed'), of('listed'), of('used')];
+  const [read, changed, listed, used, ran] = [of('read'), of('changed'), of('listed'), of('used'), of('ran')];
   const parts = [
     changed && plural(changed, 'file') + ' changed',
     read && 'Read ' + plural(read, 'file'),
+    ran && 'Ran ' + plural(ran, 'command'),
     used && 'Used ' + plural(used, 'tool'),
     // Finding the files is part of reading them.
-    listed && !read && !changed && 'Listed ' + plural(listed, 'folder'),
+    listed && !read && !changed && !ran && 'Listed ' + plural(listed, 'folder'),
   ];
   return {
     label: parts.filter(Boolean).join(' · ') + (steps.length < STEPS ? '' : ' and more'),

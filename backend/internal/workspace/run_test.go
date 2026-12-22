@@ -763,7 +763,7 @@ func TestRunSettingsNeedTheAccountOfTheRun(t *testing.T) {
 	for _, input := range []string{
 		`{}`,
 		`{"id":"run","revision":3}`,
-		`{"id":"run","revision":3,"mode":"bypass"}`,
+		`{"id":"run","revision":3,"mode":"Bypass"}`,
 		`{"id":"run","revision":3,"mode":"Auto"}`,
 		`{"id":"run","revision":3,"mode":"auto","model":"two","effort":"high"}`,
 		`{"id":"run","revision":3,"model":"two"}`,

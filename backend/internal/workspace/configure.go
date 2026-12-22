@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -34,9 +36,10 @@ func (s *Service) offered(ctx context.Context, c choice, binding string, inspect
 }
 
 // configure changes who answers the next message of a run and how, or how the run
-// admits text edits. The folders and the ticket stay as they are. A turn in
+// admits text edits and commands. The folders and the ticket stay as they are. A turn in
 // progress keeps its app, account and model, but its next edit already follows the
-// new mode. The desktop asks the developer before it requests automatic edits.
+// new mode. The desktop asks the developer before it requests automatic edits or
+// commands.
 func (s *Service) configure(ctx context.Context, raw []byte, inspect func(context.Context, string, ...string) agents.App) (any, error) {
 	var p struct {
 		ID, Agent, Mode string
@@ -44,7 +47,7 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 		Model, Effort   *string
 		Fast, Ultra     bool
 	}
-	if ipc.Decode(raw, &p) != nil || p.Mode != "" && p.Mode != "manual" && p.Mode != "auto" ||
+	if ipc.Decode(raw, &p) != nil || p.Mode != "" && !validMode(p.Mode) ||
 		(p.Model == nil) != (p.Effort == nil) || (p.Mode == "") == (p.Model == nil) ||
 		p.Mode != "" && (p.Agent != "" || p.Fast || p.Ultra) {
 		return nil, invalid
@@ -228,15 +231,35 @@ func (r *run) history() string {
 	return text + strings.Join(lines[from:], "") + "\nThe developer's new message:\n"
 }
 
-// automatic tells whether the developer lets the agent of this turn edit text
-// without a review at this moment.
-func (s *Service) automatic(id string, t *turn) bool {
+func validMode(mode string) bool {
+	return mode == "manual" || mode == "auto" || mode == "bypass"
+}
+
+// mode is what the developer lets the agent of this turn do without a review at
+// this moment. It is empty once the turn is over.
+func (s *Service) mode(id string, t *turn) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, _, err := s.read()
 	if err != nil || s.turns[id] != t || t.finishing {
-		return false
+		return ""
 	}
-	r := st.find(id)
-	return r != nil && r.Mode == "auto"
+	if r := st.find(id); r != nil {
+		return r.Mode
+	}
+	return ""
+}
+
+// private lists the folders with keys, accounts, approvals and other runs. They
+// stay closed to the commands of an agent.
+func (s *Service) private() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil // No command runs without this list.
+	}
+	dirs := []string{filepath.Join(home, ".gaterook"), filepath.Join(home, ".grai"), s.Root}
+	if s.Legacy != "" {
+		dirs = append(dirs, s.Legacy)
+	}
+	return dirs
 }

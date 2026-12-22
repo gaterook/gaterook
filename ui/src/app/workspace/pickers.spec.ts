@@ -3,11 +3,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BranchMenu } from './branch-menu';
 import { workspaceIcons } from './icons';
 import type { Branches, Checkout, Project, Run, Selection } from './model';
+import { FolderTrust } from './folder-trust';
 import { RunRepos, type SaveRepos } from './run-repos';
 import { TaskPicker, issueIn, issueURL } from './task-picker';
 import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 
+/** The person has decided about every folder before. */
+const decided = async (input: object) => ({
+  value: (input as { ids: string[] }).ids.map((id) => ({
+    id,
+    name: id,
+    place: '~/' + id,
+    trusted: false,
+    projects: [],
+  })),
+});
 beforeEach(() => {
+  window.workspace = { 'repository.folders': decided };
   TestBed.configureTestingModule({ providers: [workspaceIcons()] });
 });
 afterEach(() => {
@@ -168,6 +180,7 @@ describe('RunRepos', () => {
       },
     }));
     window.workspace = {
+      'repository.folders': decided,
       'repository.branches': branches,
       'repository.pick': async () => ({ value: { id: 'picked', name: 'infra' } }),
     };
@@ -204,6 +217,7 @@ describe('RunRepos', () => {
   it('says why a folder was not added and lets the person close the folder window', async () => {
     const { get, open, names, settled, add } = show([row('api')], { folders: { gone: 'gone' } });
     window.workspace = {
+      'repository.folders': decided,
       'repository.pick': async () => ({ value: { id: 'api', name: 'api' } }),
       'repository.branches': refused('DENIED'),
     };
@@ -230,11 +244,12 @@ describe('RunRepos', () => {
       return drop as unknown as DragEvent;
     };
     let answer = (_: unknown) => {};
-    const dropped = vi.fn(async (input: object) => {
-      const { name } = (input as { file: File }).file;
-      return { value: { id: name, name } };
-    });
+    // The desktop knows the files of the drop. The page names none.
+    const dropped = vi.fn(async (_: object) => ({
+      value: files.map(({ name }) => ({ id: name, name })),
+    }));
     window.workspace = {
+      'repository.folders': decided,
       'repository.drop': dropped,
       'repository.branches': async () => ({ value: row('x').repo }),
     };
@@ -245,6 +260,8 @@ describe('RunRepos', () => {
     act(() => component['drop'](event(false)));
     expect(get('#repo-error').textContent).toContain('Drop folders only.');
     component['drop'](event(true));
+    // Only while it handles the drop can the page ask for the folders.
+    expect(dropped.mock.calls).toEqual([[{}]]);
     await settled();
     expect(names()).toEqual(['api', 'one', 'two']);
     window.workspace['repository.branches'] = () =>
@@ -272,6 +289,7 @@ describe('RunRepos', () => {
   it('leaves out a folder that is still being read when the person restores the defaults', async () => {
     let answer = (_: unknown) => {};
     window.workspace = {
+      'repository.folders': decided,
       'repository.branches': () =>
         new Promise((resolve) => (answer = () => resolve({ value: row('x').repo }))),
     };
@@ -307,7 +325,7 @@ describe('RunRepos', () => {
       const branches = vi.fn(async (_: object): Promise<Answer> => ({
         value: { ...row('x').repo, heads },
       }));
-      window.workspace = { 'repository.branches': branches };
+      window.workspace = { 'repository.folders': decided, 'repository.branches': branches };
       const names = ['api', 'web', 'docs', 'tools'];
       const view = show([], {
         ...{ run: started(over), defaults, save, report },
@@ -419,6 +437,35 @@ describe('RunRepos', () => {
       await settled();
       expect(names()).toEqual(['api', 'web']);
       expect(get('#repo-error').textContent).toContain('Could not open docs as a Git repository.');
+    });
+
+    it('asks about a folder that the person chooses for the first time, and not about the project', async () => {
+      const { act, get, names, open, settled, save } = showRun({}, ['api', 'docs']);
+      const lookups = vi.fn(async (input: object) => ({
+        value: (input as { ids: string[] }).ids.map((id) => ({ id, name: id, place: '~/' + id, projects: [] })),
+      }));
+      window.workspace!['repository.folders'] = lookups;
+      const trust = TestBed.inject(FolderTrust);
+      await open();
+      act(() => get('[data-add-repo="tools"]').click());
+      await vi.waitFor(() => expect(trust.question()?.id).toBe('tools'));
+      // Closing the question takes the folder nowhere.
+      act(() => trust.end());
+      await settled();
+      expect(names()).toEqual(['api', 'web']);
+      expect(get('#repo-error').hidden).toBe(true);
+      act(() => get('[data-add-repo="tools"]').click());
+      await vi.waitFor(() => expect(trust.question()?.id).toBe('tools'));
+      act(() => trust.end(false));
+      await settled();
+      expect(names()).toEqual(['api', 'web', 'tools']);
+      // The folders of the project come back without a question.
+      lookups.mockClear();
+      act(() => get('#repo-restore').click());
+      await settled();
+      expect(names()).toEqual(['api', 'docs']);
+      expect(lookups).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
     });
 
     it('waits until the agent has finished', async () => {

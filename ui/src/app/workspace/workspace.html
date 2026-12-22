@@ -797,6 +797,9 @@
                     />
                   }
                 }
+                @case ('folders') {
+                  <gw-folder-settings />
+                }
                 @case ('browser') {
                   <gw-browser-settings />
                 }
@@ -888,6 +891,7 @@
         (failed)="error = $event"
       />
     }
+    <gw-folder-trust />
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"
@@ -1632,7 +1636,10 @@
               [attr.aria-label]="'Permissions: ' + modeLabel"
               [gwMenuTrigger]="modes"
               [disabled]="(busy && !configuring) || (!!run && !app)"
-              ><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg
+              ><svg
+                [lucideIcon]="draft.mode === 'bypass' ? 'shield-off' : 'shield-check'"
+                class="gw-icon gw-icon--sm"
+              ></svg
               ><span class="gw-truncate">{{ modeLabel }}</span
               ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg
             ></button>

@@ -116,13 +116,27 @@ func readText(d *os.Root, name string) (string, string, os.FileMode, error) {
 // what it had read and replaces it.
 var replacing sync.Mutex
 
+// fileCall is what a tool asks of one file or folder. The path is relative.
+type fileCall struct {
+	Path, Revision string
+	Text           *string
+}
+
 func (r roots) invoke(ctx context.Context, req Request, tool string, args json.RawMessage) (string, error) {
 	var p struct {
-		Root           *int
-		Path, Revision string
-		Text           *string
+		Root *int
+		fileCall
 	}
-	if ipc.Decode(args, &p) != nil || p.Root == nil || *p.Root < 0 || *p.Root >= len(r) || ctx.Err() != nil {
+	if ipc.Decode(args, &p) != nil || p.Root == nil || *p.Root < 0 || *p.Root >= len(r) {
+		return "", refused
+	}
+	return p.apply(ctx, req, tool, r[*p.Root], Edit{Title: fmt.Sprintf("Write root %d / %s", *p.Root, p.Path)})
+}
+
+// apply carries out the call in an open folder. The edit says how the developer
+// is asked about a change, whose texts are added here.
+func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.Root, edit Edit) (string, error) {
+	if ctx.Err() != nil {
 		return "", refused
 	}
 	if !filepath.IsLocal(p.Path) || filepath.Clean(p.Path) != p.Path {
@@ -139,7 +153,7 @@ func (r roots) invoke(ctx context.Context, req Request, tool string, args json.R
 	if tool == "workspace_list" {
 		parent = p.Path
 	}
-	d, err := subfolder(r[*p.Root], filepath.Clean(parent))
+	d, err := subfolder(root, filepath.Clean(parent))
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +197,8 @@ func (r roots) invoke(ctx context.Context, req Request, tool string, args json.R
 	if tool != "workspace_write" || revision != p.Revision {
 		return "", refused
 	}
-	if req.Confirm == nil || !req.Confirm(ctx, Edit{Title: fmt.Sprintf("Write root %d / %s", *p.Root, p.Path), Before: before, After: *p.Text}) {
+	edit.Before, edit.After = before, *p.Text
+	if req.Confirm == nil || !req.Confirm(ctx, edit) {
 		return "", refused
 	}
 	if ctx.Err() != nil {

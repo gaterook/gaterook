@@ -13,12 +13,14 @@ import {
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { request } from '../client';
+import { FolderTrust } from '../folder-trust';
 import {
   FOLDERS_ONLY,
   MOST_FOLDERS,
   Origins,
   droppedFolders,
   folderProblem,
+  onlyFolders,
   pickFolder,
   type Folder,
   type FolderNames,
@@ -47,6 +49,7 @@ export class ProjectForm implements OnInit {
 
   private readonly store = inject(TicketsStore);
   private readonly origins = inject(Origins);
+  private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly longest = NAME;
   protected readonly name = signal('');
@@ -77,7 +80,7 @@ export class ProjectForm implements OnInit {
   }
 
   protected choose() {
-    void this.adopt([pickFolder]);
+    void this.adopt(pickFolder);
   }
   protected drag(e: DragEvent) {
     e.preventDefault();
@@ -86,24 +89,22 @@ export class ProjectForm implements OnInit {
   protected drop(e: DragEvent) {
     e.preventDefault();
     if (!e.isTrusted || !e.dataTransfer) return;
-    const folders = droppedFolders(e);
-    if (folders) void this.adopt(folders);
+    if (onlyFolders(e)) void this.adopt(droppedFolders);
     else this.refuse(FOLDERS_ONLY);
   }
   protected add(folder: Folder) {
-    void this.adopt([async () => folder]);
+    void this.adopt(async () => [folder]);
   }
   /** Takes new folders one by one. A window that was closed meanwhile takes none of them. */
-  private async adopt(folders: readonly (() => Promise<Folder>)[]) {
+  private async adopt(find: () => Promise<readonly Folder[]>) {
     if (this.adding()) return;
     const before = this.rows().length;
     this.folderError.set('');
     this.adding.set(true);
     try {
-      for (const find of folders) {
-        const folder = await find();
+      for (const folder of await find()) {
+        if (!this.closed) await this.include(folder);
         if (this.closed) return;
-        this.include(folder);
       }
       if (this.rows().length === before) this.refuse('This folder is already included.');
     } catch (e) {
@@ -114,10 +115,12 @@ export class ProjectForm implements OnInit {
       this.focus('#repo-choose');
     }
   }
-  private include({ id, name }: Folder) {
+  private async include({ id, name }: Folder) {
     if (this.rows().some((row) => row.id === id)) return;
     if (this.rows().length >= MOST_FOLDERS)
       throw Error(`A project can have up to ${MOST_FOLDERS} folders.`);
+    await this.trust.settle(id, () => !this.closed);
+    if (this.closed) return;
     this.rows.update((rows) => [...rows, { id, name }]);
     if (this.project() || this.name().trim()) return;
     this.name.set(this.free(name));

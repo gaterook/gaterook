@@ -182,7 +182,8 @@
   }
   @if (mode()) {
     <span class="studio-meta gw-text-small gw-fg-secondary"
-      ><svg class="gw-icon gw-icon--sm" lucideIcon="shield-check"></svg>{{ mode() }}</span
+      ><svg class="gw-icon gw-icon--sm" [lucideIcon]="mode() === 'Bypass' ? 'shield-off' : 'shield-check'"></svg
+      >{{ mode() }}</span
     >
   }
 </section>
