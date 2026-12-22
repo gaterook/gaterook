@@ -237,8 +237,10 @@ type notification struct {
 	}
 	TokenUsage struct {
 		Total              struct{ InputTokens, OutputTokens, TotalTokens, CachedInputTokens int64 }
+		Last               struct{ TotalTokens int64 }
 		ModelContextWindow int64
 	}
+	Plan json.RawMessage
 }
 
 func (s *session) stream(ctx context.Context, req Request, files roots, id, turn string, emit func(Event)) error {
@@ -339,8 +341,18 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 		case "thread/tokenUsage/updated":
 			u := n.TokenUsage.Total
 			if u.TotalTokens > 0 {
-				emit(Event{Kind: "usage", InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens, CachedTokens: u.CachedInputTokens, ContextWindow: n.TokenUsage.ModelContextWindow})
+				emit(Event{Kind: "usage", InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens, CachedTokens: u.CachedInputTokens, ContextUsed: n.TokenUsage.Last.TotalTokens, ContextWindow: n.TokenUsage.ModelContextWindow})
 			}
+		case "turn/plan/updated":
+			var reported []struct{ Step, Status string }
+			if json.Unmarshal(n.Plan, &reported) != nil {
+				continue
+			}
+			steps := make([]PlanStep, 0, len(reported))
+			for _, s := range reported {
+				steps = append(steps, PlanStep{s.Step, s.Status})
+			}
+			emit(Event{Kind: "plan", Plan: planSteps(steps)})
 		}
 	}
 	return ctx.Err()

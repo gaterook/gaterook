@@ -63,6 +63,7 @@
   "review.diff": "read",
   "review.execute": "write",
   "run.answer": "write",
+  "run.configure": "write",
   "run.items": "read",
   "run.send": "write",
   "run.start": "write",

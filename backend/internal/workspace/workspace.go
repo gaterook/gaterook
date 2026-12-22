@@ -365,6 +365,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 	case "run.start", "run.send", "run.stop", "run.answer":
 		return s.control(ctx, m, b)
+	case "run.configure":
+		return s.configure(ctx, b, agents.InspectApp)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
 		return s.review(ctx, m, b)
 	case "context.pick":
@@ -535,7 +537,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions}, nil
+		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}, nil
 	case "draft.save":
 		var p struct {
 			ID    string
@@ -544,11 +546,24 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if ipc.Decode(b, &p) != nil || p.ID == "" || len(p.ID) > 180 || utf8.RuneCountInString(p.Draft.Text) > 10000 || len(b) > 64000 {
 			return nil, invalid
 		}
-		if p.ID != "launch" && st.find(p.ID) == nil {
+		ticket, task := strings.CutPrefix(p.ID, taskDraft)
+		if task {
+			if p.Draft.Ticket != ticket {
+				return nil, invalid
+			}
+			if e := s.admitTaskDraft(st, ticket, len(p.Draft.Text)); e != nil {
+				return nil, e
+			}
+		} else if p.ID != "launch" && st.find(p.ID) == nil {
 			return nil, denied
 		}
 		if p.Draft.Revision != st.Drafts[p.ID].Revision {
 			return nil, stale
+		}
+		if task && strings.TrimSpace(p.Draft.Text) == "" {
+			delete(st.Drafts, p.ID)
+			result = int64(0)
+			break
 		}
 		p.Draft.Revision++
 		st.Drafts[p.ID] = p.Draft
@@ -600,6 +615,36 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 	}
 	return result, nil
+}
+
+// admitTaskDraft limits the unsent instructions kept for tickets. Each
+// workspace snapshot carries every draft and has to fit in one frame. The
+// identifier selects a configured account and scope, it grants no access.
+func (s *Service) admitTaskDraft(st *state, ticket string, size int) error {
+	var bindings []trackers.Binding
+	if _, err := s.DB.Get("bindings", &bindings); err != nil {
+		return err
+	}
+	if !trackers.Listed(bindings, ticket) {
+		return denied
+	}
+	count := 1
+	for id, d := range st.Drafts {
+		other, task := strings.CutPrefix(id, taskDraft)
+		if !task || other == ticket {
+			continue
+		}
+		if !trackers.Listed(bindings, other) {
+			delete(st.Drafts, id)
+			continue
+		}
+		count++
+		size += len(d.Text)
+	}
+	if count > 100 || size > 200_000 {
+		return errors.New("LIMIT")
+	}
+	return nil
 }
 
 type attachment struct {

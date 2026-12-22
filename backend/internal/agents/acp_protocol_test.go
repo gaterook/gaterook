@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 )
 
 func acpTranscript(id string, frames ...string) (*acpSession, *output) {
@@ -87,6 +89,32 @@ func TestACPResumeAndNoReplay(t *testing.T) {
 	}
 	if err := s.update([]byte(`{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong recipient"}}}`)); !errors.Is(err, protocolError) {
 		t.Fatal("another session accepted")
+	}
+}
+
+func TestACPPlanAndContext(t *testing.T) {
+	s, _ := acpTranscript("cursor")
+	s.id = "scope"
+	var events []Event
+	s.emit = func(e Event) { events = append(events, e) }
+	for _, update := range []string{
+		`{"sessionUpdate":"plan","entries":[{"content":"Read the worker","priority":"high","status":"completed"},{"content":"Add the test","status":"in_progress"},{"content":"","status":"pending"}]}`,
+		`{"sessionUpdate":"usage_update","used":40,"size":200}`,
+		`{"sessionUpdate":"usage_update","used":400,"size":200}`,
+	} {
+		if err := s.update([]byte(`{"sessionId":"scope","update":` + update + `}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(events) != 2 || events[0].Kind != "plan" || !slices.Equal(events[0].Plan, []PlanStep{{"Read the worker", "done"}, {"Add the test", "current"}}) ||
+		events[1].Kind != "usage" || events[1].ContextUsed != 40 || events[1].ContextWindow != 200 {
+		t.Fatal(events)
+	}
+	// The run record keeps a limited list.
+	long := strings.Repeat("é", 500)
+	steps := planSteps(slices.Repeat([]PlanStep{{long, "pending"}}, 80))
+	if len(steps) != 50 || utf8.RuneCountInString(steps[0].Text) != 300 {
+		t.Fatal(len(steps), utf8.RuneCountInString(steps[0].Text))
 	}
 }
 

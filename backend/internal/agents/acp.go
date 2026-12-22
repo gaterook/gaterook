@@ -281,6 +281,7 @@ func (s *acpSession) update(raw []byte) error {
 		Update    struct {
 			SessionUpdate string
 			Content       struct{ Type, Text string }
+			Entries       json.RawMessage
 			Used, Size    int64
 		}
 	}
@@ -299,8 +300,18 @@ func (s *acpSession) update(raw []byte) error {
 		s.emit(Event{Kind: "delta", Text: p.Update.Content.Text})
 	case "usage_update":
 		if p.Update.Used > 0 && p.Update.Size >= p.Update.Used {
-			s.emit(Event{Kind: "usage", TotalTokens: p.Update.Used, ContextWindow: p.Update.Size})
+			s.emit(Event{Kind: "usage", TotalTokens: p.Update.Used, ContextUsed: p.Update.Used, ContextWindow: p.Update.Size})
 		}
+	case "plan":
+		var reported []struct{ Content, Status string }
+		if json.Unmarshal(p.Update.Entries, &reported) != nil {
+			return nil
+		}
+		steps := make([]PlanStep, 0, len(reported))
+		for _, entry := range reported {
+			steps = append(steps, PlanStep{entry.Content, entry.Status})
+		}
+		s.emit(Event{Kind: "plan", Plan: planSteps(steps)})
 	}
 	return nil
 }

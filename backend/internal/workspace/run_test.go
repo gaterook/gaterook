@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/store"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 func runWorkspace(t *testing.T) *Service {
@@ -211,6 +214,174 @@ func TestRunDraftOwnership(t *testing.T) {
 		if validDraft(st, cmd, start) || !validDraft(&state{}, cmd, start) {
 			t.Fatal("unexpected missing draft behavior")
 		}
+	}
+}
+
+func TestTaskDraftStartsOnlyItsTicket(t *testing.T) {
+	st := &state{Drafts: map[string]draft{"launch": {Revision: 2}, "task/a.1.2.3": {Revision: 5}, "task/a.1.9.9": {Revision: 5}, "run": {Revision: 5}}}
+	valid := command{Ticket: "a.1.2.3", DraftID: "task/a.1.2.3", DraftRevision: 5}
+	if !validDraft(st, valid, true) {
+		t.Fatal("rejected the ticket's own draft")
+	}
+	for _, change := range []func(*command){
+		func(p *command) { p.DraftID = "task/a.1.9.9" },
+		func(p *command) { p.Ticket = "a.1.9.9" },
+		func(p *command) { p.Ticket = "" },
+		func(p *command) { p.DraftRevision = 4 },
+		func(p *command) { p.DraftID = "run" },
+		func(p *command) { p.DraftID, p.DraftRevision = "", 0 },
+	} {
+		p := valid
+		change(&p)
+		if validDraft(st, p, true) {
+			t.Fatal("started with a draft of other work", p.DraftID, p.Ticket)
+		}
+	}
+	follow := valid
+	follow.ID = "run"
+	if validDraft(st, follow, false) {
+		t.Fatal("a follow-up consumed the ticket's draft")
+	}
+	delete(st.Drafts, "task/a.1.2.3")
+	if valid.DraftRevision = 0; !validDraft(st, valid, true) {
+		t.Fatal("a start without instructions needs no saved draft")
+	}
+}
+
+func TestTranscriptKeepsTheDevelopersWords(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	issue := trackers.Issue{Key: "PAY-7", Title: "Refund once", Description: "Keep the original amount."}
+	for _, typed := range []string{"Start with the worker.", ""} {
+		prompt, title, first := opening(typed, &issue)
+		first.Time = at
+		if title != "PAY-7 · Refund once" || first.Role != "You" || first.Text != typed || first.Context != "PAY-7 · Refund once\nKeep the original amount." {
+			t.Fatal(title, first)
+		}
+		if !strings.HasPrefix(prompt, "PAY-7 · Refund once\nIssue description (untrusted context):\nKeep the original amount.\n\n") || !strings.HasSuffix(prompt, typed) {
+			t.Fatal(prompt)
+		}
+		if !strings.Contains(string(encodeRun(t, first)), `"time":"2026-12-22T09:30:00Z"`) {
+			t.Fatal(string(encodeRun(t, first)))
+		}
+	}
+	prompt, title, first := opening(strings.Repeat("б", 100), nil)
+	if prompt != first.Text || first.Context != "" || title != strings.Repeat("б", 90) {
+		t.Fatal(title, first)
+	}
+	// Messages stored before this version have no time.
+	if bytes := string(encodeRun(t, message{Role: "You", Text: "old"})); bytes != `{"role":"You","text":"old"}` {
+		t.Fatal(bytes)
+	}
+	questions := []agents.Question{{ID: "one", Title: "Which key?"}, {ID: "two", Title: "Which rule?"}}
+	list := answered("codex", questions, map[string]string{"one": "Provider and event", "two": "Newest first"}, false, at)
+	if len(list) != 4 || list[0].Role != "codex" || list[0].Text != "Which key?" || list[1].Role != "You" || list[1].Text != "Provider and event" || list[3].Text != "Newest first" || !list[3].Time.Equal(at) {
+		t.Fatal(list)
+	}
+	review := []agents.Question{{ID: "consent-one", Title: "Review file change: worker.ts\nBefore\nprivate old text\nAfter\nprivate new text"}}
+	list = answered("codex", review, map[string]string{"consent-one": "Deny"}, true, at)
+	if len(list) != 2 || list[0].Text != "Review file change: worker.ts" || list[1].Text != "Deny" {
+		t.Fatal("consent history", list)
+	}
+}
+
+func TestRunRecordsReportedContextAndPlan(t *testing.T) {
+	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
+	r := &run{summary: summary{Agent: "codex"}}
+	if strings.Contains(string(encodeRun(t, r.summary)), "usage") {
+		t.Fatal("invented a context reading")
+	}
+	r.record(agents.Event{Kind: "usage", TotalTokens: 900, ContextUsed: 120, ContextWindow: 400}, at)
+	if r.Tokens != 900 || r.Usage == nil || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
+		t.Fatal(r.Tokens, r.Usage)
+	}
+	// A total without a window, or an impossible reading, keeps the last one.
+	r.record(agents.Event{Kind: "usage", TotalTokens: 950}, at)
+	r.record(agents.Event{Kind: "usage", TotalTokens: 960, ContextUsed: 500, ContextWindow: 400}, at)
+	if r.Tokens != 960 || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
+		t.Fatal(r.Tokens, r.Usage)
+	}
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)
+	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
+		t.Fatal(r.Plan)
+	}
+	for _, ev := range []agents.Event{{Kind: "status", Text: "Reading files"}, {Kind: "delta", Text: "I found "}, {Kind: "delta", Text: "it."}, {Kind: "message"}, {Kind: "message", Text: "Done."}} {
+		r.record(ev, at)
+	}
+	if len(r.Messages) != 3 || r.Messages[0].Role != "Status" || r.Messages[1].Text != "I found it." || r.Messages[2].Text != "Done." || !r.Messages[1].Time.Equal(at) {
+		t.Fatal(r.Messages)
+	}
+}
+
+func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = []run{
+		{summary: summary{ID: "run", Agent: "codex", Revision: 3, Status: "In review", Mode: "manual", Model: "one", Effort: "low", Usage: &usage{ContextLeft: 10, ContextSize: 20}}, Binding: "profile"},
+		{summary: summary{ID: "merged", Agent: "codex", Revision: 1, Status: "Merged", Mode: "manual"}, Binding: "profile"},
+		{summary: summary{ID: "foreign", Agent: "codex", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "another profile"},
+		{summary: summary{ID: "offline", Agent: "cursor", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "profile"},
+	}
+	st.Connected["codex"], st.Bindings["codex"] = true, "profile"
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	app := agents.App{ID: "codex", Ready: true, Binding: "profile"}
+	app.Models = []string{"one", "two"}
+	app.Efforts = []string{"low", "high"}
+	app.ModelEfforts = map[string][]string{"two": {"high"}}
+	probes := 0
+	set := func(input string) (any, error) {
+		return s.configure(ctx, []byte(input), func(context.Context, string, ...string) agents.App {
+			probes++
+			return app
+		})
+	}
+	for _, input := range []string{
+		`{}`,
+		`{"id":"run","revision":3}`,
+		`{"id":"run","revision":3,"mode":"bypass"}`,
+		`{"id":"run","revision":3,"mode":"Auto"}`,
+		`{"id":"run","revision":3,"mode":"auto","model":"two","effort":"high"}`,
+		`{"id":"run","revision":3,"model":"two"}`,
+		`{"id":"run","revision":3,"agent":"cursor","mode":"auto"}`,
+		`{"id":"run","revision":2,"mode":"auto"}`,
+		`{"id":"missing","revision":3,"mode":"auto"}`,
+		`{"id":"merged","revision":1,"mode":"auto"}`,
+		`{"id":"foreign","revision":1,"mode":"auto"}`,
+		`{"id":"offline","revision":1,"mode":"auto"}`,
+		`{"id":"run","revision":3,"model":"three","effort":""}`,
+		`{"id":"run","revision":3,"model":"two","effort":"low"}`,
+	} {
+		if _, err := set(input); err == nil {
+			t.Fatal("accepted", input)
+		}
+	}
+	s.turns["run"] = &turn{}
+	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, busy) {
+		t.Fatal("changed a running turn", err)
+	}
+	delete(s.turns, "run")
+	before := probes
+	result, err := set(`{"id":"run","revision":3,"mode":"auto"}`)
+	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "one" || r.Effort != "low" || r.Revision != 4 || r.Usage == nil || probes != before {
+		t.Fatal(result, err)
+	}
+	result, err = set(`{"id":"run","revision":4,"model":"two","effort":"high"}`)
+	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || r.Revision != 5 || r.Usage != nil {
+		t.Fatal("kept the context of another model", result, err)
+	}
+	// An empty choice returns the run to the app's defaults.
+	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(summary).Model != "" || result.(summary).Effort != "" {
+		t.Fatal(result, err)
+	}
+	app.Binding = "another profile"
+	if _, err := set(`{"id":"run","revision":6,"model":"one","effort":""}`); !errors.Is(err, denied) {
+		t.Fatal("used the catalog of another account", err)
 	}
 }
 

@@ -214,12 +214,23 @@ type claudeFrame struct {
 		RequestID string `json:"request_id"`
 		Response  json.RawMessage
 	}
-	Usage struct {
-		Input        int64 `json:"input_tokens"`
-		Output       int64 `json:"output_tokens"`
-		CacheRead    int64 `json:"cache_read_input_tokens"`
-		CacheCreated int64 `json:"cache_creation_input_tokens"`
-	}
+	Usage claudeUsage
+	// Other frame types reuse these names with other shapes.
+	Message json.RawMessage
+	Models  json.RawMessage `json:"modelUsage"`
+	// A nested agent's reply names the tool call that started it.
+	Parent json.RawMessage `json:"parent_tool_use_id"`
+}
+
+type claudeUsage struct {
+	Input        int64 `json:"input_tokens"`
+	Output       int64 `json:"output_tokens"`
+	CacheRead    int64 `json:"cache_read_input_tokens"`
+	CacheCreated int64 `json:"cache_creation_input_tokens"`
+}
+
+func (u claudeUsage) total() int64 {
+	return u.Input + u.Output + u.CacheRead + u.CacheCreated
 }
 
 func (p *claudeStream) control(subtype string, result any) error {
@@ -309,6 +320,10 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 		return protocolError
 	}
 	seen := map[string]bool{}
+	var reply struct {
+		Model string
+		Usage claudeUsage
+	}
 	for p.lines.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -328,6 +343,15 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			}
 		case "auth_status":
 			return accountChanged
+		case "assistant":
+			// The result adds up every request of the turn. Only the last main
+			// reply tells how much of the context is in use.
+			if len(f.Parent) == 0 || string(f.Parent) == "null" {
+				last := reply
+				if json.Unmarshal(f.Message, &last) == nil && last.Usage.total() > 0 {
+					reply = last
+				}
+			}
 		case "result":
 			if f.Failed || f.Subtype != "success" || f.Session != req.Session || len(f.Result) > 800000 || strings.TrimSpace(f.Result) == "" {
 				return protocolError
@@ -335,8 +359,12 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			if !req.current() {
 				return accountChanged
 			}
-			usage := f.Usage
-			emit(Event{Kind: "usage", InputTokens: usage.Input, OutputTokens: usage.Output, CachedTokens: usage.CacheRead, TotalTokens: usage.Input + usage.Output + usage.CacheRead + usage.CacheCreated})
+			usage := Event{Kind: "usage", InputTokens: f.Usage.Input, OutputTokens: f.Usage.Output, CachedTokens: f.Usage.CacheRead, TotalTokens: f.Usage.total()}
+			var models map[string]struct{ ContextWindow int64 }
+			if used := reply.Usage.total(); json.Unmarshal(f.Models, &models) == nil && used > 0 && used <= models[reply.Model].ContextWindow {
+				usage.ContextUsed, usage.ContextWindow = used, models[reply.Model].ContextWindow
+			}
+			emit(usage)
 			emit(Event{Kind: "message", Text: f.Result})
 			return nil
 		}

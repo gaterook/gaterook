@@ -439,9 +439,25 @@ func (c *client) bind(id string, bindings []Binding) error {
 	return denied
 }
 
-func (c *client) resolve(id string, bindings []Binding) error {
+func issueParts(id string) ([]string, bool) {
 	parts := strings.Split(id, ".")
-	if len(parts) != 4 || !number.MatchString(parts[1]) || !number.MatchString(parts[2]) || !number.MatchString(parts[3]) {
+	return parts, len(parts) == 4 && number.MatchString(parts[1]) && number.MatchString(parts[2]) && number.MatchString(parts[3])
+}
+
+// Listed reports whether an identifier names an issue in a configured scope.
+// It reads no issue. A request still has to verify the account's access.
+func Listed(bindings []Binding, id string) bool {
+	parts, ok := issueParts(id)
+	return ok && slices.ContainsFunc(bindings, func(b Binding) bool {
+		return b.ID == parts[0] && !b.Pending && slices.ContainsFunc(b.Scopes, func(scope string) bool {
+			return b.Containers[scope] == parts[1]
+		})
+	})
+}
+
+func (c *client) resolve(id string, bindings []Binding) error {
+	parts, ok := issueParts(id)
+	if !ok {
 		return invalid
 	}
 	if err := c.bind(parts[0], bindings); err != nil {

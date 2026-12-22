@@ -54,10 +54,44 @@ type Question struct {
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
-	Current                                                             func() bool `json:"-"`
-	Recipient                                                           string
-	Kind, Text, Session                                                 string
-	InputTokens, OutputTokens, TotalTokens, ContextWindow, CachedTokens int64
+	Current                                              func() bool `json:"-"`
+	Recipient                                            string
+	Kind, Text, Session                                  string
+	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
+	// The size of the model's context and the part of it that the last request filled.
+	ContextUsed, ContextWindow int64
+	Plan                       []PlanStep
+}
+
+// PlanStep is one line of the list an agent keeps while it works. The state is
+// pending, current or done.
+type PlanStep struct {
+	Text  string `json:"text"`
+	State string `json:"state"`
+}
+
+// planSteps limits a reported list and translates the state names that the
+// supported protocols use.
+func planSteps(reported []PlanStep) []PlanStep {
+	steps := make([]PlanStep, 0, min(len(reported), 50))
+	for _, s := range reported {
+		text := strings.TrimSpace(s.Text)
+		if text == "" || len(steps) == 50 {
+			continue
+		}
+		if utf8.RuneCountInString(text) > 300 {
+			text = string([]rune(text)[:300])
+		}
+		state := "pending"
+		switch s.State {
+		case "in_progress", "inProgress":
+			state = "current"
+		case "completed", "cancelled":
+			state = "done"
+		}
+		steps = append(steps, PlanStep{text, state})
+	}
+	return steps
 }
 
 type Services interface {

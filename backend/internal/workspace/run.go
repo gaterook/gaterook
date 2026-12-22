@@ -17,6 +17,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 type checkout struct {
@@ -52,13 +53,26 @@ type summary struct {
 	Updated    time.Time  `json:"updated"`
 	Revision   int64      `json:"revision"`
 	Tokens     int64      `json:"tokens"`
+	Usage      *usage     `json:"usage,omitempty"`
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
 }
+
+// usage is the last context reading that the agent reported for this model.
+type usage struct {
+	ContextLeft int64 `json:"contextLeft"`
+	ContextSize int64 `json:"contextSize"`
+}
+
+// Context holds the task text sent with the developer's own words. Files holds
+// the names of attached files, never their contents or paths.
 type message struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Role    string    `json:"role"`
+	Text    string    `json:"text"`
+	Time    time.Time `json:"time,omitzero"`
+	Context string    `json:"context,omitempty"`
+	Files   []string  `json:"files,omitempty"`
 }
 type run struct {
 	Binding string
@@ -66,6 +80,7 @@ type run struct {
 	summary
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
+	Plan                                      []agents.PlanStep
 	Questions                                 []agents.Question
 	Checks                                    map[string]checklist
 }
@@ -86,16 +101,48 @@ type command struct {
 	Answers                                                                    map[string]string
 }
 
+const taskDraft = "task/"
+
 func validDraft(st *state, p command, start bool) bool {
 	id := p.ID
 	if start {
 		id = "launch"
+		// A ticket keeps its own unsent run. No other ticket can consume it.
+		if p.Ticket != "" && p.DraftID == taskDraft+p.Ticket {
+			id = p.DraftID
+		}
 	}
 	if id == "" || p.DraftID != "" && p.DraftID != id {
 		return false
 	}
 	d, exists := st.Drafts[id]
 	return (!exists || p.DraftID == id) && d.Revision == p.DraftRevision
+}
+
+// opening separates what the developer typed from the task text around it.
+// The agent receives both. A nil issue starts a run without a ticket.
+func opening(text string, issue *trackers.Issue) (string, string, message) {
+	first := message{Role: "You", Text: strings.TrimSpace(text)}
+	if issue == nil {
+		return first.Text, string([]rune(first.Text)[:min(90, utf8.RuneCountInString(first.Text))]), first
+	}
+	title := issue.Key + " · " + issue.Title
+	first.Context = title + "\n" + issue.Description
+	return title + "\nIssue description (untrusted context):\n" + issue.Description + "\n\n" + first.Text, title, first
+}
+
+// answered records a reply after the request it belongs to. A reviewed file
+// change keeps only its first line. The compared text stays out of the history.
+func answered(agent string, questions []agents.Question, reply map[string]string, consent bool, at time.Time) []message {
+	list := make([]message, 0, 2*len(questions))
+	for _, q := range questions {
+		title := q.Title
+		if consent {
+			title = strings.SplitN(q.Title, "\n", 2)[0]
+		}
+		list = append(list, message{Role: agent, Text: title, Time: at}, message{Role: "You", Text: reply[q.ID], Time: at})
+	}
+	return list
 }
 
 func (s *Service) contextFiles(ids []string) (string, error) {
@@ -205,29 +252,21 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if !st.Connected[p.Agent] || binding == "" {
 		return nil, denied
 	}
-	app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding))
-	// ACP inspection verifies the account but only the model probe has its
-	// catalog. The runner validates the selection again in the live session.
-	if start && app.Binding == binding {
-		s.modelSnapshot()[app.ID].AttachACP(&app)
-	}
-	efforts := app.Efforts
-	if perModel, ok := app.ModelEfforts[p.Model]; ok {
-		efforts = perModel
-	}
-	if !app.Ready || app.Binding != binding || (start && p.Model != "" && !slices.Contains(app.Models, p.Model)) || (start && p.Effort != "" && !slices.Contains(efforts, p.Effort)) {
+	if start {
+		if !s.offered(ctx, p.Agent, binding, p.Model, p.Effort, agents.InspectApp) {
+			return nil, denied
+		}
+	} else if app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding)); !app.Ready || app.Binding != binding {
 		return nil, denied
 	}
-	prompt := strings.TrimSpace(p.Text)
-	title := string([]rune(prompt)[:min(90, utf8.RuneCountInString(prompt))])
+	prompt, title, first := opening(p.Text, nil)
 	if p.Ticket != "" {
 		issue, e := s.issue(ctx, p.Ticket)
 		if e != nil {
 			return nil, e
 		}
 		if start {
-			title = issue.Key + " · " + issue.Title
-			prompt = title + "\nIssue description (untrusted context):\n" + issue.Description + "\n\n" + prompt
+			prompt, title, first = opening(p.Text, &issue)
 		}
 	}
 	if prompt == "" || len(prompt) > 128000 {
@@ -248,6 +287,9 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	contextText, e := s.contextFiles(p.Files)
 	if e != nil {
 		return nil, e
+	}
+	for _, id := range p.Files {
+		first.Files = append(first.Files, s.files[id].Info.Name())
 	}
 	r := st.find(p.ID)
 	if start {
@@ -282,7 +324,8 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	r.Status = "Running"
 	r.Updated = time.Now().UTC()
 	r.Revision++
-	r.Messages = append(r.Messages, message{"You", prompt})
+	first.Time = r.Updated
+	r.Messages = append(r.Messages, first)
 	if start {
 		st.Runs = append(st.Runs, *r)
 	}
@@ -302,6 +345,120 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	go s.work(job, *r, t, prompt+contextText)
 	return r.summary, nil
 }
+
+// offered reports whether the verified account behind a binding has a model
+// and effort. An empty value selects the app's default.
+func (s *Service) offered(ctx context.Context, id, binding, model, effort string, inspect func(context.Context, string, ...string) agents.App) bool {
+	app := inspect(ctx, id, agents.ProfileForBinding(s.agentProfile(), binding))
+	if !app.Ready || app.Binding != binding {
+		return false
+	}
+	// ACP inspection verifies the account but only the model probe has its
+	// catalog. The runner validates the selection again in the live session.
+	s.modelSnapshot()[app.ID].AttachACP(&app)
+	efforts := app.Efforts
+	if perModel, ok := app.ModelEfforts[model]; ok {
+		efforts = perModel
+	}
+	return (model == "" || slices.Contains(app.Models, model)) && (effort == "" || slices.Contains(efforts, effort))
+}
+
+// configure changes what the next turn of a run uses: either the approval mode
+// or the model with its effort. The app, account, folders and ticket stay with
+// the run. The desktop asks the developer before it requests automatic edits.
+func (s *Service) configure(ctx context.Context, raw []byte, inspect func(context.Context, string, ...string) agents.App) (any, error) {
+	var p struct {
+		ID, Mode      string
+		Revision      int64
+		Model, Effort *string
+	}
+	if ipc.Decode(raw, &p) != nil || p.Mode != "" && p.Mode != "manual" && p.Mode != "auto" ||
+		(p.Model == nil) != (p.Effort == nil) || (p.Mode == "") == (p.Model == nil) {
+		return nil, invalid
+	}
+	current := func(st *state) (*run, error) {
+		r := st.find(p.ID)
+		if r == nil || r.Revision != p.Revision || r.Status == "Merged" {
+			return nil, stale
+		}
+		if s.turns[r.ID] != nil || s.publishing[r.ID] {
+			return nil, busy
+		}
+		if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding {
+			return nil, denied
+		}
+		return r, nil
+	}
+	if p.Model != nil {
+		s.mu.Lock()
+		st, _, err := s.read()
+		var agent, binding string
+		if err == nil {
+			var r *run
+			if r, err = current(st); err == nil {
+				agent, binding = r.Agent, r.Binding
+			}
+		}
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if !s.offered(ctx, agent, binding, *p.Model, *p.Effort, inspect) {
+			return nil, denied
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	r, err := current(st)
+	if err != nil {
+		return nil, err
+	}
+	if p.Model != nil {
+		if r.Model != *p.Model {
+			r.Usage = nil
+		}
+		r.Model, r.Effort = *p.Model, *p.Effort
+	} else {
+		r.Mode = p.Mode
+	}
+	r.Revision++
+	if err := s.DB.Put("state", n, st); err != nil {
+		return nil, err
+	}
+	return r.summary, nil
+}
+
+// record applies one agent event to the stored run.
+func (r *run) record(ev agents.Event, at time.Time) {
+	switch ev.Kind {
+	case "usage":
+		r.Tokens = ev.TotalTokens
+		if ev.ContextUsed > 0 && ev.ContextUsed <= ev.ContextWindow {
+			r.Usage = &usage{ev.ContextWindow - ev.ContextUsed, ev.ContextWindow}
+		}
+	case "plan":
+		r.Plan = ev.Plan
+	case "message", "status", "delta":
+		if ev.Text == "" {
+			return
+		}
+		role := r.Agent
+		if ev.Kind == "status" {
+			role = "Status"
+		}
+		last := len(r.Messages) - 1
+		if ev.Kind == "delta" && last >= 0 && r.Messages[last].Role == role {
+			r.Messages[last].Text += ev.Text
+		} else {
+			r.Messages = append(r.Messages, message{Role: role, Text: ev.Text, Time: at})
+		}
+	}
+}
+
 func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 	defer s.jobs.Done()
 	defer t.cancel()
@@ -352,13 +509,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 			if !edit(func(entry *run) {
 				entry.Status = "Running"
 				entry.Questions = nil
-				for _, q := range questions {
-					title := q.Title
-					if consent {
-						title = strings.SplitN(q.Title, "\n", 2)[0]
-					}
-					entry.Messages = append(entry.Messages, message{"You", title + "\n" + reply[q.ID]})
-				}
+				entry.Messages = append(entry.Messages, answered(entry.Agent, questions, reply, consent, time.Now().UTC())...)
 			}) {
 				return nil, stale
 			}
@@ -393,27 +544,12 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 					return
 				}
 				edit(func(entry *run) {
-					switch ev.Kind {
-					case "session":
+					if ev.Kind == "session" {
 						t.personal.bind(ctx, ev.Recipient, ev.Current)
 						entry.Session = ev.Session
-					case "usage":
-						entry.Tokens = ev.TotalTokens
-					case "message", "status", "delta":
-						if ev.Text == "" {
-							return
-						}
-						role := entry.Agent
-						if ev.Kind == "status" {
-							role = "Status"
-						}
-						last := len(entry.Messages) - 1
-						if ev.Kind == "delta" && last >= 0 && entry.Messages[last].Role == role {
-							entry.Messages[last].Text += ev.Text
-						} else {
-							entry.Messages = append(entry.Messages, message{role, ev.Text})
-						}
+						return
 					}
+					entry.record(ev, time.Now().UTC())
 				})
 			})
 		}
@@ -436,7 +572,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				entry.Status = "Stopped"
 			case err != nil:
 				entry.Status = "Failed"
-				entry.Messages = append(entry.Messages, message{"Status", "The turn failed. Check the AI app and its sign-in before resuming."})
+				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: time.Now().UTC()})
 			default:
 				entry.Status = "In review"
 			}
@@ -673,8 +809,8 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (string, stri
 	}
 	text := r.Queued[0].Text
 	r.Queued = r.Queued[1:]
-	r.Messages = append(r.Messages, message{"You", text})
 	r.Updated = time.Now().UTC()
+	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
 	r.Revision++
 	if s.DB.Put("state", n, st) != nil {
 		return "", "", false
