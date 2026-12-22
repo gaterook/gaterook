@@ -118,7 +118,7 @@ describe('RunSubagents', () => {
     ]);
     expect(get('#subagent-0').textContent).toContain('callers');
     expect(get('#subagent-1').textContent.trim()).toBe(
-      'Codex didn’t report this subagent’s own steps.',
+      'The app didn’t report this subagent’s own steps.',
     );
     first.click();
     await fixture.whenStable();
@@ -173,6 +173,39 @@ describe('RunSubagents', () => {
     // Its state is said once.
     await set([helper('a'), helper('b', { state: 'stopped' })], { revision: 9 });
     expect(announce).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the focus near when the run ends before the stopped one is reported', async () => {
+    const { get, set } = await show([helper('a'), helper('b')]);
+    get('[data-stop="b"]').focus();
+    get('[data-stop="b"]').click();
+    await set([helper('a'), helper('b')], { status: 'Ready for review' });
+    expect(document.activeElement).toBe(get('#subagent-1-row'));
+    announce.mockClear();
+    await set([helper('a', { state: 'finished' }), helper('b', { state: 'stopped' })], {
+      status: 'Ready for review',
+    });
+    expect(document.activeElement).toBe(get('[aria-controls="ended-subagents"]'));
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it('doesn’t say that an ended run goes on', async () => {
+    const { get, set } = await show([helper('a')]);
+    get('[data-stop]').click();
+    announce.mockClear();
+    await set([helper('a', { state: 'stopped' })], { status: 'Ready for review' });
+    expect(announce.mock.calls).toEqual([['Subagent a stopped.']]);
+  });
+
+  it('keeps the focus near when a row moves to the finished ones', async () => {
+    const { get, set } = await show([helper('a'), helper('b'), helper('c')]);
+    get('#subagent-0-row').focus();
+    await set([helper('a', { state: 'finished' }), helper('b'), helper('c')]);
+    expect(document.activeElement).toBe(get('[aria-controls="ended-subagents"]'));
+    get('[aria-controls="ended-subagents"]').click();
+    get('#subagent-1-row').focus();
+    await set([helper('a', { state: 'finished' }), helper('b', { state: 'failed' }), helper('c')]);
+    expect(document.activeElement).toBe(get('#ended-subagents #subagent-1-row'));
   });
 
   it('leaves the focus where the person has moved it', async () => {

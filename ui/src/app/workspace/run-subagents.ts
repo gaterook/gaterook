@@ -134,13 +134,26 @@ export class RunSubagents {
     if (over ? waiting.size : gone.length)
       this.release(over ? [...waiting] : gone.map((a) => a.id));
     const stopped = gone.find((a) => a.state === 'stopped');
-    if (!stopped) return;
-    this.announcer.announce(`${stopped.title} stopped. ${this.agent()} goes on without it.`);
-    // The pressed button goes away with its row.
-    const pressed = document.activeElement?.closest<HTMLElement>('[data-stop]');
-    if (!pressed || pressed.dataset['stop'] !== stopped.id || !this.host.contains(pressed)) return;
+    if (stopped)
+      this.announcer.announce(
+        `${stopped.title} stopped.${this.active() ? ` ${this.agent()} goes on without it.` : ''}`,
+      );
+    this.keepFocus();
+  }
+  /** What has the focus goes away when its row moves to the finished ones or can’t be stopped any more. */
+  private keepFocus() {
+    const at = document.activeElement;
+    if (!at || !this.host.contains(at)) return;
+    const row = at.closest('.studio-subagents > li')?.querySelector('.studio-file')?.id;
+    if (!row) return;
     afterNextRender(
-      () => this.host.querySelector<HTMLElement>('[aria-controls="ended-subagents"]')?.focus(),
+      () => {
+        if (at.isConnected) return;
+        const next =
+          this.host.querySelector<HTMLElement>('#' + row) ??
+          this.host.querySelector<HTMLElement>('[aria-controls="ended-subagents"]');
+        next?.focus();
+      },
       { injector: this.injector },
     );
   }
