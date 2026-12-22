@@ -35,7 +35,7 @@ func claudeLocate(ctx context.Context, path string) error {
 	if runtime.GOOS != "darwin" || !filepath.IsAbs(path) {
 		return unavailable
 	}
-	if filepath.Base(path) == "Claude.app" && verifyApp(ctx, path, claudeBundle, anthropicTeam) {
+	if filepath.Base(path) == "Claude.app" && isApp(ctx, path, claudeBundle) {
 		locations.Store(claudeID, path)
 		return nil
 	}
@@ -47,11 +47,10 @@ func claudeLocate(ctx context.Context, path string) error {
 }
 
 func claudeLaunchDesktop(ctx context.Context) error {
-	return launchApp(ctx, claudePath(), claudeBundle, anthropicTeam)
+	return launchApp(ctx, claudePath(), claudeBundle)
 }
 
-// The application and the compatible CLI have different signing identifiers.
-// A verified Desktop bundle never vouches for an arbitrary program on PATH.
+// The Desktop application never vouches for a program on PATH.
 func verifiedClaudeCLI(ctx context.Context, path string) bool {
 	st, err := os.Lstat(path)
 	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 && st.Mode().Perm()&0022 == 0 && verifiedCode(ctx, path, "com.anthropic.claude-code", anthropicTeam)
@@ -142,6 +141,28 @@ func (i claudeIdentity) valid(dir string, now time.Time) bool {
 }
 func (i claudeIdentity) key() string { return "Claude Code\x00" + i.Email + "\x00" + i.OrgID }
 
+// state covers all that the CLI answers from about its account. In the sandbox
+// it has no Keychain, so that is two files of the profile. There is no state
+// without both of them, with other configuration or once the login has ended.
+func (i claudeIdentity) state(dir string) string {
+	if claudeProfile(dir) != nil || !i.valid(dir, time.Now()) {
+		return ""
+	}
+	return fileStates(filepath.Join(dir, ".claude.json"), filepath.Join(dir, ".credentials.json"))
+}
+
+// current reports whether the profile still has this account. The CLI is asked
+// each time the state is another one, and callers at the same time share that.
+func (i claudeIdentity) current(ctx context.Context, exe, dir string) func() bool {
+	asked := shared(func() bool {
+		other, err := claudeStatus(ctx, exe, dir)
+		return err == nil && other.key() == i.key()
+	})
+	return func() bool {
+		return unchanged(ctx, dir+"\x00"+i.key(), func() string { return i.state(dir) }, asked)
+	}
+}
+
 func claudeStatus(ctx context.Context, exe, dir string) (claudeIdentity, error) {
 	var account claudeIdentity
 	if !verifiedClaudeCLI(ctx, exe) || claudeProfile(dir) != nil {
@@ -173,12 +194,12 @@ func claudeStatus(ctx context.Context, exe, dir string) (claudeIdentity, error) 
 }
 
 func claudeDiscover(ctx context.Context, dir string, cache CachedModels) App {
-	app := App{ID: claudeID, Name: "Claude Desktop", Runner: "Claude Code", Installed: existing(claudePath()), Reason: "Install the signed Claude Desktop application and scan again."}
+	app := App{ID: claudeID, Name: "Claude Desktop", Runner: "Claude Code", Installed: existing(claudePath()), Reason: "Install the Claude Desktop application and scan again."}
 	if !app.Installed {
 		return app
 	}
-	if !verifyApp(ctx, claudePath(), claudeBundle, anthropicTeam) {
-		app.Reason = "Claude Desktop could not be verified."
+	if !isApp(ctx, claudePath(), claudeBundle) {
+		app.Reason = "GateRook could not recognize Claude Desktop. Install it again and scan again."
 		return app
 	}
 	app.Desktop = true
@@ -241,7 +262,7 @@ func claudeDiscover(ctx context.Context, dir string, cache CachedModels) App {
 // Only native approval of the named runner may reach this browser sign-in.
 // Claude Code owns the login and its profile-scoped Keychain entry.
 func claudeSignIn(ctx context.Context, dir string) error {
-	if !verifyApp(ctx, claudePath(), claudeBundle, anthropicTeam) || claudeProfile(dir) != nil {
+	if !isApp(ctx, claudePath(), claudeBundle) || claudeProfile(dir) != nil {
 		return unavailable
 	}
 	exe, err := claudeBinary(ctx)

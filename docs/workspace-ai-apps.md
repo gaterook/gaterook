@@ -13,14 +13,18 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 | Workspace selection | Managed runner | Checks before use |
 | --- | --- | --- |
 | Codex | Codex app-server 0.173.0 | Signed executable, private profile, provider account and model list |
-| Claude Desktop | Explicitly selected Claude Code CLI | Separate signed app and CLI, first-party account and matching stream identity |
-| Cursor | Cursor Agent CLI 2026.12.15-99da7c2 on Apple Silicon | Verified Cursor app, signed Node interpreter and pinned contents of the official CLI package |
-| Antigravity | Antigravity CLI 1.5.25 | Verified Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
-| GitHub Copilot | GitHub Copilot CLI 1.0.129 | Verified GitHub Copilot app and CLI, signed-in GitHub.com account reported by the runner |
+| Claude Desktop | Explicitly selected Claude Code CLI | Claude Desktop app, signed CLI, first-party account and matching stream identity |
+| Cursor | Cursor Agent CLI 2026.12.15-99da7c2 on Apple Silicon | Cursor app, signed Node interpreter and pinned contents of the official CLI package |
+| Antigravity | Antigravity CLI 1.5.25 | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
+| GitHub Copilot | GitHub Copilot CLI 1.0.129 | GitHub Copilot app, signed CLI, signed-in GitHub.com account reported by the runner |
 
 **CLI not found** means the desktop application is present but its command line runner could not be located. **Check CLI** means the runner or its protocol could not be verified. **Sign in** indicates that the runner needs an account. **Connected** requires a matching verified account.
 
-Use **Locate** to select an installed application or compatible runner. A matching filename alone cannot establish trust. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
+Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
+
+GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
+
+Before and after each tool call GateRook makes sure that the runner still has the same account. Claude Code answers this from the login files in its profile, so GateRook asks it again only when those files change or the login ends.
 
 If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
