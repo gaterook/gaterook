@@ -59,10 +59,12 @@ func TestSignedAppServer(t *testing.T) {
 		t.Error(e)
 	}
 }
+func allowed(context.Context, string, string, string) bool { return true }
+
 func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	root := temp(t)
 	other := temp(t)
-	req := Request{Profile: temp(t), Directories: []string{root}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{root}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
@@ -74,13 +76,13 @@ func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	}
 	for _, name := range []string{"../private", "escape/new", ".git/hooks/post-commit", ".env", "x\\y", ".ssh/config", "./file"} {
 		a, _ := json.Marshal(fields{"root": 0, "path": name, "text": "hello", "revision": "new"})
-		if _, err := dirs.invoke(ctx, Request{Mode: "auto"}, "workspace_write", a); err == nil {
+		if _, err := dirs.invoke(ctx, Request{Confirm: allowed}, "workspace_write", a); err == nil {
 			t.Fatal(name)
 		}
 	}
 	write := json.RawMessage(`{"root":0,"path":"hello","text":"hello","revision":"new"}`)
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e == nil {
-		t.Fatal("manual approval skipped")
+		t.Fatal("wrote without a decision")
 	}
 	req.Confirm = func(_ context.Context, title, before, after string) bool { return before == "" && after == "hello" }
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e != nil {
@@ -145,7 +147,7 @@ func TestDeniedCapabilities(t *testing.T) {
 			t.Fatal(h)
 		}
 	}
-	if err := Run(t.Context(), Request{Agent: "codex", Prompt: "hello", Mode: "bypass"}, func(Event) {}); !errors.Is(err, invalid) {
+	if err := Run(t.Context(), Request{Agent: "codex", Prompt: "hello", Effort: "bypass"}, func(Event) {}); !errors.Is(err, invalid) {
 		t.Fatal(err)
 	}
 	if err := Run(t.Context(), Request{Agent: "claude-desktop"}, func(Event) {}); !errors.Is(err, unavailable) {
@@ -155,7 +157,7 @@ func TestDeniedCapabilities(t *testing.T) {
 
 func TestRevisionAfterConsent(t *testing.T) {
 	root := temp(t)
-	req := Request{Profile: temp(t), Directories: []string{root}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{root}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
@@ -228,7 +230,7 @@ func TestPersonalToolsAndAccountChange(t *testing.T) {
 	}
 }
 func TestRevocationDuringManualFileApproval(t *testing.T) {
-	req := Request{Profile: temp(t), Directories: []string{temp(t), temp(t)}, Mode: "manual"}
+	req := Request{Profile: temp(t), Directories: []string{temp(t), temp(t)}}
 	dirs, e := openRoots(req)
 	if e != nil {
 		t.Fatal(e)
@@ -381,7 +383,7 @@ func TestToolsReportFinishedWorkWithoutItsContents(t *testing.T) {
 	}
 	defer root.Close()
 	var done []Step
-	req := Request{Mode: "manual", Services: echo{}, did: func(s Step) { done = append(done, s) }}
+	req := Request{Services: echo{}, did: func(s Step) { done = append(done, s) }}
 	call := func(tool, args string) {
 		invokeTool(t.Context(), req, roots{root}, tool, json.RawMessage(args))
 	}

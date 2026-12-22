@@ -751,7 +751,7 @@ func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
 	}
 }
 
-func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
+func TestRunSettingsNeedTheAccountOfTheRun(t *testing.T) {
 	s := runWorkspace(t)
 	ctx := t.Context()
 	st, n, err := s.read()
@@ -759,7 +759,7 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Runs = []run{
-		{summary: summary{ID: "run", Agent: "codex", Revision: 3, Status: "In review", Mode: "manual", Model: "one", Effort: "low", Usage: &usage{ContextLeft: 10, ContextSize: 20}}, Binding: "profile"},
+		{summary: summary{ID: "run", Agent: "codex", Revision: 3, Status: "In review", Mode: "manual", Model: "one", Effort: "low", Usage: &usage{ContextLeft: 10, ContextSize: 20}}, Binding: "profile", Since: 3},
 		{summary: summary{ID: "merged", Agent: "codex", Revision: 1, Status: "Merged", Mode: "manual"}, Binding: "profile"},
 		{summary: summary{ID: "foreign", Agent: "codex", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "another profile"},
 		{summary: summary{ID: "offline", Agent: "cursor", Revision: 1, Status: "In review", Mode: "manual"}, Binding: "profile"},
@@ -772,6 +772,7 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 	app.Models = []string{"one", "two"}
 	app.Efforts = []string{"low", "high"}
 	app.ModelEfforts = map[string][]string{"two": {"high"}}
+	app.FastModels, app.UltraModels = []string{"two"}, []string{"one"}
 	probes := 0
 	set := func(input string) (any, error) {
 		return s.configure(ctx, []byte(input), func(context.Context, string, ...string) agents.App {
@@ -787,12 +788,19 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		`{"id":"run","revision":3,"mode":"auto","model":"two","effort":"high"}`,
 		`{"id":"run","revision":3,"model":"two"}`,
 		`{"id":"run","revision":3,"agent":"cursor","mode":"auto"}`,
+		`{"id":"run","revision":3,"mode":"auto","fast":true}`,
+		`{"id":"run","revision":3,"agent":"codex"}`,
 		`{"id":"run","revision":2,"mode":"auto"}`,
+		`{"id":"run","revision":4,"mode":"auto"}`,
 		`{"id":"missing","revision":3,"mode":"auto"}`,
 		`{"id":"foreign","revision":1,"mode":"auto"}`,
 		`{"id":"offline","revision":1,"mode":"auto"}`,
 		`{"id":"run","revision":3,"model":"three","effort":""}`,
 		`{"id":"run","revision":3,"model":"two","effort":"low"}`,
+		`{"id":"run","revision":3,"model":"one","effort":"low","fast":true}`,
+		`{"id":"run","revision":3,"model":"two","effort":"high","ultra":true}`,
+		`{"id":"run","revision":3,"agent":"cursor","model":"","effort":""}`,
+		`{"id":"run","revision":3,"agent":"nothing","model":"","effort":""}`,
 	} {
 		if _, err := set(input); err == nil {
 			t.Fatal("accepted", input)
@@ -801,27 +809,131 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 	if _, err := set(`{"id":"merged","revision":1,"mode":"auto"}`); err != nil {
 		t.Fatal("the next message of a merged run cannot change", err)
 	}
-	s.turns["run"] = &turn{}
-	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, busy) {
-		t.Fatal("changed a running turn", err)
-	}
-	delete(s.turns, "run")
 	before := probes
 	result, err := set(`{"id":"run","revision":3,"mode":"auto"}`)
 	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "one" || r.Effort != "low" || r.Revision != 4 || r.Usage == nil || probes != before {
 		t.Fatal(result, err)
 	}
-	result, err = set(`{"id":"run","revision":4,"model":"two","effort":"high"}`)
-	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || r.Revision != 5 || r.Usage != nil {
+	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, stale) {
+		t.Fatal("repeated an old command", err)
+	}
+	result, err = set(`{"id":"run","revision":4,"model":"two","effort":"high","fast":true}`)
+	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || !r.Fast || r.Ultra || r.Revision != 5 || r.Usage != nil {
 		t.Fatal("kept the context of another model", result, err)
 	}
 	// An empty choice returns the run to the app's defaults.
-	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(summary).Model != "" || result.(summary).Effort != "" {
+	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(summary).Model != "" || result.(summary).Effort != "" || result.(summary).Fast {
 		t.Fatal(result, err)
 	}
 	app.Binding = "another profile"
 	if _, err := set(`{"id":"run","revision":6,"model":"one","effort":""}`); !errors.Is(err, denied) {
 		t.Fatal("used the catalog of another account", err)
+	}
+
+	// A catalog that the account reported lately answers without another check of the app.
+	app.Binding, app.ModelsCheckedAt = "profile", time.Now().UnixMilli()
+	s.rememberModels(app)
+	before = probes
+	if _, err := set(`{"id":"run","revision":6,"model":"two","effort":"high"}`); err != nil || probes != before {
+		t.Fatal("checked the app again", probes-before, err)
+	}
+	if _, err := set(`{"id":"run","revision":7,"model":"three","effort":""}`); !errors.Is(err, denied) || probes != before+1 {
+		t.Fatal("a model outside the catalog", probes-before, err)
+	}
+	if _, err := set(`{"id":"run","revision":7,"model":"one","effort":"","fast":true}`); !errors.Is(err, denied) || probes != before+2 {
+		t.Fatal("a mode outside the catalog", probes-before, err)
+	}
+	entry := s.models.catalogs["codex"]
+	entry.ModelsCheckedAt -= time.Hour.Milliseconds()
+	s.models.catalogs["codex"] = entry
+	if _, err := set(`{"id":"run","revision":7,"model":"one","effort":""}`); err != nil || probes != before+3 {
+		t.Fatal("used an old catalog", probes-before, err)
+	}
+	s.publishing = map[string]bool{"run": true}
+	if _, err := set(`{"id":"run","revision":8,"model":"two","effort":""}`); !errors.Is(err, busy) {
+		t.Fatal("changed a run that is being published", err)
+	}
+	s.publishing = nil
+	st, n, err = s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Connected["codex"] = false
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	s.turns["run"] = &turn{}
+	if _, err := set(`{"id":"run","revision":8,"model":"two","effort":""}`); !errors.Is(err, denied) {
+		t.Fatal("changed a run of a disconnected app", err)
+	}
+}
+
+// The turn in progress keeps its model. The messages after it go out with the
+// one picked meanwhile, whose context is unknown until it reports.
+func TestPickedModelWaitsForTheNextTurn(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Revision: 7, Status: "Running", Mode: "manual", Model: "one", Effort: "low"}, Binding: "profile"}}
+	st.Connected["codex"], st.Bindings["codex"] = true, "profile"
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() run {
+		t.Helper()
+		st, _, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Runs[0]
+	}
+	set := func(input string) error {
+		_, err := s.configure(ctx, []byte(input), func(context.Context, string, ...string) agents.App {
+			app := agents.App{ID: "codex", Ready: true, Binding: "profile"}
+			app.Models, app.Efforts, app.UltraModels = []string{"one", "two"}, []string{"low", "high"}, []string{"two"}
+			return app
+		})
+		return err
+	}
+	job := &turn{cancel: func() {}}
+	s.turns["run"] = job
+	var sent []agents.Request
+	s.jobs.Add(1)
+	s.work(ctx, st.Runs[0], job, "First", func(_ context.Context, req agents.Request, emit func(agents.Event)) error {
+		sent = append(sent, req)
+		reading := agents.Event{Kind: "usage", TotalTokens: 10, ContextUsed: 10, ContextWindow: 100}
+		emit(agents.Event{Kind: "session", Session: "opaque"})
+		emit(reading)
+		if stored().Usage == nil {
+			t.Error("no context of the model in use")
+		}
+		if len(sent) > 1 {
+			return nil
+		}
+		// The page shows the run as it was some events ago.
+		if err := set(`{"id":"run","revision":7,"model":"two","effort":"high","ultra":true}`); err != nil {
+			t.Error(err)
+		}
+		emit(reading)
+		if r := stored(); r.Model != "two" || r.Effort != "high" || !r.Ultra || r.Status != "Running" || r.Usage != nil {
+			t.Error("the context of another model", r.summary)
+		}
+		if _, err := s.queue(command{ID: "run", Revision: stored().Revision, Text: "Next", Queue: true}); err != nil {
+			t.Error(err)
+		}
+		return nil
+	})
+	if len(sent) != 2 || sent[0].Prompt != "First" || sent[0].Model != "one" || sent[0].Effort != "low" || sent[0].Ultra {
+		t.Fatal(sent)
+	}
+	if next := sent[1]; next.Prompt != "Next" || next.Session != "opaque" || next.Model != "two" || next.Effort != "high" || !next.Ultra || next.Fast {
+		t.Fatal("the next message", next)
+	}
+	if s.turns["run"] != nil || stored().Status == "Running" {
+		t.Fatal("the run goes on", stored().summary)
 	}
 }
 
@@ -868,8 +980,8 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 	if _, err := s.queue(command{ID: "run", Revision: revision, Text: "late", Queue: true}); err == nil {
 		t.Fatal("late queue admission")
 	}
-	if prompt, session, ok := s.advance(t.Context(), "run", turn); !ok || prompt != "edited" || session != "opaque" || turn.finishing {
-		t.Fatal("dispatch", prompt, session, ok)
+	if next, prompt := s.advance(t.Context(), "run", turn); next == nil || prompt != "edited" || next.Session != "opaque" || turn.finishing {
+		t.Fatal("dispatch", next, prompt)
 	}
 	st, n, err = s.read()
 	if err != nil || len(st.Drafts) != 0 || len(st.Runs[0].Messages) != 1 || len(st.Runs[0].Queued) != 1 || st.Runs[0].Queued[0] != first {
@@ -879,7 +991,7 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 	if err := s.DB.Put("state", n, st); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := s.advance(t.Context(), "run", turn); ok {
+	if next, _ := s.advance(t.Context(), "run", turn); next != nil {
 		t.Fatal("dispatch after disconnect")
 	}
 	if err := s.Recover(); err != nil {

@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
 import { rendererMethods } from '../src/workspace/renderer-methods.ts';
-import { confirmMerge, confirmNewPull, confirmPull, type KnownRun } from '../src/workspace/review-actions.ts';
+import {
+  confirmMerge,
+  confirmNewPull,
+  confirmPull,
+  confirmSettings,
+  type KnownRun,
+} from '../src/workspace/review-actions.ts';
 
 const run: KnownRun = {
   id: 'run-1',
@@ -41,6 +47,47 @@ const known = new Map([[run.id, run]]);
 test('the page can ask for the pull request of a run', () => {
   for (const method of ['pull.read', 'pull.merge', 'pull.draft'] as const)
     assert(rendererMethods.includes(method));
+});
+
+test('only automatic edits of a known run need consent, and no spelling goes around it', async () => {
+  const direct = { ...run, id: 'run-2', checkouts: [{ ...run.checkouts![0]!, direct: true }] };
+  const runs = new Map([
+    [run.id, run],
+    [direct.id, direct],
+  ]);
+  const { dialogs, confirm } = setup();
+  await confirmSettings(
+    confirm,
+    { id: 'run-1', agent: 'cursor', model: '', effort: '', fast: true, ultra: false },
+    runs,
+  );
+  await confirmSettings(confirm, { id: 'run-1', revision: 3, mode: 'manual' }, runs);
+  assert.equal(dialogs.length, 0);
+  await confirmSettings(confirm, { id: 'run-1', revision: 3, mode: 'auto' }, runs);
+  await confirmSettings(confirm, { id: 'run-2', revision: 3, mode: 'auto' }, runs);
+  assert.equal(dialogs[0]!.message, 'Allow automatic text edits for this run?');
+  assert.doesNotMatch(dialogs[0]!.detail!, /Original folder/);
+  assert.match(
+    dialogs[1]!.detail!,
+    /\nOriginal folder: "orders-service" · "main"\nFrom now on the agent can edit text/,
+  );
+  assert.deepEqual(
+    [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
+    [['Cancel', 'Allow edits'], 0, 0],
+  );
+  await assert.rejects(confirmSettings(setup(0).confirm, { id: 'run-1', mode: 'auto' }, runs), /CANCELLED/);
+  for (const input of [
+    { id: 'run-3', mode: 'auto' },
+    { id: 'run-1', Mode: 'auto' },
+    { id: 'run-1', mode: 'manual', MODE: 'auto' },
+    { id: 'run-1', mode: 'Auto' },
+    { id: 'run-1', mode: 'bypass' },
+    { id: 'run-1', mode: ['auto'] },
+  ]) {
+    const asked = setup();
+    await assert.rejects(confirmSettings(asked.confirm, input, runs), /INVALID_INPUT/);
+    assert.equal(asked.dialogs.length, 0);
+  }
 });
 
 test('a local merge names the branch, the repository and the run, with Cancel as the default', async () => {

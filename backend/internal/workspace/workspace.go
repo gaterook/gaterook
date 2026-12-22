@@ -66,6 +66,8 @@ type draft struct {
 	Agent    string `json:"agent"`
 	Model    string `json:"model"`
 	Effort   string `json:"effort"`
+	Fast     bool   `json:"fast,omitempty"`
+	Ultra    bool   `json:"ultra,omitempty"`
 	Mode     string `json:"mode"`
 	Revision int64  `json:"revision"`
 }
@@ -104,6 +106,7 @@ func (s *Service) Recover() error {
 		if r.Status == "Running" || r.Status == "Needs you" {
 			r.Status = "Interrupted"
 			r.Questions = nil
+			r.change()
 			r.Revision++
 			dirty = true
 		}
@@ -157,7 +160,8 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 	for _, r := range st.Runs {
 		t := turns[r.ID]
 		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
-		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
+		answers, binding := r.next()
+		mismatch := st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent]
 		list = append(list, liveSummary{summary: r.summary, AppAccessRequested: requested, AccountMismatch: mismatch})
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
@@ -378,6 +382,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.control(ctx, m, b)
 	case "run.configure":
 		return s.configure(ctx, b, agents.InspectApp)
+	case "run.subagent.stop":
+		return s.stopSubagent(b)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
 		return s.review(ctx, m, b)
 	case "context.pick":
@@ -409,7 +415,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if m == "chat.link" {
 			r := st.find(p.ID)
-			if r == nil || r.Revision != p.Revision || r.Ticket != "" || r.Linked != "" {
+			if r == nil || !r.heard(p.Revision) || r.Ticket != "" || r.Linked != "" {
 				return nil, stale
 			}
 			r.Linked = p.Ticket
@@ -560,7 +566,15 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		return map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}, nil
+		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}
+		if len(r.Subagents) > 0 {
+			view["subagents"], view["stoppable"] = r.Subagents, s.halt(r.ID) != nil
+			// They never crowd out the conversation.
+			if data, err := json.Marshal(view); err != nil || len(data) > ipc.MaxReplyBytes-256 {
+				delete(view, "subagents")
+			}
+		}
+		return view, nil
 	case "draft.save":
 		var p struct {
 			ID    string

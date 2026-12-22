@@ -74,6 +74,7 @@
   "run.send": "write",
   "run.start": "write",
   "run.stop": "write",
+  "run.subagent.stop": "write",
   "services.refresh": "read",
   "services.status": "read",
   "workspace.snapshot": "read",

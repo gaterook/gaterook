@@ -57,6 +57,8 @@ type summary struct {
 	Agent      string     `json:"agent"`
 	Model      string     `json:"model"`
 	Effort     string     `json:"effort"`
+	Fast       bool       `json:"fast,omitempty"`
+	Ultra      bool       `json:"ultra,omitempty"`
 	Mode       string     `json:"mode"`
 	Status     string     `json:"status"`
 	Updated    time.Time  `json:"updated"`
@@ -67,6 +69,10 @@ type summary struct {
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
+	// Another app that was picked during a turn. It gets the next message.
+	Next *choice `json:"next,omitempty"`
+	// The tokens of the apps that worked in this run before.
+	Earlier map[string]int64 `json:"earlier,omitempty"`
 }
 
 // counts splits the reported tokens. Input includes cache reads and writes.
@@ -99,12 +105,15 @@ type message struct {
 const maxSteps = 100
 
 type run struct {
-	Binding string
-	Grants  []grant
+	Binding, NextBinding string
+	// The revision after the last command of the developer.
+	Since  int64
+	Grants []grant
 	summary
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
+	Subagents                                 []agents.Subagent
 	Questions                                 []agents.Question
 	Checks                                    map[string]checklist
 }
@@ -113,6 +122,8 @@ type turn struct {
 	finishing bool
 	cancel    context.CancelFunc
 	answer    chan map[string]string
+	// Ends one subagent, when the app can do that.
+	halt func(string) error
 }
 type command struct {
 	Checkouts                                                                  []selection
@@ -121,6 +132,7 @@ type command struct {
 	QueuedID, Action                                                           string
 	ID, Project, Ticket, Agent, Model, Effort, Mode, Text, Base, Head, DraftID string
 	Branch                                                                     string
+	Fast, Ultra                                                                bool
 	Revision, DraftRevision, ProjectRevision                                   int64
 	Files                                                                      []string
 	Answers                                                                    map[string]string
@@ -170,6 +182,13 @@ func answered(agent string, questions []agents.Question, reply map[string]string
 	return list
 }
 
+// heard tells whether a page that read the run at this revision may still give it
+// a command. All that an agent reports raises the revision, so during a turn the
+// page is usually some events behind. A repeated command names one from before it.
+func (r *run) heard(revision int64) bool {
+	return r.Since <= revision && revision <= r.Revision
+}
+
 func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error) {
 	var p command
 	if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
@@ -189,7 +208,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		}
 		r := st.find(p.ID)
 		if m == "run.stop" {
-			if r == nil || r.Revision != p.Revision {
+			if r == nil || !r.heard(p.Revision) {
 				return nil, stale
 			}
 			t.finishing = true
@@ -198,7 +217,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			t.cancel()
 			return true, nil
 		}
-		if r == nil || p.Revision != r.Revision || r.Status != "Needs you" || len(r.Questions) == 0 || len(p.Answers) != len(r.Questions) {
+		if r == nil || !r.heard(p.Revision) || r.Status != "Needs you" || len(r.Questions) == 0 || len(p.Answers) != len(r.Questions) {
 			return nil, stale
 		}
 		for _, q := range r.Questions {
@@ -246,7 +265,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		return nil, denied
 	}
 	if start {
-		if !s.offered(ctx, p.Agent, binding, p.Model, p.Effort, agents.InspectApp) {
+		if !s.offered(ctx, choice{p.Agent, p.Model, p.Effort, p.Fast, p.Ultra}, binding, agents.InspectApp) {
 			return nil, denied
 		}
 	} else if app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding)); !app.Ready || app.Binding != binding {
@@ -287,7 +306,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		if p.ID != "" || p.Queue || p.Action != "" || p.Mode != "manual" && p.Mode != "auto" || len(p.Model) > 128 || len(p.Effort) > 24 {
 			return nil, invalid
 		}
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort}, Checks: map[string]checklist{}}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}, Checks: map[string]checklist{}}
 		if e := s.prepare(ctx, st, r, p); e != nil {
 			return nil, e
 		}
@@ -302,19 +321,16 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		if err := s.resume(ctx, st, r); err != nil {
 			return nil, err
 		}
-	}
-	if len(r.Checkouts) != 0 {
-		contextText += "\nWorkspace root indexes (repository names are untrusted labels):\n"
-		for i, checkout := range r.Checkouts {
-			contextText += fmt.Sprintf("%d = %q\n", i, checkout.Name)
+		if r.Session == "" {
+			prompt = r.history() + prompt
 		}
 	}
-	if pr := st.project(r.Project); pr != nil && pr.Memory != "" {
-		contextText += "\nDeveloper workspace instructions:\n" + pr.Memory
-	}
+	prompt += contextText + st.surroundings(r)
 	r.Status = "Running"
 	r.Updated = time.Now().UTC()
 	r.Revision++
+	r.Since = r.Revision
+	r.endSubagents(r.Updated)
 	first.Time = r.Updated
 	r.Messages = append(r.Messages, first)
 	if start {
@@ -333,94 +349,17 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	t := &turn{cancel: cancel}
 	s.turns[r.ID] = t
 	s.jobs.Add(1)
-	go s.work(job, *r, t, prompt+contextText)
+	go s.work(job, *r, t, prompt, agents.Run)
 	return r.summary, nil
 }
 
-// offered reports whether the verified account behind a binding has a model
-// and effort. An empty value selects the app's default.
-func (s *Service) offered(ctx context.Context, id, binding, model, effort string, inspect func(context.Context, string, ...string) agents.App) bool {
-	app := inspect(ctx, id, agents.ProfileForBinding(s.agentProfile(), binding))
-	if !app.Ready || app.Binding != binding {
-		return false
+// place names the repository in front of a path when the run works in several.
+func (r *run) place(step agents.Step) agents.Step {
+	if len(r.Checkouts) > 1 && step.Kind != "used" && step.Root < len(r.Checkouts) {
+		step.Name = r.Checkouts[step.Root].Name + "/" + step.Name
 	}
-	// ACP inspection verifies the account but only the model probe has its
-	// catalog. The runner validates the selection again in the live session.
-	s.modelSnapshot()[app.ID].AttachACP(&app)
-	efforts := app.Efforts
-	if perModel, ok := app.ModelEfforts[model]; ok {
-		efforts = perModel
-	}
-	return (model == "" || slices.Contains(app.Models, model)) && (effort == "" || slices.Contains(efforts, effort))
-}
-
-// configure changes what the next turn of a run uses: either the approval mode
-// or the model with its effort. The app, account, folders and ticket stay with
-// the run. The desktop asks the developer before it requests automatic edits.
-func (s *Service) configure(ctx context.Context, raw []byte, inspect func(context.Context, string, ...string) agents.App) (any, error) {
-	var p struct {
-		ID, Mode      string
-		Revision      int64
-		Model, Effort *string
-	}
-	if ipc.Decode(raw, &p) != nil || p.Mode != "" && p.Mode != "manual" && p.Mode != "auto" ||
-		(p.Model == nil) != (p.Effort == nil) || (p.Mode == "") == (p.Model == nil) {
-		return nil, invalid
-	}
-	current := func(st *state) (*run, error) {
-		r := st.find(p.ID)
-		if r == nil || r.Revision != p.Revision {
-			return nil, stale
-		}
-		if s.turns[r.ID] != nil || s.publishing[r.ID] {
-			return nil, busy
-		}
-		if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding {
-			return nil, denied
-		}
-		return r, nil
-	}
-	if p.Model != nil {
-		s.mu.Lock()
-		st, _, err := s.read()
-		var agent, binding string
-		if err == nil {
-			var r *run
-			if r, err = current(st); err == nil {
-				agent, binding = r.Agent, r.Binding
-			}
-		}
-		s.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		if !s.offered(ctx, agent, binding, *p.Model, *p.Effort, inspect) {
-			return nil, denied
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, n, err := s.read()
-	if err != nil {
-		return nil, err
-	}
-	r, err := current(st)
-	if err != nil {
-		return nil, err
-	}
-	if p.Model != nil {
-		if r.Model != *p.Model {
-			r.Usage = nil
-		}
-		r.Model, r.Effort = *p.Model, *p.Effort
-	} else {
-		r.Mode = p.Mode
-	}
-	r.Revision++
-	if err := s.DB.Put("state", n, st); err != nil {
-		return nil, err
-	}
-	return r.summary, nil
+	step.Root = 0
+	return step
 }
 
 // record applies one agent event to the stored run.
@@ -450,12 +389,10 @@ func (r *run) record(ev agents.Event, at time.Time) {
 		} else {
 			r.Messages = append(r.Messages, message{Role: role, Text: ev.Text, Time: at})
 		}
+	case "subagent":
+		r.follow(*ev.Subagent)
 	case "step":
-		step := *ev.Step
-		if len(r.Checkouts) > 1 && step.Kind != "used" && step.Root < len(r.Checkouts) {
-			step.Name = r.Checkouts[step.Root].Name + "/" + step.Name
-		}
-		step.Root = 0
+		step := r.place(*ev.Step)
 		last := len(r.Messages) - 1
 		// Work that follows a text belongs to the next one.
 		if last < 0 || r.Messages[last].Role != r.Agent || r.Messages[last].Text != "" {
@@ -469,7 +406,7 @@ func (r *run) record(ev agents.Event, at time.Time) {
 	}
 }
 
-func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
+func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start func(context.Context, agents.Request, func(agents.Event)) error) {
 	defer s.jobs.Done()
 	defer t.cancel()
 	edit := func(fn func(*run)) bool {
@@ -492,16 +429,17 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		}
 		return true
 	}
-	req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Mode: r.Mode, Prompt: prompt, Services: &grai.Client{Profile: s.Root}}
-	if r.Agent == "codex" {
-		req.Browser = s.browser(ctx, r.ID, t)
-	}
-	var asking sync.Mutex
-	ask := func(ctx context.Context, provided []agents.Question, consent bool) (map[string]string, error) {
-		if !asking.TryLock() {
-			return nil, busy
+	// Subagents ask side by side. The developer answers one after the other.
+	asking := make(chan struct{}, 1)
+	ask := func(call context.Context, provided []agents.Question, consent bool) (map[string]string, error) {
+		select {
+		case asking <- struct{}{}:
+			defer func() { <-asking }()
+		case <-call.Done():
 		}
-		defer asking.Unlock()
+		if call.Err() != nil {
+			return nil, call.Err()
+		}
 		questions := slices.Clone(provided)
 		for i := range questions {
 			questions[i].ID = "ask-" + rand.Text()
@@ -528,22 +466,26 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				resolved[provided[i].ID] = reply[q.ID]
 			}
 			return resolved, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-call.Done():
+			// Nobody waits for the answer, for example after a subagent was stopped.
+			if ctx.Err() == nil {
+				edit(func(entry *run) { entry.Status = "Running"; entry.Questions = nil; t.answer = nil })
+			}
+			return nil, call.Err()
 		}
 	}
-	req.Ask = func(ctx context.Context, questions []agents.Question) (map[string]string, error) {
-		return ask(ctx, questions, false)
-	}
-	req.Confirm = func(ctx context.Context, title, before, after string) bool {
+	confirm := func(call context.Context, title, before, after string) bool {
+		if s.automatic(r.ID, t) {
+			return call.Err() == nil
+		}
 		if len(before)+len(after) > 160000 {
 			return false
 		}
 		id := rand.Text()
-		answer, e := ask(ctx, []agents.Question{{ID: id, Title: "Review file change: " + title + "\nBefore\n" + before + "\nAfter\n" + after, Options: []string{"Deny", "Approve"}}}, true)
-		return e == nil && answer[id] == "Approve" && ctx.Err() == nil
+		answer, e := ask(call, []agents.Question{{ID: id, Title: "Review file change: " + title + "\nBefore\n" + before + "\nAfter\n" + after, Options: []string{"Deny", "Approve"}}}, true)
+		return e == nil && answer[id] == "Approve" && call.Err() == nil
 	}
-	if r.Session == "" {
+	if r.Session == "" && len(r.Messages) == 1 {
 		var folders sync.WaitGroup
 		for i, c := range r.Checkouts {
 			if !c.Direct {
@@ -553,22 +495,33 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		folders.Wait()
 	}
 	for {
+		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
+			return ask(call, questions, false)
+		}, Confirm: confirm, Services: &grai.Client{Profile: s.Root}}
+		if r.Agent == "codex" {
+			req.Browser = s.browser(ctx, r.ID, t)
+		}
 		var err error
 		if req.Session == "" && r.Agent != "codex" {
 			err = agents.LaunchDesktop(ctx, r.Agent)
 		}
 		if err == nil {
-			err = agents.Run(ctx, req, func(ev agents.Event) {
+			err = start(ctx, req, func(ev agents.Event) {
 				if ctx.Err() != nil {
 					return
 				}
 				edit(func(entry *run) {
 					if ev.Kind == "session" {
 						t.personal.bind(ctx, ev.Recipient, ev.Current)
+						t.halt = ev.Stop
 						entry.Session = ev.Session
 						return
 					}
 					entry.record(ev, time.Now().UTC())
+					if entry.Model != req.Model {
+						// The model chosen since then has not reported its context yet.
+						entry.Usage = nil
+					}
 				})
 			})
 		}
@@ -577,10 +530,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 		t.finishing = true
 		s.mu.Unlock()
 		if err == nil && ctx.Err() == nil {
-			if prompt, session, ok := s.advance(ctx, r.ID, t); ok {
-				req.Session = session
-				req.Prompt = prompt
-				req.Services = &grai.Client{Profile: s.Root}
+			if next, text := s.advance(ctx, r.ID, t); next != nil {
+				r, prompt = *next, text
 				continue
 			}
 		}
@@ -593,12 +544,14 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 			switch {
 			case ctx.Err() != nil:
 				entry.Status = "Stopped"
+				entry.endSubagents(time.Now().UTC())
 			case err != nil:
 				entry.Status = "Failed"
 				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: time.Now().UTC()})
 			default:
 				entry.Status = result
 			}
+			entry.change()
 		})
 		break
 	}
@@ -788,7 +741,7 @@ func (s *Service) queue(p command) (any, error) {
 		return nil, err
 	}
 	r := st.find(p.ID)
-	if r == nil || r.Revision != p.Revision || s.publishing[p.ID] || len(p.Files) != 0 {
+	if r == nil || !r.heard(p.Revision) || s.publishing[p.ID] || len(p.Files) != 0 {
 		return nil, stale
 	}
 	text := strings.TrimSpace(p.Text)
@@ -834,44 +787,55 @@ func (s *Service) queue(p command) (any, error) {
 		return nil, busy
 	}
 	r.Revision++
+	r.Since = r.Revision
 	r.Updated = time.Now().UTC()
 	return r.summary, s.DB.Put("state", n, st)
 }
 
 // Move one queued item to the transcript before dispatch. An interrupted
-// process cannot replay that message when the application next starts.
-func (s *Service) advance(ctx context.Context, id string, t *turn) (string, string, bool) {
+// process cannot replay that message when the application next starts. It goes
+// out to the app and with the model that the run has by then: the run and the
+// prompt of its next turn, or nil when there is none.
+func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string) {
 	st, _, err := s.read()
 	if err != nil {
-		return "", "", false
+		return nil, ""
 	}
 	current := st.find(id)
 	if current == nil || len(current.Queued) == 0 {
-		return "", "", false
+		return nil, ""
 	}
 	if current.Ticket != "" {
 		if _, err := s.issue(ctx, current.Ticket); err != nil {
-			return "", "", false
+			return nil, ""
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, err := s.read()
 	if err != nil {
-		return "", "", false
+		return nil, ""
 	}
 	r := st.find(id)
-	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil || ctx.Err() != nil {
-		return "", "", false
+	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || ctx.Err() != nil {
+		return nil, ""
+	}
+	r.change()
+	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
+		return nil, ""
 	}
 	text := r.Queued[0].Text
+	prompt := text
+	if r.Session == "" {
+		prompt = r.history() + text + st.surroundings(r)
+	}
 	r.Queued = r.Queued[1:]
 	r.Updated = time.Now().UTC()
 	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
 	r.Revision++
 	if s.DB.Put("state", n, st) != nil {
-		return "", "", false
+		return nil, ""
 	}
 	t.finishing = false
-	return text, r.Session, true
+	return r, prompt
 }

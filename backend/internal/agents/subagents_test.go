@@ -603,7 +603,7 @@ func TestBridgeServesSubagentsSideBySide(t *testing.T) {
 
 func TestSubagentsCannotOverwriteEachOther(t *testing.T) {
 	root := temp(t)
-	req := Request{Profile: temp(t), Directories: []string{root}, Mode: "auto"}
+	req := Request{Profile: temp(t), Directories: []string{root}, Confirm: allowed}
 	files, err := openRoots(req)
 	if err != nil {
 		t.Fatal(err)

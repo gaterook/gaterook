@@ -145,16 +145,17 @@ type BrowserResult struct {
 	JPEG string
 }
 type Request struct {
-	Binding                                                         string
-	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
-	current                                                         func() bool
-	did                                                             func(Step)
-	team                                                            *team
-	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
-	Directories                                                     []string
-	Ask                                                             func(context.Context, []Question) (map[string]string, error)
-	Confirm                                                         func(context.Context, string, string, string) bool
-	Services                                                        Services
+	Binding                                                   string
+	Browser                                                   func(context.Context, string, []byte) (BrowserResult, error)
+	current                                                   func() bool
+	did                                                       func(Step)
+	team                                                      *team
+	Agent, Model, Effort, Directory, Session, Prompt, Profile string
+	Directories                                               []string
+	Ask                                                       func(context.Context, []Question) (map[string]string, error)
+	// Confirm admits every text edit before it is made. Without it none is.
+	Confirm  func(context.Context, string, string, string) bool
+	Services Services
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool
 	// Once asks for a single answer. The runner gets no tools, folders or
@@ -517,14 +518,6 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil) {
-		return invalid
-	}
-	switch strings.ToLower(req.Mode) {
-	case "", "manual":
-		req.Mode = "manual"
-	case "auto":
-		req.Mode = "auto"
-	default:
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
