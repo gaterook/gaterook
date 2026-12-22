@@ -166,6 +166,22 @@ func TestAntigravityLogin(t *testing.T) {
 	}
 }
 
+// Nothing but the handshake reaches a runner of another version.
+func TestStartRefusesAnotherVersion(t *testing.T) {
+	dir := temp(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := loginTestCmd(t, ctx, dir, "antigravity-wrong-version")
+	cmd.Env = append(cmd.Env, "BROWSER=/usr/bin/open")
+	s, err := providers["antigravity"].startACP(ctx, cmd, cancel)
+	if s != nil || !errors.Is(err, unavailable) || cmd.ProcessState == nil {
+		t.Fatal("started another version", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "authenticate")); !os.IsNotExist(err) {
+		t.Fatal("sent more than the handshake", err)
+	}
+}
+
 func TestCursorLoginWaitsForFreshAccount(t *testing.T) {
 	dir := temp(t)
 	config := filepath.Join(dir, ".cursor")

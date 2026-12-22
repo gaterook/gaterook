@@ -23,26 +23,36 @@ const cursorKeychainRule = `(define cursor-security-helper
 `
 
 func cursorAuthPolicy(dir string) ([]string, string, string, error) {
+	keychain, home, err := cursorKeychain(dir)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return []string{"-D", "USERCHAIN=" + keychain}, cursorKeychainRule, home, nil
+}
+
+// cursorKeychain finds the login Keychain for a profile that uses the account
+// of the CLI, and the home folder it belongs to.
+func cursorKeychain(dir string) (string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || authDirectory(home, "") != nil || authDirectory(dir, "") != nil {
-		return nil, "", "", unavailable
+		return "", "", unavailable
 	}
 	keychain := filepath.Join(home, "Library", "Keychains", "login.keychain-db")
 	private, err := os.Lstat(dir)
 	if err != nil || private.Mode().Perm()&0077 != 0 || strings.HasPrefix(keychain, dir+"/") {
-		return nil, "", "", unavailable
+		return "", "", unavailable
 	}
 	if err := authDirectory(filepath.Dir(keychain), ""); err != nil {
-		return nil, "", "", err
+		return "", "", err
 	}
 	st, err := os.Lstat(keychain)
 	if os.IsNotExist(err) {
-		return nil, "", "", os.ErrNotExist
+		return "", "", os.ErrNotExist
 	}
 	// macOS can create a 0644 encrypted database inside the user's Library.
 	if err != nil || !st.Mode().IsRegular() || !authOwner(st) || !singleLink(st) ||
 		st.Mode().Perm()&0022 != 0 || st.Mode().Perm()&0400 == 0 {
-		return nil, "", "", unavailable
+		return "", "", unavailable
 	}
-	return []string{"-D", "USERCHAIN=" + keychain}, cursorKeychainRule, home, nil
+	return keychain, home, nil
 }

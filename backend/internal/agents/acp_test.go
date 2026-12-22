@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -96,6 +97,27 @@ func TestIsolatedACP(t *testing.T) {
 				t.Fatal("session must require a verified account", err)
 			}
 			t.Logf("%s %s: verified application and executable, ACP v1 with HTTP MCP, signed-out profile correctly refused session/new", p.runner, p.version)
+
+			// The file that tells GateRook about another login is the one the
+			// runner reads. Copilot gives the same answer for each login offline.
+			login := map[string]fields{
+				"cursor":      {"accessToken": "e30.e30.made-up", "refreshToken": "e30.e30.made-up"},
+				"antigravity": {"auth_method": "consumer", "token": fields{"access_token": "made-up", "refresh_token": "made-up", "token_type": "Bearer", "expiry": time.Now().Add(time.Hour)}},
+			}[id]
+			if login == nil {
+				return
+			}
+			if p.loginState(dir, time.Now()) != "" {
+				t.Fatal("found a login in a signed-out profile")
+			}
+			raw, _ := json.Marshal(login)
+			path := filepath.Join(dir, map[string]string{"cursor": ".cursor/auth.json", "antigravity": antigravityAuth}[id])
+			if os.MkdirAll(filepath.Dir(path), 0700) != nil || os.WriteFile(path, raw, 0600) != nil {
+				t.Fatal("cannot write the login")
+			}
+			if _, err := p.account(ctx, exe, dir); err != identityUnavailable || p.loginState(dir, time.Now()) == "" {
+				t.Fatal("the runner keeps its login elsewhere", err)
+			}
 		})
 	}
 }
