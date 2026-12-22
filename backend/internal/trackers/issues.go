@@ -3,6 +3,7 @@ package trackers
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +44,10 @@ type githubIssue struct {
 	User               person
 	Assignees          []person
 	Labels             []struct{ Name string }
-	Milestone          struct{ Title string }
+	Milestone          struct {
+		Number json.Number
+		Title  string
+	}
 }
 
 type jiraIssue struct {
@@ -69,41 +73,111 @@ type jiraFields struct {
 }
 
 type adf struct {
-	Type    string `json:"type"`
-	Text    string `json:"text,omitempty"`
-	Content []adf  `json:"content,omitempty"`
+	Type    string         `json:"type"`
+	Text    string         `json:"text,omitempty"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Content []adf          `json:"content,omitempty"`
 }
 
-func (a adf) plain() string {
+// plain keeps the lists of a document, so its steps and acceptance criteria stay apart.
+func (a adf) plain() string { return strings.TrimSuffix(a.lines(0), "\n") }
+
+func (a adf) lines(depth int) string {
+	if depth > 64 {
+		return ""
+	}
 	var b strings.Builder
-	var write func(adf, int)
-	write = func(node adf, depth int) {
-		if depth > 64 {
-			return
-		}
-		b.WriteString(node.Text)
-		for _, child := range node.Content {
-			write(child, depth+1)
-		}
-		switch node.Type {
-		case "hardBreak", "heading", "paragraph", "codeBlock":
-			b.WriteByte('\n')
-		}
+	b.WriteString(a.Text)
+	order := 1
+	if n, ok := a.Attrs["order"].(float64); ok && a.Type == "orderedList" {
+		order = int(n)
 	}
-	write(a, 0)
-	return strings.TrimSuffix(b.String(), "\n")
+	for i, child := range a.Content {
+		text := child.lines(depth + 1)
+		switch a.Type {
+		case "bulletList":
+			text = item("- ", text)
+		case "orderedList":
+			text = item(strconv.Itoa(order+i)+". ", text)
+		case "taskList":
+			if child.Type == "taskItem" {
+				box := "- [ ] "
+				if child.Attrs["state"] == "DONE" {
+					box = "- [x] "
+				}
+				text = item(box, text)
+			}
+		}
+		b.WriteString(text)
+	}
+	attr := func(key string) string { v, _ := a.Attrs[key].(string); return v }
+	switch a.Type {
+	case "mention", "emoji", "status":
+		b.WriteString(attr("text"))
+	case "inlineCard":
+		b.WriteString(attr("url"))
+	case "blockCard", "embedCard":
+		b.WriteString(attr("url") + "\n")
+	case "hardBreak", "heading", "paragraph", "codeBlock", "taskItem", "decisionItem":
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
+// item puts the marker of a list before the text and moves the lines below it to the right.
+func item(marker, text string) string {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	return marker + strings.Join(lines, "\n"+strings.Repeat(" ", len(marker))) + "\n"
+}
+
+var listed = regexp.MustCompile(`^(- |([1-9][0-9]{0,8})\. )\S`)
+
+// document writes plain text for Jira. The lines of a list become a real one, which plain reads back.
 func document(text string) any {
-	var paragraphs []adf
-	for line := range strings.SplitSeq(text, "\n") {
-		p := adf{Type: "paragraph"}
-		if line != "" {
-			p.Content = []adf{{Type: "text", Text: line}}
-		}
-		paragraphs = append(paragraphs, p)
+	return map[string]any{"type": "doc", "version": 1, "content": blocks(strings.Split(text, "\n"), 0)}
+}
+
+func paragraph(line string) adf {
+	p := adf{Type: "paragraph"}
+	if line != "" {
+		p.Content = []adf{{Type: "text", Text: line}}
 	}
-	return map[string]any{"type": "doc", "version": 1, "content": paragraphs}
+	return p
+}
+
+func blocks(lines []string, depth int) []adf {
+	var out []adf
+	next := 0 // the number that continues the ordered list above
+	for len(lines) > 0 {
+		line := lines[0]
+		lines = lines[1:]
+		match := listed.FindStringSubmatch(line)
+		if match == nil || depth > 8 {
+			out = append(out, paragraph(line))
+			continue
+		}
+		marker, list, order := match[1], adf{Type: "bulletList"}, 0
+		if match[2] != "" {
+			order, _ = strconv.Atoi(match[2])
+			list = adf{Type: "orderedList", Attrs: map[string]any{"order": order}}
+		}
+		indent := strings.Repeat(" ", len(marker))
+		var below []string
+		for len(lines) > 0 && strings.HasPrefix(lines[0], indent) {
+			below = append(below, lines[0][len(indent):])
+			lines = lines[1:]
+		}
+		if len(out) == 0 || out[len(out)-1].Type != list.Type || order != next {
+			out = append(out, list)
+		}
+		last := &out[len(out)-1]
+		content := append([]adf{paragraph(line[len(marker):])}, blocks(below, depth+1)...)
+		last.Content = append(last.Content, adf{Type: "listItem", Content: content})
+		if next = 0; order > 0 {
+			next = order + 1
+		}
+	}
+	return out
 }
 
 func (c *client) github(g githubIssue, summary bool) (Issue, error) {
@@ -117,13 +191,18 @@ func (c *client) github(g githubIssue, summary bool) (Issue, error) {
 	}
 	for _, a := range g.Assignees {
 		i.Assignees = append(i.Assignees, a.name(c.Principal))
+		i.now.Assignees = append(i.now.Assignees, Option{a.Login, a.Login})
 	}
 	for _, l := range g.Labels {
 		i.Labels = append(i.Labels, l.Name)
+		i.now.Labels = append(i.now.Labels, Option{l.Name, l.Name})
 	}
 	if !summary {
 		i.Description = g.Body
 		i.Milestone = g.Milestone.Title
+		if n := g.Milestone.Number.String(); n != "" {
+			i.now.Milestones = []Option{{n, g.Milestone.Title}}
+		}
 		i.Transitions = []Option{{"open", "Open"}, {"closed", "Closed"}}
 	}
 	return i, nil
@@ -137,6 +216,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	}
 	i := Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Source: "jira", Scope: c.scope, Key: j.Key, Title: f.Summary, Revision: f.Updated, Phase: "todo", Status: f.Status.Name, Type: f.IssueType.Name, Priority: f.Priority.Name, Reporter: f.Reporter.name(c.Principal), Labels: f.Labels}
 	i.Project = f.Project.Name
+	i.now = Fields{Types: known(f.IssueType), Priorities: known(f.Priority), Assignees: []Option{{unassigned, "Unassigned"}}, Components: f.Components, Versions: f.FixVersions}
 	switch f.Status.StatusCategory.Key {
 	case "done":
 		i.Phase = "done"
@@ -145,6 +225,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	}
 	if f.Assignee.identity() != "" {
 		i.Assignees = []string{f.Assignee.name(c.Principal)}
+		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
 	}
 	if !summary {
 		i.Description = f.Description.plain()
@@ -157,10 +238,10 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		}
 		// Field IDs vary by Jira site. Use only this issue’s expanded schema.
 		for key, field := range j.Schema {
-			if !strings.HasPrefix(key, "customfield_") || !number.MatchString(strings.TrimPrefix(key, "customfield_")) {
+			if !customField(key) {
 				continue
 			}
-			if strings.HasSuffix(field.Custom, ":gh-sprint") {
+			if strings.HasSuffix(field.Custom, sprintField) {
 				sprint = key
 			}
 			if field.Type == "number" && (strings.EqualFold(j.Names[key], "Story Points") || strings.EqualFold(j.Names[key], "Story point estimate")) {
@@ -174,7 +255,19 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	if raw := j.Fields[sprint]; sprint != "" && len(raw) > 0 && json.Unmarshal(raw, &i.Sprints) != nil {
 		i.Incomplete = true
 	}
+	for _, s := range i.Sprints {
+		if s.open() {
+			i.now.Sprints = append(i.now.Sprints, s)
+		}
+	}
 	return i, nil
+}
+
+func known(o Option) []Option {
+	if o.ID == "" {
+		return nil
+	}
+	return []Option{o}
 }
 
 func (c *client) list(cursor string) (Page, error) {
@@ -195,7 +288,7 @@ func (c *client) list(cursor string) (Page, error) {
 		}
 		if err := c.call("GET", "/rest/api/3/field", nil, &fields); err == nil {
 			for _, f := range fields {
-				if strings.HasSuffix(f.Schema.Custom, ":gh-sprint") && strings.HasPrefix(f.ID, "customfield_") {
+				if strings.HasSuffix(f.Schema.Custom, sprintField) && strings.HasPrefix(f.ID, "customfield_") {
 					sprint = f.ID
 					break
 				}
@@ -432,7 +525,7 @@ func (c *client) validText(title, description string) bool {
 	return strings.TrimSpace(title) != "" && utf8.RuneCountInString(title) <= limit && utf8.RuneCountInString(description) <= 32000
 }
 
-func (c *client) change(method string, in change, issue Issue) error {
+func (c *client) change(method string, in change, issue Issue, sprint string) error {
 	fields := map[string]any{}
 	jira := c.Provider == "jira"
 	switch method {
@@ -445,11 +538,17 @@ func (c *client) change(method string, in change, issue Issue) error {
 			if in.Description != nil {
 				fields["description"] = document(*in.Description)
 			}
+			if err := c.fill(fields, in.picks, sprint); err != nil {
+				return err
+			}
 			return c.call("PUT", c.path(), map[string]any{"fields": fields}, nil)
 		}
 		fields["title"] = strings.TrimSpace(*in.Title)
 		if in.Description != nil {
 			fields["body"] = *in.Description
+		}
+		if err := c.fill(fields, in.picks, ""); err != nil {
+			return err
 		}
 		return c.call("PATCH", c.path(), fields, nil)
 	case "issue.transition":
@@ -500,7 +599,7 @@ func confirmed(method string, input change, before, after Issue) bool {
 	switch method {
 	case "issue.edit":
 		return input.Title != nil && after.Title == strings.TrimSpace(*input.Title) &&
-			(input.Description == nil || after.Description == *input.Description)
+			(input.Description == nil || after.Description == *input.Description) && input.holds(after.now.picked())
 	case "issue.transition":
 		return slices.ContainsFunc(before.Transitions, func(t Option) bool { return t.ID == input.Status && t.Name == after.Status })
 	case "comment.edit":

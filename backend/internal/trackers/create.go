@@ -27,6 +27,7 @@ func (f Fields) valid(in create) bool {
 	return (in.Type == "" && len(f.Types) == 0 || has(f.Types, in.Type)) &&
 		(in.Priority == "" || has(f.Priorities, in.Priority)) &&
 		(in.Milestone == "" || has(f.Milestones, in.Milestone)) &&
+		(in.Sprint == "" || slices.Contains(sprintIDs(f.Sprints), in.Sprint)) &&
 		allowed(f.Components, in.Components) && allowed(f.Versions, in.Versions) &&
 		allowed(f.Labels, in.Labels) && allowed(f.Assignees, in.Assignees)
 }
@@ -42,21 +43,32 @@ func (c *client) fields() (Fields, error) {
 			Number json.Number
 			Title  string
 		}
-		if c.call("GET", path+"/labels?per_page=100", nil, &labels) == nil {
-			for _, l := range labels {
-				f.Labels = append(f.Labels, Option{l.Name, l.Name})
-			}
-		}
-		if c.call("GET", path+"/assignees?per_page=100", nil, &accounts) == nil {
-			for _, a := range accounts {
-				f.Assignees = append(f.Assignees, Option{a.Login, a.Login})
-			}
-		}
-		if c.call("GET", path+"/milestones?per_page=100", nil, &milestones) == nil {
-			for _, m := range milestones {
-				f.Milestones = append(f.Milestones, Option{m.Number.String(), m.Title})
-			}
-		}
+		together(
+			func() {
+				if c.call("GET", path+"/labels?per_page=100", nil, &labels) == nil {
+					for _, l := range labels {
+						f.Labels = append(f.Labels, Option{l.Name, l.Name})
+					}
+				}
+			},
+			func() {
+				if c.call("GET", path+"/assignees?per_page=100", nil, &accounts) == nil {
+					for _, a := range accounts {
+						f.Assignees = append(f.Assignees, Option{a.Login, a.Login})
+						if a.identity() == c.Principal {
+							f.Me = a.Login
+						}
+					}
+				}
+			},
+			func() {
+				if c.call("GET", path+"/milestones?per_page=100", nil, &milestones) == nil {
+					for _, m := range milestones {
+						f.Milestones = append(f.Milestones, Option{m.Number.String(), m.Title})
+					}
+				}
+			},
+		)
 		return f, nil
 	}
 	var project struct {
@@ -66,8 +78,20 @@ func (c *client) fields() (Fields, error) {
 		}
 		Components, Versions []Option
 	}
-	if err := c.call("GET", "/rest/api/3/project/"+c.container, nil, &project); err != nil {
-		return f, err
+	var priorities []Option
+	var err error
+	together(
+		func() { err = c.call("GET", "/rest/api/3/project/"+c.container, nil, &project) },
+		func() {
+			if c.call("GET", "/rest/api/3/priority", nil, &priorities) == nil {
+				f.Priorities = priorities
+			}
+		},
+		func() { f.Assignees = c.people() },
+		func() { f.Sprints = c.sprints() },
+	)
+	if err != nil {
+		return Fields{}, err
 	}
 	for _, kind := range project.IssueTypes {
 		if !kind.Subtask && (kind.Name == "Task" || kind.Name == "Bug" || kind.Name == "Story") {
@@ -77,19 +101,28 @@ func (c *client) fields() (Fields, error) {
 	if len(f.Types) == 0 {
 		return f, denied
 	}
-	f.Components, f.Versions = project.Components, project.Versions
-	var priorities []Option
-	if c.call("GET", "/rest/api/3/priority", nil, &priorities) == nil {
-		f.Priorities = priorities
-	}
-	var users []person
-	f.Assignees = []Option{{"unassigned", "Unassigned"}}
-	if c.call("GET", "/rest/api/3/user/assignable/search?project="+c.scope+"&maxResults=100", nil, &users) == nil {
-		for _, u := range users {
-			f.Assignees = append(f.Assignees, Option{u.AccountID, u.DisplayName})
+	f.Components, f.Versions, f.Me = project.Components, project.Versions, c.Principal
+	return f, nil
+}
+
+// newSprint finds the field that takes the sprint of a new ticket. Jira refuses the whole
+// ticket when the field is not on the create screen of its type.
+func (c *client) newSprint(kind string) (string, error) {
+	var meta struct {
+		Fields []struct {
+			FieldID string
+			Schema  struct{ Custom string }
 		}
 	}
-	return f, nil
+	if err := c.call("GET", "/rest/api/3/issue/createmeta/"+c.container+"/issuetypes/"+kind+"?maxResults=200", nil, &meta); err != nil {
+		return "", err
+	}
+	for _, field := range meta.Fields {
+		if strings.HasSuffix(field.Schema.Custom, sprintField) && customField(field.FieldID) {
+			return field.FieldID, nil
+		}
+	}
+	return "", invalid
 }
 
 func (c *client) create(in create) (Issue, error) {
@@ -121,7 +154,6 @@ func (c *client) create(in create) (Issue, error) {
 	if in.Type == "" || len(in.Assignees) > 1 {
 		return Issue{}, invalid
 	}
-	ref := func(id string) map[string]string { return map[string]string{"id": id} }
 	fields := map[string]any{
 		"summary": strings.TrimSpace(in.Title), "project": ref(c.container), "issuetype": ref(in.Type),
 	}
@@ -132,21 +164,26 @@ func (c *client) create(in create) (Issue, error) {
 		fields["priority"] = ref(in.Priority)
 	}
 	if len(in.Assignees) > 0 {
-		if in.Assignees[0] == "unassigned" {
-			fields["assignee"] = nil
-		} else {
-			fields["assignee"] = map[string]string{"accountId": in.Assignees[0]}
+		person, err := assignee(in.Assignees)
+		if err != nil {
+			return Issue{}, err
 		}
+		fields["assignee"] = person
 	}
-	for key, ids := range map[string][]string{"components": in.Components, "fixVersions": in.Versions} {
-		if len(ids) == 0 {
-			continue
+	if len(in.Components) > 0 {
+		fields["components"] = refs(in.Components)
+	}
+	if len(in.Versions) > 0 {
+		fields["fixVersions"] = refs(in.Versions)
+	}
+	if in.Sprint != "" {
+		key, err := c.newSprint(in.Type)
+		if err != nil {
+			return Issue{}, err
 		}
-		refs := []map[string]string{}
-		for _, id := range ids {
-			refs = append(refs, ref(id))
+		if fields[key], err = numbered(in.Sprint); err != nil {
+			return Issue{}, err
 		}
-		fields[key] = refs
 	}
 	var j jiraIssue
 	if err := c.call("POST", "/rest/api/3/issue", map[string]any{"fields": fields}, &j); err != nil {

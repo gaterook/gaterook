@@ -85,6 +85,8 @@ type Issue struct {
 	Comments    []Comment `json:"comments,omitempty"`
 	Transitions []Option  `json:"transitions,omitempty"`
 	Incomplete  bool      `json:"incomplete,omitempty"`
+	// now holds the options that the ticket has. Names cannot tell two people apart.
+	now Fields
 }
 
 type Page struct {
@@ -123,12 +125,21 @@ type Fields struct {
 	Milestones []Option `json:"milestones,omitempty"`
 	Components []Option `json:"components,omitempty"`
 	Versions   []Option `json:"versions,omitempty"`
+	// Sprints is null where the tracker has none to offer, and empty while none is open.
+	Sprints []Sprint `json:"sprints"`
+	// Me is the signed-in account among the assignees.
+	Me string `json:"me,omitempty"`
+	// A ticket that exists also has its current values, read together with the options.
+	Current  *picks `json:"current,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	// sprint is the custom field that takes the sprint of this ticket.
+	sprint string
 }
 
 type create struct {
 	ID                                      string
 	Scope, Title, Description               string
-	Type, Priority, Milestone               string
+	Type, Priority, Milestone, Sprint       string
 	Labels, Assignees, Components, Versions []string
 }
 
@@ -136,6 +147,7 @@ type change struct {
 	ID, Revision                           string
 	Title, Description                     *string
 	Status, Comment, CommentRevision, Body string
+	picks
 }
 
 type client struct {
@@ -192,11 +204,12 @@ func decodeChange(method string, raw json.RawMessage) (change, error) {
 		var p struct {
 			ID, Revision, Title string
 			Description         *string
+			picks
 		}
 		if decode(raw, &p) != nil || p.Title == "" {
 			return c, invalid
 		}
-		c.ID, c.Revision, c.Title, c.Description = p.ID, p.Revision, &p.Title, p.Description
+		c.ID, c.Revision, c.Title, c.Description, c.picks = p.ID, p.Revision, &p.Title, p.Description, p.picks
 	case "issue.transition":
 		var p struct{ ID, Revision, Status string }
 		if decode(raw, &p) != nil || p.Status == "" {
@@ -351,6 +364,10 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			if decode(raw, &req) != nil {
 				return Result{}, invalid
 			}
+			if _, ticket := issueParts(req.ID); ticket && req.Scope == "" {
+				view, e := c.current(req.ID, bindings)
+				return Result{bindings, view}, e
+			}
 			cr.ID = req.ID
 			cr.Scope = req.Scope
 		} else if decode(raw, &cr) != nil {
@@ -391,7 +408,16 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if issue.Revision != ch.Revision {
 			return Result{}, stale
 		}
-		if err = c.change(method, ch, issue); err != nil {
+		var fields Fields
+		if !ch.picks.empty() {
+			if fields, err = c.editable(issue, &ch.picks); err != nil {
+				return Result{}, err
+			}
+			if !fields.accepts(ch.picks) {
+				return Result{}, invalid
+			}
+		}
+		if err = c.change(method, ch, issue, fields.sprint); err != nil {
 			return Result{}, err
 		}
 		view, e := c.read(true)
