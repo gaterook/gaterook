@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { provideKitIcons } from '../../kit/icons';
-import { AccessBanner, BrowserSettings, WorkspaceBrowser } from './browser';
+import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
 
 const state = {
   enabled: true,
@@ -286,6 +286,36 @@ describe('Workspace browser', () => {
     }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
+  });
+
+  it('keeps the page of a closed browser one click away, for the run on screen only', async () => {
+    const pages: Record<string, object> = {
+      r1: { current: 'b', tabs: [{ id: 'b', title: 'Refund RF-2048' }], address: 'https://example.org/r' },
+      r2: { closed: true },
+    };
+    const call = vi.fn(async (_name: string, { runId }: { runId: string }) => ({ value: pages[runId] }));
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(WebPeek);
+    const show = vi.fn();
+    f.componentInstance.show.subscribe(show);
+    f.componentRef.setInput('runId', 'r1');
+    const settled = (check: () => void) =>
+      vi.waitFor(() => {
+        f.detectChanges();
+        check();
+      });
+    const card = () => f.nativeElement.querySelector('button');
+    await settled(() => expect(card()?.textContent).toContain('Refund RF-2048'));
+    expect(card().textContent).toContain('Browser · example.org');
+    card().click();
+    expect(show).toHaveBeenCalledOnce();
+    // An agent opened another page in the meantime.
+    pages['r1'] = { ...pages['r1'], failed: true };
+    f.componentRef.setInput('revision', 2);
+    await settled(() => expect(card()?.textContent).toContain('Page unavailable'));
+    f.componentRef.setInput('runId', 'r2');
+    await settled(() => expect(card()).toBeNull());
+    expect(call.mock.calls.every(([name]) => name === 'status')).toBe(true);
   });
 
   describe('beside a conversation', () => {

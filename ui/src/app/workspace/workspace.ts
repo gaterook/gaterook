@@ -1855,7 +1855,7 @@ export class Workspace {
   /** The text of a new pull request: the task and the last answer of the agent. */
   readonly pullBody = () => {
     const agent = this.run?.agent;
-    const last = [...(this.thread?.messages ?? [])].reverse().find((m) => m.role === agent)?.text;
+    const last = [...(this.thread?.messages ?? [])].reverse().find((m) => m.role === agent && m.text)?.text;
     return [this.page === 'task' ? this.taskKey : '', last].filter(Boolean).join('\n\n').slice(0, 32000);
   };
   showChanges() {

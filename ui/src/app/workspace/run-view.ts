@@ -233,7 +233,8 @@ export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
   return {
     label: parts.filter(Boolean).join(' · ') + (steps.length < STEPS ? '' : ' and more'),
     lines: steps.map(
-      (s) => verbs[s.kind] + ' ' + (s.name === '.' ? 'the project folder' : s.name.replace(/\/\.$/, '')),
+      (s) =>
+        verbs[s.kind] + ' ' + (s.name === '.' ? 'the project folder' : s.name.replace(/\/\.$/, '')),
     ),
   };
 }

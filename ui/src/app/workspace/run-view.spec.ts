@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { Project, Review, Step } from './model';
 import {
   activityOf,
+  briefOf,
   changedFiles,
   comparison,
   conversation,
   repoChanges,
   resolveProject,
+  runPath,
   totals,
 } from './run-view';
 
@@ -115,6 +117,34 @@ it('keeps the repositories of a run apart and leaves out the unchanged ones', ()
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: 'web', name: 'Web', head: 'bbb', digest: 'd2' });
   expect(rows[0].files.map((f) => f.path)).toEqual(['x']);
+});
+
+describe('briefOf', () => {
+  it('takes the acceptance criteria out of a description that lists them at its end', () => {
+    expect(briefOf('Support needs it.\n\nAcceptance criteria\n- Show it\n* Keep it short')).toEqual(
+      {
+        text: 'Support needs it.',
+        criteria: ['Show it', 'Keep it short'],
+      },
+    );
+    expect(briefOf('Why\r\n## Acceptance Criteria:\r\n\r\n• One\r\n').criteria).toEqual(['One']);
+  });
+  it('leaves everything else as it was written', () => {
+    for (const text of [
+      '',
+      'No criteria here',
+      'Acceptance criteria',
+      'Acceptance criteria\n- One\nand a note about it',
+      'The acceptance criteria are open\n- One',
+    ])
+      expect(briefOf(text)).toEqual({ text, criteria: [] });
+  });
+});
+
+it('opens a run as a tab of its task, or as a chat', () => {
+  expect(runPath({ id: 'r1', ticket: 'j.PAY-1' })).toBe('task/j.PAY-1/r1');
+  expect(runPath({ id: 'r1', ticket: 'g.acme/web#7' })).toBe('task/g.acme%2Fweb%237/r1');
+  expect(runPath({ id: 'r1', ticket: '' })).toBe('chat/r1');
 });
 
 describe('conversation', () => {

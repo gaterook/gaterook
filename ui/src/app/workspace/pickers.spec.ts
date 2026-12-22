@@ -1,0 +1,311 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BranchMenu } from './branch-menu';
+import { workspaceIcons } from './icons';
+import type { Project, Selection } from './model';
+import { RunRepos } from './run-repos';
+import { TaskPicker, issueURL } from './task-picker';
+import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
+
+beforeEach(() => {
+  TestBed.configureTestingModule({ providers: [workspaceIcons()] });
+});
+afterEach(() => {
+  TestBed.resetTestingModule();
+  document.body.replaceChildren();
+  delete window.workspace;
+});
+function type(field: HTMLInputElement, value: string) {
+  field.value = value;
+  field.dispatchEvent(new Event('input'));
+}
+function press(target: Element, key: string) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+describe('RunRepos', () => {
+  const row = (id: string, over: Partial<Selection> = {}, dirty = false): Selection => ({
+    id,
+    name: id,
+    base: 'main',
+    direct: false,
+    included: true,
+    repo: { branch: 'main', head: 'aaa', heads: {}, branches: ['main', 'develop'], dirty },
+    ...over,
+  });
+  function show(rows: Selection[], inputs: Record<string, unknown> = {}) {
+    const fixture = TestBed.createComponent(RunRepos);
+    document.body.append(fixture.nativeElement);
+    fixture.componentRef.setInput('project', 'Payments');
+    fixture.componentRef.setInput('rows', rows);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    const applied = vi.fn<(rows: Selection[]) => void>();
+    fixture.componentInstance.applied.subscribe(applied);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) =>
+      host.querySelector<T>(selector)!;
+    const act = (what: () => void) => {
+      what();
+      fixture.detectChanges();
+    };
+    const open = async () => {
+      get('.studio-run-picker').click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(get<HTMLDialogElement>('dialog').open).toBe(true);
+      });
+    };
+    const names = () =>
+      Array.from(host.querySelectorAll('.studio-repo-name .gw-text-h3'), (n) => n.textContent);
+    return { host, get, act, open, applied, names };
+  }
+  const apply = '.gw-dialog__footer .gw-btn--primary';
+
+  it('sums up where a run works', () => {
+    const { get } = show([
+      row('api'),
+      row('web', { base: 'develop' }),
+      row('old', { included: false }),
+    ]);
+    const text = get('.studio-run-picker').textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('2 repos');
+    expect(text).toContain('main');
+    expect(text).toContain('+1');
+    expect(text).toContain('Worktree');
+    expect(get('.studio-run-picker').title).toBe('api · main · Worktree\nweb · develop · Worktree');
+  });
+
+  it('changes the run only on Apply', async () => {
+    const rows = [row('api'), row('web'), row('old', { included: false })];
+    const { get, act, open, applied, names } = show(rows);
+    await open();
+    expect(names()).toEqual(['api', 'web']);
+    // The primary repository always takes part.
+    expect(get('[data-remove-repo="api"]')).toBeNull();
+    act(() => get('[data-remove-repo="web"]').click());
+    act(() => get('[data-add-repo="old"]').click());
+    expect(names()).toEqual(['api', 'old']);
+    act(() => get('[autofocus]').click());
+    expect(applied).not.toHaveBeenCalled();
+    await open();
+    expect(names()).toEqual(['api', 'web']);
+    act(() => get('[data-add-repo="old"]').click());
+    const direct = get<HTMLInputElement>('[aria-label="Use a worktree for web"]');
+    act(() => direct.click());
+    expect(get('#repo-policy').textContent).toContain('Direct edits in web.');
+    act(() => get(apply).click());
+    expect(applied).toHaveBeenCalledOnce();
+    expect(applied.mock.calls[0][0].map((r) => [r.id, r.included, r.direct])).toEqual([
+      ['api', true, false],
+      ['web', true, true],
+      ['old', true, false],
+    ]);
+  });
+
+  it('keeps a folder with uncommitted changes in its own worktree', async () => {
+    const { host, get, act, open, applied } = show([row('api'), row('web', {}, true)]);
+    await open();
+    const isolated = () =>
+      Array.from(host.querySelectorAll<HTMLInputElement>('.gw-switch__input'), (i) => i.checked);
+    expect(get<HTMLInputElement>('[aria-label="Use a worktree for web"]').disabled).toBe(true);
+    // There is only one switch left to change, so the shortcut for all of them is gone.
+    expect(get('#repo-toggle-all')).toBeNull();
+    act(() => get<HTMLInputElement>('[aria-label="Use a worktree for api"]').click());
+    expect(isolated()).toEqual([false, true]);
+    act(() => get(apply).click());
+    expect(applied.mock.calls[0][0].map((r) => r.direct)).toEqual([true, false]);
+  });
+
+  it('offers one branch for all only when every repository has it', async () => {
+    const rows = [row('api'), row('web')];
+    const { host, get, act, open } = show(rows);
+    await open();
+    const pick = (index: number, branch: string) => {
+      act(() => host.querySelectorAll<HTMLElement>('[data-branch-control]')[index].click());
+      act(() => get(`#pick-source-${index} [data-value="${branch}"]`).click());
+    };
+    pick(1, 'develop');
+    expect(get('#repo-same-branch').textContent).toContain('Use develop for all');
+    act(() => get('#repo-same-branch').click());
+    const shown = () =>
+      Array.from(host.querySelectorAll('[data-branch-control]'), (b) => b.textContent!.trim());
+    expect(shown()).toEqual(['develop', 'develop']);
+    expect(get('#repo-same-branch')).toBeNull();
+    act(() => get('#repo-restore').click());
+    expect(shown()).toEqual(['main', 'main']);
+    const other = show([
+      row('api'),
+      row('docs', { repo: { ...rows[0].repo, branches: ['main'] } }),
+    ]);
+    await other.open();
+    other.act(() => other.get('[data-branch-control]').click());
+    other.act(() => other.get('#pick-source-0 [data-value="develop"]').click());
+    expect(other.get('#repo-same-branch')).toBeNull();
+  });
+
+  it('shows the repositories of a started run without a way to change them', async () => {
+    const checkout = { id: 'api', name: 'api', base: 'main', branch: 'update/r1' };
+    const { host, get, open } = show([], {
+      checkouts: [{ ...checkout, direct: false, merged: false }],
+    });
+    expect(get('.studio-run-picker').textContent).toContain('update/r1');
+    await open();
+    expect(get('.gw-dialog__description').textContent).toContain('are fixed for this run');
+    expect(host.querySelector('[data-branch-control], #repo-restore')).toBeNull();
+    expect(get(apply)).toBeNull();
+    expect(get<HTMLInputElement>('.gw-switch__input').disabled).toBe(true);
+  });
+});
+
+describe('BranchMenu', () => {
+  it('finds a branch by any words of its name and picks it from the keyboard', () => {
+    const fixture = TestBed.createComponent(BranchMenu);
+    document.body.append(fixture.nativeElement);
+    const branches = ['main', 'develop', 'update/pay-318-refund', 'update/pay-311-retry'];
+    for (const [name, value] of Object.entries({
+      index: 0,
+      repository: 'api',
+      branches,
+      value: 'develop',
+    }))
+      fixture.componentRef.setInput(name, value);
+    const picked = vi.fn();
+    fixture.componentInstance.picked.subscribe(picked);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const field = host.querySelector('input')!;
+    const cursor = () => host.querySelector('[data-cursor]')?.getAttribute('data-value');
+    const key = (name: string) => {
+      const handled = press(field, name);
+      fixture.detectChanges();
+      return handled;
+    };
+    host.querySelector('button')!.click();
+    fixture.detectChanges();
+    // It starts at the current branch.
+    expect(cursor()).toBe('develop');
+    expect(field.getAttribute('aria-activedescendant')).toBe('source-0-1');
+    key('ArrowUp');
+    key('ArrowUp');
+    expect(cursor()).toBe('update/pay-311-retry');
+    key('ArrowDown');
+    expect(cursor()).toBe('main');
+    type(field, 'PAY refund');
+    fixture.detectChanges();
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(1);
+    expect(key('Enter')).toBe(true);
+    expect(picked).toHaveBeenCalledExactlyOnceWith('update/pay-318-refund');
+    expect(key('a')).toBe(false);
+    type(field, 'nothing like this');
+    fixture.detectChanges();
+    expect(host.querySelector<HTMLElement>('.gw-menu__note')?.hidden).toBe(false);
+    key('Enter');
+    expect(picked).toHaveBeenCalledOnce();
+  });
+});
+
+describe('TaskPicker', () => {
+  const bindings: Binding[] = [
+    { id: 'j', provider: 'jira', host: 'example.atlassian.net', scopes: ['PAY', 'WEB'] },
+    { id: 'g', provider: 'github', host: 'github.com', scopes: ['acme/web'] },
+  ].map((b) => ({ ...b, account: 'demo', checked: '', pending: false }) as Binding);
+  const issue = (key: string, over: Partial<Issue> = {}): Issue => ({
+    id: 'j.' + key,
+    source: 'jira',
+    scope: key.split('-')[0],
+    key,
+    title: 'Task ' + key,
+    status: 'To do',
+    type: 'Task',
+    phase: 'todo',
+    revision: '1',
+    ...over,
+  });
+  const issues = [
+    issue('WEB-1'),
+    issue('PAY-9', { phase: 'done', status: 'Done' }),
+    issue('PAY-2', { phase: 'active', status: 'In progress' }),
+    issue('PAY-1', { title: 'Retry failed refunds' }),
+  ];
+  const remote = issue('web#7', { id: 'g.web#7', source: 'github', scope: 'acme/web' });
+  const project = { id: 'p', name: 'Payments', folders: [], sources: ['jira:PAY'] };
+  const projects = [{ ...project, keyword: '', memory: '', revision: 1 }] satisfies Project[];
+
+  async function show(inputs: Record<string, unknown> = {}) {
+    window.workspace = {
+      'integration.status': async () => ({ value: bindings }),
+      'issue.list': async (input) => ({
+        value: {
+          issues: 'id' in input && input.id === 'j' ? issues : [remote],
+          partial: false,
+        },
+      }),
+    };
+    await TestBed.inject(TicketsStore).refresh();
+    const fixture = TestBed.createComponent(TaskPicker);
+    document.body.append(fixture.nativeElement);
+    fixture.componentRef.setInput('projects', projects);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    const picked = vi.fn<(issue: Issue) => void>();
+    fixture.componentInstance.picked.subscribe(picked);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const field = host.querySelector('input')!;
+    const keys = () =>
+      Array.from(host.querySelectorAll('#matches button'), (b) =>
+        b.querySelector('.gw-menu__hint')!.textContent!.split(' · ')[0].trim(),
+      );
+    const search = (value: string) => {
+      type(field, value);
+      fixture.detectChanges();
+    };
+    return { fixture, host, field, keys, search, picked };
+  }
+
+  it('starts with the open tasks of the project and finds one by its words or its address', async () => {
+    const { host, field, keys, search, picked } = await show({ project: 'p', value: 'j.PAY-2' });
+    expect(keys()).toEqual(['PAY-1', 'PAY-2', 'WEB-1', 'web#7', 'PAY-9']);
+    expect(host.querySelector('[aria-current="true"]')?.textContent).toContain('PAY-2');
+    expect(host.querySelector('#match-count')?.textContent).toBe('5 tasks');
+    search('https://example.atlassian.net/browse/PAY-1');
+    expect(keys()).toEqual(['PAY-1']);
+    search('https://github.com/acme/web/issues/7');
+    expect(keys()).toEqual(['web#7']);
+    search('refunds retry');
+    expect(host.querySelector('#match-count')?.textContent).toBe('1 task');
+    press(field, 'Enter');
+    expect(picked.mock.calls.map(([i]) => i.key)).toEqual(['PAY-1']);
+    // Enter does not guess between several tasks.
+    search('pay');
+    press(field, 'Enter');
+    expect(picked).toHaveBeenCalledOnce();
+    search('nothing');
+    expect(host.querySelector('#matches')?.textContent).toContain('No matching tasks');
+  });
+
+  it('moves from the search into the list and back', async () => {
+    const { host, field } = await show();
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('#matches button'));
+    field.focus();
+    press(field, 'ArrowDown');
+    expect(document.activeElement).toBe(rows[0]);
+    press(rows[0], 'ArrowDown');
+    expect(document.activeElement).toBe(rows[1]);
+    for (let i = 0; i < 9; i++) press(document.activeElement!, 'ArrowDown');
+    expect(document.activeElement).toBe(rows.at(-1));
+    press(rows[0], 'ArrowUp');
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('limits the list to one tracker', async () => {
+    const { fixture, host, keys } = await show();
+    host.querySelector<HTMLInputElement>('input[value="github"]')!.click();
+    fixture.detectChanges();
+    expect(keys()).toEqual(['web#7']);
+    expect(issueURL(remote, bindings)).toBe('https://github.com/acme/web/issues/7');
+    expect(issueURL(issues[0], [])).toBe('');
+  });
+});
