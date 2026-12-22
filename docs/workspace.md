@@ -20,10 +20,10 @@ The first window opens maximized within the available work area. This developmen
 
    GateRook also recovers after GRAI was stopped or removed. Data that is still in `~/.grai` stays in use. If that folder was deleted as well, GRAI starts with no connections and GateRook registers again. A file in `~/.local/bin/grai` that is not signed GRAI is never replaced: delete it first.
 3. Open **Settings → Ticket systems** on macOS.
-   - Jira takes an API token. Choose **Use API token**, then **Create an API token**, which opens the token page of your Atlassian account in your system browser. Choose **Create API token** there and copy the token. GateRook connects to your own site, and a site accepts only tokens without scopes. Enter the site, the email of your account and the project keys, then paste the token into the native prompt.
+   - Jira takes an API token. Choose **Use API token**, then **Create an API token**, which opens the token page of your Atlassian account in your system browser. Choose **Create API token** there and copy the token. GateRook connects to your own site, and a site accepts only tokens without scopes. Enter the site and the email of your account, then paste the token into the native prompt. GateRook lists the projects that your account can open.
    - For GitHub, choose **Sign in with GitHub** and authorize GateRook in your system browser. For narrower access, choose **Use token** and enter a fine-grained token in the native prompt.
 
-   Review the account, then choose up to 20 projects or repositories. The selection limits what GateRook uses. It does not narrow the permissions granted at the provider.
+   Review the account, then choose up to 20 projects or repositories. The selection limits what GateRook uses. It does not narrow the permissions granted at the provider. To choose other projects of a Jira account with a token later, open **Manage projects**. It needs no new token.
 
    A Jira account that you connected with **Sign in with Atlassian** keeps working. Atlassian counts its requests together with those of everybody who signs in to GateRook this way, so Jira can refuse them although you have made only a few. An API token has no such limit. **Use API token** replaces the sign-in, and your tasks and chats stay linked.
 
