@@ -474,16 +474,16 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			return nil, call.Err()
 		}
 	}
-	confirm := func(call context.Context, title, before, after string) bool {
+	confirm := func(call context.Context, e agents.Edit) bool {
 		if s.automatic(r.ID, t) {
 			return call.Err() == nil
 		}
-		if len(before)+len(after) > 160000 {
+		if len(e.Before)+len(e.After) > 160000 {
 			return false
 		}
 		id := rand.Text()
-		answer, e := ask(call, []agents.Question{{ID: id, Title: "Review file change: " + title + "\nBefore\n" + before + "\nAfter\n" + after, Options: []string{"Deny", "Approve"}}}, true)
-		return e == nil && answer[id] == "Approve" && call.Err() == nil
+		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: "Review file change: " + e.Title + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, Options: []string{"Deny", "Approve"}}}, true)
+		return err == nil && answer[id] == "Approve" && call.Err() == nil
 	}
 	if r.Session == "" && len(r.Messages) == 1 {
 		var folders sync.WaitGroup

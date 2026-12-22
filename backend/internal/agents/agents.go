@@ -73,6 +73,14 @@ type Question struct {
 	Options []string `json:"options"`
 	// What the agent says about each option, in the same order.
 	Details []string `json:"details,omitempty"`
+	// The title of the subagent that asks. Empty for the agent itself.
+	By string `json:"by,omitempty"`
+}
+
+// Edit is a change to a text file that waits for consent. By is the title of
+// the subagent that wants it, as in a Question.
+type Edit struct {
+	By, Title, Before, After string
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
@@ -154,7 +162,7 @@ type Request struct {
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
 	// Confirm admits every text edit before it is made. Without it none is.
-	Confirm  func(context.Context, string, string, string) bool
+	Confirm  func(context.Context, Edit) bool
 	Services Services
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool

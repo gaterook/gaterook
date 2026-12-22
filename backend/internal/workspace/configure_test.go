@@ -291,25 +291,26 @@ func TestApprovalModeCountsFromTheNextEdit(t *testing.T) {
 		_, err := s.configure(t.Context(), fmt.Appendf(nil, `{"id":"run","revision":%d,"mode":%q}`, revision, mode), nil)
 		return err
 	}
-	large := strings.Repeat("x", 160_001)
+	small := agents.Edit{By: "Fix the parser", Title: "a.go", After: "text"}
+	large := agents.Edit{Title: "a.go", After: strings.Repeat("x", 160_001)}
 	s.jobs.Add(1)
 	s.work(t.Context(), storedRun(t, s), job, "Fix it", func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
 		for range 3 {
 			emit(agents.Event{Kind: "delta", Text: "More. "})
 		}
-		if req.Confirm(ctx, "a.go", "", large) {
+		if req.Confirm(ctx, large) {
 			t.Error("skipped the review of a large file")
 		}
 		// The page and the native question are some events behind.
 		if err := set("auto", 5); err != nil {
 			t.Error(err)
 		}
-		if !req.Confirm(ctx, "a.go", "", large) || len(storedRun(t, s).Questions) != 0 {
+		if !req.Confirm(ctx, large) || len(storedRun(t, s).Questions) != 0 {
 			t.Error("asked during automatic edits")
 		}
 		ended, end := context.WithCancel(ctx)
 		end()
-		if req.Confirm(ended, "a.go", "", "text") {
+		if req.Confirm(ended, small) {
 			t.Error("admitted the edit of an ended call")
 		}
 		if err := set("manual", storedRun(t, s).Revision); err != nil {
@@ -319,8 +320,10 @@ func TestApprovalModeCountsFromTheNextEdit(t *testing.T) {
 			t.Error("repeated an old consent", err)
 		}
 		reply := make(chan bool)
-		go func() { reply <- req.Confirm(ctx, "a.go", "", "text") }()
-		answerNext(t, s, "Deny")
+		go func() { reply <- req.Confirm(ctx, small) }()
+		if q := answerNext(t, s, "Deny"); q.By != small.By || !strings.HasPrefix(q.Title, "Review file change: a.go\n") {
+			t.Error("doesn't say who asks", q)
+		}
 		if <-reply {
 			t.Error("wrote against the answer")
 		}

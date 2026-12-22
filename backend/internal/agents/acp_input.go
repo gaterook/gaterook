@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -12,10 +13,10 @@ import (
 // registered tool itself, even when the IDE has already granted permission.
 func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fields, error) {
 	var p struct {
-		SessionID, Title, Mode, Message string
-		ToolCall                        struct{ Kind, Title, ToolCallID string }
-		Options                         []struct{ Kind, OptionID string }
-		Questions                       []struct {
+		SessionID, ToolCallID, Title, Mode, Message string
+		ToolCall                                    struct{ Kind, Title, ToolCallID string }
+		Options                                     []struct{ Kind, OptionID string }
+		Questions                                   []struct {
 			ID, Prompt string
 			Options    []struct{ ID, Label string }
 		}
@@ -110,7 +111,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 	if !s.req.current() {
 		return nil, accountChanged
 	}
-	answers, err := s.req.Ask(ctx, questions)
+	answers, err := s.req.by(cmp.Or(p.ToolCallID, p.SessionID)).Ask(ctx, questions)
 	if err != nil {
 		return nil, err
 	}

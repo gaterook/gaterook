@@ -167,6 +167,7 @@ func TestCodexSubagentsWorkSideBySide(t *testing.T) {
 	s := &session{in: w, out: lines, cancel: w.hangUp}
 	var log report
 	arrived, release, dropped := make(chan bool, 4), make(chan bool), make(chan bool, 4)
+	asked := make(chan Question, 1)
 	req := log.request(func(ctx context.Context, _ string, _ json.RawMessage) (string, error) {
 		arrived <- true
 		select {
@@ -177,6 +178,10 @@ func TestCodexSubagentsWorkSideBySide(t *testing.T) {
 			return "", ctx.Err()
 		}
 	})
+	req.Ask = func(_ context.Context, questions []Question) (map[string]string, error) {
+		asked <- questions[0]
+		return map[string]string{"q": "Yes"}, nil
+	}
 	turn := make(chan error, 1)
 	go func() { turn <- s.stream(t.Context(), req, nil, "main", "m", log.emit) }()
 	w.says(
@@ -209,6 +214,11 @@ func TestCodexSubagentsWorkSideBySide(t *testing.T) {
 	log.row(t, "Two", "stopped")
 	if stop(two.ID) == nil {
 		t.Fatal("stopped a subagent twice")
+	}
+	w.says(`{"method":"item/tool/requestUserInput","id":3,"params":{"threadId":"c","turnId":"c1","questions":[{"id":"q","question":"Go on?"}]}}`)
+	w.hears(`"id":3`, `"answers":["Yes"]`)
+	if q := <-asked; q.By != "Inner" || q.Title != "Go on?" {
+		t.Fatalf("%+v", q)
 	}
 
 	// The turn lasts as long as its subagents, and one can get more to do.
@@ -423,6 +433,34 @@ func TestTeamLimitsWhatItKeeps(t *testing.T) {
 	none.by("a").did(Step{Kind: "read", Name: "main.go"})
 	if none.stopper(func(string) error { return nil })("a") == nil {
 		t.Fatal("a turn without subagents has some")
+	}
+}
+
+func TestQuestionsNameWhoAsks(t *testing.T) {
+	var log report
+	var asked []string
+	req := log.request(nil)
+	req.Ask = func(_ context.Context, questions []Question) (map[string]string, error) {
+		for _, q := range questions {
+			asked = append(asked, q.By+": "+q.Title)
+		}
+		return nil, nil
+	}
+	req.Confirm = func(_ context.Context, e Edit) bool {
+		asked = append(asked, e.By+": "+e.Title)
+		return true
+	}
+	// A tool call can arrive before the app has said whose it is.
+	subagent, agent := req.by("call"), req.by("")
+	req.team.start("a", "Read the tests")
+	req.team.acts("call", "a")
+	questions := []Question{{Title: "Go on?"}, {Title: "And then?"}}
+	for _, r := range []Request{subagent, agent} {
+		r.Ask(t.Context(), questions)
+		r.Confirm(t.Context(), Edit{Title: "a.go"})
+	}
+	if want := []string{"Read the tests: Go on?", "Read the tests: And then?", "Read the tests: a.go", ": Go on?", ": And then?", ": a.go"}; !slices.Equal(asked, want) {
+		t.Fatalf("%q", asked)
 	}
 }
 

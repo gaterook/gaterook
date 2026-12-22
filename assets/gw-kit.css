@@ -13063,6 +13063,9 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   padding: 0;
   list-style: none;
 }
+.gw-studio .studio-subagents .studio-copy {
+  line-height: inherit;
+}
 .gw-studio .studio-subagent {
   display: flex;
   align-items: center;

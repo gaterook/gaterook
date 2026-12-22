@@ -209,14 +209,17 @@ func (t *team) acts(actor, handle string) {
 	}
 }
 
-// has reports whether a subagent acts, and not the main agent.
-func (t *team) has(actor string) bool {
+// title names the subagent that acts. It is empty for the main agent.
+func (t *team) title(actor string) string {
 	if t == nil {
-		return false
+		return ""
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.member(actor) != nil
+	if m := t.member(actor); m != nil {
+		return m.Title
+	}
+	return ""
 }
 
 // opens notes a tool call that an agent announces.
@@ -339,12 +342,27 @@ func (t *team) tell(m *member) {
 }
 
 // by returns the request as one tool call or subagent makes it. What it does
-// belongs to that subagent, or to the main agent if there is none.
+// and asks belongs to that subagent, or to the main agent if there is none.
 func (r Request) by(actor string) Request {
-	main, members := r.did, r.team
+	main, ask, confirm, members := r.did, r.Ask, r.Confirm, r.team
 	r.did = func(s Step) {
 		if !members.did(actor, s) && main != nil {
 			main(s)
+		}
+	}
+	if ask != nil {
+		r.Ask = func(ctx context.Context, questions []Question) (map[string]string, error) {
+			questions = slices.Clone(questions)
+			for i := range questions {
+				questions[i].By = members.title(actor)
+			}
+			return ask(ctx, questions)
+		}
+	}
+	if confirm != nil {
+		r.Confirm = func(ctx context.Context, e Edit) bool {
+			e.By = members.title(actor)
+			return confirm(ctx, e)
 		}
 	}
 	return r

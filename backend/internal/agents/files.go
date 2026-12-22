@@ -183,7 +183,7 @@ func (r roots) invoke(ctx context.Context, req Request, tool string, args json.R
 	if tool != "workspace_write" || revision != p.Revision {
 		return "", refused
 	}
-	if req.Confirm == nil || !req.Confirm(ctx, fmt.Sprintf("Write root %d / %s", *p.Root, p.Path), before, *p.Text) {
+	if req.Confirm == nil || !req.Confirm(ctx, Edit{Title: fmt.Sprintf("Write root %d / %s", *p.Root, p.Path), Before: before, After: *p.Text}) {
 		return "", refused
 	}
 	if ctx.Err() != nil {

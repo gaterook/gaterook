@@ -135,7 +135,7 @@ func (s *acpSession) told(method string, raw []byte) bool {
 	case "cursor/task":
 		return true
 	case "cursor/update_todos":
-		if s.req.team.has(p.ToolCallID) {
+		if s.req.team.title(p.ToolCallID) != "" {
 			// A subagent's own list.
 			return true
 		}

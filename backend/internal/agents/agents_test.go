@@ -59,7 +59,7 @@ func TestSignedAppServer(t *testing.T) {
 		t.Error(e)
 	}
 }
-func allowed(context.Context, string, string, string) bool { return true }
+func allowed(context.Context, Edit) bool { return true }
 
 func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	root := temp(t)
@@ -84,7 +84,7 @@ func TestFilesRequireApprovalAndStableRevision(t *testing.T) {
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e == nil {
 		t.Fatal("wrote without a decision")
 	}
-	req.Confirm = func(_ context.Context, title, before, after string) bool { return before == "" && after == "hello" }
+	req.Confirm = func(_ context.Context, e Edit) bool { return e.Before == "" && e.After == "hello" }
 	if _, e := dirs.invoke(ctx, req, "workspace_write", write); e != nil {
 		t.Fatal(e)
 	}
@@ -164,7 +164,7 @@ func TestRevisionAfterConsent(t *testing.T) {
 	}
 	defer dirs.close()
 	file := filepath.Join(root, "draft")
-	req.Confirm = func(ctx context.Context, title, before, after string) bool {
+	req.Confirm = func(context.Context, Edit) bool {
 		if err := os.WriteFile(file, []byte("user change"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -238,9 +238,9 @@ func TestRevocationDuringManualFileApproval(t *testing.T) {
 	defer dirs.close()
 	current := true
 	req.current = func() bool { return current }
-	req.Confirm = func(ctx context.Context, title, before, after string) bool {
-		if !strings.Contains(title, "root 1") {
-			t.Fatal("ambiguous approval", title)
+	req.Confirm = func(_ context.Context, e Edit) bool {
+		if !strings.Contains(e.Title, "root 1") {
+			t.Fatal("ambiguous approval", e.Title)
 		}
 		current = false
 		return true

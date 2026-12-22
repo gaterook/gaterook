@@ -90,8 +90,10 @@ func rowsService(context.Context, string, json.RawMessage) (string, error) { ret
 func TestCursorSubagents(t *testing.T) {
 	var log report
 	var plan []PlanStep
+	asked := make(chan string, 2)
 	req := log.request(rowsService)
 	req.Ask = func(_ context.Context, q []Question) (map[string]string, error) {
+		asked <- q[0].By
 		return map[string]string{q[0].ID: "Yes"}, nil
 	}
 	w, s, turn := acpTurn(t, "cursor", req, func(e Event) {
@@ -137,9 +139,14 @@ func TestCursorSubagents(t *testing.T) {
 	w.hears(`"id":20`, `"optionId":"once"`)
 	tools.uses("sql_update", `{}`)
 
-	// Requests about the agent's own state name no session.
-	w.says(`{"jsonrpc":"2.0","id":3,"method":"cursor/ask_question","params":{"toolCallId":"q","title":"Choose","questions":[{"id":"one","prompt":"Go on?","options":[{"id":"y","label":"Yes"}],"allowMultiple":false}]}}`)
-	w.hears(`"id":3`, `"answered"`, `"selectedOptionIds":["y"]`)
+	// Requests about the agent's own state name no session, only the tool call.
+	for id, who := range []struct{ call, name string }{{"q", ""}, {"b2", "explore"}} {
+		w.says(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"cursor/ask_question","params":{"toolCallId":%q,"title":"Choose","questions":[{"id":"one","prompt":"Go on?","options":[{"id":"y","label":"Yes"}],"allowMultiple":false}]}}`, 30+id, who.call))
+		w.hears(fmt.Sprintf(`"id":%d`, 30+id), `"answered"`, `"selectedOptionIds":["y"]`)
+		if got := <-asked; got != who.name {
+			t.Fatalf("%s asks as %q", who.call, got)
+		}
+	}
 	todos := func(id int, call, rest string) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"cursor/update_todos","params":{"toolCallId":%q,%s}}`, id, call, rest)
 	}

@@ -54,7 +54,7 @@ If the account of a conversation is no longer in use, switch back to it or choos
 
 ## Follow subagents
 
-An agent can give parts of its work to subagents. They appear in **Details** beside the conversation, with those at work first. Open a subagent to read its latest steps and its answer. Details opens by itself in a wide window. In a narrow one, or after you close it, the conversation says how many subagents are at work. A subagent has the same folders, tools and approvals as its agent. When several of them ask at once, you answer one after the other.
+An agent can give parts of its work to subagents. They appear in **Details** beside the conversation, with those at work first. Open a subagent to read its latest steps and its answer. Details opens by itself in a wide window. In a narrow one, or after you close it, the conversation says how many subagents are at work. A subagent has the same folders, tools and approvals as its agent. A question or a file change that waits for you names the subagent behind it, unless the app doesn't say who asks. When several of them ask at once, you answer one after the other.
 
 | App | What a subagent shows | Stop one subagent |
 | --- | --- | --- |

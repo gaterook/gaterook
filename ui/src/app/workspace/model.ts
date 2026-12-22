@@ -154,6 +154,8 @@ export interface Question {
   options: string[];
   /** What the agent says about each option, in the same order. */
   details?: string[];
+  /** The title of the subagent that asks. Missing when the agent itself does. */
+  by?: string;
 }
 export interface PlanStep {
   text: string;
