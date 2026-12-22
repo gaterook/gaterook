@@ -22,6 +22,7 @@ import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
 import { activeReview, applySiteRules, canExcludeSite, type SiteReview } from './browser-review.ts';
+import { runOnPage } from './run-route.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -168,7 +169,7 @@ export function installBrowser(
   const owner = (id: string) =>
     !win.isDestroyed() &&
     isAppPage(workspace.getURL()) &&
-    new URL(workspace.getURL()).hash === '#chat/' + id &&
+    runOnPage(workspace.getURL()) === id &&
     hasRun(id);
   const tabPairing = !!core && existsSync(join(extension, 'manifest.json'));
   const permissions = () =>
