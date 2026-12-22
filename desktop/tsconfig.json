@@ -1,5 +1,5 @@
 {
-  // Type checking only: esbuild bundles main and preload (scripts/build.mjs), and the unit tests run the sources
+  // Type checking only: esbuild bundles main and preload (../scripts/workspace.mjs), and the unit tests run the sources
   // directly with Node's type stripping, so the code sticks to erasable TypeScript and imports with .ts extensions.
   "compilerOptions": {
     "target": "ES2024",

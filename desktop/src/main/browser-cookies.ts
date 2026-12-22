@@ -1,6 +1,6 @@
-// Reading the sign-in cookies of the person's own browsers, for the browsers of task runs (docs/coding-agents.md §6.8,
-// "Sign-ins from your browser"). Only main reads them, and only when the person imports: the profiles and sites come
-// from the browsers' files, the values are decrypted with the browser's key, and nothing of a value leaves main.
+// Reading the sign-in cookies of the person's own browsers, for the browsers of task runs. Only main reads them, and
+// only when the person imports: the profiles and sites come from the browsers' files, the values are decrypted with the
+// browser's key, and nothing of a value leaves main.
 //
 // - Chromium browsers (Chrome, Edge, Brave, Chromium) keep cookies in SQLite (`<profile>/Network/Cookies`, older
 //   `<profile>/Cookies`). Values are encrypted: `v10` on macOS with AES-128-CBC under PBKDF2 of the browser's Safe

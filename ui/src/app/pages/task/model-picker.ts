@@ -2,7 +2,7 @@ import {
   ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnChanges, OnDestroy, SimpleChanges, afterNextRender, afterRenderEffect,
   computed, effect, inject, input, linkedSignal, output, signal, untracked, viewChild,
 } from '@angular/core';
-import type { AgentModelOption } from '../../core/api/development.api';
+import type { AgentModelOption } from './task.data';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { MenuService } from '../../kit/menu.service';

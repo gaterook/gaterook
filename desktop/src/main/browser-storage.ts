@@ -1,5 +1,5 @@
-// Reading the Local Storage of the person's own browsers, for the browsers of task runs (docs/coding-agents.md §6.8,
-// "Sign-ins from your browser"). Like their cookies, only main reads it, and only when the person imports.
+// Reading the Local Storage of the person's own browsers, for the browsers of task runs. Like their cookies, only main
+// reads it, and only when the person imports.
 //
 // - Chromium browsers keep it in LevelDB (`<profile>/Local Storage/leveldb`), read in place by leveldb.ts. A data key
 //   is `_`, the origin, a NUL and the key; the key and the value each start with a byte that says how the rest is

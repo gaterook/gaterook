@@ -1,4 +1,0 @@
-org.springframework.boot.diagnostics.FailureAnalyzer=\
-com.gaterook.core.platform.boot.GatewayFailureAnalyzer
-org.springframework.context.ApplicationListener=\
-com.gaterook.core.platform.MaskingLogs

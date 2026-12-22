@@ -1,4 +1,4 @@
-// Build a private pilot without replacing legacy runtime or installer inputs.
+// Build the desktop app into desktop/dist/workspace: the Go core, the Electron bundles, the built UI and the macOS helpers.
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

@@ -1,12 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { ClipboardWriter } from '../kit/clipboard';
-import { provideKitIcons } from '../kit/icons';
+import { workspaceIcons } from '../workspace/icons';
 import { GwCodeBlock } from './code-block';
 
 describe('code block display format', () => {
   const original = '{"id":9007199254740993,"updates":[{"$set":{"active":true}}]}';
 
-  beforeEach(() => TestBed.configureTestingModule({ providers: [provideKitIcons()] }));
+  beforeEach(() => TestBed.configureTestingModule({ providers: [workspaceIcons()] }));
   afterEach(() => { document.body.innerHTML = ''; });
 
   function render(text = original, pretty = true, language = 'json') {

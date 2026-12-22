@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { TicketSettings } from './ticket-settings';
 import type { Binding } from './tickets-store';
 
@@ -38,7 +38,7 @@ async function setup(compact = false) {
 
 describe('Browser access to ticket systems', () => {
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     window.workspace = {
       'integration.status': async () => ({ value: [github] }),
       'issue.list': async () => ({ value: { issues: [], partial: false } }),

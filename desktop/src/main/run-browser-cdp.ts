@@ -1,4 +1,4 @@
-// The tools of a task run's browser over the Chrome DevTools Protocol (docs/coding-agents.md §6.8). Main makes one
+// The tools of a task run's browser over the Chrome DevTools Protocol. Main makes one
 // `CdpTab` per tab and keeps its debugger attached; no CDP method is reachable by name from the agent. Electron is only
 // a type here, so the pure parts (the snapshot, the keys) are tested without it.
 //

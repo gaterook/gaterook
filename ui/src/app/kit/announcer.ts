@@ -6,8 +6,8 @@ import { topLayer } from './top-layer';
  * region, visually hidden, moved into the open modal dialog when there is one, cleared and refilled after 50 ms so a
  * repeated message is read again.
  *
- * Why not CDK `LiveAnnouncer` (ARCHITECTURE.md §8.2 named it): its region stays in `<body>`, which is inert while a
- * native modal `<dialog>` is open, so "Copied to clipboard" inside the token dialog would never be heard.
+ * Why not CDK `LiveAnnouncer`: its region stays in `<body>`, which is inert while a native modal `<dialog>` is open, so
+ * "Copied to clipboard" inside a dialog would never be heard.
  */
 @Injectable({ providedIn: 'root' })
 export class Announcer {

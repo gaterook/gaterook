@@ -1,2 +1,2 @@
-# The development home of `npm run dev -w desktop` (its core's database, logs, keys).
+# The Electron runtime that `npm start` prepares, and local development homes.
 /.dev/

@@ -1,4 +1,4 @@
-import type { AgentModelOption } from '../../core/api/development.api';
+import type { AgentModelOption } from './task.data';
 
 /** Cursor identifies ACP model variants by their base ID and unordered named parameters. */
 interface CursorVariant {

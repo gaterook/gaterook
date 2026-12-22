@@ -1,5 +1,0 @@
-{
-  "mcpServers": {
-    "github": { "command": "npx" },
-  }
-}

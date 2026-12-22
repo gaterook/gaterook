@@ -24,13 +24,7 @@ if (dialogProto && typeof dialogProto.showModal !== 'function') {
   };
 }
 
-// The Atlassian editor scrolls the selection into view after formatting a block. jsdom has no range layout.
-if (typeof Range.prototype.getClientRects !== 'function') {
-  Range.prototype.getClientRects = () => document.body.getClientRects();
-  Range.prototype.getBoundingClientRect = () => document.body.getBoundingClientRect();
-}
-
-// The editor follows media-query changes. jsdom has no screen or layout engine.
+// The workspace asks for the window's width. jsdom has no screen or layout engine.
 if (typeof window.matchMedia !== 'function') {
   window.matchMedia = (media) =>
     Object.assign(new EventTarget(), {
@@ -42,18 +36,16 @@ if (typeof window.matchMedia !== 'function') {
     }) as MediaQueryList;
 }
 
-// The editor observes its toolbar's dimensions and visibility to select a compact layout.
+// The workspace follows the size of its panes.
 class StaticLayoutObserver {
   observe() {}
   unobserve() {}
   disconnect() {}
 }
-for (const observer of ['IntersectionObserver', 'ResizeObserver'] as const) {
-  if (typeof window[observer] !== 'function') {
-    Object.defineProperty(window, observer, {
-      configurable: true,
-      writable: true,
-      value: StaticLayoutObserver,
-    });
-  }
+if (typeof window.ResizeObserver !== 'function') {
+  Object.defineProperty(window, 'ResizeObserver', {
+    configurable: true,
+    writable: true,
+    value: StaticLayoutObserver,
+  });
 }

@@ -1,21 +1,19 @@
 import { ChangeDetectionStrategy, Component, booleanAttribute, computed, input, linkedSignal } from '@angular/core';
-import { ActionSegment } from '../core/api/approvals.api';
 import { GwCopy } from '../kit/copy';
 import { literalParts } from '../kit/elements/shared/literals';
 import { GwIcon } from '../kit/icons';
 import { toLines } from './code-lines';
 import { prettyActionSegments } from './pretty-json';
 import { SqlDialect } from './sql-lexer';
-import { escapeHidden } from './unicode';
+import { ActionSegment, escapeHidden } from './unicode';
 
 let nextId = 0;
 
 /**
- * `<gw-code-block>`: the kit's `gw-code-block` for an exact action or any literal text (ARCHITECTURE.md §8.5). It
- * draws the server's segments (`ActionInspector`: text, `gw-tok-invisible` escapes, `gw-tok-confusable` letters)
- * without changing their values. Opt-in JSON formatting (a JSON text, or the JSON body of an HTTP request) changes
- * structural whitespace only, with an Original view of the server's segments. Copy copies the active view, escapes
- * included. The body is a keyboard-scrollable region.
+ * `<gw-code-block>`: the kit's `gw-code-block` for an exact action or any literal text. It draws the server's segments
+ * (text, `gw-tok-invisible` escapes, `gw-tok-confusable` letters) without changing their values. Opt-in JSON formatting
+ * (a JSON text, or the JSON body of an HTTP request) changes structural whitespace only, with an Original view of the
+ * server's segments. Copy copies the active view, escapes included. The body is a keyboard-scrollable region.
  */
 @Component({
   selector: 'gw-code-block',

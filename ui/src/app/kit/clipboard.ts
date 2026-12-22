@@ -8,13 +8,13 @@ export const COPY_FAILED = "Couldn't copy. Select the text and copy it.";
  * Writes text to the clipboard and says whether it worked.
  *
  * Why not CDK `Clipboard`: it copies through a hidden textarea appended to `<body>`, and `<body>` is inert while a
- * modal `<dialog>` is open — `execCommand('copy')` then copies nothing although it returns as if it had. Most copies
- * in the app happen in dialogs (the one-time token, the event drawer, client connect, the palette).
+ * modal `<dialog>` is open — `execCommand('copy')` then copies nothing although it returns as if it had.
  *
- * 1. `navigator.clipboard.writeText` — Electron's permission handler allows `clipboard-sanitized-write` (§7.1), and
- *    browsers allow it on a user gesture in a secure context (127.0.0.1 in the dev loop).
- * 2. Only if that is missing or refused: the textarea + `execCommand('copy')` fallback, with the textarea placed in the
- *    open modal (`topLayer`) so it is not inert, and focus given back afterwards.
+ * 1. `navigator.clipboard.writeText`, where the page may use it: a browser allows it on a user gesture in a secure
+ *    context.
+ * 2. Only if that is missing or refused (the desktop window grants its page no permission): the textarea +
+ *    `execCommand('copy')` fallback, with the textarea placed in the open modal (`topLayer`) so it is not inert, and
+ *    focus given back afterwards.
  */
 @Injectable({ providedIn: 'root' })
 export class ClipboardWriter {

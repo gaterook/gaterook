@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { Ticket, TicketsStore, type Binding, type Issue } from './tickets';
 
 const jira: Binding = {
@@ -47,7 +47,7 @@ describe('Changes of a ticket', () => {
   const field = '#comment';
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     now = { 'j.1': ticket('1'), 'j.2': ticket('2') };
     get.mockReset().mockImplementation(async ({ id }) => ({ value: now[id] }));
     send.mockReset();

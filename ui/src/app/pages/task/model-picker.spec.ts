@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
-import type { AgentModelOption } from '../../core/api/development.api';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../../workspace/icons';
 import { GwModelPicker } from './model-picker';
+import type { AgentModelOption } from './task.data';
 
 const options: readonly AgentModelOption[] = [
   { id: 'run-fast', label: 'Quick' },
@@ -12,7 +12,7 @@ const options: readonly AgentModelOption[] = [
 ];
 
 function render(models = options, selected = '') {
-  TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+  TestBed.configureTestingModule({ providers: [workspaceIcons()] });
   const fixture = TestBed.createComponent(GwModelPicker);
   const update = (name: string, value: unknown) => fixture.componentRef.setInput(name, value);
   update('controlId', 'model');

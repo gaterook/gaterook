@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { briefOf } from '../run-view';
 import { TicketEdit, described, noPicks, type Metadata } from './ticket-edit';
 import { Ticket, type Binding, type Issue } from './tickets';
@@ -191,7 +191,7 @@ describe('Editing a ticket', () => {
   const save = vi.fn<(input: object) => Promise<Reply>>();
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     now = issue;
     fields = async () => ({ value: { ...metadata, revision: now.revision } });
     save.mockReset().mockImplementation(async () => ({ value: { ...now, revision: 'saved' } }));
