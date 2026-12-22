@@ -2,6 +2,8 @@ package agents
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -23,6 +25,34 @@ func prepareBrowserLogin(ctx context.Context, cmd *exec.Cmd) error {
 	cmd.Env = append(cmd.Env, "BROWSER=/usr/bin/open")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	cmd.WaitDelay = 250 * time.Millisecond
+	return nil
+}
+
+// keepCopilotLogin lets the CLI save its sign-in in a file of the private
+// profile, as the other runners do. Without this setting it needs a Keychain,
+// which the profile doesn't have, and drops the sign-in.
+func keepCopilotLogin(dir string) error {
+	const name = ".copilot/settings.json"
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return unavailable
+	}
+	defer root.Close()
+	settings := map[string]json.RawMessage{}
+	text, revision, _, err := readText(root, name)
+	if err == nil && revision != "new" {
+		err = json.Unmarshal([]byte(text), &settings)
+	}
+	if err != nil || settings == nil {
+		return unavailable
+	}
+	settings["storeTokenPlaintext"] = json.RawMessage("true")
+	b, err := json.MarshalIndent(settings, "", "  ")
+	tmp := name + rand.Text()
+	defer root.Remove(tmp)
+	if err != nil || root.MkdirAll(".copilot", 0700) != nil || root.WriteFile(tmp, b, 0600) != nil || root.Rename(tmp, name) != nil {
+		return unavailable
+	}
 	return nil
 }
 
