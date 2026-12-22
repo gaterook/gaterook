@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { AgentModelList, DevelopmentApi, Run, RunPreview } from '../../core/api/development.api';
+import { AgentModelsStore } from '../../core/stores/agent-models.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -100,7 +101,10 @@ beforeEach(() => {
   });
   TestBed.inject(AriaDisabledGuard).install();
 });
-afterEach(() => (document.body.innerHTML = ''));
+afterEach(() => {
+  document.body.innerHTML = '';
+  localStorage.removeItem('gw-model-efforts');
+});
 
 async function render(p: RunPreview = preview()) {
   const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
@@ -130,6 +134,21 @@ async function pick(el: HTMLElement, menu: string, value: string) {
 const selected = (el: HTMLElement, menu: string) =>
   el.querySelector(`#${menu} [aria-selected="true"]`)?.getAttribute('data-value') ?? null;
 
+/** Chooses a model and one of its levels, the way the picker commits them. */
+async function pickModel(el: HTMLElement, model: string, effort = '') {
+  const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+  if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+  TestBed.tick();
+  el.querySelector<HTMLElement>(`#tk-model-options [data-value="${model}"]`)!.click();
+  TestBed.tick();
+  el.querySelector<HTMLElement>(`#tk-model-effort [data-value="${effort}"]`)!.click();
+  await new Promise((r) => setTimeout(r));
+}
+
+const modelRows = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('#tk-model-options [role="option"]'));
+const modelNames = (el: HTMLElement) => modelRows(el).map(row => row.querySelector('.gw-menu__label')?.textContent);
+const modelSummary = (el: HTMLElement) => el.querySelector('#tk-model')!.textContent!.replace(/\s+/g, ' ').trim();
+
 /** A line of the Run card beside the box. */
 const runLine = (el: HTMLElement, key: string) =>
   Array.from(el.querySelectorAll('.gw-kv__row')).find((r) => r.querySelector('dt')?.textContent === key)
@@ -147,12 +166,12 @@ describe('Start review', () => {
     return { promise, resolve };
   }
 
-  it('opens the combined settings from the bordered model button directly below the message input', async () => {
+  it('opens the model and effort block from the button directly below the message input', async () => {
     const { el } = await render();
     const toolbar = el.querySelector('#tk-start-text')!.closest('.gw-composer__box')!.nextElementSibling!;
     expect(toolbar.classList).toContain('gw-composer__options');
     const button = toolbar.querySelector<HTMLButtonElement>('#tk-model')!;
-    expect(button.classList).toContain('gw-btn--secondary');
+    expect(button.classList).toContain('gw-btn--ghost');
     expect(button.textContent).toContain('Default effort');
     button.click();
     expect(button.getAttribute('aria-expanded')).toBe('true');
@@ -498,16 +517,15 @@ describe('Start review', () => {
       if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
       await fixture.whenStable();
     };
-    const options = () => Array.from(el.querySelectorAll('#tk-model-menu [role="option"]')).map(o => o.textContent?.trim());
     expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1', false);
     await openPicker();
-    expect(options()).toEqual(['Default', 'Account Sonnet']);
+    expect(modelNames(el)).toEqual(['Default', 'Account Sonnet']);
     api.accountModels.mockResolvedValueOnce({ models: [], message: 'The CLI did not offer any models.' });
     host.preview.set(preview({ accountId: 'ac_cc_2' }));
     await fixture.whenStable();
     expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2', false);
     await openPicker();
-    expect(options()).toEqual(['Default']);
+    expect(modelNames(el)).toEqual(['Default']);
     expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
   });
 
@@ -544,7 +562,7 @@ describe('Start review', () => {
       .mockReturnValueOnce(response);
     const { el, fixture, submit } = await render(preview({ agent: 'codex', accountId: 'ac_cx_1', model: previous.id }));
     const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
-    const rows = () => Array.from(el.querySelectorAll<HTMLElement>('#tk-model-menu [role="option"]'), row => row.dataset['value']);
+    const rows = () => modelRows(el).map(row => row.dataset['value']);
     expect(api.accountModels.mock.calls).toEqual([['ac_cx_1', false]]);
 
     trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
@@ -563,32 +581,39 @@ describe('Start review', () => {
     await response;
     await fixture.whenStable();
     expect(rows()).toEqual(['', latest.id, previous.id]);
-    expect(selected(el, 'tk-model-menu')).toBe(previous.id);
-    el.querySelector<HTMLButtonElement>(`#tk-model-menu [data-value="${latest.id}"]`)!.click();
+    expect(selected(el, 'tk-model-options')).toBe(previous.id);
+    await pickModel(el, latest.id);
     await submit();
     expect(api.startRun.mock.lastCall?.[0].model).toBe(latest.id);
   });
 
   it('submits the saved model and effort and keeps explicit defaults through a preview refresh', async () => {
     const { el, fixture, host, submit } = await render(preview({ model: 'sonnet', effort: 'xhigh' }));
-    const button = el.querySelector<HTMLButtonElement>('#tk-model')!;
-    expect(button.getAttribute('aria-label')).toBe('Model: Account Sonnet, Effort: Extra high');
+    expect(modelSummary(el)).toBe('Model and effort: Account Sonnet · Extra high');
     await submit();
     expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ model: 'sonnet', effort: 'xhigh' });
 
-    button.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('#tk-model-options [data-value=""]')!.click();
-    button.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('#tk-model-effort [data-value=""]')!.click();
+    await pickModel(el, '');
     host.preview.set(preview({ previewId: 'pv_next', model: 'sonnet', effort: 'max' }));
     await fixture.whenStable();
-    expect(button.getAttribute('aria-label')).toBe('Model: Default, Effort: Default effort');
+    expect(modelSummary(el)).toBe('Model and effort: Default model · Default effort');
     await submit();
     expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ previewId: 'pv_next', model: '', effort: '' });
+  });
+
+  it('starts at the effort last chosen for the model on this account unless the task names one', async () => {
+    const { el, fixture, host, submit } = await render(preview({ model: 'sonnet', effort: null }));
+    await pickModel(el, 'sonnet', 'high');
+    // Another task of the same account.
+    TestBed.inject(AgentModelsStore).saveEffort('ac_cc_1', 'sonnet', 'max');
+    host.preview.set(preview({ key: 'PAY-313', previewId: 'pv_other', model: 'sonnet', effort: null }));
+    await fixture.whenStable();
+    expect(modelSummary(el)).toBe('Model and effort: Account Sonnet · Max');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ previewId: 'pv_other', effort: 'max' });
+    host.preview.set(preview({ key: 'PAY-313', previewId: 'pv_named', model: 'sonnet', effort: 'low' }));
+    await fixture.whenStable();
+    expect(modelSummary(el)).toBe('Model and effort: Account Sonnet · Low');
   });
 
   it('starts with the last used model and keeps a newer family shortcut after the preview refreshes', async () => {
@@ -606,14 +631,14 @@ describe('Start review', () => {
     await submit();
     expect(api.startRun.mock.lastCall?.[0].model).toBe('claude-sonnet-4-6');
 
-    // The compact picker lists the latest models first in its menu.
+    // The picker lists the latest models first in its menu.
     const options = async () => {
       el.querySelector<HTMLButtonElement>('#tk-model')!.click();
       await fixture.whenStable();
-      return Array.from(el.querySelectorAll<HTMLElement>('#tk-model-menu [role="option"]'));
+      return modelNames(el);
     };
-    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'Sonnet 4.10', 'Sonnet 4.6']);
-    el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="claude-sonnet-4-10"]')!.click();
+    expect(await options()).toEqual(['Default', 'Sonnet 4.10', 'Sonnet 4.6']);
+    await pickModel(el, 'claude-sonnet-4-10');
     host.preview.set(preview({ previewId: 'pv_updated' }));
     await fixture.whenStable();
     await submit();
@@ -625,7 +650,7 @@ describe('Start review', () => {
     host.preview.set(preview({ agent: 'codex', accountId: 'ac_cx_1' }));
     await fixture.whenStable();
     expect(text('#tk-model')).toContain('Default effort');
-    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'GPT-6.2 Sol']);
+    expect(await options()).toEqual(['Default', 'GPT-6.2 Sol']);
   });
 
   it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
@@ -662,9 +687,7 @@ describe('Start review', () => {
     api.accountModels.mockReturnValueOnce(new Promise<AgentModelList>(resolve => { finish = resolve; }));
     host.preview.set(preview({ accountId: 'ac_cc_2', model: 'saved' }));
     TestBed.tick();
-    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
-    TestBed.tick();
-    el.querySelector<HTMLButtonElement>('#tk-model-menu [role="option"][data-value=""]')!.click();
+    await pickModel(el, '');
     TestBed.tick();
     el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api.startRun.mock.lastCall?.[0].model).toBe('');
@@ -693,7 +716,7 @@ describe('Start review', () => {
     const open = async () => {
       el.querySelector<HTMLButtonElement>('#tk-model')!.click();
       await fixture.whenStable();
-      el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
+      el.querySelector<HTMLButtonElement>('#tk-model-options [data-value=""]')!.click();
       await fixture.whenStable();
       return el.querySelector<HTMLInputElement>('#tk-model-effort [role="switch"]')!;
     };
@@ -706,6 +729,7 @@ describe('Start review', () => {
     await fixture.whenStable();
     await submit();
     expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ ultraMode: false, fastMode: true });
+    api.accountModels.mockResolvedValue({ models: [{ id: 'composer-4', label: 'Composer 4' }], message: null });
     host.preview.set(preview({ agent: 'cursor', accountId: 'other' }));
     await fixture.whenStable();
     expect(await open()).toBeNull();
@@ -726,28 +750,25 @@ describe('Start review', () => {
     };
     await click('#tk-model');
     await click('#tk-model-options [data-value="sonnet"]');
+    expect(api.accountModels).not.toHaveBeenCalledWith('ac_cc_1', 'sonnet');
+    await click('#tk-model-effort [data-value=""]');
     expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1', 'sonnet');
     await click('#tk-model');
-    await click('[aria-controls="tk-model-effort"]');
-    expect(el.querySelector('[role="switch"]')).toBeNull();
+    await click('#tk-model-options [data-value="sonnet"]');
+    const ultracode = () => el.querySelector<HTMLInputElement>('#tk-model-effort [role="switch"]')!;
+    expect([ultracode().disabled, ultracode().title]).toEqual([true, 'Checking Sonnet for Ultracode…']);
     await click('#tk-model-options [data-value="opus"]');
+    await click('#tk-model-effort [data-value=""]');
     done({ ...base, defaultModel: 'sonnet', ultraMode: false });
     await fixture.whenStable();
     await click('#tk-model');
-    await click('[aria-controls="tk-model-effort"]');
-    expect(el.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true);
+    await click('#tk-model-options [data-value="opus"]');
+    expect([ultracode().checked, ultracode().disabled]).toEqual([true, false]);
   });
 
   it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {
     const { el, submit, host, fixture } = await render();
-    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="sonnet"]')!.click();
-    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('[aria-controls="tk-model-effort"]')!.click();
-    await fixture.whenStable();
-    el.querySelector<HTMLButtonElement>('#tk-model-effort [data-value="high"]')!.click();
+    await pickModel(el, 'sonnet', 'high');
     await pick(el, 'tk-mode', 'ask');
     const billing = el.querySelector<HTMLInputElement>(
       'input[name="tk-endpoints"][value="billing"]',

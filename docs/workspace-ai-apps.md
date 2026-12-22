@@ -24,15 +24,19 @@ Use **Locate** to select an installed application or compatible runner. A matchi
 
 If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
-## Choose a model
+## Choose a model and effort
 
-In a new chat or task, open **Default model** next to the connected app. Search by name or ID, or open **Other models** to see the full catalog. Use the arrow keys and Enter to select a match. Choose **Default** to let the runner decide.
+In a new chat or task, open **Default model** next to the connected app. Each model in the list shows the effort it runs with. Rest the pointer on a model or click it to open its levels beside the list. Choosing a level selects both and closes the menu. A model without effort levels is selected at once. Choose **Default** to let the runner decide.
 
-Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** and search include older releases and all other variants. **Fast mode** switches between available speeds while keeping the other settings. **Effort** lists the levels the runner offers for the selected model.
+Search by name or ID, or open **Other models** to see the full catalog. With the keyboard, move through the models with the arrow keys, open the levels with Enter or Right Arrow and return with Left Arrow or Escape. In a narrow window the levels replace the list until you go back.
+
+GateRook remembers the level chosen for each model of a connected account and starts new chats with it. Browsing the levels or closing the menu changes nothing. If the runner stops offering a remembered level, new chats use the runner's default. A chat that has started keeps its model and effort.
+
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** and search include older releases and all other variants. A model offered at two speeds has one entry and one remembered level. **Fast mode** switches between the speeds while keeping the other settings.
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
-GateRook saves model choices and settings in the encrypted workspace database for up to one hour per connected account. After a restart you can search and choose a model while GateRook checks the account. Sending a message requires a successful account check. Switching accounts or disconnecting clears the previous catalog.
+GateRook saves the list of models and their settings in the encrypted workspace database for up to one hour per connected account. Remembered effort levels stay there until you choose **Default** for the model. After a restart you can search and choose a model while GateRook checks the account. Sending a message requires a successful account check. Switching accounts or disconnecting clears the previous catalog.
 
 The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
 

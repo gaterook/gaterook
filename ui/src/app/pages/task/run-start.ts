@@ -37,13 +37,13 @@ import { ToastService } from '../../kit/toast.service';
 import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
-import { cursorModelOption } from './cursor-model';
+import { cursorModelOption, savedEffort } from './cursor-model';
 import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
 import { RunMessageDrafts } from './run-message-drafts';
-import { MODES, StartChoice, fileName, modeLabel, trackerName } from './task.data';
+import { MODES, StartChoice, TASK_LEVELS, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
 /** Worktree directories use the server's generated name, even when the person edits the Git branch. */
@@ -209,7 +209,8 @@ export class GwRunStart {
     return this.catalog.options().some(m => m.id === chosen) ? chosen : '';
   });
   protected readonly effortChoice = this.reviewChoice<string | null>(() => null);
-  protected readonly effort = computed(() => this.effortChoice() ?? this.preview().effort ?? '');
+  protected readonly effort = computed(() => this.effortChoice() ?? this.preview().effort ??
+    savedEffort(this.catalog.savedEfforts(), this.preview().agent, this.model(), TASK_LEVELS));
   protected readonly ultraChoice = this.reviewChoice<boolean | null>(() => null);
   protected readonly fastChoice = this.reviewChoice<boolean | null>(() => null);
   protected readonly nativeModes = computed(() => this.catalog.nativeModes(

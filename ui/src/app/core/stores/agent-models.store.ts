@@ -2,10 +2,16 @@ import { Injectable, inject, signal } from '@angular/core';
 import { isApiError } from '../api/api-error';
 import { AgentModelList, DevelopmentAgent, DevelopmentApi } from '../api/development.api';
 import { problem } from '../../pages/tasks/trackers.data';
+import { safeStorage } from '../../kit/storage';
 
 /** How long a discovered model list stays valid in memory before refreshing (or until restart). */
 export const MODEL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const PICKER_REFRESH_INTERVAL_MS = 60_000;
+const SAVED_EFFORTS = 'gw-model-efforts';
+const MAX_SAVED_EFFORTS = 500;
+
+/** The effort a person last chose for a model of an account. */
+type SavedEffort = readonly [accountId: string, model: string, effort: string];
 
 export interface AccountModelsEntry {
   readonly list: AgentModelList | null;
@@ -29,6 +35,8 @@ export class AgentModelsStore {
   private readonly generations = new Map<string, number>();
   /** Tracks each account's readiness signature so newly installed or signed-in IDEs preload immediately. */
   private readonly accountStates = new Map<string, string>();
+  /** Newest first. Kept on this computer: a chosen effort outlives the catalogs and the core. */
+  private readonly efforts = signal(readSavedEfforts());
 
   entry(accountId: string): AccountModelsEntry | undefined {
     return this.entries().get(accountId);
@@ -153,6 +161,21 @@ export class AgentModelsStore {
     });
   }
 
+  /** The efforts chosen on this account, by model. */
+  savedEfforts(accountId: string): Readonly<Record<string, string>> {
+    return Object.fromEntries(
+      this.efforts().filter(([account]) => account === accountId).map(([, model, effort]) => [model, effort]),
+    );
+  }
+
+  /** Keeps an effort the person chose for a model. Default, an empty effort, forgets the last one. */
+  saveEffort(accountId: string, model: string, effort: string): void {
+    const others = this.efforts().filter(([account, id]) => account !== accountId || id !== model);
+    const next = effort ? [[accountId, model, effort] as const, ...others].slice(0, MAX_SAVED_EFFORTS) : others;
+    this.efforts.set(next);
+    safeStorage.set(SAVED_EFFORTS, JSON.stringify(next));
+  }
+
   /** Clears all cached model lists (e.g. when the core restarts). */
   clear(): void {
     for (const id of [...this.generations.keys(), ...this.entries().keys()]) {
@@ -257,4 +280,16 @@ function resolvedLoadedAt(serverLoadedAt: string | null | undefined, now: number
   if (!serverLoadedAt) return now;
   const parsed = Date.parse(serverLoadedAt);
   return Number.isFinite(parsed) && parsed <= now ? parsed : now;
+}
+
+function readSavedEfforts(): readonly SavedEffort[] {
+  try {
+    const saved: unknown = JSON.parse(safeStorage.get(SAVED_EFFORTS) ?? '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved.filter((entry): entry is SavedEffort =>
+      Array.isArray(entry) && entry.length === 3 && entry.every(value => typeof value === 'string'),
+    ).slice(0, MAX_SAVED_EFFORTS);
+  } catch {
+    return [];
+  }
 }

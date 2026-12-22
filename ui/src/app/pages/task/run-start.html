@@ -112,10 +112,11 @@
   }
   <gw-agent-account-picker controlId="tk-agent" [agent]="p.agent" [agentName]="p.agentName" [accountId]="p.accountId"
     [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" (picked)="choose.emit($event.choice)" />
-  <gw-model-picker controlId="tk-model" [compact]="true" [defaultLabel]="compact() ? 'Default model' : 'Default'" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
+  <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
     [contextId]="issueKey()" [defaultModel]="catalog.defaultModel()" [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [disabled]="starting()" [loading]="catalog.loading()"
-    [note]="catalog.message() || 'The agent\'s models on this account'" [effort]="effort()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" (effortPicked)="effortChoice.set($event)"
-    (ultraPicked)="ultraChoice.set($event)" (fastPicked)="fastChoice.set($event)" (opened)="catalog.refreshOnOpen()" (picked)="modelChoice.set($event)" />
+    [note]="catalog.message()" [effort]="effort()" [savedEfforts]="catalog.savedEfforts()" [ultraMode]="nativeModes().ultra" [fastMode]="nativeModes().fast" [checkingModes]="catalog.checkingModes()"
+    (opened)="catalog.refreshOnOpen()" (picked)="modelChoice.set($event.model); effortChoice.set($event.effort)" (effortSaved)="catalog.saveEffort($event.key, $event.effort)"
+    (ultraPicked)="ultraChoice.set($event)" (fastPicked)="fastChoice.set($event)" />
   @if (catalog.canRetry()) {
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="catalog.retry()">Refresh models</button>
   }

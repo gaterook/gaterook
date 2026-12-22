@@ -2,6 +2,7 @@
   "agent.cancel": "write",
   "agent.connect": "write",
   "agent.disconnect": "write",
+  "agent.effort": "write",
   "agent.install": "write",
   "agent.list": "read",
   "agent.locate": "write",

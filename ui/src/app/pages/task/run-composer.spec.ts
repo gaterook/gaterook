@@ -71,7 +71,10 @@ beforeEach(() => {
   });
   TestBed.inject(AriaDisabledGuard).install();
 });
-afterEach(() => (document.body.innerHTML = ''));
+afterEach(() => {
+  document.body.innerHTML = '';
+  localStorage.removeItem('gw-model-efforts');
+});
 
 async function render(setup: (h: Host) => void = () => undefined) {
   const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
@@ -322,12 +325,12 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 
-  it('opens the combined settings from the bordered model button directly below the message input', async () => {
+  it('opens the model and effort block from the button directly below the message input', async () => {
     const { el } = await render();
     const toolbar = el.querySelector('#tk-reply-text')!.closest('.gw-composer__box')!.nextElementSibling!;
     expect(toolbar.classList).toContain('gw-composer__options');
     const button = toolbar.querySelector<HTMLButtonElement>('#tk-reply-model')!;
-    expect(button.classList).toContain('gw-btn--secondary');
+    expect(button.classList).toContain('gw-btn--ghost');
     expect(button.textContent).toContain('Default effort');
     button.click();
     expect(button.getAttribute('aria-expanded')).toBe('true');
@@ -887,11 +890,11 @@ describe('Message box', () => {
     },
   );
 
-  it('waits for both picks before resuming once, even if a run refresh arrives between them', async () => {
+  it('waits for every pick before resuming once, even if a run refresh arrives between them', async () => {
     const ready = run({ state: 'ready', agentGeneration: 2 });
     const { el, host, box, click, type, settle } = await render(h => h.run.set(ready));
     let saveModel!: () => void, saveEffort!: () => void;
-    const withModel = { ...ready, model: 'account-model', version: ready.version + 1 };
+    const withModel = { ...ready, model: 'account-model', effort: 'high', version: ready.version + 1 };
     api['configureRun'].mockReturnValueOnce(new Promise(resolve => { saveModel = () => resolve(withModel); }))
       .mockReturnValueOnce(new Promise(resolve => {
         saveEffort = () => resolve({ ...withModel, effort: 'max', version: withModel.version + 1 });
@@ -899,9 +902,10 @@ describe('Message box', () => {
     await type('Check the retries');
     await click(el.querySelector('#tk-reply-model'));
     await click(el.querySelector('#tk-reply-model-menu .other-models'));
-    await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
+    await click(el.querySelector('#tk-reply-model-options [data-value="account-model"]'));
+    await click(el.querySelector('#tk-reply-model-effort [data-value="high"]'));
     await click(el.querySelector('#tk-reply-model'));
-    await click(el.querySelector('[aria-controls="tk-reply-model-effort"]'));
+    await click(el.querySelector('#tk-reply-model-options [data-value="account-model"]'));
     await click(el.querySelector('#tk-reply-model-effort [data-value="max"]'));
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
@@ -911,7 +915,7 @@ describe('Message box', () => {
     host.run.set(withModel);
     await settle();
     expect(api['configureRun'].mock.calls).toEqual([
-      ['run_1', { model: 'account-model' }, 2], ['run_1', { effort: 'max' }, 2],
+      ['run_1', { model: 'account-model', effort: 'high' }, 2], ['run_1', { effort: 'max' }, 2],
     ]);
     expect(el.querySelector('#tk-reply-model')?.textContent).toContain('Max');
     expect(api['sendMessage']).not.toHaveBeenCalled();
@@ -931,7 +935,7 @@ describe('Message box', () => {
     }));
     const pick = async () => {
       await click(el.querySelector('#tk-reply-model'));
-      await click(el.querySelector('[aria-controls="tk-reply-model-effort"]'));
+      await click(el.querySelector('#tk-reply-model-options [aria-selected="true"]'));
       await click(el.querySelector('#tk-reply-model-effort [data-value="high"]'));
     };
     const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
@@ -973,7 +977,7 @@ describe('Message box', () => {
       defaultModel: 'opus', ultraMode: false, message: null });
     const { el, click } = await render(h => h.run.set(run({ model: 'opus', effort: 'high', ultraMode: true })));
     await click(el.querySelector('#tk-reply-model'));
-    await click(el.querySelector('[aria-controls="tk-reply-model-effort"]'));
+    await click(el.querySelector('#tk-reply-model-options [data-value="opus"]'));
     const toggle = el.querySelector<HTMLInputElement>('#tk-reply-model-effort [role="switch"]')!;
     expect(toggle.checked).toBe(true);
     await click(toggle);
@@ -994,14 +998,14 @@ describe('Message box', () => {
     const { el, click } = await render(h => h.run.set(run({ agent, model: 'native' })));
     await click(el.querySelector('#tk-reply-model'));
     const fast = el.querySelector<HTMLInputElement>('#tk-reply-model-menu .picker-main [role="switch"]')!;
-    expect(el.querySelector('#tk-reply-model-effort')).toBeNull();
+    expect(el.querySelector('#tk-reply-model-menu.open')).toBeNull();
     expect(fast.checked).toBe(false);
     await click(fast);
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { fastMode: true }, 0);
     expect(fast.checked).toBe(true);
     await click(fast);
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { fastMode: false }, 0);
-    await click(el.querySelector('[aria-controls="tk-reply-model-effort"]'));
+    await click(el.querySelector('#tk-reply-model-options [data-value="native"]'));
     const switches = el.querySelectorAll<HTMLInputElement>('#tk-reply-model-effort [role="switch"]');
     expect(switches).toHaveLength(1);
     expect(switches[0].checked).toBe(true);
@@ -1015,37 +1019,33 @@ describe('Message box', () => {
     const { el, click } = await render(h => h.run.set(run({ agent: 'codex', model: 'first', ultraMode: true, fastMode: true })));
     await click(el.querySelector('#tk-reply-model'));
     await click(el.querySelector('#tk-reply-model-menu .other-models'));
-    await click(el.querySelector('#tk-reply-model-menu [data-value="second"]'));
+    await click(el.querySelector('#tk-reply-model-options [data-value="second"]'));
+    await click(el.querySelector('#tk-reply-model-effort [data-value=""]'));
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'second', ultraMode: false, fastMode: false }, 0);
     await click(el.querySelector('#tk-reply-model'));
-    await click(el.querySelector('[aria-controls="tk-reply-model-effort"]'));
-    expect(el.querySelector('#tk-reply-model-menu [role="switch"]')).toBeNull();
+    await click(el.querySelector('#tk-reply-model-options [data-value="second"]'));
+    const switches = [...el.querySelectorAll<HTMLInputElement>('#tk-reply-model-menu [role="switch"]')];
+    expect(switches.map(control => [control.checked, control.disabled])).toEqual([[false, true], [false, true]]);
   });
 
   it('changes the run’s model, effort and mode at once, and puts a refused one back', async () => {
     const { el, click, host } = await render();
-    const pick = async (menu: string, value: string) => {
-      await click(
-        el.querySelector(`[aria-controls="${menu}"]`) ??
-          el.querySelector(`#${menu}`)!.previousElementSibling,
-      );
-      await click(el.querySelector(`#${menu} [data-value="${value}"]`));
-    };
     await click(el.querySelector('#tk-reply-model'));
     await click(el.querySelector('#tk-reply-model-menu .other-models'));
-    await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
-    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' }, 0);
+    await click(el.querySelector('#tk-reply-model-options [data-value="account-model"]'));
+    expect(api['configureRun']).not.toHaveBeenCalled();
+    await click(el.querySelector('#tk-reply-model-effort [data-value="max"]'));
+    expect(api['configureRun']).toHaveBeenCalledExactlyOnceWith('run_1', { model: 'account-model', effort: 'max' }, 0);
     expect(el.querySelector('#tk-reply-model')!.textContent).toContain('My model');
-    await click(el.querySelector('#tk-reply-model'));
-    await pick('tk-reply-model-effort', 'max');
-    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' }, 0);
+    expect(TestBed.inject(AgentModelsStore).savedEfforts('ac_cc_2')).toEqual({ 'account-model': 'max' });
     api['configureRun'].mockRejectedValueOnce(
       new ApiError('unprocessable', 422, {
         title: 'Mode not changed',
         detail: 'The agent refused.',
       }),
     );
-    await pick('tk-reply-mode', 'bypass');
+    await click(el.querySelector('[aria-controls="tk-reply-mode"]'));
+    await click(el.querySelector('#tk-reply-mode [data-value="bypass"]'));
     expect(host.confirm).toHaveBeenCalledTimes(1);
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { mode: 'bypass' }, 0);
     expect(el.querySelector('#tk-reply-mode [aria-selected="true"]')!.textContent).toContain(
@@ -1054,9 +1054,7 @@ describe('Message box', () => {
     expect(
       el.querySelector('[aria-controls="tk-reply-mode"] [data-gw-menu-value]')!.textContent,
     ).toBe('Edit in its worktree');
-    expect(
-      el.querySelector('#tk-reply-model .effort-value')!.textContent,
-    ).toBe('Max');
+    expect(el.querySelector('#tk-reply-model .settings')!.textContent).toBe(' · Max');
   });
 
   it('offers the latest family model while a run uses an older one and restores the selection on refusal', async () => {
@@ -1069,15 +1067,18 @@ describe('Message box', () => {
     });
     const { el, click } = await render(h => h.run.set(run({ model: 'claude-opus-4-6' })));
     const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
-    const latest = () => el.querySelector('#tk-reply-model-menu [role="option"][data-value="claude-opus-4-9"]');
+    const pickLatest = async () => {
+      await click(el.querySelector('#tk-reply-model-options [data-value="claude-opus-4-9"]'));
+      await click(el.querySelector('#tk-reply-model-effort [data-value=""]'));
+    };
     expect(trigger.textContent).toContain('Opus 4.6');
     await click(trigger);
     expect(el.querySelector('#tk-reply-model-menu [data-value="claude-opus-4-6"]')?.getAttribute('aria-selected')).toBe('true');
     api['configureRun'].mockRejectedValueOnce(new Error('Model unavailable'));
-    await click(latest());
+    await pickLatest();
     expect(trigger.textContent).toContain('Opus 4.6');
     await click(trigger);
-    await click(latest());
+    await pickLatest();
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'claude-opus-4-9' }, 0);
     expect(trigger.textContent).toContain('Opus 4.9');
   });
@@ -1114,6 +1115,8 @@ describe('Message box', () => {
     search.dispatchEvent(enter);
     await settle();
     expect(enter.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(el.querySelector('#tk-reply-model-effort [data-value=""]'));
+    await click(document.activeElement);
     expect(api['configureRun']).toHaveBeenCalledWith('run_1', { model: 'account-model' }, 0);
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(box.value).toBe('A message for later.');
