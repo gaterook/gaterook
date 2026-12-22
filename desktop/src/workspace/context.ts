@@ -34,10 +34,14 @@ export async function addDropped(paths: unknown, files: unknown, valid: () => bo
   return core.call('context.pick', { paths, files });
 }
 
-/** Registers dropped folders. One that is no Git repository refuses the whole drop. */
-export async function addFolders(paths: unknown, valid: () => boolean, core: Core) {
+/** Registers dropped folders one by one. The first that GateRook cannot use refuses the whole drop. */
+export async function addFolders(
+  paths: unknown,
+  valid: () => boolean,
+  add: (path: string) => Promise<unknown>,
+) {
   if (!valid() || !onDisk(paths)) throw new Error('DENIED');
   const folders = [];
-  for (const path of paths) folders.push(await core.call('repository.pick', { path }));
+  for (const path of paths) folders.push(await add(path));
   return folders;
 }

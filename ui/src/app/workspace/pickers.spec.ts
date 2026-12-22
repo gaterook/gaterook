@@ -227,7 +227,7 @@ describe('RunRepos', () => {
     expect(problem()).toBe('This folder is already included.');
     expect(get('#repo-choose').getAttribute('aria-invalid')).toBe('true');
     await add('gone');
-    expect(problem()).toContain('Could not open this folder as a Git repository.');
+    expect(problem()).toContain('Could not open this folder.');
     window.workspace['repository.pick'] = refused('CANCELLED');
     get('#repo-choose').click();
     await settled();
@@ -283,6 +283,102 @@ describe('RunRepos', () => {
     await add('more');
     expect(get('#repo-error').textContent).toContain('up to 16 repositories');
     expect(names()).toHaveLength(16);
+  });
+
+  describe('with a folder that has no branches', () => {
+    const plain = (id: string, why = 'none', over: Partial<Selection> = {}) =>
+      row(id, {
+        base: '',
+        direct: true,
+        repo: { branch: '', head: '', heads: {}, branches: [], dirty: false, plain: why },
+        ...over,
+      });
+    const summary = (get: (selector: string) => HTMLElement) =>
+      get('.studio-run-picker').textContent!.replace(/\s+/g, ' ').trim();
+
+    it('uses it as it is', async () => {
+      const { host, get, act, open, applied } = show([row('api'), plain('notes'), row('web')]);
+      expect(summary(get)).toContain('3 folders');
+      expect(summary(get)).toContain('main');
+      expect(get('.studio-run-picker .gw-counter')).toBeNull();
+      expect(get('.studio-run-picker').title).toContain('notes · No branch · Local');
+      await open();
+      const line = host.querySelectorAll('#repo-list > li')[1];
+      expect(line.textContent).toContain('No Git');
+      expect(line.querySelector('[data-branch-control]')).toBeNull();
+      const worktree = get<HTMLInputElement>('[aria-label="Use a worktree for notes"]');
+      expect([worktree.checked, worktree.disabled]).toEqual([false, true]);
+      expect(get('#repo-policy').textContent).toContain('The agent edits notes directly.');
+      act(() => get('#repo-toggle-all').click());
+      expect(get('#repo-policy').textContent).toContain('Direct edits in api, web.');
+      act(() => get('#repo-toggle-all').click());
+      act(() => get('#repo-restore').click());
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['api', 'main', false],
+        ['notes', '', true],
+        ['web', 'main', false],
+      ]);
+    });
+
+    it('takes one for this run and needs no branch at all', async () => {
+      window.workspace = {
+        'repository.folders': decided,
+        'repository.pick': async () => ({ value: { id: 'drafts', name: 'drafts', plain: true } }),
+        'repository.branches': async () => ({ value: plain('x').repo }),
+      };
+      const { get, act, open, applied, names, settled } = show([plain('notes')]);
+      expect(summary(get)).toContain('1 folder');
+      expect(get('.studio-run-picker .lucide-git-branch')).toBeNull();
+      await open();
+      get('#repo-choose').click();
+      await settled();
+      expect(names()).toEqual(['notes', 'drafts']);
+      expect(get('#repo-same-branch')).toBeNull();
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['notes', '', true],
+        ['drafts', '', true],
+      ]);
+    });
+
+    it('uses its branches once Git is there', async () => {
+      const install = vi.fn(async (_input: object) => ({ value: true }));
+      const branches = vi.fn(async (_input: object) => ({ value: row('x').repo }));
+      window.workspace = { 'program.install': install, 'repository.branches': branches };
+      const { host, get, act, open, applied } = show([row('api'), plain('web', 'missing')]);
+      await open();
+      const line = () => host.querySelectorAll('#repo-list > li')[1];
+      expect(line().textContent).toContain('Git not installed');
+      line().querySelector<HTMLButtonElement>('gw-remedy button')!.click();
+      await vi.waitFor(() => {
+        act(() => {});
+        expect(line().querySelector('[data-branch-control]')?.textContent?.trim()).toBe('main');
+      });
+      expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'git' });
+      expect(branches).toHaveBeenCalledExactlyOnceWith({ id: 'web' });
+      act(() => get(apply).click());
+      expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.direct])).toEqual([
+        ['api', 'main', false],
+        ['web', 'main', false],
+      ]);
+    });
+
+    it('says so for a started run', async () => {
+      const api = { id: 'api', name: 'api', base: 'main', branch: 'update/r1' };
+      const notes = { id: 'notes', name: 'notes', base: '', branch: '', direct: true };
+      const { host, get, open } = show([], {
+        checkouts: [
+          { ...notes, merged: false },
+          { ...api, direct: false, merged: false },
+        ],
+      });
+      expect(summary(get)).toContain('2 folders');
+      expect(summary(get)).toContain('update/r1');
+      await open();
+      expect(host.querySelector('#repo-list > li')?.textContent).toContain('No branch');
+      expect(get('#repo-policy').textContent).toContain('The agent edits notes directly.');
+    });
   });
 
   it('shows the repositories of a started run without a way to change them', async () => {

@@ -6,6 +6,7 @@
         type="button"
         class="gw-btn gw-btn--sm"
         id="folder-add"
+        [gwBusy]="adding()"
         [attr.aria-disabled]="busy() || null"
         (click)="add()"
       >
@@ -26,7 +27,7 @@
         @for (folder of folders; track folder.id) {
           <div class="studio-web-setting">
             <span class="gw-icon-tile gw-icon-tile--sm"
-              ><svg class="gw-icon" lucideIcon="folder-git-2"></svg
+              ><svg class="gw-icon" [lucideIcon]="folderIcon(!folder.plain)"></svg
             ></span>
             <div class="gw-card__heading">
               <h3 class="gw-text-h3 gw-wrap-anywhere">{{ folder.name }}</h3>

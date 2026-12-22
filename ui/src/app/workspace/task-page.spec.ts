@@ -134,6 +134,7 @@ describe('Task page', () => {
       'issue.list': ok({ issues: [row], partial: false }),
       'issue.get': issue,
       'draft.save': saved,
+      'repository.origins': ok({ api: 'acme/api' }),
       'repository.branches': ok({
         branch: 'main',
         head: 'aaa',
@@ -615,6 +616,41 @@ describe('Task page', () => {
     expect([status(), get('#send').disabled]).toEqual(['', false]);
   });
 
+  it('starts in a folder without Git, after the download that another one needs', async () => {
+    snapshot.projects[0].folders = ['api', 'notes'];
+    snapshot.folders = { api: 'API', notes: 'Notes' };
+    snapshot.plain = { notes: true };
+    const plain = { branch: '', head: '', heads: {}, branches: [], dirty: false, plain: 'none' };
+    const tracked = { ...plain, branch: 'main', branches: ['main'], heads: { main: 'aaa' } };
+    window.workspace!['repository.branches'] = async (input) => ({
+      value: 'id' in input && input.id === 'notes' ? plain : { ...tracked, plain: undefined },
+    });
+    const install = vi.fn(async (_input: object) => ({ value: true }));
+    window.workspace!['program.install'] = install;
+    const start = vi.fn(async (_input: object): Promise<Reply> => ({ error: 'GIT_REQUIRED' }));
+    window.workspace!['run.start'] = start;
+    const { root, get, settled } = await open('#task/b.10001/new');
+    const card = () => get('.studio-messages, #thread').textContent!.replace(/\s+/g, ' ');
+    await settled(() => expect(card()).toContain('Notes · No branch · Local'));
+    expect(card()).toContain('API · main · Worktree');
+    expect(root.folders).toEqual(['api']);
+    await root.send();
+    await settled(() => expect(get('#composer [role="alert"]').textContent).toContain('needs Git'));
+    get('#composer gw-remedy button').click();
+    await settled(() => expect(root.error).toBe(''));
+    expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'git' });
+    await settled(() => expect(root.selections).toHaveLength(2));
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    start.mockResolvedValueOnce({ value: snapshot.runs[0] });
+    await root.send();
+    expect(start.mock.calls[1][0]).toMatchObject({
+      checkouts: [
+        { id: 'api', base: 'main', direct: false, head: 'aaa' },
+        { id: 'notes', base: '', direct: true, head: '' },
+      ],
+    });
+  });
+
   it('names the branch before the start and keeps the repositories of an unsent run', async () => {
     snapshot.projects = [
       snapshot.projects[0],
@@ -1001,7 +1037,7 @@ describe('Task page', () => {
     // The question comes first: nothing acts on the changes yet.
     expect(host.querySelector('#questions')?.textContent).toContain('How many?');
     expect(host.querySelector('#review-actions')).toBeNull();
-    expect(get('#studio-changes').textContent).toContain('Connect GitHub');
+    expect(get('#studio-changes').textContent).toContain('Answer the agent first');
   });
 
   it.each([

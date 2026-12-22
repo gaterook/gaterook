@@ -16,7 +16,8 @@
     <section class="gw-card__body">
       <div class="gw-toolbar">
         <h2 class="gw-card__title">
-          Repositories <span class="gw-counter">{{ project().folders.length }}</span>
+          {{ versioned() ? 'Repositories' : 'Folders' }}
+          <span class="gw-counter">{{ project().folders.length }}</span>
         </h2>
         <div class="gw-toolbar__end">
           <button
@@ -34,7 +35,7 @@
         @for (id of project().folders; track id) {
           @let name = folders()[id] || 'Unavailable folder';
           <li class="studio-meta">
-            <svg class="gw-icon gw-fg-muted" lucideIcon="folder-git-2"></svg
+            <svg class="gw-icon gw-fg-muted" [lucideIcon]="folderIcon(!branchless()[id])"></svg
             ><span class="gw-text-small gw-truncate" [title]="name">{{ name }}</span>
             @if ($first) {
               <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>

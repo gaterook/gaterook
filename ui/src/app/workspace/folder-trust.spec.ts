@@ -257,11 +257,31 @@ describe('Trust in a folder', () => {
       pick.mockResolvedValueOnce({ error: 'DENIED' });
       get('#folder-add').click();
       await until(() =>
-        expect(get('#trusted-folders [role=alert]')?.textContent).toContain('Git repository'),
+        expect(get('#trusted-folders [role=alert]')?.textContent).toContain('Could not open'),
       );
       pick.mockResolvedValueOnce({ error: 'CANCELLED' });
       get('#folder-add').click();
       await until(() => expect(get('#trusted-folders [role=alert]')).toBeNull());
+    });
+
+    it('shows that a folder is on its way and whether it has branches', async () => {
+      known['api'] = folder('api', { plain: true });
+      let answer!: (reply: Reply) => void;
+      pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      show(FolderSettings);
+      await until(() => expect(list()).toEqual(['web on']));
+      const busy = () => get('#folder-add').getAttribute('aria-busy');
+      get('#folder-add').click();
+      await until(() => expect(busy()).toBe('true'));
+      answer({ value: { id: 'api', name: 'api' } });
+      await opened();
+      expect(busy()).toBeNull();
+      click(option('Only where'));
+      await until(() => expect(list()).toEqual(['api off', 'web on']));
+      const icons = Array.from(document.querySelectorAll('#folder-list svg'), (svg) =>
+        svg.classList.contains('lucide-folder-git-2'),
+      );
+      expect(icons).toEqual([false, true]);
     });
 
     it('says when there is no folder yet', async () => {

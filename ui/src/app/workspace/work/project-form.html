@@ -65,7 +65,7 @@
             @for (folder of rows(); track folder.id) {
               <li class="gw-toolbar studio-repo-row">
                 <div class="gw-toolbar__start">
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
+                  <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!folder.plain)"></svg
                   ><span class="gw-text-small gw-wrap-anywhere">{{ folder.name }}</span>
                 </div>
                 <div class="gw-toolbar__end">
@@ -101,6 +101,7 @@
           aria-label="Choose folder"
           aria-describedby="repo-drop-hint repo-note repo-error"
           [attr.autofocus]="project() ? '' : null"
+          [gwBusy]="adding()"
           [attr.aria-disabled]="adding() ? true : null"
           [attr.aria-invalid]="folderError() ? true : null"
           (click)="choose()"
@@ -119,7 +120,7 @@
               class="gw-toolbar"
               id="repo-suggestions"
               role="group"
-              aria-label="Available repositories"
+              aria-label="Available folders"
             >
               @for (folder of known(); track folder.id) {
                 <button
@@ -141,7 +142,7 @@
         {{
           simulated()
             ? 'Only the folder name is used. No files are uploaded.'
-            : 'GateRook checks the local Git repository. No files are uploaded.'
+            : 'Any folder works. Git adds branches and a review. No files are uploaded.'
         }}
       </p>
       <!-- Only projects from before have such a text. It still goes out with every message, so it stays in sight. -->

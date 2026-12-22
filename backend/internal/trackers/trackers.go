@@ -10,26 +10,29 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 var (
-	invalid     = errors.New("INVALID_INPUT")
-	denied      = errors.New("DENIED")
-	stale       = errors.New("STALE")
-	unavailable = errors.New("UNAVAILABLE")
-	unknown     = errors.New("OUTCOME_UNKNOWN")
-	refused     = errors.New("REFUSED")
-	site        = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.atlassian\\.net$")
-	repo        = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
-	project     = regexp.MustCompile("^[A-Z][A-Z0-9_]{1,63}$")
-	number      = regexp.MustCompile("^[1-9][0-9]{0,19}$")
+	invalid      = errors.New("INVALID_INPUT")
+	denied       = errors.New("DENIED")
+	stale        = errors.New("STALE")
+	unavailable  = errors.New("UNAVAILABLE")
+	unknown      = errors.New("OUTCOME_UNKNOWN")
+	refused      = errors.New("REFUSED")
+	authRequired = errors.New("AUTH_REQUIRED")
+	site         = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.atlassian\\.net$")
+	repo         = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
+	project      = regexp.MustCompile("^[A-Z][A-Z0-9_]{1,63}$")
+	number       = regexp.MustCompile("^[1-9][0-9]{0,19}$")
 )
 
 type Account struct {
@@ -175,7 +178,9 @@ type client struct {
 	scope, container, issueID, issueNumber string
 	// How the selected GitHub repository merges a pull request.
 	mergeMethod string
-	memory      *memory
+	// copies finds the GitHub CLI. Without it only connected accounts count.
+	copies func(context.Context) iter.Seq[*github.CLI]
+	memory *memory
 	// A client that only reads can rely on a recent check of the same grant.
 	readOnly bool
 	grant    string
@@ -584,9 +589,12 @@ func (c *client) call(method, path string, in, out any) error {
 	if err != nil {
 		return invalid
 	}
-	if c.Provider == "jira" && c.Method != "signin" {
+	switch {
+	case c.Method == byCLI:
+		// The GitHub CLI adds its own sign-in.
+	case c.Provider == "jira" && c.Method != "signin":
 		req.SetBasicAuth(c.Email, c.Token)
-	} else {
+	default:
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	req.Header.Set("Accept", "application/json")
@@ -599,6 +607,9 @@ func (c *client) call(method, path string, in, out any) error {
 		failure = unknown
 	}
 	res, err := h.Do(req)
+	if errors.Is(err, github.SignedOut) {
+		return github.SignedOut
+	}
 	if err != nil {
 		if method == "GET" {
 			return contextFailure(c.ctx, failure)
@@ -616,10 +627,13 @@ func (c *client) call(method, path string, in, out any) error {
 	// A change is read back, so what became of it does not depend on this.
 	if res.StatusCode == http.StatusUnauthorized || method == http.MethodGet && stranger(res) {
 		c.memory.distrust(c.grant)
-		if c.Method == "signin" {
+		switch c.Method {
+		case "signin":
 			return denied
+		case byCLI:
+			return github.SignedOut
 		}
-		return errors.New("AUTH_REQUIRED")
+		return authRequired
 	}
 	switch res.StatusCode {
 	case 301, 302, 303, 307, 308, 403, 404, 410:
@@ -639,7 +653,7 @@ func (c *client) call(method, path string, in, out any) error {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	if err != nil || len(data) == 8<<20 || c.Method == "signin" && !jsontext.Value(data).IsValid() || json.Unmarshal(data, out) != nil {
+	if err != nil || len(data) == 8<<20 || (c.Method == "signin" || c.Method == byCLI) && !jsontext.Value(data).IsValid() || json.Unmarshal(data, out) != nil {
 		return failure
 	}
 	return nil
@@ -704,7 +718,7 @@ func (c *client) verifyAccount() error {
 	if id == "" || (c.Principal != "" && c.Principal != id) {
 		return denied
 	}
-	if c.Method == "signin" && (!c.safeLabel(me.name("")) ||
+	if (c.Method == "signin" || c.Method == byCLI) && (!c.safeLabel(me.name("")) ||
 		c.Provider == "github" && (me.AccountID != "" || !number.MatchString(id) || me.name("") != me.Login) ||
 		c.Provider == "jira" && !visible(me.AccountID, 256)) {
 		return denied

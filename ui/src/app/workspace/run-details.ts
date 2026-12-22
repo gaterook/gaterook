@@ -9,18 +9,21 @@ import {
   untracked,
 } from '@angular/core';
 import { GwIcon } from '../kit/icons';
+import { folderIcon } from './folders';
 import { Formatted } from './formatted';
 import type { PlanStep, Run, Subagent } from './model';
 import { Loading, SourceMark } from './parts';
+import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
 import { RunSubagents } from './run-subagents';
-import { briefOf, runPath } from './run-view';
+import { active, briefOf, runPath } from './run-view';
 import { TicketsStore, limitText } from './tickets/tickets-store';
 
-/** One repository of a run. A run that has not started has no branch of its own yet. */
+/** One folder of a run. A run that has not started has no branch of its own yet. */
 export interface RunRepository {
   readonly name: string;
+  /** Empty in a folder without branches. */
   readonly base: string;
   readonly branch: string;
   readonly direct: boolean;
@@ -29,7 +32,7 @@ export interface RunRepository {
 /** What a run works on, what it plans, who helps it, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [Formatted, GwIcon, Loading, RunChanges, RunSubagents, SourceMark],
+  imports: [Formatted, GwIcon, Loading, RemedyButton, RunChanges, RunSubagents, SourceMark],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -51,7 +54,6 @@ export class RunDetails {
   readonly project = input('');
   readonly repositories = input<readonly RunRepository[]>([]);
   readonly mode = input('');
-  readonly github = input(false);
   /** The description of a new pull request. */
   readonly body = input<() => string>(() => '');
 
@@ -67,6 +69,7 @@ export class RunDetails {
   private readonly store = inject(TicketsStore);
   private readonly reviews = inject(RunReviews);
   protected readonly runPath = runPath;
+  protected readonly folderIcon = folderIcon;
   protected readonly encode = encodeURIComponent;
   protected readonly look = {
     done: ['circle-check', 'success'],
@@ -105,9 +108,16 @@ export class RunDetails {
     const run = this.run();
     return !!run && this.reviews.repos(run).length > 0;
   });
+  /** The folders whose changes nobody can list. */
+  protected readonly unlisted = computed(() => {
+    const run = this.run();
+    const plain = run && !active(run) ? (run.checkouts ?? []).filter((c) => !c.base) : [];
+    return plain.map((c) => c.name).join(', ');
+  });
+  protected readonly hasRemedy = hasRemedy;
   protected readonly changesFailed = computed(() => {
     const run = this.run();
-    return !!run && this.reviews.failed(run);
+    return run ? this.reviews.failure(run) : '';
   });
 
   constructor() {

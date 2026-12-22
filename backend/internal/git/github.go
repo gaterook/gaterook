@@ -30,15 +30,14 @@ func GitHubScope(ctx context.Context, root string) (string, error) {
 	if _, err := inspect(ctx, root, false); err != nil {
 		return "", err
 	}
-	config, err := command(ctx, root, "config", "--local", "--no-includes", "--null", "--list")
+	config, err := command(ctx, root, "config", "--show-scope", "--null", "--list")
 	if err != nil {
 		return "", ambiguousOrigin
 	}
 	var origin, push string
-	for line := range strings.SplitSeq(config, "\x00") {
-		key, value, _ := strings.Cut(line, "\n")
-		lower := strings.ToLower(key)
-		if strings.HasPrefix(lower, "url.") || strings.HasPrefix(lower, "include") || strings.HasPrefix(lower, "remote.origin.") && key != lower {
+	for _, s := range parse(config) {
+		value, lower := s.value, s.name()
+		if strings.HasPrefix(lower, "url.") || strings.HasPrefix(lower, "include") || strings.HasPrefix(lower, "remote.origin.") && s.key != lower {
 			return "", ambiguousOrigin
 		}
 		switch lower {

@@ -2,7 +2,8 @@ import { Component, Injectable, effect, inject, signal, untracked, viewChild } f
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { request } from './client';
-import { folderProblem, pickFolder, type Folder } from './folders';
+import { folderIcon, folderProblem, pickFolder, type Folder } from './folders';
+import { BusyButton } from './parts';
 
 /** What the person decides about a folder. */
 export interface KnownFolder extends Folder {
@@ -62,6 +63,7 @@ const problems: Readonly<Record<string, string>> = {
 export class FolderTrustDialog {
   private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
+  protected readonly folderIcon = folderIcon;
   protected readonly folder = this.trust.question;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -104,13 +106,15 @@ export class FolderTrustDialog {
 @Component({
   selector: 'gw-folder-settings',
   host: { '[style.display]': '"contents"' },
-  imports: [GwIcon],
+  imports: [BusyButton, GwIcon],
   templateUrl: './folder-settings.html',
 })
 export class FolderSettings {
   private readonly trust = inject(FolderTrust);
+  protected readonly folderIcon = folderIcon;
   protected readonly rows = signal<readonly KnownFolder[] | undefined>(undefined);
   protected readonly busy = signal(false);
+  protected readonly adding = signal(false);
   protected readonly error = signal('');
 
   constructor() {
@@ -123,7 +127,8 @@ export class FolderSettings {
   }
   protected add() {
     return this.attempt(async () => {
-      const [{ id }] = await pickFolder();
+      this.adding.set(true);
+      const [{ id }] = await pickFolder().finally(() => this.adding.set(false));
       const folder = await lookUp(id);
       this.put(folder.trusted ? folder : await this.trust.ask(folder));
     });

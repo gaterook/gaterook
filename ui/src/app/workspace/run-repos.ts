@@ -17,12 +17,16 @@ import {
   FOLDERS_ONLY,
   MOST_FOLDERS,
   droppedFolders,
+  folderIcon,
   folderProblem,
   onlyFolders,
   pickFolder,
+  withoutBranches,
   type Folder,
 } from './folders';
 import type { Branches, Checkout, Project, Selection } from './model';
+import { BusyButton } from './parts';
+import { RemedyButton } from './remedy';
 import { plural } from './run-view';
 
 /**
@@ -47,7 +51,7 @@ export async function repositoriesOf(
       lost.push(name);
       return [];
     }
-    const direct = !!row?.direct && !repo.dirty && row.base === repo.branch;
+    const direct = !!repo.plain || (!!row?.direct && !repo.dirty && row.base === repo.branch);
     const base = row && repo.branches.includes(row.base) ? row.base : repo.branch;
     const included = row?.included ?? true;
     return [{ id, name, repo, base, direct, included, ...(added ? { extra: true } : {}) }];
@@ -59,14 +63,14 @@ export async function repositoriesOf(
   return { rows: rows.flat(), lost };
 }
 
-/** How a run uses a repository, in one line. */
+/** How a run uses a folder, in one line. */
 export const placement = (r: Pick<Checkout, 'name' | 'base' | 'direct'>) =>
-  `${r.name} · ${r.base} · ${r.direct ? 'Local' : 'Worktree'}`;
+  `${r.name} · ${r.base || 'No branch'} · ${r.direct ? 'Local' : 'Worktree'}`;
 
 /** The repositories of a run with their branches, and the dialog that sets them before it starts. */
 @Component({
   selector: 'gw-run-repos',
-  imports: [BranchMenu, GwDialog, GwIcon],
+  imports: [BranchMenu, BusyButton, GwDialog, GwIcon, RemedyButton],
   templateUrl: './run-repos.html',
 })
 export class RunRepos {
@@ -85,6 +89,8 @@ export class RunRepos {
   private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly plural = plural;
+  protected readonly folderIcon = folderIcon;
+  protected readonly withoutBranches = withoutBranches;
   protected readonly shown = signal(false);
   protected readonly editing = signal<readonly Selection[]>([]);
   /** Folders to offer again: the ones of all projects, and those that this run had. */
@@ -101,11 +107,15 @@ export class RunRepos {
     () => this.checkouts() ?? this.rows().filter((r) => r.included),
   );
   protected readonly summary = computed(() => this.used().map(placement).join('\n'));
+  private readonly tracked = computed(() => this.used().filter((r) => r.base));
+  protected readonly unit = computed(() =>
+    this.tracked().length === this.used().length ? 'repo' : 'folder',
+  );
   protected readonly branch = computed(
-    () => this.checkouts()?.[0]?.branch || this.used()[0]?.base || '',
+    () => this.checkouts()?.find((c) => c.branch)?.branch || this.tracked()[0]?.base || '',
   );
   protected readonly others = computed(
-    () => this.used().filter((r) => r.base !== this.used()[0].base).length,
+    () => this.tracked().filter((r) => r.base !== this.tracked()[0].base).length,
   );
   protected readonly local = computed(() => this.used().filter((r) => r.direct).length);
 
@@ -116,15 +126,31 @@ export class RunRepos {
       .filter(([id]) => !used.includes(id))
       .map(([id, name]) => ({ id, name }));
   });
-  /** Local changes stay out of a run, so an unclean folder always gets its own worktree. */
-  protected readonly changeable = computed(() => this.chosen().filter((r) => !r.repo.dirty));
-  protected readonly isolated = computed(() => this.chosen().every((r) => !r.direct));
-  protected readonly direct = computed(() =>
-    (this.checkouts() ?? this.chosen())
-      .filter((r) => r.direct)
-      .map((r) => r.name)
-      .join(', '),
+  /**
+   * Local changes stay out of a run, so an unclean folder always gets its own worktree. A folder without
+   * branches never has one.
+   */
+  protected readonly changeable = computed(() =>
+    this.chosen().filter((r) => !r.repo.dirty && !r.repo.plain),
   );
+  protected readonly isolated = computed(() => this.changeable().every((r) => !r.direct));
+  /** What the agent does to the person's own folders. */
+  protected readonly policy = computed(() => {
+    const direct = (this.checkouts() ?? this.chosen()).filter((r) => r.direct);
+    const names = (tracked: boolean) =>
+      direct
+        .filter((r) => !!r.base === tracked)
+        .map((r) => r.name)
+        .join(', ');
+    const [repos, plain] = [names(true), names(false)];
+    return [
+      repos && `Direct edits in ${repos}. Local changes may be affected.`,
+      plain &&
+        `The agent edits ${plain} directly. Without Git, changes there have no review and no undo.`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  });
   protected readonly same = computed(() => {
     const base = this.shared();
     const rows = this.chosen().filter((r) => !r.direct);
@@ -167,8 +193,8 @@ export class RunRepos {
     this.update((row) => (row.included && !row.direct ? { base } : {}));
     this.focus('[data-branch-control]');
   }
-  private fresh(row: Selection) {
-    return { direct: false, base: row.repo.branch };
+  private fresh({ repo }: Selection) {
+    return { direct: !!repo.plain, base: repo.branch };
   }
   /** Direct work happens on the branch that is checked out. */
   private place(row: Selection, worktree: boolean): Partial<Selection> {
@@ -179,7 +205,8 @@ export class RunRepos {
   }
   protected isolateAll() {
     const worktree = !this.isolated();
-    this.update((row) => (row.included && !row.repo.dirty ? this.place(row, worktree) : {}));
+    const rows = this.changeable();
+    this.update((row) => (rows.includes(row) ? this.place(row, worktree) : {}));
   }
   protected remove(id: string) {
     this.error.set('');
@@ -243,8 +270,28 @@ export class RunRepos {
     const repo = await request<Branches>('repository.branches', { id });
     if (opening !== this.opening) return;
     this.names.update((names) => ({ ...names, [id]: name }));
-    const added = { id, name, repo, base: repo.branch, direct: false, included: true, extra: true };
+    const added = {
+      id,
+      name,
+      repo,
+      base: repo.branch,
+      direct: !!repo.plain,
+      included: true,
+      extra: true,
+    };
     this.editing.update((rows) => [...rows, added]);
+  }
+  /** Git is there now, so the folder has branches. */
+  protected async reread(id: string) {
+    const opening = this.opening;
+    try {
+      const repo = await request<Branches>('repository.branches', { id });
+      if (opening !== this.opening) return;
+      this.update((row) => (row.id === id ? { repo, ...this.fresh({ ...row, repo }) } : {}));
+      this.focus('[data-branch-control]');
+    } catch (e) {
+      if (opening === this.opening) this.refuse(folderProblem(e));
+    }
   }
   private refuse(message: string) {
     this.error.set(message);

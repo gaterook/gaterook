@@ -32,7 +32,8 @@ import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './brow
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
 import { fileIcon } from './file-view';
-import { request } from './client';
+import { codeOf, request } from './client';
+import { folderIcon } from './folders';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
@@ -40,7 +41,8 @@ import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
-import { RunRepos, repositoriesOf } from './run-repos';
+import { RunRepos, placement, repositoriesOf } from './run-repos';
+import { RemedyButton } from './remedy';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import {
@@ -169,6 +171,7 @@ const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbo
     ProjectPage,
     ProjectPicker,
     Questions,
+    RemedyButton,
     ReviewActions,
     RunDetails,
     RunDialogs,
@@ -237,6 +240,11 @@ export class Workspace {
   tab = '';
   path = '';
   error = '';
+  private refused = { text: '', code: '' };
+  /** The code of the error on screen, when it came from the core. */
+  get lacking() {
+    return this.error === this.refused.text ? this.refused.code : '';
+  }
   busy = false;
   /** The draft whose message is on its way. The person can open another conversation meanwhile. */
   private outgoing = '';
@@ -432,8 +440,9 @@ export class Workspace {
       await fn();
     } catch (e) {
       // Closing a system window is an answer, not a problem.
-      const cancelled = e instanceof Error && 'code' in e && e.code === 'CANCELLED';
-      if (!cancelled) this.error = e instanceof Error ? e.message : 'Unavailable. Try again.';
+      const code = codeOf(e);
+      if (code !== 'CANCELLED') this.error = e instanceof Error ? e.message : 'Unavailable. Try again.';
+      this.refused = { text: this.error, code };
     } finally {
       this.change.markForCheck();
     }
@@ -608,7 +617,10 @@ export class Workspace {
     if (!this.state || document.hidden) return;
     void this.probe('resume');
     // A pull request can be merged or closed on GitHub in the meantime.
-    if (this.run) void this.reviews.readPulls(this.run, 30_000);
+    if (this.run) {
+      void this.reviews.readPulls(this.run, 30_000);
+      void this.reviews.readOrigins(this.run);
+    }
     this.renewUsage();
   }
   async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
@@ -644,8 +656,8 @@ export class Workspace {
   }
   /** The repositories of all projects. Several projects can share one. */
   get folders() {
-    const { projects = [], folders = {} } = this.state ?? {};
-    return [...new Set(projects.flatMap((p) => p.folders))].filter((id) => Object.hasOwn(folders, id));
+    const { projects = [], folders = {}, plain = {} } = this.state ?? {};
+    return [...new Set(projects.flatMap((p) => p.folders))].filter((id) => Object.hasOwn(folders, id) && !plain[id]);
   }
   openIndex(id: string) {
     this.indexFolder = id;
@@ -1322,10 +1334,9 @@ export class Workspace {
     const id = TASK + this.id;
     return this.tab === 'new' || !this.ticketRuns.length || this.drafts.has(id) || !!this.state?.drafts[id];
   }
-  get github() {
-    return this.tickets.bindings().some((b) => b.provider === 'github' && !b.pending && b.scopes.length > 0);
-  }
   readonly active = active;
+  readonly folderIcon = folderIcon;
+  readonly placement = placement;
   matches(str: string, query: string) {
     return str.toLowerCase().includes(query.trim().toLowerCase());
   }
@@ -2272,7 +2283,7 @@ export class Workspace {
             id,
             base,
             direct,
-            head: repo.heads[base],
+            head: repo.heads[base] ?? '',
           })),
       ...(r ? {} : { branch: this.workBranch }),
     };
@@ -2384,11 +2395,13 @@ export class Workspace {
   }
   /** Fills the message box with a prompt that names the project of the draft. */
   suggest(index: number) {
-    const repo = this.selectedRows[0]?.name || this.selected?.name;
+    const [row] = this.selectedRows;
+    const repo = row?.name || this.selected?.name;
+    const work = row?.repo.plain ? repo : `${row?.base || 'the current branch'} in ${repo}`;
     this.append(
       [
         `Explain how ${repo} is structured. Where should I start reading?`,
-        `Review ${this.selectedRows[0]?.base || 'the current branch'} in ${repo} for regressions and missing tests.`,
+        `Review ${work} for regressions and missing tests.`,
         `Which paths in ${repo} have the biggest gaps in test coverage?`,
       ][index],
     );

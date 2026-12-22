@@ -1,6 +1,6 @@
 # GateRook Workspace
 
-GateRook connects a coding app to private chats, Jira and GitHub tasks, Git checkouts and review. GRAI owns service credentials, tool discovery, access policy and service execution on its default endpoint. A missing or offline hub leaves workspace actions available.
+GateRook connects a coding app to private chats, Jira and GitHub tasks, project folders, Git checkouts and review. GRAI owns service credentials, tool discovery, access policy and service execution on its default endpoint. A missing or offline hub leaves workspace actions available.
 
 ## Run locally
 
@@ -30,9 +30,9 @@ The first window opens maximized within the available work area. This developmen
    If you close the browser tab during a GitHub sign-in, choose **Cancel sign-in** and start again. Browser sign-in times out after three minutes. An existing connection stays active until you confirm its replacement. The core validates the callback and exchanges the authorization code. The workspace UI receives account and project information without access or refresh tokens.
 
    The name at the bottom of the sidebar comes from this account. For Jira it is your name, with your site and the email address that Jira shows there. For GitHub it is your login and the owner of the selected repositories. An account that you have not confirmed gives no name, and disconnecting removes it.
-4. Add a project with one or more Git repositories. When you choose a folder for the first time, GateRook asks whether you [trust it](#trust-folders). The first folder is primary. Each selected repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.
+4. Add a project with one or more folders. [Any folder works](#folders-git-and-github), and the first one is primary. When you choose a folder for the first time, GateRook asks whether you [trust it](#trust-folders). A Git repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results.
 5. Start a chat or launch work from a ticket. A request for direct access or automatic edits opens a system confirmation. The managed file tools support text. The embedded browser is available in the conversation, and an agent reaches only the sites that you allow there. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
-6. Inspect the changes for each repository. **Merge to…** brings the reviewed commits into a local branch of each repository: the branch that the run started from, or another one that already holds that starting commit. A branch with newer work gets a merge commit. The merge stops without changing anything when the reviewed content changed, the sides conflict, the project folder has uncommitted changes on that branch, or another folder has the branch open. Nothing is pushed. The conversation can go on after a merge. If the work went into the branch that the run started from, **Changes** then shows only what is new. Work that went into another branch can still go into that one. A pull request and the checklists stay available after every merge. A GitHub pull request requires an already published branch. Review the exact head, base, title and body before confirming. The confirmation also says how many earlier commits of the branch the base on GitHub does not have. The run remembers its pull request, and **Changes** in Details shows the state that GitHub reports. GateRook reads it again when the window regains focus. The menu of an open pull request offers **Merge PR** and **Convert to draft**. Each one needs a system confirmation and applies only while the project folder, the branch and GitHub have the same commit. GitHub enforces the reviews and checks that the repository requires. GateRook uses a merge commit, or squashes or rebases when the repository allows only that. The Dev and Production checklists record human observations. They run no deployments.
+6. Inspect the changes for each repository. **Merge to…** brings the reviewed commits into a local branch of each repository: the branch that the run started from, or another one that already holds that starting commit. A branch with newer work gets a merge commit. The merge stops without changing anything when the reviewed content changed, the sides conflict, the project folder has uncommitted changes on that branch, or another folder has the branch open. Nothing is pushed. The conversation can go on after a merge. If the work went into the branch that the run started from, **Changes** then shows only what is new. Work that went into another branch can still go into that one. A pull request and the checklists stay available after every merge. A GitHub pull request requires an already published branch and a [GitHub sign-in](#folders-git-and-github). Review the exact head, base, title and body before confirming. The confirmation also says how many earlier commits of the branch the base on GitHub does not have. The run remembers its pull request, and **Changes** in Details shows the state that GitHub reports. GateRook reads it again when the window regains focus. The menu of an open pull request offers **Merge PR** and **Convert to draft**. Each one needs a system confirmation and applies only while the project folder, the branch and GitHub have the same commit. GitHub enforces the reviews and checks that the repository requires. GateRook uses a merge commit, or squashes or rebases when the repository allows only that. The Dev and Production checklists record human observations. They run no deployments.
 
 ## Work on a task
 
@@ -46,7 +46,7 @@ A task opens at once with what the task list already knows. The description, com
 
 - **Edit ticket** changes the fields that the provider offers for this ticket. Only changed values are sent, and GateRook reads the ticket again before it reports them as saved. If somebody else changed the same value in the meantime, both versions appear and you decide. Descriptions and comments show the formatting that they have in Jira or GitHub. A picture appears as its name, and a link shows its address without opening it. You edit a Jira text without its formatting. An edit keeps lists, tables and panels, the formatting of every line that it leaves alone and the links beside a change in a line. Pictures always stay, because the text does not show them.
 - **New ticket** accepts a ticket written by hand. A connected AI app can also [draft it](workspace-ai-apps.md#draft-a-ticket) from your description. You review and create the ticket yourself. On the start page, **Create and start** also starts a run in the selected project.
-- **Repositories & branches** sets the folders, base branches and worktrees of a new run. A run takes up to 16 folders. Besides the folders of the project, it can use folders of other projects or one that you pick or drop in the window. GateRook asks about a new folder [as for a project](#trust-folders). The project's first folder leads. GateRook names the new branch after the ticket. These choices are fixed once the run starts.
+- **Repositories & branches** sets the folders, base branches and worktrees of a new run. A folder without a branch is used as it is. A run takes up to 16 folders. Besides the folders of the project, it can use folders of other projects or one that you pick or drop in the window. GateRook asks about a new folder [as for a project](#trust-folders). The project's first folder leads. GateRook names the new branch after the ticket. These choices are fixed once the run starts.
 - **Add context** adds up to 10 text files to a message. Browse for them or drop them in the window. A file can have up to 64 KB, and the files of one message up to 96 KB together. GateRook accepts UTF-8 text and follows no links. The files stay on this computer until you send the message to the selected agent. If a file changes or its access expires after 30 minutes, remove it from the message and add it again.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. You can choose another [model, effort](workspace-ai-apps.md#choose-a-model-and-effort) or [agent](workspace-ai-apps.md#change-the-agent-of-a-conversation) for the next message at any time. A new approval mode counts from the next edit.
 - **Details** lists the [subagents](workspace-ai-apps.md#follow-subagents) of a run with their steps and answers. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
@@ -55,11 +55,27 @@ A task opens at once with what the task list already knows. The description, com
 
 ## Organize projects
 
-A project groups folders with the tasks and chats about them. Its page shows the repositories, the task sources and all work of the project.
+A project groups folders with the tasks and chats about them. Its page shows the folders, the task sources and all work of the project.
 
 - **Task sources** selects Jira projects and the GitHub repositories whose origin matches a folder of the project. Jira tasks can be limited by assignee, status and keyword. Matching tasks appear as suggestions. A task joins the project when you add it or start a run there. The ticket itself does not change.
 - **Add task** finds any ticket that has no project yet, also outside the sources. To move a ticket or take it out, choose the project on its issue tab.
 - **Edit project** changes the name and the folders, up to 16. The first folder leads. If the project changed in the meantime, the window keeps your input and asks you to save again.
+
+## Folders, Git and GitHub
+
+A project can use any folder. In a Git repository with a local branch, a run gets its own branch, and you review and merge what it changed. In any other folder, agents work on the files themselves: a new folder, a part of a larger repository, or a repository without commits. The window then shows **No branch**. GateRook lists no changes for such a folder and has nothing to merge. Once the folder has a branch, new runs can use it.
+
+GateRook does not open folders that hold keys or its own data, such as `.git`, `.ssh`, `.aws`, `.gnupg` and `.kube`. Your home folder and `Library` need a folder inside them. Synchronized drives in `Library` work.
+
+Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run, and a local operation never connects to another computer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
+
+Pull requests go through the GitHub CLI, version 2.40 or later, with the account that is signed in there. GateRook never reads that sign-in. A GitHub account from **Settings → Ticket systems** counts when the GitHub CLI has none for the repository.
+
+If something is missing, the window offers it where you need it:
+
+- **Download Git** and **Download GitHub CLI** name the version, the size and the source, then ask. Git comes from the build that GitHub Desktop uses, and the GitHub CLI from GitHub. GateRook checks the download against a hash that ships with the application and keeps the copy in its own folder. An installation of your own takes over as soon as it is there.
+- **Sign in to GitHub** shows a code and opens GitHub in your browser. Enter the code there and approve the GitHub CLI. With an installed GitHub CLI the sign-in counts in your terminal too. GateRook's own copy keeps its sign-in apart.
+- **Add without Git** uses a repository as a plain folder until Git is there.
 
 ## Trust folders
 
@@ -75,7 +91,7 @@ When you choose a folder for the first time, for a project, for a task or in Set
 - Trust only folders with files that you know. Text in them can influence an agent, and the AI provider receives what the agent reads.
 - A change outside the run goes into the folder itself, not into a worktree. **Changes** shows only the folders of the run, so read the change in the question.
 - Folders of existing projects are not trusted until you turn them on.
-- If another repository takes the place of a trusted folder, agents no longer reach it. GateRook asks again when you choose it.
+- If another folder or repository takes the place of a trusted one, agents no longer reach it. GateRook asks again when you choose it.
 - A folder with private data of GateRook or GRAI cannot be trusted.
 - [Commands in **Bypass**](workspace-ai-apps.md#change-the-agent-of-a-conversation) have your user rights. This list does not limit them.
 

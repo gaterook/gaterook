@@ -282,6 +282,7 @@
           [project]="form.project"
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
+          [branchless]="state?.plain ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
           (saved)="projectSaved($event)"
           (dismiss)="editing = undefined"
@@ -486,6 +487,7 @@
             [project]="p"
             [projects]="s.projects"
             [folders]="s.folders"
+            [branchless]="s.plain ?? {}"
             [assignments]="s.assignments"
             [runs]="s.runs"
             [opened]="lastRun"
@@ -1186,7 +1188,6 @@
         @if (finished(r)) {
           <gw-review-actions
             [run]="r"
-            [github]="github"
             (show)="show($event)"
             (ask)="askReview()"
             (pulls)="showChanges()"
@@ -1275,8 +1276,7 @@
         } @else {
           @for (repo of repositories; track $index) {
             <p class="studio-meta gw-text-small gw-fg-secondary gw-wrap-anywhere"
-              ><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg>{{ repo.name }} · {{ repo.base }} ·
-              {{ repo.direct ? 'Local' : 'Worktree' }}</p
+              ><svg [lucideIcon]="folderIcon(!!repo.base)" class="gw-icon gw-icon--sm"></svg>{{ placement(repo) }}</p
             >
           }
           @if (isolated) {
@@ -1323,7 +1323,6 @@
       [project]="projectName"
       [repositories]="repositories"
       [mode]="modeLabel"
-      [github]="github"
       [body]="pullBody"
       (dismiss)="showDetails(false)"
       (comments)="showComments()"
@@ -1362,7 +1361,12 @@
     ><svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg
     ><div class="gw-alert__content"><p class="gw-alert__title">{{ error }}</p></div
     ><div class="gw-alert__actions"
-      ><button type="button" class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
+      ><gw-remedy [code]="lacking" (done)="error = ''; loadBranches()" /><button
+        type="button"
+        class="gw-btn gw-btn--sm"
+        (click)="error = ''"
+        >Dismiss</button
+      ></div
     ></div
   >
 </ng-template>

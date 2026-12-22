@@ -24,7 +24,7 @@ const TrustedGuide = " The developer trusts some folders in every run. Those out
 type TrustedFolder struct {
 	ID, Name string
 	// Place finds the folder on the disk. It fails when that place no longer has
-	// the repository that the developer trusted.
+	// what the developer trusted.
 	Place func(context.Context) (string, error)
 }
 
