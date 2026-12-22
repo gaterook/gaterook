@@ -200,6 +200,64 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 	return result, nil
 }
 
+// added writes a file Git does not track yet as its own patch. Every content line
+// carries a marker, so text inside the file cannot pass for another file's header.
+func added(name string, mode os.FileMode, data []byte, binary bool) string {
+	from, to := pathname("a/"+name), pathname("b/"+name)
+	bits := "100644"
+	if mode&0o111 != 0 {
+		bits = "100755"
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "diff --git %s %s\nnew file mode %s\n", from, to, bits)
+	if binary {
+		fmt.Fprintf(&out, "Binary files /dev/null and %s differ\n", to)
+		return out.String()
+	}
+	if len(data) == 0 {
+		return out.String()
+	}
+	text, ended := strings.CutSuffix(string(data), "\n")
+	lines := strings.Split(text, "\n")
+	if strings.Contains(name, " ") {
+		to += "\t"
+	}
+	count := ""
+	if len(lines) > 1 {
+		count = fmt.Sprintf(",%d", len(lines))
+	}
+	fmt.Fprintf(&out, "--- /dev/null\n+++ %s\n@@ -0,0 +1%s @@\n", to, count)
+	for _, line := range lines {
+		out.WriteString("+" + line + "\n")
+	}
+	if !ended {
+		out.WriteString("\\ No newline at end of file\n")
+	}
+	return out.String()
+}
+
+// pathname quotes a path exactly as Git does in a patch header.
+func pathname(name string) string {
+	if !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' }) {
+		return name
+	}
+	var out strings.Builder
+	out.WriteByte('"')
+	for _, b := range []byte(name) {
+		switch {
+		case b == '"' || b == '\\':
+			out.WriteByte('\\')
+			out.WriteByte(b)
+		case b < ' ' || b > '~':
+			fmt.Fprintf(&out, "\\%03o", b)
+		default:
+			out.WriteByte(b)
+		}
+	}
+	out.WriteByte('"')
+	return out.String()
+}
+
 // Review fingerprints the complete tracked patch, index, and new file bytes
 // before imposing the text preview limit. Reject unsupported special files.
 func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
@@ -274,13 +332,9 @@ func Review(ctx context.Context, root, baseSHA string) (Diff, error) {
 		record(name)
 		record(info.Mode().String())
 		record(string(data))
-		appendText(fmt.Sprintf("\nNew file %q\n", name))
-		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-			incomplete = true
-			appendText("Binary content omitted.\n")
-		} else {
-			appendText(string(data))
-		}
+		binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+		incomplete = incomplete || binary
+		appendText(added(name, info.Mode(), data, binary))
 	}
 	s := preview.String()
 	return Diff{Patch: strings.ToValidUTF8(s[:min(len(s), maximum)], "?"), Digest: hex.EncodeToString(h.Sum(nil)), Truncated: incomplete || len(s) > maximum}, nil

@@ -143,6 +143,42 @@ func TestReviewedCommit(t *testing.T) {
 	}
 }
 
+// The preview must read like the patch Git writes once the same files are staged.
+func TestUntrackedFilesReadLikeAPatch(t *testing.T) {
+	root, head, run := sample(t)
+	ctx := t.Context()
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(ctx, root, "main", head, "update/new", dest); err != nil {
+		t.Fatal(err)
+	}
+	forged := "diff --git a/other b/other\n--- a/other\n+++ b/other\n@@ -1 +1 @@\n-safe\n+unsafe"
+	for name, text := range map[string]string{"empty": "", "notes.md": "one\ntwo\n", "forged.txt": forged, "caf\u00e9 \"menu\".txt": "crème\r\n"} {
+		if err := os.WriteFile(filepath.Join(dest, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := Review(ctx, dest, head)
+	if err != nil || d.Truncated {
+		t.Fatal(d, err)
+	}
+	for _, line := range strings.Split(d.Patch, "\n") {
+		if strings.HasPrefix(line, "diff --git a/other") || strings.HasPrefix(line, "-safe") {
+			t.Fatalf("file content passed for a header:\n%s", d.Patch)
+		}
+	}
+	run("-C", dest, "add", "-A")
+	staged := run("-C", dest, "diff", "--cached", "--no-ext-diff", "--no-color", head)
+	var kept []string
+	for _, line := range strings.Split(staged, "\n") {
+		if !strings.HasPrefix(line, "index ") {
+			kept = append(kept, line)
+		}
+	}
+	if want := strings.Join(kept, "\n"); strings.TrimSpace(d.Patch) != strings.TrimSpace(want) {
+		t.Fatalf("got:\n%s\nwant:\n%s", d.Patch, want)
+	}
+}
+
 func TestTruncatedContentIsNotReviewed(t *testing.T) {
 	root, head, _ := sample(t)
 	ctx := t.Context()
