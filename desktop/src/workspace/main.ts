@@ -1,11 +1,13 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   protocol,
   safeStorage,
   session,
+  shell,
   type IpcMainInvokeEvent,
   type MessageBoxOptions,
 } from 'electron';
@@ -23,12 +25,14 @@ import { addDropped, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
+import { addFolder, GitHubSignIn, installProgram } from './programs.ts';
 import {
   bypassDetail,
   confirmMerge,
   confirmNewPull,
   confirmPull,
   confirmSettings,
+  directFolder,
   modes,
   type KnownRun,
   type NewPull,
@@ -193,9 +197,11 @@ async function launch() {
   }
   const runners = new RunnerActions();
   const trackerLogins = new TrackerLogins();
+  const gitHub = new GitHubSignIn();
   const cancelLogins = () => {
     runners.cancelAll();
     trackerLogins.cancelAll();
+    gitHub.cancel();
   };
   wc.on('did-start-navigation', (event) => {
     if (event.isMainFrame && !event.isSameDocument) cancelLogins();
@@ -210,29 +216,27 @@ async function launch() {
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());
   const fromPage = (event: IpcMainInvokeEvent) => () =>
-    !win.isDestroyed() &&
-    event.sender === wc &&
-    event.senderFrame === wc.mainFrame &&
-    isAppPage(wc.getURL());
+    !win.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame && isAppPage(wc.getURL());
   const failure = (e: unknown) => ({
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });
+  const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
   ipcMain.handle('workspace:drop', async (event, path: unknown) => {
     const valid = fromPage(event);
     if (!valid() || typeof path !== 'string' || !path || path !== resolve(path) || /[\x00-\x1f]/.test(path))
       return { error: 'DENIED' };
-    const choice = await dialog.showMessageBox(win, {
-      message: 'Allow GateRook to inspect this repository?',
+    const choice = await confirm({
+      message: 'Allow GateRook to use this folder?',
       detail: path,
-      buttons: ['Cancel', 'Choose folder'],
+      buttons: ['Cancel', 'Use folder'],
       defaultId: 0,
       cancelId: 0,
     });
     if (choice.response !== 1 || !valid()) return { error: 'CANCELLED' };
     try {
-      return { value: await core.call('repository.pick', { path }) };
-    } catch {
-      return { error: 'DENIED' };
+      return { value: await addFolder(confirm, path, core, valid) };
+    } catch (e) {
+      return failure(e);
     }
   });
   ipcMain.handle('workspace:context-drop', async (event, paths: unknown, files: unknown) => {
@@ -259,8 +263,18 @@ async function launch() {
           if (browserLogin)
             return { value: await trackerLogins.begin(input, core, valid, () => controls.revoke()) };
         }
-        if (method === 'integration.cancel')
-          return { value: await trackerLogins.cancel(input, core) };
+        if (method === 'integration.cancel') return { value: await trackerLogins.cancel(input, core) };
+        if (method === 'program.install' || method === 'github.signin') {
+          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          if (method === 'program.install')
+            return { value: await installProgram(confirm, input, core, valid) };
+          const desk = {
+            ask: confirm,
+            copy: (text: string) => clipboard.writeText(text),
+            open: (url: string) => shell.openExternal(url),
+          };
+          return { value: await gitHub.run(input, desk, core, valid) };
+        }
         let data: object = input;
         if (
           [
@@ -317,19 +331,22 @@ async function launch() {
           if (choice.canceled || !choice.filePaths[0]) throw new Error('CANCELLED');
           data = { id, path: choice.filePaths[0] };
         }
-        if (method === 'repository.pick' || method === 'context.pick') {
+        if (method === 'repository.pick') {
           const selection = await dialog.showOpenDialog(win, {
-            properties: method === 'repository.pick' ? ['openDirectory'] : ['openFile', 'multiSelections'],
-            title:
-              method === 'repository.pick'
-                ? 'Choose a Git repository'
-                : 'Choose text files to share with the selected agent',
+            properties: ['openDirectory', 'createDirectory'],
+            title: 'Choose a folder',
+          });
+          const path = selection.filePaths[0];
+          if (selection.canceled || !path || !valid()) throw new Error('CANCELLED');
+          return { value: await addFolder(confirm, path, core, valid) };
+        }
+        if (method === 'context.pick') {
+          const selection = await dialog.showOpenDialog(win, {
+            properties: ['openFile', 'multiSelections'],
+            title: 'Choose text files to share with the selected agent',
           });
           if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
-          data =
-            method === 'repository.pick'
-              ? { path: selection.filePaths[0] }
-              : { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
+          data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
         }
         if (method === 'integration.begin') data = await trackerToken(input);
         if (method === 'repository.index') {
@@ -373,10 +390,7 @@ async function launch() {
             'branch',
             'checkouts',
           ];
-          if (
-            !Object.keys(input).every((k) => fields.includes(k)) ||
-            !modes.includes(input['mode'])
-          )
+          if (!Object.keys(input).every((k) => fields.includes(k)) || !modes.includes(input['mode']))
             throw new Error('INVALID_INPUT');
           const rows = input['checkouts'] ?? [];
           if (!Array.isArray(rows) || rows.length > 16) throw new Error('INVALID_INPUT');
@@ -396,11 +410,8 @@ async function launch() {
           const bypass = input['mode'] === 'bypass';
           if (direct.length || automatic || bypass) {
             const names = await Promise.all(
-              direct.map(
-                async (c) =>
-                  JSON.stringify(await core.call('private.repository.path', { id: c.id })) +
-                  ' · ' +
-                  JSON.stringify(c.base),
+              direct.map(async (c) =>
+                directFolder(await core.call('private.repository.path', { id: c.id }), c.base),
               ),
             );
             const choice = await dialog.showMessageBox(win, {
@@ -437,7 +448,6 @@ async function launch() {
           });
           if (choice.response !== 1) throw new Error('CANCELLED');
         }
-        const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') await confirmMerge(confirm, input, known);
         if (method === 'pull.create') {
