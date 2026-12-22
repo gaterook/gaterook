@@ -54,10 +54,13 @@ type Question struct {
 }
 type Event struct {
 	// Session-only guard for desktop actions pending native review.
-	Current                                              func() bool `json:"-"`
-	Recipient                                            string
-	Kind, Text, Session                                  string
+	Current             func() bool `json:"-"`
+	Recipient           string
+	Kind, Text, Session string
+	// Input includes everything read from and written to the cache.
 	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
+	// Nil when the agent does not report what it wrote to the cache.
+	CacheWrites *int64
 	// The size of the model's context and the part of it that the last request filled.
 	ContextUsed, ContextWindow int64
 	Plan                       []PlanStep

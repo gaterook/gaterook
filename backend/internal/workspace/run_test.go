@@ -290,15 +290,22 @@ func TestRunRecordsReportedContextAndPlan(t *testing.T) {
 	if strings.Contains(string(encodeRun(t, r.summary)), "usage") {
 		t.Fatal("invented a context reading")
 	}
-	r.record(agents.Event{Kind: "usage", TotalTokens: 900, ContextUsed: 120, ContextWindow: 400}, at)
+	wrote := int64(40)
+	r.record(agents.Event{Kind: "usage", InputTokens: 800, OutputTokens: 100, CachedTokens: 600, CacheWrites: &wrote, TotalTokens: 900, ContextUsed: 120, ContextWindow: 400}, at)
 	if r.Tokens != 900 || r.Usage == nil || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
 		t.Fatal(r.Tokens, r.Usage)
+	}
+	if r.Counts == nil || *r.Counts != (counts{800, 100, 600, &wrote}) {
+		t.Fatal(r.Counts)
 	}
 	// A total without a window, or an impossible reading, keeps the last one.
 	r.record(agents.Event{Kind: "usage", TotalTokens: 950}, at)
 	r.record(agents.Event{Kind: "usage", TotalTokens: 960, ContextUsed: 500, ContextWindow: 400}, at)
 	if r.Tokens != 960 || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
 		t.Fatal(r.Tokens, r.Usage)
+	}
+	if r.Counts != nil {
+		t.Fatal("split of an earlier total", r.Counts)
 	}
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)

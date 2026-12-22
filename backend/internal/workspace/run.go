@@ -53,10 +53,19 @@ type summary struct {
 	Updated    time.Time  `json:"updated"`
 	Revision   int64      `json:"revision"`
 	Tokens     int64      `json:"tokens"`
+	Counts     *counts    `json:"counts,omitempty"`
 	Usage      *usage     `json:"usage,omitempty"`
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
+}
+
+// counts splits the reported tokens. Input includes cache reads and writes.
+type counts struct {
+	Input       int64  `json:"input"`
+	Output      int64  `json:"output"`
+	CacheReads  int64  `json:"cacheReads"`
+	CacheWrites *int64 `json:"cacheWrites,omitempty"`
 }
 
 // usage is the last context reading that the agent reported for this model.
@@ -436,7 +445,10 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
 	case "usage":
-		r.Tokens = ev.TotalTokens
+		r.Tokens, r.Counts = ev.TotalTokens, nil
+		if ev.InputTokens > 0 || ev.OutputTokens > 0 {
+			r.Counts = &counts{ev.InputTokens, ev.OutputTokens, ev.CachedTokens, ev.CacheWrites}
+		}
 		if ev.ContextUsed > 0 && ev.ContextUsed <= ev.ContextWindow {
 			r.Usage = &usage{ev.ContextWindow - ev.ContextUsed, ev.ContextWindow}
 		}

@@ -121,7 +121,7 @@ func TestClaudeContextComesFromTheLastMainReply(t *testing.T) {
 		return fmt.Sprintf(`{"type":"assistant","session_id":%q,"parent_tool_use_id":%s,"message":{"model":%q,"usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":1,"output_tokens":%d}}}`, id, parent, model, input, cached, output)
 	}
 	result := func(models string) string {
-		return `{"type":"result","session_id":"` + id + `","subtype":"success","result":"Done","usage":{"input_tokens":900,"output_tokens":90},"modelUsage":` + models + `}`
+		return `{"type":"result","session_id":"` + id + `","subtype":"success","result":"Done","usage":{"input_tokens":100,"cache_read_input_tokens":750,"cache_creation_input_tokens":50,"output_tokens":90},"modelUsage":` + models + `}`
 	}
 	for _, test := range []struct {
 		name         string
@@ -143,6 +143,9 @@ func TestClaudeContextComesFromTheLastMainReply(t *testing.T) {
 		})
 		if err != nil || got.TotalTokens != 990 || got.ContextUsed != test.used || got.ContextWindow != test.window {
 			t.Fatal(test.name, got.TotalTokens, got.ContextUsed, got.ContextWindow, err)
+		}
+		if got.InputTokens != 900 || got.OutputTokens != 90 || got.CachedTokens != 750 || got.CacheWrites == nil || *got.CacheWrites != 50 {
+			t.Fatal(test.name, got.InputTokens, got.OutputTokens, got.CachedTokens, got.CacheWrites)
 		}
 	}
 }

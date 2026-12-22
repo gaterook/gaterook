@@ -359,7 +359,7 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			if !req.current() {
 				return accountChanged
 			}
-			usage := Event{Kind: "usage", InputTokens: f.Usage.Input, OutputTokens: f.Usage.Output, CachedTokens: f.Usage.CacheRead, TotalTokens: f.Usage.total()}
+			usage := Event{Kind: "usage", InputTokens: f.Usage.total() - f.Usage.Output, OutputTokens: f.Usage.Output, CachedTokens: f.Usage.CacheRead, CacheWrites: &f.Usage.CacheCreated, TotalTokens: f.Usage.total()}
 			var models map[string]struct{ ContextWindow int64 }
 			if used := reply.Usage.total(); json.Unmarshal(f.Models, &models) == nil && used > 0 && used <= models[reply.Model].ContextWindow {
 				usage.ContextUsed, usage.ContextWindow = used, models[reply.Model].ContextWindow
