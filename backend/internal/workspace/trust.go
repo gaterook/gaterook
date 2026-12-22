@@ -30,7 +30,7 @@ type knownFolder struct {
 }
 
 // folders describes the named folders. Without names it describes those of the
-// projects and the trusted ones.
+// projects and those with an answer, which the developer can change.
 func (s *Service) folders(raw []byte) (any, error) {
 	var p struct{ IDs []string }
 	if ipc.Decode(raw, &p) != nil || len(p.IDs) > maxFolders {
@@ -43,7 +43,8 @@ func (s *Service) folders(raw []byte) (any, error) {
 	ids := p.IDs
 	if len(ids) == 0 {
 		for id := range st.Roots {
-			if _, project := indexFolder(st, id); project || st.Trusted[id] {
+			_, project := indexFolder(st, id)
+			if _, answered := st.Trusted[id]; project || answered {
 				ids = append(ids, id)
 			}
 		}

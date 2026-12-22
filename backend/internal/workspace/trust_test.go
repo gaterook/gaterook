@@ -97,7 +97,7 @@ func TestTheAnswerAboutAFolderIsKept(t *testing.T) {
 	}
 }
 
-func TestSettingsListsFoldersOfProjectsAndTrustedOnes(t *testing.T) {
+func TestSettingsListsFoldersOfProjectsAndThoseWithAnAnswer(t *testing.T) {
 	s := runWorkspace(t)
 	ids := map[string]string{}
 	for _, name := range []string{"web", "Orders", "cache", "drafts", "notes"} {
@@ -108,7 +108,7 @@ func TestSettingsListsFoldersOfProjectsAndTrustedOnes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// "drafts" was used once and declined. "notes" was only looked at.
+	// "drafts" stays where the developer added it. "notes" was only looked at.
 	for name, trusted := range map[string]bool{"Orders": true, "cache": true, "drafts": false} {
 		if err := answerTrust(t, s, ids[name], trusted); err != nil {
 			t.Fatal(err)
@@ -118,14 +118,14 @@ func TestSettingsListsFoldersOfProjectsAndTrustedOnes(t *testing.T) {
 	for _, f := range knownFolders(t, s) {
 		got = append(got, fmt.Sprint(f.Name, " ", f.Trusted != nil && *f.Trusted, " ", f.Projects))
 	}
-	if want := []string{"cache true []", "Orders true [Shop Billing]", "web false [Shop Billing]"}; !slices.Equal(got, want) {
+	if want := []string{"cache true []", "drafts false []", "Orders true [Shop Billing]", "web false [Shop Billing]"}; !slices.Equal(got, want) {
 		t.Fatal(got)
 	}
-	// Ending the trust in a folder without a project takes it off the page.
+	// A folder without a project stays, so that the developer can trust it again.
 	if err := answerTrust(t, s, ids["cache"], false); err != nil {
 		t.Fatal(err)
 	}
-	if got := knownFolders(t, s); len(got) != 2 {
+	if got := knownFolders(t, s); len(got) != 4 || got[0].Name != "cache" || *got[0].Trusted {
 		t.Fatalf("%+v", got)
 	}
 }
