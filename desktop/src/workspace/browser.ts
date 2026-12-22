@@ -533,7 +533,7 @@ export function installBrowser(
     const host = URL.parse(page.getURL())?.hostname;
     const state = {
       current: active.id,
-      imported: !!host && !excluded(host) && vault.covers(host),
+      imported: host && !excluded(host) ? vault.importedFrom(host) : '',
       tabs: [...run.tabs.values()].map((t) => ({
         id: t.id,
         title: t.view.webContents.getTitle().slice(0, 100) || 'New tab',

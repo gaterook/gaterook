@@ -14,7 +14,7 @@
   </div>
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="new" aria-label="New tab" title="New tab" [disabled]="(state()?.tabs?.length??0)>=8" (click)="action('new')"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg></button>
   <span class="studio-web-spacer"></span>
-  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="size" [attr.aria-label]="phone()?'Desktop viewport':'Mobile viewport'" [title]="phone()?'Desktop viewport':'Mobile viewport'" [attr.aria-pressed]="phone()" (click)="phone.set(!phone())"><svg [lucideIcon]="phone()?'monitor':'smartphone'" class="gw-icon gw-icon--sm"></svg></button>
+  <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="size" [attr.aria-label]="phone()?'Desktop viewport':'Mobile viewport'" [title]="phone()?'Desktop viewport':'Mobile viewport'" [attr.aria-pressed]="phone()" (click)="resizePage()"><svg [lucideIcon]="phone()?'monitor':'smartphone'" class="gw-icon gw-icon--sm"></svg></button>
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="full" [attr.aria-label]="full()?'Return to split view':'Expand browser'" [title]="full()?'Return to split view':'Expand browser'" (click)="expand()"><svg [lucideIcon]="full()?'minimize-2':'maximize-2'" class="gw-icon gw-icon--sm"></svg></button>
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="collapse" aria-label="Collapse browser" title="Collapse browser" (click)="dismiss.emit()"><svg lucideIcon="panel-right-close" class="gw-icon gw-icon--sm"></svg></button>
 </div>
@@ -70,7 +70,7 @@
 </div>
 <dialog gwDialog #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
   <header class="gw-dialog__header">
-    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="settings-2" class="gw-icon"></svg></span>
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="globe" class="gw-icon"></svg></span>
     <h2 class="gw-dialog__title" id="browser-options-title">Browser options</h2>
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="options.close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
@@ -78,7 +78,7 @@
     <h3 class="gw-text-h3">Allowed sites for this run</h3>
     <p class="gw-text-small gw-fg-muted">No sites allowed. Agent access to the browser is unavailable.</p>
     <div class="gw-divider"></div>
-    <p class="studio-meta gw-text-small"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>{{state()?.imported?'Imported sign-in for this page':'No imported sign-in for this page'}}</p>
+    <p class="studio-meta gw-text-small"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>{{state()?.imported?'Imported sign-in · '+state()?.imported:'No imported sign-in for this page'}}</p>
     <div class="gw-toolbar">
       <button type="button" class="gw-btn gw-btn--sm" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg>Import cookies</button>
       <button type="button" class="gw-btn gw-btn--sm" (click)="settings.emit()"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Browser settings</button>

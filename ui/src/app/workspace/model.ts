@@ -137,6 +137,12 @@ export interface PlanStep {
   text: string;
   state: 'pending' | 'current' | 'done';
 }
+/** Something an agent did with a tool that GateRook runs for it. */
+export interface Step {
+  kind: 'read' | 'changed' | 'listed' | 'used';
+  /** A path in the project, or the name of a tool. */
+  name: string;
+}
 export interface Message {
   /** `You`, `Status`, or the id of the agent that wrote it. */
   role: string;
@@ -146,6 +152,8 @@ export interface Message {
   context?: string;
   /** Names of the attached files. */
   files?: string[];
+  /** What the agent did before it wrote the text. */
+  steps?: Step[];
 }
 export interface Thread {
   run: Run;

@@ -67,6 +67,16 @@ export class MessageText {
               <p class="studio-copy">{{ brief.text || 'No description.' }}</p>
             </details>
           }
+          @if (m.activity; as activity) {
+            <details class="studio-disclosure">
+              <summary>{{ activity.label }}</summary>
+              <ul class="studio-bullets gw-text-small">
+                @for (line of activity.lines; track $index) {
+                  <li class="gw-wrap-anywhere">{{ line }}</li>
+                }
+              </ul>
+            </details>
+          }
           @if (m.by === 'failure') {
             <p class="studio-meta gw-text-small gw-fg-danger">
               <svg class="gw-icon gw-icon--sm" lucideIcon="circle-alert"></svg>{{ m.text }}

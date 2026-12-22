@@ -192,7 +192,6 @@ export class Workspace {
   choosing = false;
   history: string[] = [];
   panel = false;
-  browser = false;
   editor = false;
   thread?: Thread;
   /** The conversation could not be read and there is no earlier copy. */
@@ -210,6 +209,10 @@ export class Workspace {
   queueID = '';
   queueText = '';
   private branchEpoch = 0;
+  /** The runs whose browser is open beside the conversation. */
+  private readonly browsing = new Set<string>();
+  /** The person opened a browser on this page, so they are told why there is none. */
+  private browserAsked = false;
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
   private readonly ticketRunsOnce = remembered<Run[]>();
@@ -1018,8 +1021,8 @@ export class Workspace {
     if (!this.state) return;
     this.close();
     this.editor = false;
-    this.browser = false;
     this.panel = false;
+    this.browserAsked = false;
     this.choosing = false;
     this.search = '';
     this.filter = 'All';
@@ -1166,7 +1169,9 @@ export class Workspace {
   }
   append(str: string) {
     this.draft.text += (this.draft.text ? '\n' : '') + str;
-    if (this.browser && !wide()) this.browser = false;
+    // A browser that covers the conversation gives it back.
+    const chat = document.querySelector('.studio-chat');
+    if (this.run && chat && getComputedStyle(chat).display === 'none') this.browsing.delete(this.run.id);
     this.edited();
     this.focus();
   }
@@ -1192,7 +1197,7 @@ export class Workspace {
             if (end) this.toEnd();
           }
         }
-        if (!this.active(run) && run.checkouts?.length) void this.reviews.load(run);
+        if (run.status !== 'Running' && run.checkouts?.length) void this.reviews.load(run);
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Unavailable. Try again.';
@@ -1862,7 +1867,7 @@ export class Workspace {
   /** Details and the browser share one place beside the conversation. */
   showDetails(open: boolean) {
     this.panel = open;
-    this.browser = false;
+    if (this.run) this.browsing.delete(this.run.id);
     afterNextRender(
       () =>
         document
@@ -1872,12 +1877,27 @@ export class Workspace {
     );
     this.change.markForCheck();
   }
+  /** Every run keeps its own browser open or closed. */
+  get browser() {
+    return !!this.run && this.browsing.has(this.run.id);
+  }
   /** Closing the browser brings back what was open before it. */
   showBrowser(open: boolean) {
-    this.browser = open;
-    if (!open)
-      afterNextRender(() => document.getElementById('browser-toggle')?.focus(), { injector: this.injector });
+    if (!this.run) return;
+    this.browserAsked = open;
+    if (open) this.browsing.add(this.run.id);
+    else this.browsing.delete(this.run.id);
+    afterNextRender(() => document.getElementById(open ? 'web-pane' : 'browser-toggle')?.focus(), {
+      injector: this.injector,
+    });
     this.change.markForCheck();
+  }
+  browserOff() {
+    if (this.run) this.browsing.delete(this.run.id);
+    this.change.detectChanges();
+    if (!this.browserAsked) return;
+    document.getElementById('browser-toggle')?.focus();
+    this.open('Task browsers are off');
   }
   showComments() {
     this.taskPage()?.showComments();

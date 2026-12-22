@@ -448,6 +448,11 @@ export class BrowserSignIns {
     return this.meta.sites.some((r) => underDomain(host, r.site)) && !this.excluded(host);
   }
 
+  /** The browser and profile that the sign-in for `host` came from; empty without one. */
+  importedFrom(host: string): string {
+    return this.covers(host) ? this.meta.sites.find((r) => underDomain(host, r.site))!.from : '';
+  }
+
   // ── Runs' sessions ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /** A run's browser starts: its session gets the imported cookies, and keeps what its sites change of them. */

@@ -277,7 +277,8 @@ interface Page {
   loading: boolean;
   failed: boolean;
   selecting: boolean;
-  imported: boolean;
+  /** Where the sign-in for this page was imported from. */
+  imported: string;
   mention?: string;
   escape?: boolean;
 }
@@ -337,6 +338,13 @@ export class WebPeek {
   }
 }
 
+/** The size of the pane and of its page stay as the person left them. */
+@Injectable({ providedIn: 'root' })
+class BrowserLayout {
+  readonly split = signal(53);
+  readonly phones = signal<ReadonlySet<string>>(new Set());
+}
+
 @Component({
   selector: 'gw-workspace-browser',
   imports: [GwIcon, GwDialog, AccessBanner],
@@ -353,7 +361,11 @@ export class WebPeek {
       LucideMousePointerSquareDashed.icon,
     ),
   ],
-  host: { '[style.display]': '"contents"', '(keydown.escape)': 'escape($event)' },
+  host: {
+    '[style.display]': '"contents"',
+    '(keydown.escape)': 'escape($event)',
+    '(document:keydown.escape)': 'stopSelecting($event)',
+  },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './browser.html',
 })
@@ -362,13 +374,16 @@ export class WorkspaceBrowser {
   readonly requested = input(false);
   readonly answered = output<void>();
   readonly dismiss = output<void>();
+  /** Task browsers are turned off in Settings. */
+  readonly off = output<void>();
   readonly settings = output<void>();
   readonly mention = output<string>();
   readonly state = signal<Page | undefined>(undefined);
   readonly error = signal('');
-  readonly phone = signal(false);
+  private readonly layout = inject(BrowserLayout);
+  readonly phone = computed(() => this.layout.phones().has(this.runId()));
   readonly full = signal(false);
-  readonly split = signal(53);
+  readonly split = this.layout.split;
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
   readonly banner = viewChild.required(AccessBanner);
@@ -378,6 +393,8 @@ export class WorkspaceBrowser {
   private alive = true;
   private moving = false;
   private pending = false;
+  /** The page could not be shown. The next successful try takes the message away. */
+  private lost = false;
   private get pane() {
     return this.host.nativeElement.parentElement!;
   }
@@ -394,6 +411,7 @@ export class WorkspaceBrowser {
         modal.disconnect();
         this.park();
       };
+      this.resize(this.split());
       void this.position();
     });
     inject(DestroyRef).onDestroy(() => {
@@ -433,9 +451,12 @@ export class WorkspaceBrowser {
         return;
       }
       if ('off' in page) {
-        this.error.set('Task browsers are off. Turn them on in Browser settings.');
+        this.alive = false;
+        this.off.emit();
         return;
       }
+      if (this.lost) this.error.set('');
+      this.lost = false;
       const address = this.address().nativeElement;
       const changed = this.state()?.current !== page.current;
       if (changed || document.activeElement !== address || name === 'open') address.value = page.address;
@@ -443,16 +464,27 @@ export class WorkspaceBrowser {
       if (changed)
         requestAnimationFrame(() => {
           if (!this.alive) return;
-          this.pane.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-          if (!page.address) address.focus();
+          const tab = this.pane.querySelector<HTMLElement>('[aria-current="page"]');
+          tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          if (name === 'close') tab?.focus();
+          // Returning to a run leaves the focus where the person put it.
+          else if (!page.address && this.pane.contains(document.activeElement)) address.focus();
         });
       if (page.mention) this.mention.emit(page.mention);
       if (page.escape) this.escape();
     } catch (e) {
+      this.lost = name === 'show';
       this.error.set((e as Error).message);
     } finally {
       this.pending = false;
     }
+  }
+  resizePage() {
+    this.layout.phones.update((all) => {
+      const next = new Set(all);
+      if (!next.delete(this.runId())) next.add(this.runId());
+      return next;
+    });
   }
   showOptions() {
     this.park();
@@ -472,6 +504,12 @@ export class WorkspaceBrowser {
     if (this.state()?.selecting) void this.action('select');
     else if (this.full()) this.expand();
     else this.dismiss.emit();
+  }
+  /** Escape ends a selection from the message box too. */
+  stopSelecting(event: Event) {
+    if (!this.state()?.selecting || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    void this.action('select');
   }
   start(e: PointerEvent) {
     if (e.button !== 0) return;

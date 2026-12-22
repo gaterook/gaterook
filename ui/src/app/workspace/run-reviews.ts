@@ -68,7 +68,7 @@ export class RunReviews {
     return this.pulls().get(run.id + '/' + folder);
   }
 
-  /** Reads the changes once for each revision of the run. They cannot be read during a turn. */
+  /** Reads the changes once for each revision of the run. They cannot be read while the agent works. */
   async load(run: Run, again = false) {
     const first = run.checkouts?.[0]?.id;
     if (!first || (!again && this.asked.get(run.id) === run.revision)) return;

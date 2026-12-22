@@ -278,11 +278,16 @@ test('an excluded domain is never imported, and excluding one removes what was i
   assert.equal(jar.value('bank'), undefined);
   assert.equal(jar.value('o'), 'synthetic-d');
   assert.equal(s.covers('mail.example.com'), true);
+  const from = ((await s.action('state')) as State).sites[0]?.from ?? '';
+  assert.match(from, /^.+ · .+$/);
+  assert.equal(s.importedFrom('mail.example.com'), from);
+  assert.equal(s.importedFrom('bank.example'), '');
   // A subdomain only: the rest of the site stays.
   let st = (await s.action('exclude', 'mail.example.com')) as State;
   assert.equal(jar.value('m'), undefined);
   assert.equal(jar.value('sid'), 'synthetic-a');
   assert.equal(s.covers('mail.example.com'), false);
+  assert.equal(s.importedFrom('mail.example.com'), '');
   assert.equal(s.covers('www.example.com'), true);
   assert.deepEqual(st.excluded, ['bank.example', 'mail.example.com']);
   // The whole site: its record goes too.

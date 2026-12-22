@@ -287,4 +287,122 @@ describe('Workspace browser', () => {
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
   });
+
+  describe('beside a conversation', () => {
+    const tabs = [
+      { id: 'one', title: 'Orders' },
+      { id: 'two', title: 'Refunds' },
+    ];
+    const page = (over: object = {}) => ({ current: 'one', tabs, address: 'https://example.org/', ...over });
+    let reply: object;
+    let call: ReturnType<typeof vi.fn<(name: string, data: object) => Promise<{ value: object }>>>;
+    beforeEach(() => {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      reply = page();
+      call = vi.fn(async () => ({ value: reply }));
+      vi.stubGlobal('workspaceBrowser', call);
+    });
+    afterEach(() => document.querySelectorAll('.beside').forEach((el) => el.remove()));
+    function beside<T extends HTMLElement>(el: T) {
+      el.classList.add('beside');
+      document.body.append(el);
+      return el;
+    }
+    function show(runId = 'r1') {
+      const f = TestBed.createComponent(WorkspaceBrowser);
+      const pane = beside(document.createElement('div')).appendChild(document.createElement('aside'));
+      pane.append(f.nativeElement);
+      f.componentRef.setInput('runId', runId);
+      f.detectChanges();
+      return f;
+    }
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+
+    it('comes back as wide as it was, with the page size of each run', () => {
+      const first = show();
+      first.componentInstance.resize(60);
+      first.nativeElement.querySelector('[data-web="size"]').click();
+      expect(first.componentInstance.phone()).toBe(true);
+      first.destroy();
+      const again = show();
+      expect(again.componentInstance.split()).toBe(60);
+      expect(again.componentInstance.phone()).toBe(true);
+      again.destroy();
+      const other = show('r2');
+      expect(other.componentInstance.split()).toBe(60);
+      expect(other.componentInstance.phone()).toBe(false);
+      other.destroy();
+    });
+
+    it('moves the focus only for what the person does inside it', async () => {
+      const prompt = beside(document.createElement('textarea'));
+      prompt.focus();
+      const f = show();
+      const pane = f.componentInstance;
+      reply = page({ current: 'two', address: '' });
+      await pane.action('show', { x: 1, y: 60, width: 300, height: 300 });
+      await frame();
+      expect(document.activeElement).toBe(prompt);
+      f.detectChanges();
+      reply = page();
+      f.nativeElement.querySelector('[aria-label="Close Refunds"]').focus();
+      await pane.action('close', { tab: 'two' });
+      f.detectChanges();
+      await frame();
+      expect((document.activeElement as HTMLElement).title).toBe('Orders');
+      f.nativeElement.querySelector('[data-web="new"]').focus();
+      reply = page({ current: 'three', tabs: [...tabs, { id: 'three', title: 'New tab' }], address: '' });
+      await pane.action('new');
+      f.detectChanges();
+      await frame();
+      expect(document.activeElement?.id).toBe('web-url');
+      f.destroy();
+    });
+
+    it('stops a selection with Escape from the message box, except under a dialog', async () => {
+      const f = show();
+      reply = page({ selecting: true });
+      await f.componentInstance.action('select');
+      call.mockClear();
+      const escape = () => {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      const dialog = beside(document.createElement('dialog'));
+      dialog.setAttribute('open', '');
+      expect(escape()).toBe(false);
+      dialog.remove();
+      reply = page();
+      expect(escape()).toBe(true);
+      await vi.waitFor(() => expect(f.componentInstance.state()?.selecting).toBeFalsy());
+      expect(call).toHaveBeenCalledWith('select', { runId: 'r1' });
+      expect(escape()).toBe(false);
+      f.destroy();
+    });
+
+    it('names the source of an imported sign-in and gives way when browsers are off', async () => {
+      const f = show();
+      reply = page({ imported: 'Example · Work' });
+      await f.componentInstance.action('reload');
+      f.detectChanges();
+      const options = () => f.nativeElement.querySelector('dialog[aria-labelledby="browser-options-title"]');
+      expect(options().textContent).toContain('Imported sign-in · Example · Work');
+      const off = vi.fn();
+      f.componentInstance.off.subscribe(off);
+      reply = { off: true };
+      await f.componentInstance.action('reload');
+      expect(off).toHaveBeenCalledOnce();
+      call.mockClear();
+      await f.componentInstance.action('reload');
+      expect(call).not.toHaveBeenCalled();
+      f.destroy();
+    });
+  });
 });

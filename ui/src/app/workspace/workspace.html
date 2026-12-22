@@ -973,6 +973,10 @@
             <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
               ><svg [lucideIcon]="editing.id ? 'folders' : 'folder-plus'" class="gw-icon"></svg
             ></span>
+          } @else if (dialog === 'Task browsers are off') {
+            <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+              ><svg lucideIcon="globe" class="gw-icon"></svg
+            ></span>
           }
           <h2 class="gw-dialog__title">{{
             dialog === 'Account' ? state?.identity?.name || 'Local workspace' : dialog
@@ -1170,6 +1174,9 @@
                   }
                   <a class="gw-btn gw-btn--sm" href="#settings" (click)="close()">Workspace settings</a>
                 }
+                @case ('Task browsers are off') {
+                  <a href="#settings/browser" class="gw-btn" (click)="close()">Open browser settings</a>
+                }
                 @case ('Select a task') {
                   <ng-container *ngTemplateOutlet="picker" />
                 }
@@ -1179,7 +1186,9 @@
               }
             }</div
         ></div>
-        @if (['Account', 'Notifications', 'Select a task', 'Link a ticket'].includes(dialog)) {
+        @if (
+          ['Account', 'Notifications', 'Select a task', 'Link a ticket', 'Task browsers are off'].includes(dialog)
+        ) {
           <footer class="gw-dialog__footer"
             ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
           >
@@ -1336,15 +1345,18 @@
 </ng-template>
 <ng-template #side>
   @if (browser && run) {
-    <aside id="web-pane" aria-label="Embedded browser"
-      ><gw-workspace-browser
-        [runId]="run.id"
-        [requested]="!!run.appAccessRequested"
-        (answered)="poll()"
-        (dismiss)="showBrowser(false)"
-        (settings)="go('settings/browser')"
-        (mention)="append($event)"
-    /></aside>
+    @for (id of [run.id]; track id) {
+      <aside id="web-pane" tabindex="-1" aria-label="Embedded browser"
+        ><gw-workspace-browser
+          [runId]="id"
+          [requested]="!!run.appAccessRequested"
+          (answered)="poll()"
+          (dismiss)="showBrowser(false)"
+          (off)="browserOff()"
+          (settings)="go('settings/browser')"
+          (mention)="append($event + ' ')"
+      /></aside>
+    }
   } @else if (panel) {
     <aside
       gwRunDetails

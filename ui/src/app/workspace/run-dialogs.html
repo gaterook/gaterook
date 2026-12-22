@@ -37,7 +37,7 @@
             @for (repo of shown(); track repo.id) {
               {{ repo.name }} · {{ repo.branch }}<br />
             }
-            @if (run().status === 'Running' || run().status === 'Needs you') {
+            @if (run().status === 'Running') {
               The agent is still working. These are the changes from before this turn.
             } @else {
               Select code and choose Ask to quote it in chat.

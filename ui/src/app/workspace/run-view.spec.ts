@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Project, Review } from './model';
+import type { Project, Review, Step } from './model';
 import {
+  activityOf,
   changedFiles,
   comparison,
   conversation,
@@ -137,6 +138,36 @@ describe('conversation', () => {
     expect(list[0].brief).toEqual({ key: 'PAY-1', title: 'Retry refunds', text: 'First\nSecond' });
     expect(list[1].brief).toBeUndefined();
     expect(list[2].files).toEqual(['log.txt']);
+  });
+  it('sums up what the agent did in one line and names every file and tool below it', () => {
+    const step = (kind: Step['kind'], name: string): Step => ({ kind, name });
+    const steps = [
+      step('listed', '.'),
+      step('read', 'src/app.ts'),
+      step('read', 'src/main.ts'),
+      step('changed', 'src/app.ts'),
+      step('used', 'sql_query'),
+    ];
+    const [m] = conversation([{ role: 'codex', text: '', steps }], 'codex');
+    expect(m).toMatchObject({ by: 'agent', text: '', heading: true });
+    expect(m.activity).toEqual({
+      label: '1 file changed · Read 2 files · Used 1 tool',
+      lines: [
+        'Listed the project folder',
+        'Read src/app.ts',
+        'Read src/main.ts',
+        'Changed src/app.ts',
+        'Used sql_query',
+      ],
+    });
+    expect(activityOf([step('listed', '.'), step('listed', 'web/.')])).toEqual({
+      label: 'Listed 2 folders',
+      lines: ['Listed the project folder', 'Listed web'],
+    });
+    const many = Array.from({ length: 100 }, (_, i) => step('read', 'src/' + i));
+    expect(activityOf(many)?.label).toBe('Read 100 files and more');
+    expect(activityOf([])).toBeUndefined();
+    expect(conversation([{ role: 'codex', text: 'Done' }], 'codex')[0].activity).toBeUndefined();
   });
   it('shows what was sent before the first answer, also for runs of earlier versions', () => {
     const list = conversation(

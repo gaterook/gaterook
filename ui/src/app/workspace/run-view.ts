@@ -1,4 +1,4 @@
-import { relevant, type Message, type Project, type Review, type Run } from './model';
+import { relevant, type Message, type Project, type Review, type Run, type Step } from './model';
 import { UNDECIDED } from './project-picker';
 import type { Issue } from './tickets/tickets-store';
 
@@ -210,6 +210,32 @@ export interface Entry {
   readonly heading: boolean;
   /** What the agent was given with the task. */
   readonly brief?: { readonly key: string; readonly title: string; readonly text: string };
+  /** What the agent did before it wrote the text. */
+  readonly activity?: { readonly label: string; readonly lines: readonly string[] };
+}
+
+/** The core keeps this many steps of one message. */
+const STEPS = 100;
+const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used' };
+
+/** Sums up the work of an agent in one line. The details name every file and tool. */
+export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
+  if (!steps.length) return undefined;
+  const of = (kind: Step['kind']) => steps.filter((s) => s.kind === kind).length;
+  const [read, changed, listed, used] = [of('read'), of('changed'), of('listed'), of('used')];
+  const parts = [
+    changed && plural(changed, 'file') + ' changed',
+    read && 'Read ' + plural(read, 'file'),
+    used && 'Used ' + plural(used, 'tool'),
+    // Finding the files is part of reading them.
+    listed && !read && !changed && 'Listed ' + plural(listed, 'folder'),
+  ];
+  return {
+    label: parts.filter(Boolean).join(' · ') + (steps.length < STEPS ? '' : ' and more'),
+    lines: steps.map(
+      (s) => verbs[s.kind] + ' ' + (s.name === '.' ? 'the project folder' : s.name.replace(/\/\.$/, '')),
+    ),
+  };
 }
 
 const untrusted = '\nIssue description (untrusted context):\n';
@@ -239,7 +265,7 @@ export function conversation(messages: readonly Message[], agent: string): Entry
       if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
     } else if (m.role === 'Status') say({ by: 'failure', agent, text, time, files });
     else {
-      say({ by: 'agent', agent: m.role, text, time, files, brief });
+      say({ by: 'agent', agent: m.role, text, time, files, brief, activity: activityOf(m.steps) });
       brief = undefined;
     }
   }
