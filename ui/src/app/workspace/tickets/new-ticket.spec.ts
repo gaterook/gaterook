@@ -204,6 +204,21 @@ describe('New ticket', () => {
     expect(draft).toHaveBeenCalledOnce();
   });
 
+  it('is ready for the title of the next ticket after "Create another"', async () => {
+    const t = await open({ apps: [] });
+    document.body.append(t.host);
+    t.find('.gw-dialog__footer input').click();
+    await t.type('#summary', 'Retry refund webhooks');
+    t.find('.gw-dialog__footer .gw-btn--primary').focus();
+    await t.press('Create ticket');
+    expect(t.created).toMatchObject([{ issue: { key: 'PAY-400' }, another: true }]);
+    await vi.waitFor(async () => {
+      await t.settle();
+      expect(document.activeElement).toBe(t.find('#summary'));
+    });
+    expect(t.find<HTMLInputElement>('#summary').value).toBe('');
+  });
+
   it('asks one question and sends the answer with it', async () => {
     const question = {
       question: 'What happens to the other orders?',

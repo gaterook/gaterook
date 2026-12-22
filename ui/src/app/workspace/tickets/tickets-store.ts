@@ -93,9 +93,18 @@ interface SourceState {
 }
 interface Draft {
   comment: string;
-  editing?: { comment: Comment; text: string };
+  /** `theirs` is what somebody else has made of the comment in the meantime. */
+  editing?: { comment: Comment; text: string; theirs?: string };
   issue?: TicketEdit;
 }
+/** The last change of a ticket. The status that it will have is `pending`. */
+interface Change {
+  busy: boolean;
+  pending: string;
+  error: string;
+  unknown: boolean;
+}
+const settled: Change = { busy: false, pending: '', error: '', unknown: false };
 
 export function hasError(e: unknown, ...codes: string[]) {
   return e instanceof Error && 'code' in e && typeof e.code === 'string' && codes.includes(e.code);
@@ -136,6 +145,10 @@ export class TicketsStore {
   readonly drafts = new Map<string, Draft>();
   /** Tickets opened in this session, most recent last. A return visit starts from them. */
   private readonly opened = signal<ReadonlyMap<string, Issue>>(new Map());
+  /** A change goes on while the person looks at something else, so its state is not in the page. */
+  private readonly changes = signal<ReadonlyMap<string, Change>>(new Map());
+  /** How many changes of a ticket were saved. */
+  private readonly versions = new Map<string, number>();
   private epoch = 0;
   private dirty = false;
 
@@ -275,11 +288,26 @@ export class TicketsStore {
     }
   }
 
-  async load(id: string) {
+  async load(id: string): Promise<Issue> {
+    const version = this.versions.get(id);
     const issue = await request<Issue>('issue.get', { id });
     if (!this.visible(issue))
       throw Object.assign(new Error('This ticket is no longer available.'), { code: 'DENIED' });
+    // An answer from before a change that was saved in the meantime is out of date.
+    if (version !== this.versions.get(id)) return this.detail(id) ?? this.load(id);
     return issue;
+  }
+  /** Keeps what a change has made of a ticket. The lists need a new page after it. */
+  saved(issue: Issue) {
+    this.versions.set(issue.id, (this.versions.get(issue.id) ?? 0) + 1);
+    this.keep(issue);
+    this.changed();
+  }
+  change(id: string) {
+    return this.changes().get(id) ?? settled;
+  }
+  mark(id: string, change: Partial<Change>) {
+    this.changes.update((all) => new Map(all).set(id, { ...this.change(id), ...change }));
   }
 
   /** The last full version of a ticket, while its connection still allows it. */
@@ -295,9 +323,10 @@ export class TicketsStore {
   /** Removes private text together with access to it. */
   forget(gone: (id: string) => boolean) {
     for (const id of this.drafts.keys()) if (gone(id)) this.drafts.delete(id);
-    const rows = [...this.opened()];
-    const kept = rows.filter(([id]) => !gone(id));
-    if (kept.length !== rows.length) this.opened.set(new Map(kept));
+    const without = <T>(rows: ReadonlyMap<string, T>) =>
+      [...rows.keys()].some(gone) ? new Map([...rows].filter(([id]) => !gone(id))) : rows;
+    this.opened.update(without);
+    this.changes.update(without);
   }
 
   visible(issue: Issue) {

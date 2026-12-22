@@ -3,6 +3,7 @@
 @let active = run();
 @let draft = store.draft(ticketId());
 @let disabled = !canEdit();
+@let state = change();
 
 <div class="studio-session" [class.studio-reading]="reading">
   <div class="studio-chat">
@@ -68,10 +69,10 @@
                 [gwMenuTrigger]="status"
                 aria-haspopup="menu"
                 [attr.data-ticket-phase]="i.phase === 'todo' ? 'pending' : i.phase"
-                [attr.aria-label]="tracker() + ' status: ' + (pending() || i.status)"
-                [disabled]="busy() || unknown() || (fresh() && options.length < 2)"
+                [attr.aria-label]="tracker() + ' status: ' + (state.pending || i.status)"
+                [disabled]="state.busy || state.unknown || (fresh() && options.length < 2)"
               >
-                <span class="gw-truncate">{{ pending() || i.status }}</span
+                <span class="gw-truncate">{{ state.pending || i.status }}</span
                 ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
               </button>
               <div
@@ -91,7 +92,7 @@
                     role="menuitemradio"
                     tabindex="-1"
                     [attr.data-value]="t.id"
-                    [attr.aria-checked]="t.name === (pending() || i.status)"
+                    [attr.aria-checked]="t.name === (state.pending || i.status)"
                   >
                     <span class="gw-stepper__marker" aria-hidden="true"
                       ><svg lucideIcon="check" class="gw-icon gw-icon--xs"></svg
@@ -106,7 +107,7 @@
                 }
               </div>
             </div>
-            <span class="gw-sr-only" aria-live="polite">{{ pending() || i.status }}</span>
+            <span class="gw-sr-only" aria-live="polite">{{ state.pending || i.status }}</span>
           }
           @if (reading && !gone()) {
             <gw-project-picker
@@ -130,7 +131,7 @@
                 <button
                   type="button"
                   class="gw-btn gw-btn--sm"
-                  [disabled]="busy()"
+                  [disabled]="state.busy"
                   (click)="cancel()"
                 >
                   Cancel
@@ -173,7 +174,12 @@
           </div>
         </div>
       </div>
-      <ng-container *ngTemplateOutlet="(!reading && banner()) || null" />
+      @if (!reading) {
+        @if (state.error) {
+          <ng-container *ngTemplateOutlet="problem" />
+        }
+        <ng-container *ngTemplateOutlet="banner() || null" />
+      }
       <div class="studio-runs">
         <div
           class="gw-tabs__list"
@@ -268,20 +274,8 @@
         @if (gone()) {
           <ng-container *ngTemplateOutlet="lost" />
         } @else {
-          @if (error()) {
-            <div class="gw-alert gw-alert--danger" role="alert">
-              <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
-              <div class="gw-alert__content">
-                <p class="gw-alert__title">{{ error() }}</p>
-                @if (unknown()) {
-                  <div class="gw-alert__actions">
-                    <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
-                      <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
-                    </button>
-                  </div>
-                }
-              </div>
-            </div>
+          @if (state.error) {
+            <ng-container *ngTemplateOutlet="problem" />
           }
           @if (draft.issue; as edit) {
             @if (failed()) {
@@ -293,7 +287,7 @@
                 #form="gwTicketForm"
                 [edit]="edit"
                 [simulated]="simulated()"
-                [disabled]="busy()"
+                [disabled]="state.busy"
                 (ready)="settle()"
               ></div>
             }
@@ -503,6 +497,21 @@
     }
   </ul>
 </ng-template>
+<ng-template #problem>
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">{{ change().error }}</p>
+      @if (change().unknown) {
+        <div class="gw-alert__actions">
+          <button type="button" class="gw-btn gw-btn--sm" (click)="reload()">
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Reload ticket
+          </button>
+        </div>
+      }
+    </div>
+  </div>
+</ng-template>
 <ng-template #retry>
   <div class="gw-alert gw-alert--danger" role="alert">
     <svg class="gw-icon gw-alert__icon" lucideIcon="circle-alert"></svg>
@@ -551,8 +560,14 @@
         maxlength="10000"
         [(ngModel)]="editing.text"
         (keydown)="keydown($event, full)"
-        [disabled]="busy()"
+        [disabled]="state.busy"
       ></textarea>
+      @if (editing.theirs !== undefined) {
+        <details class="studio-disclosure" open>
+          <summary>Version in {{ tracker() }}</summary>
+          <p class="studio-copy" [textContent]="editing.theirs"></p>
+        </details>
+      }
     } @else {
       <textarea
         class="gw-textarea gw-textarea--wrap"
@@ -565,7 +580,7 @@
         maxlength="10000"
         [(ngModel)]="draft.comment"
         (keydown)="keydown($event, full)"
-        [disabled]="busy()"
+        [disabled]="state.busy"
       ></textarea>
     }
     <div class="gw-toolbar">
@@ -578,7 +593,7 @@
           <button
             type="button"
             class="gw-btn gw-btn--sm gw-btn--ghost"
-            [disabled]="busy()"
+            [disabled]="state.busy"
             (click)="closeComment(full)"
           >
             Cancel

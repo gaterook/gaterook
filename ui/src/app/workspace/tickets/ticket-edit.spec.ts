@@ -411,7 +411,9 @@ describe('Editing a ticket', () => {
     fields = async () => ({ error: 'UNAVAILABLE' });
     save.mockResolvedValueOnce({ error: 'STALE' });
     press('Save changes');
-    await settled(() => expect(get('.gw-alert--danger').textContent).toContain('This changed'));
+    await settled(() =>
+      expect(get('.gw-alert--danger').textContent).toContain('This ticket changed'),
+    );
     expect(save).toHaveBeenCalledTimes(1);
     expect(get<HTMLInputElement>('#summary').value).toBe('Mine');
   });

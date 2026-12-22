@@ -355,7 +355,14 @@ export class NewTicket {
         this.summary = '';
         this.filled = this.body = '';
         editor.screenshots.set(0);
-        this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus();
+        // The form enables its fields again just after it was drawn.
+        afterNextRender(
+          () =>
+            queueMicrotask(() =>
+              this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus(),
+            ),
+          { injector: this.injector },
+        );
       } else this.dialog().close('created');
       this.created.emit({
         issue,

@@ -1,6 +1,7 @@
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   TemplateRef,
@@ -99,10 +100,7 @@ export class Ticket {
   readonly fresh = signal(false);
   readonly failed = signal('');
   readonly gone = signal('');
-  readonly error = signal('');
-  readonly busy = signal(false);
-  readonly pending = signal('');
-  readonly unknown = signal(false);
+  readonly change = computed(() => this.store.change(this.ticketId()));
   readonly loading = computed(() => !this.fresh() && !this.failed() && !this.gone());
 
   /** The most recent facts. A task list row is newer than a ticket from an earlier visit. */
@@ -134,13 +132,13 @@ export class Ticket {
   );
   readonly brief = computed(() => briefOf(this.issue()?.description ?? ''));
   readonly names = computed(() => known[this.source() ?? 'jira']);
-  readonly canEdit = computed(() => this.fresh() && !this.busy() && !this.unknown());
+  readonly canEdit = computed(() => this.fresh() && !this.change().busy && !this.change().unknown);
 
   private current = '';
   private wanted = '';
-  /** Only the last read may answer, and none that began before a saved change. */
+  /** Only the last read may answer. */
   private reads = 0;
-  /** A change belongs to the ticket that was on screen when it was sent. */
+  /** A change may move the focus only while the person is still where it was sent. */
   private visit = 0;
 
   constructor() {
@@ -150,9 +148,9 @@ export class Ticket {
       const lost = binding ? this.store.denied().includes(binding.id) : this.store.ready();
       untracked(() => {
         if (id !== this.current || lost) {
+          this.leave();
           this.current = id;
           this.wanted = '';
-          this.visit++;
           this.reads++;
           this.reset();
         }
@@ -175,6 +173,7 @@ export class Ticket {
         { injector: this.injector },
       );
     });
+    inject(DestroyRef).onDestroy(() => this.leave());
   }
   ngOnInit() {
     if (!this.store.ready()) void this.store.refresh();
@@ -184,14 +183,16 @@ export class Ticket {
     this.fresh.set(false);
     this.failed.set('');
     this.gone.set('');
-    this.error.set('');
-    this.unknown.set(false);
-    this.pending.set('');
-    this.busy.set(false);
+  }
+  /** The person has seen the last error, unless they have to act on it. */
+  private leave() {
+    this.visit++;
+    const { error, unknown } = this.store.change(this.current);
+    if (error && !unknown) this.store.mark(this.current, { error: '' });
   }
   /** Asks the tracker again, for instance after a failure or an unknown outcome. */
   reload() {
-    this.visit++;
+    this.store.mark(this.ticketId(), { error: '', unknown: false });
     this.reset();
     return this.read();
   }
@@ -215,6 +216,21 @@ export class Ticket {
     this.store.forget((id) => id === this.ticketId());
     this.fresh.set(false);
     this.gone.set(failure(e));
+  }
+  /** Reads a ticket that may have left the screen since its change was sent. */
+  private async latest(id: string) {
+    const issue = await this.store.load(id);
+    this.store.keep(issue);
+    this.show(id);
+    return issue;
+  }
+  /** The kept version is newer than every read so far. */
+  private show(id: string) {
+    if (id !== this.ticketId()) return;
+    this.reads++;
+    this.failed.set('');
+    this.gone.set('');
+    this.fresh.set(true);
   }
 
   statuses(i: Issue) {
@@ -259,18 +275,21 @@ export class Ticket {
   }
 
   /** Focuses a control once it is on the page. Opening another tab can take one more render. */
-  private focus(selector: string) {
+  private focus(selector: string, visit = this.visit) {
+    if (visit !== this.visit) return;
     this.wanted = selector;
     this.settle();
   }
   private settle() {
     afterNextRender(
-      () => {
-        const target = this.wanted && this.host.querySelector<HTMLElement>(this.wanted);
-        if (!target) return;
-        this.wanted = '';
-        target.focus();
-      },
+      // A form enables its fields just after it was drawn.
+      () =>
+        queueMicrotask(() => {
+          const target = this.wanted && this.host.querySelector<HTMLElement>(this.wanted);
+          if (!target) return;
+          this.wanted = '';
+          target.focus();
+        }),
       { injector: this.injector },
     );
   }
@@ -293,10 +312,27 @@ export class Ticket {
     delete this.store.draft(this.ticketId()).issue;
     this.focus('#edit-issue');
   }
-  /** Keeps an unsaved edit on the version of the ticket that the page shows. */
+  /** Keeps unsaved text on the version of the ticket that the page shows. */
   private follow(issue: Issue) {
-    const edit = this.store.draft(issue.id).issue;
+    const draft = this.store.draft(issue.id);
+    const { issue: edit, editing } = draft;
     if (edit && (edit.follow(issue) || !edit.metadata())) void this.options(edit);
+    if (!editing) return;
+    const { comment, text } = editing;
+    const now = issue.comments?.find((c) => c.id === comment.id);
+    if (now?.revision === comment.revision) return;
+    delete draft.editing;
+    const mine = text !== comment.body && text !== now?.body;
+    if (now)
+      draft.editing = mine
+        ? { comment: now, text, theirs: now.body }
+        : { comment: now, text: now.body };
+    else if (mine) {
+      draft.comment = [draft.comment, text].filter((part) => part.trim()).join('\n\n');
+      this.store.mark(issue.id, {
+        error: `The comment is no longer in ${this.tracker()}. Your version is now in the box for a new comment.`,
+      });
+    }
   }
   /** Asks what the form can offer. A ticket that changed since it was opened is read again. */
   private async options(edit: TicketEdit) {
@@ -310,31 +346,37 @@ export class Ticket {
     this.store.draft(i.id).editing = { comment: c, text: c.body };
     this.focus('#comment');
   }
-  closeComment(i: Issue) {
+  closeComment(i: Issue, visit = this.visit) {
     const draft = this.store.draft(i.id);
     const id = draft.editing?.comment.id;
     delete draft.editing;
     const index = this.issue()?.comments?.findIndex((c) => c.id === id) ?? -1;
-    if (index >= 0) this.focus(`[data-edit-comment="${index}"]`);
+    if (index >= 0) this.focus(`[data-edit-comment="${index}"]`, visit);
   }
   async save() {
-    const draft = this.store.draft(this.ticketId());
+    const id = this.ticketId();
+    const draft = this.store.draft(id);
+    const { visit } = this;
     const edit = draft.issue;
     if (!edit || !this.form()?.validate()) return;
-    if (!edit.changes() || (await this.write(() => this.send(edit)))) this.cancel();
+    if (edit.changes() && !(await this.write(id, () => this.saveEdit(edit)))) return;
+    if (draft.issue === edit) delete draft.issue;
+    this.focus('#edit-issue', visit);
   }
-  private async send(edit: TicketEdit) {
-    const save = () => this.change(edit.original(), 'issue.edit', edit.changes() ?? {});
-    const { revision } = edit.original();
+  private async saveEdit(edit: TicketEdit) {
+    const save = () => {
+      const { id, revision } = edit.original();
+      return request<Issue>('issue.edit', { id, revision, ...edit.changes() });
+    };
+    const { id, revision } = edit.original();
     try {
       return await save();
     } catch (e) {
       if (!hasError(e, 'STALE')) throw e;
       // Somebody else changed the ticket. Only a value that both changed needs a decision.
-      await this.read();
-      const latest = this.issue();
-      if (latest) edit.follow(latest);
-      if (!latest || latest.revision === revision) throw e;
+      const latest = await this.latest(id);
+      if (latest.revision === revision) throw e;
+      edit.follow(latest);
       await edit.load();
       if (edit.clashes().length) return undefined;
       if (edit.metadata()?.revision !== latest.revision) throw e;
@@ -350,61 +392,73 @@ export class Ticket {
   }
   async comment(i: Issue) {
     const draft = this.store.draft(i.id);
-    const editing = draft.editing;
-    const body = editing?.text ?? draft.comment;
+    const { visit } = this;
+    const comment = draft.editing?.comment;
+    const body = draft.editing?.text ?? draft.comment;
     if (!body.trim()) return;
-    if (editing) {
-      if (body === editing.comment.body) {
-        this.closeComment(i);
-        return;
-      }
-      if (
-        await this.write(() =>
-          this.change(i, 'comment.edit', {
-            comment: editing.comment.id,
-            commentRevision: editing.comment.revision,
-            body,
-          }),
-        )
-      )
-        this.closeComment(i);
-    } else if (await this.write(() => this.change(i, 'comment.create', { body }))) {
-      draft.comment = '';
-      this.focus('#comment');
+    if (!comment) {
+      if (!(await this.write(i.id, () => this.send(i, 'comment.create', { body })))) return;
+      if (draft.comment === body) draft.comment = '';
+      this.focus('#comment', visit);
+      return;
     }
+    const { id, revision } = comment;
+    const input = { comment: id, commentRevision: revision, body };
+    const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
+    const change = () => this.send(i, 'comment.edit', input, same);
+    if (body === comment.body || (await this.write(i.id, change))) this.closeComment(i, visit);
   }
   async transition(i: Issue, status: string) {
-    if (!status) return;
-    this.pending.set(i.transitions?.find((t) => t.id === status)?.name ?? '');
-    await this.write(() => this.change(i, 'issue.transition', { status }));
-    this.pending.set('');
+    const name = i.transitions?.find((t) => t.id === status)?.name;
+    if (!name) return;
+    const same = (now: Issue) =>
+      now.status === i.status && !!now.transitions?.some((t) => t.id === status);
+    await this.write(i.id, () => this.send(i, 'issue.transition', { status }, same), name);
   }
-  private change(i: Issue, method: string, input: object) {
-    return request<Issue>(method, { id: i.id, revision: i.revision, ...input });
+  /**
+   * Sends a change of the version that the person saw. If somebody else has changed the ticket since then, the
+   * change goes out again as long as what it is about is the same.
+   */
+  private async send(i: Issue, method: string, input: object, same = (_now: Issue) => true) {
+    const change = (revision: string) => request<Issue>(method, { id: i.id, revision, ...input });
+    try {
+      return await change(i.revision);
+    } catch (e) {
+      if (!hasError(e, 'STALE')) throw e;
+      const latest = await this.latest(i.id);
+      if (!same(latest)) throw e;
+      return await change(latest.revision);
+    }
   }
-  /** Runs one change at a time. It resolves to true once the tracker has confirmed it. */
-  private async write(act: () => Promise<Issue | undefined>) {
-    if (this.busy() || this.unknown()) return false;
-    const visit = this.visit;
-    this.busy.set(true);
-    this.error.set('');
+  /** Runs one change of a ticket at a time. It resolves to true once the tracker has confirmed it. */
+  private async write(id: string, act: () => Promise<Issue | undefined>, pending = '') {
+    const { busy, unknown } = this.store.change(id);
+    if (busy || unknown) return false;
+    this.store.mark(id, { busy: true, error: '', pending });
     try {
       const result = await act();
-      if (!result || visit !== this.visit || !this.store.visible(result)) return false;
-      this.reads++;
-      this.store.keep(result);
-      this.fresh.set(true);
-      this.store.changed();
+      if (!result || !this.store.visible(result)) return false;
+      this.store.saved(result);
+      this.show(id);
       return true;
     } catch (e) {
-      if (visit === this.visit) {
-        if (hasError(e, 'OUTCOME_UNKNOWN')) this.unknown.set(true);
-        if (hasError(e, 'DENIED', 'AUTH_REQUIRED')) this.lose(e);
-        else this.error.set(failure(e));
-      }
+      const error = hasError(e, 'STALE')
+        ? 'This ticket changed while you were working. Review it and try again.'
+        : failure(e);
+      this.store.mark(id, { error, unknown: hasError(e, 'OUTCOME_UNKNOWN') });
+      // An account that may not change a ticket can often still read it.
+      if (lostAccess(e)) await this.check(id);
       return false;
     } finally {
-      if (visit === this.visit) this.busy.set(false);
+      this.store.mark(id, { busy: false, pending: '' });
+    }
+  }
+  private async check(id: string) {
+    if (id === this.ticketId()) return this.read();
+    try {
+      this.store.keep(await this.store.load(id));
+    } catch (e) {
+      if (lostAccess(e)) this.store.forget((other) => other === id);
     }
   }
 }
