@@ -18,21 +18,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import {
-  LucideCloudOff,
-  LucideCookie,
-  LucideScan,
-  LucideImport,
-  LucidePanelsTopLeft,
-  LucideMaximize2,
-  LucideMinimize2,
-  LucideMousePointerSquareDashed,
-  LucidePanelRightClose,
-  LucideSmartphone,
-  LucideSquare,
-  provideLucideIcons,
-} from '@lucide/angular';
-import { KIT_ICONS } from '../../kit/icons.generated';
+import { workspaceIcons } from '../icons';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
 
@@ -97,7 +83,7 @@ interface Share {
 @Component({
   selector: 'gw-access-banner',
   imports: [GwIcon, GwDialog, FormsModule],
-  providers: [provideLucideIcons(...KIT_ICONS, LucidePanelsTopLeft.icon, LucideSquare.icon)],
+  providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './access.html',
@@ -348,19 +334,7 @@ class BrowserLayout {
 @Component({
   selector: 'gw-workspace-browser',
   imports: [GwIcon, GwDialog, AccessBanner],
-  providers: [
-    provideLucideIcons(
-      ...KIT_ICONS,
-      LucideSmartphone.icon,
-      LucideCloudOff.icon,
-      LucideCookie.icon,
-      LucideScan.icon,
-      LucidePanelRightClose.icon,
-      LucideMaximize2.icon,
-      LucideMinimize2.icon,
-      LucideMousePointerSquareDashed.icon,
-    ),
-  ],
+  providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
     '(keydown.escape)': 'escape($event)',
@@ -570,7 +544,7 @@ interface ImportResult {
 
 @Component({
   selector: 'gw-browser-settings',
-  providers: [provideLucideIcons(...KIT_ICONS, LucideImport.icon, LucidePanelsTopLeft.icon)],
+  providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
   imports: [GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
