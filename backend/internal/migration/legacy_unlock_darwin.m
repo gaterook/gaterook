@@ -4,7 +4,7 @@
 #import <Security/Security.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 
-// Mirror desktop/native/unlock-macos.swift's service and file-based Keychain.
+// Mirror the service and file-based Keychain of GateRook 2's unlock helper.
 // Never add, overwrite, reset or migrate a key. The OS account must confirm
 // this transfer even if the item would otherwise allow silent access.
 int grLegacyAuthorize(const char *account, unsigned char *destination) {

@@ -1,7 +1,7 @@
 // Reads a browser's Safe Storage password from the macOS keychain, for importing its cookies into the browsers of
-// task runs (docs/coding-agents.md §6.8). A helper of its own: macOS asks the person whether "gaterook-browser-key"
-// may use the item, and an "Always Allow" trusts this helper only, never the shared /usr/bin/security tool or the
-// unlock helper's identity. It reads the fixed items of the browsers GateRook imports from and nothing else.
+// task runs. A helper of its own: macOS asks the person whether "gaterook-browser-key" may use the item, and an
+// "Always Allow" trusts this helper only, never the shared /usr/bin/security tool or the app itself. It reads the
+// fixed items of the browsers GateRook imports from and nothing else.
 // The request arrives on standard input: {"service": "Chrome Safe Storage"}.
 import Foundation
 import Security

@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { ToolError } from './run-browser-cdp.ts';
 import { ComputerApps, runningApps } from './computer-apps.ts';
-import type { SafeStorageLike } from './file-key.ts';
 import { captureRunScreen, manageRunWindow, windowAction } from './run-window.ts';
+import type { SafeStorageLike } from './safe-storage.ts';
 
 type Status = 'on' | 'off' | 'needs-access';
 type Permission = 'screen' | 'control';

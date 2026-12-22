@@ -1,4 +1,4 @@
-# Internal AI work. Anchor this rule so Java src/**/ai/ packages remain visible.
+# Internal AI work, only at the repository root.
 /ai/
 /.claude/
 
@@ -41,6 +41,5 @@ out-tsc/
 /desktop/.dev/
 *.log
 
-# Public disposable test credentials; generated keys remain local.
-!/test-services/.env
+# Keys that the test services of GateRook 2 generated in an existing checkout.
 /test-services/run/

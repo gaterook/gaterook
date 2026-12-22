@@ -3,30 +3,24 @@
   "productName": "GateRook",
   "version": "3.0.0",
   "private": true,
-  "description": "GateRook MCP Firewall: encrypted credentials, scoped AI access, exact-action approvals, and tamper-evident audit logs.",
+  "description": "GateRook: an agentic workspace for developers.",
   "author": "GateRook",
   "homepage": "https://gaterook.com",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "dist/main.cjs",
+  "main": "dist/workspace/main.cjs",
   "scripts": {
-    "build": "node scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "pretest": "npm run typecheck",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.ts\" \"test/**/*.test.mjs\"",
-    "smoke": "node scripts/smoke.mjs",
-    "dev": "node scripts/dev.mjs",
-    "stage": "node ../scripts/stage.mjs"
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.ts\" \"test/**/*.test.mjs\""
   },
   "engines": {
     "node": ">=24.15.0"
   },
   "devDependencies": {
-    "@gaterook/broker": "3.0.0",
     "@types/node": "24.19.2",
     "electron": "45.0.0",
     "electron-builder": "26.17.0",
-    "electron-updater": "6.8.10",
     "esbuild": "0.28.2",
     "jsdom": "30.1.3",
     "tldts": "7.4.19",

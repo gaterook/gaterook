@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { findDangerousEnv, findDangerousSwitches, refusalMessage, sanitizeEnvironment, switchName } from '../src/main/switches.ts';
+import { findDangerousEnv, findDangerousSwitches, sanitizeEnvironment, switchName } from '../src/main/switches.ts';
 
 const none = (): boolean => false;
 const chromium = (argv: string[]) => (name: string) => argv.some((a) => switchName(a) === name);
@@ -63,10 +63,5 @@ describe('dangerous Chromium and Node switches', () => {
     const env: NodeJS.ProcessEnv = { SSLKEYLOGFILE: '/tmp/keys', HOME: '/h' };
     assert.deepEqual(sanitizeEnvironment(env), ['SSLKEYLOGFILE']);
     assert.deepEqual(env, { HOME: '/h' });
-    assert.match(refusalMessage(['ELECTRON_ENABLE_LOGGING']), /with ELECTRON_ENABLE_LOGGING:/);
-  });
-
-  it('says what was refused', () => {
-    assert.match(refusalMessage(['remote-debugging-port']), /--remote-debugging-port: this switch lets other programs/);
   });
 });

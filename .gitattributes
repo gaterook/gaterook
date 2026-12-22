@@ -1,14 +1,6 @@
 # Keep scripts and ordinary source portable across checkouts.
 * text=auto eol=lf
 
-# These fixtures deliberately test exact bytes, including CRLF and whitespace.
-core/src/test/resources/com/gaterook/core/clients/golden/** -text -whitespace
-
-# Preserve vendored protocol schemas exactly as obtained from upstream.
-core/src/test/resources/mcp-schema/** -text -whitespace
-
-# Existing Flyway migrations are immutable, including comments and line endings.
-core/src/main/resources/db/migration/*.sql -text
-
-# The generated AWS API catalog (scripts/aws-api-catalog.py) stores one gzip file per service.
-connectors/aws/src/main/resources/connectors/aws/api/services/*.json.gz binary
+# The migrations that made a GateRook 2 database. They are immutable, including comments and line endings: the import
+# from GateRook 2 checks their digests.
+backend/internal/migration/testdata/schema/*.sql -text

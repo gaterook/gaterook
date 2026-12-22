@@ -2,7 +2,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { WebContents } from 'electron';
 import { ToolError } from './run-browser-cdp.ts';
 
 const CHROME = 'chrome-extension://bhblcelhnmmaniaclipnjjhgoegfpmik';
@@ -40,29 +39,6 @@ function httpsOrigin(value: unknown): value is string {
     const u = new URL(value);
     return u.protocol === 'https:' && u.origin === value;
   } catch { return false; }
-}
-
-/** Copy missing preferences while the same-origin tab is available. Only a write calls for a refresh. */
-export async function copyTabPreferences(tab: Pick<WebContents, 'executeJavaScriptInIsolatedWorld'>, origin: string,
-  values: Preferences, permitted: () => boolean): Promise<boolean> {
-  const valid = preferences(values);
-  if (!httpsOrigin(origin) || !valid || !permitted()) throw new Error('Open the same HTTPS site in the task browser first.');
-  const evaluate = (code: string) => tab.executeJavaScriptInIsolatedWorld(1002, [{ code }]);
-  const sameOrigin = 'location.origin === ' + JSON.stringify(origin);
-  let copied = false;
-  for (const [name, value] of Object.entries(valid)) {
-    // The isolated world returns only presence. The browser enforces the document's cookie scope and HttpOnly rules
-    // even if the site sets a protected cookie between this check and the write.
-    const exists: unknown = await evaluate(`(${sameOrigin}) ? cookieStore.get(${JSON.stringify(name)}).then(Boolean) : null`);
-    if (typeof exists !== 'boolean' || !permitted()) throw new Error('The task tab is no longer available.');
-    if (exists) continue;
-    const cookie = JSON.stringify({ name, value, path: '/', sameSite: 'strict' });
-    if (await evaluate(`(${sameOrigin}) && cookieStore.set(${cookie}).then(() => true)`) !== true) {
-      throw new Error('The task tab is no longer available.');
-    }
-    copied = true;
-  }
-  return copied;
 }
 
 function accepts(expected: string, actual: string | undefined): boolean {

@@ -1,6 +1,6 @@
 # 05 · MongoDB and Redis connectors
 
-> Research snapshot: 2026-10-23. Recorded experiments used MongoDB 7.0.45, 8.0.23, and 9.0.4; Redis 6.2.11 and 7.0.15; Java 25; MongoDB driver 5.13.0; Jedis 8.0.2; and Jackson 3.1.7. Some independent checks repeated a narrower matrix. This adaptation preserves those findings without claiming new compatibility verification. **UNVERIFIED** marks outstanding evidence. Related: [SQL safety](04-sql.md), [logs/OpenSearch](07-logs.md), and the [architecture](../ARCHITECTURE.md).
+> Research snapshot: 2026-10-23. Recorded experiments used MongoDB 7.0.45, 8.0.23, and 9.0.4; Redis 6.2.11 and 7.0.15; Java 25; MongoDB driver 5.13.0; Jedis 8.0.2; and Jackson 3.1.7. Some independent checks repeated a narrower matrix. This adaptation preserves those findings without claiming new compatibility verification. **UNVERIFIED** marks outstanding evidence. Related: [SQL safety](04-sql.md), [logs/OpenSearch](07-logs.md), and the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md).
 
 ## 1. Decision and scope
 

@@ -1,6 +1,6 @@
 # 13 · Approval notifications: desktop, Slack, and Telegram
 
-Research date: **2026-10-23**. Scope: one local user and one desktop core. Historical evidence includes API/source inspection and mock Socket Mode/long-polling experiments; live authorized channel delivery and OS notifications were not comprehensively verified. See the [architecture](../ARCHITECTURE.md), [approval protocol](01-mcp-protocol.md), and [secret handling](12-secrets.md).
+Research date: **2026-10-23**. Scope: one local user and one desktop core. Historical evidence includes API/source inspection and mock Socket Mode/long-polling experiments; live authorized channel delivery and OS notifications were not comprehensively verified. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [approval protocol](01-mcp-protocol.md), and [secret handling](12-secrets.md).
 
 ## 1. Selected transports
 

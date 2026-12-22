@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe as group, expect, it, vi } from 'vitest';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { TaskView, describe, empty, options, projectNames, type Names } from './task-view';
 import { Tasks, type Binding, type Issue } from './tickets';
 
@@ -101,7 +101,7 @@ group('Task filter windows', () => {
   ];
   beforeEach(() => {
     stored = {};
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     window.workspace = {
       'preferences.get': async (p) => ({ value: stored[(p as { id: string }).id] ?? null }),
       'preferences.save': save,

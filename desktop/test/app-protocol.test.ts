@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { contentSecurityPolicy, injectNonce, isAppPage, newNonce, routeAppUrl, safeUrl, serveUi, wellFormedApiPath } from '../src/main/app-protocol.ts';
-import { desktopExecArg } from '../src/main/autostart.ts';
+import { contentSecurityPolicy, injectNonce, isAppPage, newNonce, routeAppUrl, serveUi } from '../src/main/app-protocol.ts';
 import { tempDir } from './helpers.ts';
 
 const t = tempDir('ui');
@@ -32,20 +31,13 @@ describe('app:// routing', () => {
     assert.deepEqual(route('app://gw/'), { kind: 'index' });
   });
 
-  it('sends /api to the core with the raw path and query, and only well-formed ones', () => {
-    assert.deepEqual(route('app://gw/api/health'), { kind: 'api', target: '/api/health' });
-    assert.deepEqual(route('app://gw/api/activity?limit=50&q=a%20b'), { kind: 'api', target: '/api/activity?limit=50&q=a%20b' });
-    assert.deepEqual(route('app://gw/api/x?'), { kind: 'api', target: '/api/x' });
-    for (const bad of ['app://gw/api/%2e%2e/internal/files/grant', 'app://gw/api/a%2fb', 'app://gw/api/a%5cb',
-      'app://gw/api/a;b', 'app://gw/api/a/', 'app://gw/api//a', 'app://gw/api/a%00', 'app://gw/api/%252e']) {
-      assert.deepEqual(route(bad), { kind: 'not-found' }, bad);
+  it('answers no request under /api or /internal', async () => {
+    for (const url of ['app://gw/api', 'app://gw/api/health', 'app://gw/api/activity?limit=50', 'app://gw/api/a/',
+      'app://gw/internal', 'app://gw/internal/files/grant']) {
+      assert.deepEqual(route(url), { kind: 'not-found' }, url);
+      assert.equal((await get(url)).status, 404, url);
     }
-  });
-
-  it('never lets the renderer reach /internal', () => {
-    assert.deepEqual(route('app://gw/internal/files/grant'), { kind: 'not-found' });
-    assert.deepEqual(route('app://gw/internal'), { kind: 'not-found' });
-    // An escaped letter is not a way in either: it is a page route of the UI, not a request to the core.
+    // An escaped letter is not a way in either: it is a page route of the UI.
     assert.equal(route('app://gw/%69nternal/files/grant').kind, 'index');
   });
 
@@ -95,7 +87,7 @@ describe('app:// routing', () => {
     assert.notEqual(newNonce(), newNonce());
   });
 
-  it('has the policy of ARCHITECTURE.md §7.1', () => {
+  it('allows scripts, styles, connections and frames only as the window needs them', () => {
     const csp = contentSecurityPolicy('N');
     for (const part of ["default-src 'self'", "script-src 'self'", "style-src 'self' 'nonce-N'", "connect-src 'self'",
       "object-src 'none'", "frame-ancestors 'none'", "form-action 'none'", "require-trusted-types-for 'script'",
@@ -112,25 +104,12 @@ describe('app:// routing', () => {
     assert.equal(injectNonce('<body>', 'n'), '<body>');
   });
 
-  it('lets the window show the app\'s pages only, never an answer of the core as a document', () => {
+  it('lets the window show the app\'s pages only', () => {
     assert.ok(isAppPage('app://gw/'));
     assert.ok(isAppPage('app://gw/approvals/ap_0123456789ab'));
     for (const bad of ['app://gw/api/health', 'app://gw/API/health', 'app://gw/api', 'app://gw/internal/files/grant',
       'https://evil.example/', 'app://gwx/', 'file:///etc/passwd']) {
       assert.ok(!isAppPage(bad), bad);
     }
-    assert.equal(safeUrl('app://gw/approvals/ap_0123456789ab?token=secret#x'), 'app://gw/approvals/ap_0123456789ab');
-  });
-
-  it('writes a .desktop Exec argument by the spec', () => {
-    assert.equal(desktopExecArg('/opt/GateRook/gaterook'), '"/opt/GateRook/gaterook"');
-    assert.equal(desktopExecArg('/a "b" $c `d` \\e 100%'), '"/a \\\\"b\\\\" \\\\$c \\\\`d\\\\` \\\\\\\\e 100%%"');
-  });
-
-  it('applies the core\'s rule to raw admin paths', () => {
-    assert.ok(wellFormedApiPath('/api/endpoints/dev/tools'));
-    assert.ok(!wellFormedApiPath('/api/endpoints/./tools'));
-    assert.ok(!wellFormedApiPath('/api/endpoints/../tools'));
-    assert.ok(!wellFormedApiPath('/api/%25'));
   });
 });

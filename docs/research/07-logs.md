@@ -1,6 +1,6 @@
 # 07 · Logs: Loki, Cloud Logging, CloudWatch, and OpenSearch
 
-> Research snapshot: 2026-10-23. Recorded prototypes used Loki 3.7.9, OpenSearch 3.9.0 without its security plugin, moto 5.2.4, MockWebServer, google-auth 1.54.0, AWS SDK 2.57.3, Jackson 3.1.7, and Java 25. The fact review inspected primary sources but did not repeat every backend experiment. **UNVERIFIED** identifies remaining findings. Related: [cloud access](09-cloud.md), [NoSQL](05-nosql.md), and the [architecture](../ARCHITECTURE.md).
+> Research snapshot: 2026-10-23. Recorded prototypes used Loki 3.7.9, OpenSearch 3.9.0 without its security plugin, moto 5.2.4, MockWebServer, google-auth 1.54.0, AWS SDK 2.57.3, Jackson 3.1.7, and Java 25. The fact review inspected primary sources but did not repeat every backend experiment. **UNVERIFIED** identifies remaining findings. Related: [cloud access](09-cloud.md), [NoSQL](05-nosql.md), and the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md).
 
 ## 1. Decision
 

@@ -1,6 +1,6 @@
 # 10 · HTTP API connector, OpenAPI import, and templates
 
-Research date: **2026-10-23**. Scope: the single-user desktop gateway. This document preserves the design decisions, historical experiments, and unresolved questions; it does not claim these experiments were rerun during migration. See the [architecture](../ARCHITECTURE.md), [SQL research](04-sql.md), and [MCP research](01-mcp-protocol.md).
+Research date: **2026-10-23**. Scope: the single-user desktop gateway. This document preserves the design decisions, historical experiments, and unresolved questions; it does not claim these experiments were rerun during migration. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [SQL research](04-sql.md), and [MCP research](01-mcp-protocol.md).
 
 ## 1. Selected approach
 

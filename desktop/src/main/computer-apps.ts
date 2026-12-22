@@ -4,9 +4,9 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ActivationGate } from './activation-gate.ts';
 import { writeFileAtomic } from './atomic-file.ts';
-import { developmentRunId } from './development-runs.ts';
-import type { SafeStorageLike } from './file-key.ts';
 import { ToolError } from './run-browser-cdp.ts';
+import { developmentRunId } from './run-window.ts';
+import type { SafeStorageLike } from './safe-storage.ts';
 
 type App = { name: string; bundleId: string };
 export type RunningApp = App & { instance: string; identity: string | null };

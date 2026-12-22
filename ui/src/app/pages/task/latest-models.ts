@@ -1,4 +1,4 @@
-import type { AgentModelOption } from '../../core/api/development.api';
+import type { AgentModelOption } from './task.data';
 import { modelFamily } from './model-family';
 
 const CODEX = ['gpt-astra', 'gpt-sol', 'gpt-terra', 'gpt-luna'];

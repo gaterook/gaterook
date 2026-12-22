@@ -21,7 +21,7 @@
  *   typographic quote ‘ ’ “ ”), everything after it is code.
  *
  * A text whose dialect is not known is read with every model, and a character counts as a string, a name or a comment
- * only when they all agree ({@link sqlRoles}).
+ * only when they all agree ({@link agree}).
  */
 
 export type SqlDialect = 'postgres' | 'mysql' | 'oracle' | 'sqlserver' | 'sqlite' | 'clickhouse';
@@ -35,32 +35,6 @@ export const CODE = 0;
 export const STRING = 1;
 export const NAME = 2;
 export const COMMENT = 3;
-
-/**
- * The dialect of a connection type (`ConnectionRow.type`), or null for a type whose SQL GateRook has no model of:
- * MariaDB connections use the MySQL type.
- */
-export function sqlDialectOf(connectionType: string | null | undefined): SqlDialect | null {
-  switch ((connectionType ?? '').toLowerCase()) {
-    case 'postgres':
-    case 'postgresql':
-      return 'postgres';
-    case 'mysql':
-    case 'mariadb':
-      return 'mysql';
-    case 'oracle':
-      return 'oracle';
-    case 'sqlserver':
-    case 'mssql':
-      return 'sqlserver';
-    case 'sqlite':
-      return 'sqlite';
-    case 'clickhouse':
-      return 'clickhouse';
-    default:
-      return null;
-  }
-}
 
 /** A construct that is still open where a text ends: its characters go on in the next text. */
 type Open =
@@ -122,14 +96,6 @@ export function scanSql(dialect: SqlDialect, text: string, state: SqlLexState = 
     open = opening.open;
   }
   return { roles, state: { open, before, lost: false } };
-}
-
-/**
- * The roles of a whole text: with one dialect its model's; without one (null), the roles every model agrees on and
- * code wherever they differ.
- */
-export function sqlRoles(text: string, dialect: SqlDialect | null): Uint8Array {
-  return agree((dialect ? [dialect] : SQL_DIALECTS).map((d) => scanSql(d, text).roles));
 }
 
 /** Per character, the role all the models give it; code where any two differ. */

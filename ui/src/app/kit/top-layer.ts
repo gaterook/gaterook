@@ -1,6 +1,6 @@
 /**
- * The element announcements and toasts must live in: an open modal `<dialog>` makes the rest
- * of the document inert, so a live region or a toast outside it would be neither seen nor heard.
+ * The element announcements must live in: an open modal `<dialog>` makes the rest of the document inert, so a live
+ * region outside it would not be heard.
  */
 export function topLayer(doc: Document = document): HTMLElement {
   return (openModal(doc) as HTMLElement | null) ?? doc.body;

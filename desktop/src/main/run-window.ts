@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { developmentRunId } from './development-runs.ts';
 import { ToolError } from './run-browser-cdp.ts';
 
 const ACTIONS = new Set(['focus', 'left', 'right', 'maximize', 'list_buttons', 'press_button']);
@@ -9,6 +8,11 @@ const MAX_SCREENSHOT = 1024 * 1024;
 const MAX_WORKSPACE_SCREENSHOT = 512 * 1024;
 const windowTokenPattern = /^[0-9a-f]{64}$/;
 let inFlight = false;
+
+/** The id under which a run's windows and apps are approved, or null. */
+export function developmentRunId(id: unknown): string | null {
+  return typeof id === 'string' && /^dr_[a-z0-9]{12}$/.test(id) ? id : null;
+}
 
 // Deliberately separate from the legacy, unpinned window tools.
 type Point = { x: number; y: number };

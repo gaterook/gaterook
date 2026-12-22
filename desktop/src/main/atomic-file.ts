@@ -1,7 +1,5 @@
-// Main's own files in the gateway home (desktop.json, master.keyset.osk): written whole or not at all, owner-only, and
-// on the disk before the caller goes on. The order matters for the file key: the core rewrites the master keyset
-// under the key as soon as it gets it, so the key must survive a power loss from that moment — a keyset whose key
-// was lost with the page cache can't be opened again.
+// Main's own files in the profile (imported sign-ins, remembered apps): written whole or not at all, owner-only, and on
+// the disk before the caller goes on.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';

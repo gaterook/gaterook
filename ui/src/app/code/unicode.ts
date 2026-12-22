@@ -1,9 +1,13 @@
-import { ActionSegment } from '../core/api/approvals.api';
+/** A run of a shown text: `text`, or an `invisible` / `confusable` character that is drawn as a visible escape. */
+export interface ActionSegment {
+  readonly t: 'text' | 'invisible' | 'confusable';
+  readonly v: string;
+}
 
 /**
  * Names for the `title` of `gw-tok-invisible` / `gw-tok-confusable` ("U+202E right-to-left override",
- * "U+043E Cyrillic small letter o"). Where the server segmented a text (approvals.ActionInspector) it decides what is
- * invisible or confusable and the UI only names it; `inspectPlain` below applies the same rules to text it did not.
+ * "U+043E Cyrillic small letter o"). Where a text arrives in segments, they decide what is invisible or confusable and
+ * the UI only names it; `inspectPlain` below applies the same rules to plain text.
  */
 const NAMES: Record<number, string> = {
   0x0009: 'tab',
@@ -70,9 +74,9 @@ const CONFUSABLE_SCRIPTS: readonly [number, number, string][] = [
 ];
 
 /**
- * The code point of an escape an action wrote itself, which the server passes on as written instead of the character
- * it stands for (`ActionInspector`, JSON, HTTP and YAML actions): `\u202e`, a surrogate pair `\ud83d\ude00`, and
- * in YAML `\U0001F600` and `\x85`. Null when `text` is none of these.
+ * The code point of an escape an action wrote itself, which a segment carries as written instead of the character it
+ * stands for (JSON, HTTP and YAML actions): `\u202e`, a surrogate pair `\ud83d\ude00`, and in YAML `\U0001F600` and
+ * `\x85`. Null when `text` is none of these.
  */
 export function writtenEscape(text: string): number | null {
   const pair = /^\\u([Dd][89ABab][0-9A-Fa-f]{2})\\u([Dd][C-Fc-f][0-9A-Fa-f]{2})$/.exec(text);
@@ -84,8 +88,8 @@ export function writtenEscape(text: string): number | null {
 }
 
 /**
- * "U+202E right-to-left override" for an escape `‹U+202E›` (as the server writes it), and for an escape the action
- * wrote itself (`\u202e`).
+ * "U+202E right-to-left override" for an escape `‹U+202E›` (as {@link escapeOf} writes it), and for an escape the
+ * action wrote itself (`\u202e`).
  */
 export function invisibleTitle(escape: string): string {
   const written = writtenEscape(escape);
@@ -137,13 +141,13 @@ const LATIN_LOOKALIKE: Record<number, string> = {
   0x0421: 'ES', 0x0422: 'TE', 0x0425: 'HA', 0x03bf: 'omicron', 0x039f: 'OMICRON', 0x03b1: 'alpha', 0x0391: 'ALPHA',
 };
 
-/** `‹U+202E›`, as `ActionInspector` writes an escape (`%04X`: at least four hex digits, six for a tag character). */
+/** `‹U+202E›`: at least four hex digits, five for a tag character. */
 export function escapeOf(cp: number): string {
   return `‹U+${cp.toString(16).toUpperCase().padStart(4, '0')}›`;
 }
 
-// The general categories the server reads with `Character.getType`: control, format, line and paragraph separator,
-// unassigned, private use and surrogate. Which code points are assigned follows the Unicode version of each runtime.
+// General categories: control, format, line and paragraph separator, unassigned, private use and surrogate. Which code
+// points are assigned follows the Unicode version of the runtime.
 const INVISIBLE_CATEGORY = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cn}\p{Co}\p{Cs}]/u;
 const SPACE_SEPARATOR = /\p{Zs}/u;
 const LETTER = /\p{L}/u;
@@ -151,7 +155,7 @@ const LETTER_OR_DIGIT = /[\p{L}\p{Nd}]/u;
 const MARK = /\p{M}/u;
 const OTHER_SYMBOL = /\p{So}/u;
 
-/** Unicode's Default_Ignorable_Code_Point, drawn as nothing: the ranges of `ActionInspector.defaultIgnorable()`. */
+/** Unicode's Default_Ignorable_Code_Point, drawn as nothing. */
 function defaultIgnorable(cp: number): boolean {
   return (
     cp === 0x00ad ||
@@ -175,11 +179,10 @@ function defaultIgnorable(cp: number): boolean {
 }
 
 /**
- * Whether a person can't see `cp`: the mirror of the server's `ActionInspector.invisible(cp)` — control, format, line
- * and paragraph separator characters (tab, bidi controls, zero-width, BOM), every space but U+0020 (no-break and
- * narrow spaces), unassigned, private-use and surrogate code points, every default-ignorable code point (the soft
- * hyphen, the combining grapheme joiner, variation selectors, tag characters, the Hangul fillers) and the blank
- * braille pattern. Only `\n` is a line break, never escaped.
+ * Whether a person can't see `cp`: control, format, line and paragraph separator characters (tab, bidi controls,
+ * zero-width, BOM), every space but U+0020 (no-break and narrow spaces), unassigned, private-use and surrogate code
+ * points, every default-ignorable code point (the soft hyphen, the combining grapheme joiner, variation selectors, tag
+ * characters, the Hangul fillers) and the blank braille pattern. Only `\n` is a line break, never escaped.
  */
 export function isInvisible(cp: number): boolean {
   if (cp === 0x0a) return false;
@@ -193,27 +196,25 @@ function isMark(cp: number): boolean {
 }
 
 /**
- * {@link isInvisible}, and a combining mark with no letter or digit to sit on, as the server's
- * `ActionInspector.invisible(cp, base)` has it: after a space, a quote or `#` it draws next to nothing. A text or
- * emoji presentation selector (U+FE0E, U+FE0F) right after a symbol only picks how the symbol is drawn. `base` is the
- * last code point before `cp` that is not a combining mark, -1 at the start of the text.
+ * {@link isInvisible}, and a combining mark with no letter or digit to sit on: after a space, a quote or `#` it draws
+ * next to nothing. A text or emoji presentation selector (U+FE0E, U+FE0F) right after a symbol only picks how the
+ * symbol is drawn. `base` is the last code point before `cp` that is not a combining mark, -1 at the start of the text.
  */
 export function isHidden(cp: number, base: number): boolean {
   if (cp === 0xfe0e || cp === 0xfe0f) return base < 0 || !OTHER_SYMBOL.test(String.fromCodePoint(base));
   return isInvisible(cp) || (isMark(cp) && (base < 0 || !LETTER_OR_DIGIT.test(String.fromCodePoint(base))));
 }
 
-/** A non-ASCII letter (`Character.isLetter(cp) && cp > 0x7f` on the server): it can pass for a Latin one. */
+/** A non-ASCII letter: it can pass for a Latin one. */
 export function isConfusable(cp: number): boolean {
   return cp > 0x7f && LETTER.test(String.fromCodePoint(cp));
 }
 
 /**
- * Segments a text the server didn't segment (a diff line of a client config, a request's one-line summary) with the
- * inspector's rules, so nothing hides there either: invisible characters and trailing spaces become `‹U+XXXX›`
- * escapes, every non-ASCII letter is a `confusable`, the rest is text. The server doesn't box a letter inside a string
- * literal; without the whole action the UI can't tell a literal, so it boxes every one — which can only add marks,
- * never hide one. `\r` right before `\n` is part of the line break, as on the server.
+ * Segments a plain text so nothing hides in it: invisible characters and trailing spaces become `‹U+XXXX›` escapes,
+ * every non-ASCII letter is a `confusable`, the rest is text. Without the whole action the UI can't tell a string
+ * literal, so it boxes the letters of every one — which can only add marks, never hide one. `\r` right before `\n` is
+ * part of the line break.
  */
 export function inspectPlain(text: string): ActionSegment[] {
   return segmented(text, true);
@@ -262,7 +263,7 @@ function segmented(text: string, action: boolean): ActionSegment[] {
       continue;
     }
     if (cp === 0x20) {
-      // A run of spaces is read once: it is trailing when only a line break or the end follows (the server's rule).
+      // A run of spaces is read once: it is trailing when only a line break or the end follows.
       let end = i;
       while (end < text.length && text.charCodeAt(end) === 0x20) end++;
       const after = end < text.length ? text.charCodeAt(end) : null;

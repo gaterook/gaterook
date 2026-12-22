@@ -1,10 +1,7 @@
-// The `app://gw/` scheme (ARCHITECTURE.md §7.1, §9 "Electron hardening"): the built UI out of the app's own files,
-// with a CSP whose style nonce is new on every load of index.html, and `/api/*` handed to the signing proxy. What a
-// request may reach is decided here, before any file is touched:
+// The `app://gw/` scheme: the built UI out of the app's own files, with a CSP whose style nonce is new on every load of
+// index.html. What a request may reach is decided here, before any file is touched:
 //   - only the host `gw`;
-//   - `/api/…` goes to the core, but only with a raw path the core itself would accept (no encoded dots, slashes,
-//     backslashes, NUL, `;` or `%`, no empty or dot segments) — anything else is 404 without asking the core;
-//   - `/internal/…` is 404: those routes are main's, never the renderer's;
+//   - `/api/…` and `/internal/…` are 404: the page reaches the core through the preload, never over this scheme;
 //   - a file must resolve, after decoding, to a regular file inside the UI root — no `..`, no encoded slash, no
 //     symlink, its real path inside the root's real path; a path without an extension is a route of the SPA and
 //     gets index.html.
@@ -15,10 +12,7 @@ import { extname, join, sep } from 'node:path';
 /** The app's origin with its root path: every page of the window starts with it. */
 export const APP_URL = 'app://gw/';
 
-/**
- * A page the window may show: the app's own, but never an answer of the core (`/api/…`) or a route main keeps to
- * itself (`/internal/…`) as a document — those would run with the preload and without the app's CSP.
- */
+/** A page the window may show: the app's own, but never `/api/…` or `/internal/…`, which are not pages of the UI. */
 export function isAppPage(url: string): boolean {
   if (!url.startsWith(APP_URL)) return false;
   let path: string;
@@ -30,37 +24,17 @@ export function isAppPage(url: string): boolean {
   return !(path === '/api' || path.startsWith('/api/') || path === '/internal' || path.startsWith('/internal/'));
 }
 
-/** A URL for the log: scheme, host and path, never a query (it might carry something). */
-export function safeUrl(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}${u.pathname}`.slice(0, 200);
-  } catch {
-    return '(not a URL)';
-  }
-}
-
 export type AppRoute =
-  | { readonly kind: 'api'; readonly target: string }
   | { readonly kind: 'index' }
   | { readonly kind: 'file'; readonly segments: readonly string[] }
   | { readonly kind: 'not-found' };
 
-const FORBIDDEN_ESCAPE = /%(2e|2f|5c|00|25|3b)/i;
-
-/**
- * Where an `app://` URL leads. `rawPath` is the URL's pathname exactly as parsed (percent-escapes kept), `search` its
- * query with the `?` (or empty).
- */
+/** Where an `app://` URL leads, by its pathname exactly as parsed (percent-escapes kept). */
 export function routeAppUrl(url: URL): AppRoute {
   if (url.host !== 'gw') return { kind: 'not-found' };
   const raw = url.pathname;
   if (raw.includes('\\') || raw.includes('\0')) return { kind: 'not-found' };
-  if (raw === '/internal' || raw.startsWith('/internal/')) return { kind: 'not-found' };
-  if (raw === '/api' || raw.startsWith('/api/')) {
-    return wellFormedApiPath(raw) ? { kind: 'api', target: raw + (url.search.length > 1 ? url.search : '') }
-      : { kind: 'not-found' };
-  }
+  if (/^\/(?:api|internal)(?:\/|$)/.test(raw)) return { kind: 'not-found' };
   if (raw === '/' || raw === '') return { kind: 'index' };
   const segments: string[] = [];
   const parts = raw.slice(1).split('/');
@@ -83,25 +57,15 @@ export function routeAppUrl(url: URL): AppRoute {
   return extname(last) === '' ? { kind: 'index' } : { kind: 'file', segments };
 }
 
-/** The core's own rule for raw admin paths (platform.web.LocalGuardFilter.wellFormed). */
-export function wellFormedApiPath(raw: string): boolean {
-  if (raw.length < 2 || !raw.startsWith('/') || raw.endsWith('/') || raw.includes(';') || raw.includes('\\')
-      || FORBIDDEN_ESCAPE.test(raw)) {
-    return false;
-  }
-  return raw.slice(1).split('/').every((s) => s !== '' && s !== '.' && s !== '..');
-}
-
 /** A fresh nonce for one load of index.html. */
 export function newNonce(random: (n: number) => Buffer = randomBytes): string {
   return random(18).toString('base64');
 }
 
 /**
- * The window's CSP (ARCHITECTURE.md §7.1): scripts only from the app, styles from the app or with this load's nonce
- * (Angular puts it on the styles it adds, read from `ngCspNonce`), no plugins, no frames of us anywhere, no forms
- * leaving, connections only to the app itself — `/api` included, so the renderer can't reach the core's port directly
- * — and Trusted Types for every DOM sink, with only Angular's policies.
+ * The window's CSP: scripts only from the app, styles from the app or with this load's nonce (Angular puts it on the
+ * styles it adds, read from `ngCspNonce`), no plugins, no frames of us anywhere, no forms leaving, connections only to
+ * the app itself, and Trusted Types for every DOM sink, with only Angular's policies.
  */
 export function contentSecurityPolicy(nonce: string | null): string {
   return [

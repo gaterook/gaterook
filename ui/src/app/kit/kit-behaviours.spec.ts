@@ -1,29 +1,13 @@
 import { Component, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
 import { Announcer } from './announcer';
-import { AriaDisabledGuard } from './aria-disabled';
-import { GwChart } from './chart';
 import { COPY_FAILED } from './clipboard';
 import { COPIED_MS, GwCopy } from './copy';
-import { GwCountdown } from './countdown';
-import { TimeService } from '../core/time/time.service';
-import { DialogStack, GwDialog, GwDialogClose, GwDialogNext, GwDialogOpen } from './dialog';
-import { GwExpand, GwToggle } from './disclosure';
-import { GwEnableWhen } from './enable-when';
-import { GwFileDrop } from './file-drop';
+import { GwDialog } from './dialog';
 import { GwMenu, GwMenuTrigger, MenuPick } from './menu';
-import { GwPressed } from './pressed';
-import { GwReveal } from './reveal';
 import { GwSearchClearButton } from './search';
-import { ShortcutService } from './shortcuts';
 import { GwSidebarToggle } from './sidebar';
-import { GwSelectable, GwSortRow, SortChange } from './table';
-import { GwFragmentTabs, GwTabs, selectFromFragment } from './tabs';
 import { GwThemeControl } from './theme';
-import { GwToast } from './toast-region';
-import { TOAST_CAP, ToastService } from './toast.service';
-import { TooltipDismiss } from './tooltip';
 
 /**
  * Parity of the kit's behaviours as Angular directives: each test drives the DOM the way a
@@ -49,54 +33,6 @@ const q = <E extends Element = HTMLElement>(root: ParentNode, sel: string) => ro
 afterEach(() => {
   document.body.innerHTML = '';
   vi.useRealTimers();
-});
-
-describe('shared UI behavior: aria-disabled guard', () => {
-  @Component({
-    imports: [],
-    template: `
-      <button id="off" type="button" aria-disabled="true" aria-describedby="why" (click)="clicks.set(clicks() + 1)">Approve</button>
-      <p id="why">Add a comment first</p>
-      <label><input id="box" type="checkbox" aria-disabled="true"> Ack</label>
-      <form (submit)="submits.set(submits() + 1); $event.preventDefault()"><button id="sub" type="submit" aria-disabled="true">Save</button></form>
-    `,
-  })
-  class Host {
-    clicks = signal(0);
-    submits = signal(0);
-  }
-
-  beforeEach(() => TestBed.inject(AriaDisabledGuard).install());
-
-  it('a click never reaches the control, focus stays possible', async () => {
-    const { el, host } = await render(Host);
-    const btn = q<HTMLButtonElement>(el, '#off');
-    btn.click();
-    expect(host.clicks()).toBe(0);
-    btn.focus();
-    expect(document.activeElement).toBe(btn);
-  });
-
-  it('Enter and Space are cancelled', async () => {
-    const { el } = await render(Host);
-    expect(key(q(el, '#off'), 'Enter').defaultPrevented).toBe(true);
-    expect(key(q(el, '#off'), ' ').defaultPrevented).toBe(true);
-    expect(key(q(el, '#off'), 'a').defaultPrevented).toBe(false);
-  });
-
-  it('a checkbox does not change, through its label either', async () => {
-    const { el } = await render(Host);
-    const box = q<HTMLInputElement>(el, '#box');
-    q(el, 'label').click();
-    box.click();
-    expect(box.checked).toBe(false);
-  });
-
-  it('a submit by an unavailable button is cancelled', async () => {
-    const { el, host } = await render(Host);
-    q<HTMLButtonElement>(el, '#sub').click();
-    expect(host.submits()).toBe(0);
-  });
 });
 
 describe('shared UI behavior: menus', () => {
@@ -158,45 +94,14 @@ describe('shared UI behavior: menus', () => {
   });
 });
 
-describe('shared UI behavior: tabs', () => {
-  @Component({
-    imports: [GwTabs],
-    template: `
-      <div role="tablist" gwTabs>
-        <button role="tab" id="t1" aria-controls="p1" aria-selected="true">One</button>
-        <button role="tab" id="t2" aria-controls="p2" aria-disabled="true">Two</button>
-        <button role="tab" id="t3" aria-controls="p3">Three</button>
-      </div>
-      <div role="tabpanel" id="p1">1</div><div role="tabpanel" id="p2">2</div><div role="tabpanel" id="p3">3</div>
-    `,
-  })
-  class Host {}
-
-  it('selects on click and with arrows (skipping unavailable tabs), panels follow', async () => {
-    const { el } = await render(Host);
-    const [t1, , t3] = Array.from(el.querySelectorAll<HTMLElement>('[role="tab"]'));
-    expect([q(el, '#p1').hidden, q(el, '#p2').hidden, q(el, '#p3').hidden]).toEqual([false, true, true]);
-    expect(t1.tabIndex).toBe(0);
-    key(t1, 'ArrowRight');
-    expect(t3.getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(t3);
-    expect(q(el, '#p3').hidden).toBe(false);
-    key(t3, 'Home');
-    expect(t1.getAttribute('aria-selected')).toBe('true');
-    t3.click();
-    expect(q(el, '#p1').hidden).toBe(true);
-    expect(t1.tabIndex).toBe(-1);
-  });
-});
-
 describe('shared UI behavior: dialogs', () => {
   @Component({
-    imports: [GwDialog, GwDialogOpen, GwDialogClose],
+    imports: [GwDialog],
     template: `
-      <button id="opener" type="button" [gwDialogOpen]="d">Open</button>
+      <button id="opener" #opener type="button" (click)="d.open(opener)">Open</button>
       <dialog gwDialog #d="gwDialog" (closed)="closed.push($event)">
         <input id="first" autofocus>
-        <button id="delete" type="button" gwDialogClose="delete">Delete</button>
+        <button id="delete" type="button" (click)="d.close('delete')">Delete</button>
       </dialog>
     `,
   })
@@ -231,12 +136,12 @@ describe('shared UI behavior: dialogs', () => {
 
   it('opens a dialog of a toolbar in the shell, away from its button styles, and takes it along when it goes', async () => {
     @Component({
-      imports: [GwDialog, GwDialogOpen],
+      imports: [GwDialog],
       template: `
         <div class="gw-shell">
           @if (shown()) {
             <div class="toolbar">
-              <button id="opener" type="button" [gwDialogOpen]="d">Open</button>
+              <button id="opener" #opener type="button" (click)="d.open(opener)">Open</button>
               <dialog gwDialog gwDialogInShell #d="gwDialog" (closed)="closed = closed + 1">{{ text() }}</dialog>
             </div>
           }
@@ -265,73 +170,14 @@ describe('shared UI behavior: dialogs', () => {
     fixture.detectChanges();
     expect(el.querySelector('dialog')).toBeNull();
   });
-
-  it.each(['open', 'closing'] as const)('removes a destroyed %s dialog from the stack without removing another dialog', async (state) => {
-    const underlying = await render(Host);
-    const current = await render(Host);
-    const stack = TestBed.inject(DialogStack);
-    underlying.host.d().open();
-    current.host.d().open();
-    const underlyingDialog = q<HTMLDialogElement>(underlying.el, 'dialog');
-    const currentDialog = q<HTMLDialogElement>(current.el, 'dialog');
-    expect(stack.top()).toBe(currentDialog);
-    expect(stack.openCount()).toBe(2);
-
-    if (state === 'closing') {
-      // Native close events are asynchronous; the jsdom shim otherwise hides navigation-before-close races.
-      vi.spyOn(currentDialog, 'close').mockImplementation(() => {
-        currentDialog.removeAttribute('open');
-        queueMicrotask(() => currentDialog.dispatchEvent(new Event('close')));
-      });
-      current.host.d().close();
-    }
-    current.fixture.destroy();
-    await Promise.resolve();
-
-    expect(stack.top()).toBe(underlyingDialog);
-    expect(stack.openCount()).toBe(1);
-    expect(underlyingDialog.open).toBe(true);
-    expect(current.host.closed).toEqual([]);
-
-    underlying.fixture.destroy();
-    expect(stack.top()).toBeNull();
-    expect(stack.openCount()).toBe(0);
-  });
-});
-
-describe('shared UI behavior: disclosure and View raw', () => {
-  @Component({
-    imports: [GwToggle, GwExpand],
-    template: `
-      <button id="toggle" type="button" gwToggle aria-controls="raw">Show JSON</button>
-      <button id="view" type="button" gwExpand="#raw">View raw</button>
-      <div id="raw" hidden><div id="region" tabindex="0">{{ '{}' }}</div></div>
-    `,
-  })
-  class Host {}
-
-  it('toggles hidden and aria-expanded; View raw opens it and puts focus inside', async () => {
-    const { el } = await render(Host);
-    const toggle = q(el, '#toggle');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    toggle.click();
-    expect(q(el, '#raw').hidden).toBe(false);
-    toggle.click();
-    expect(q(el, '#raw').hidden).toBe(true);
-    q(el, '#view').click();
-    expect(q(el, '#raw').hidden).toBe(false);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(document.activeElement).toBe(q(el, '#region'));
-  });
 });
 
 describe('shared UI behavior: copy', () => {
   @Component({
-    imports: [GwCopy, GwToast, GwDialog],
+    imports: [GwCopy, GwDialog],
     template: `
       <button id="copy" type="button" gwCopy="gaterook://activity/events/412">Copy link</button>
       <code id="src">sudo chown</code><button id="from" type="button" gwCopyFrom="#src">Copy</button>
-      <button id="toasted" type="button" gwCopy="412" gwToast="Link to event 412 copied" gwToastTone="success">Copy link</button>
       <dialog gwDialog #dlg="gwDialog" id="dlg" aria-label="Token"><code id="token">gwt_live_1</code><button id="in-dialog" type="button" gwCopyFrom="#token">Copy</button></dialog>
     `,
   })
@@ -363,26 +209,15 @@ describe('shared UI behavior: copy', () => {
     expect(q(el, '#copy').hasAttribute('data-copied')).toBe(false);
   });
 
-  it('a refused write shows no Copied state and says so (no toast either)', async () => {
+  it('a refused write shows no Copied state and says so', async () => {
     clipboardOf(() => Promise.reject(new DOMException('Document is not focused', 'NotAllowedError')));
     Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
     vi.useFakeTimers();
     const { el } = await render(Host);
     q(el, '#copy').click();
-    q(el, '#toasted').click();
     await vi.advanceTimersByTimeAsync(60);
     expect(q(el, '#copy').hasAttribute('data-copied')).toBe(false);
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(COPY_FAILED);
-    expect(TestBed.inject(ToastService).toasts()).toEqual([]);
-  });
-
-  it('a toast on the button appears only once the copy worked, instead of the announcement', async () => {
-    clipboardOf(async () => undefined);
-    const { el } = await render(Host);
-    q(el, '#toasted').click();
-    expect(TestBed.inject(ToastService).toasts()).toEqual([]);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(TestBed.inject(ToastService).toasts().map((t) => t.body)).toEqual(['Link to event 412 copied']);
   });
 
   it('inside an open modal dialog the fallback copies from the dialog, not from the inert body', async () => {
@@ -432,85 +267,16 @@ describe('shared UI behavior: announce', () => {
   });
 });
 
-describe('shared UI behavior: toasts', () => {
-  it('stacks at most three, a toast with an action stays, icons follow the tone', () => {
-    const toasts = TestBed.inject(ToastService);
-    for (let i = 0; i < TOAST_CAP + 1; i++) toasts.show({ title: `t${i}` });
-    expect(toasts.toasts().map((t) => t.title)).toEqual(['t1', 't2', 't3']);
-    const undo = toasts.show({ title: 'Disconnected', tone: 'success', actions: [{ label: 'Undo' }] });
-    expect(undo.timeout).toBe(0);
-    expect(undo.icon).toBe('circle-check');
-    expect(toasts.show({ title: 'x' }).timeout).toBe(10000);
-    toasts.dismiss(undo.id);
-    expect(toasts.toasts().some((t) => t.id === undo.id)).toBe(false);
-  });
-});
-
-describe('shared UI behavior: tables', () => {
-  @Component({
-    imports: [GwSortRow, GwSelectable],
-    template: `
-      <table gwSelectable (selectionChange)="selected = $event">
-        <thead><tr gwSortRow (sortChange)="sorts.push($event)">
-          <th><input type="checkbox" data-gw-select-all></th>
-          <th aria-sort="none" data-sort-key="time"><button class="gw-table__sort" type="button">Time</button></th>
-          <th aria-sort="descending"><button class="gw-table__sort" type="button">Tool</button></th>
-        </tr></thead>
-        <tbody>
-          <tr><td><input type="checkbox" data-gw-select-row value="a"></td></tr>
-          <tr><td><input type="checkbox" data-gw-select-row value="b"></td></tr>
-        </tbody>
-      </table>
-    `,
-  })
-  class Host {
-    sorts: SortChange[] = [];
-    selected: string[] = [];
-  }
-
-  it('sorts one column at a time: ascending, then descending', async () => {
-    const { el, host } = await render(Host);
-    const [time, tool] = Array.from(el.querySelectorAll<HTMLElement>('th[aria-sort]'));
-    q(time, 'button').click();
-    expect([time.getAttribute('aria-sort'), tool.getAttribute('aria-sort')]).toEqual(['ascending', 'none']);
-    q(time, 'button').click();
-    expect(time.getAttribute('aria-sort')).toBe('descending');
-    expect(host.sorts).toEqual([{ key: 'time', direction: 'ascending' }, { key: 'time', direction: 'descending' }]);
-  });
-
-  it('selects all, mirrors rows and shows a partial selection as indeterminate', async () => {
-    const { el, host } = await render(Host);
-    const all = q<HTMLInputElement>(el, '[data-gw-select-all]');
-    const rows = Array.from(el.querySelectorAll<HTMLInputElement>('[data-gw-select-row]'));
-    rows[0].click();
-    expect(all.indeterminate).toBe(true);
-    expect(rows[0].closest('tr')!.getAttribute('aria-selected')).toBe('true');
-    expect(host.selected).toEqual(['a']);
-    all.click();
-    expect(rows.every((r) => r.checked)).toBe(true);
-    expect(host.selected).toEqual(['a', 'b']);
-  });
-});
-
 describe('shared UI behavior: small controls', () => {
   @Component({
-    imports: [GwSidebarToggle, GwSearchClearButton, GwReveal, GwPressed, GwEnableWhen, GwChart, GwFileDrop],
+    imports: [GwSidebarToggle, GwSearchClearButton],
     template: `
       <div class="gw-shell"><button id="side" type="button" gwSidebarToggle>Collapse</button></div>
       <div class="gw-search"><input id="q" class="gw-search__input" value="sql" (input)="typed = $any($event.target).value"><button class="gw-search__clear" type="button">x</button></div>
-      <input id="pw" type="password"><button id="reveal" type="button" gwReveal aria-controls="pw">Show</button>
-      <button id="live" type="button" gwPressed>Live</button>
-      <input id="ack" type="checkbox"><button id="go" type="button" disabled [gwEnableWhen]="'#ack'">Done</button>
-      <div class="gw-chart" (rangeChange)="range = $event">
-        <button class="gw-chart__bar" type="button" aria-pressed="false" aria-label="10:00–11:00">a</button>
-        <button class="gw-chart__bar" type="button" aria-pressed="false" aria-label="11:00–12:00">b</button>
-      </div>
-      <label class="gw-file-drop" [gwFileDropMaxBytes]="10"><input id="file" type="file"><span data-gw-file-name></span></label>
     `,
   })
   class Host {
     typed = 'sql';
-    range: number | null | undefined = undefined;
   }
 
   it('sidebar: collapses the shell and says what the button will do', async () => {
@@ -527,222 +293,6 @@ describe('shared UI behavior: small controls', () => {
     expect(q<HTMLInputElement>(el, '#q').value).toBe('');
     expect(host.typed).toBe('');
     expect(document.activeElement).toBe(q(el, '#q'));
-  });
-
-  it('reveal and pressed flip their state', async () => {
-    const { el, fixture } = await render(Host);
-    q(el, '#reveal').click();
-    q(el, '#live').click();
-    fixture.detectChanges();
-    expect(q<HTMLInputElement>(el, '#pw').type).toBe('text');
-    expect(q(el, '#reveal').getAttribute('aria-pressed')).toBe('true');
-    expect(q(el, '#live').getAttribute('aria-pressed')).toBe('true');
-  });
-
-  it('enable-when: unavailable (not natively disabled) until the box is checked', async () => {
-    const { el } = await render(Host);
-    const go = q<HTMLButtonElement>(el, '#go');
-    expect(go.disabled).toBe(false);
-    expect(go.getAttribute('aria-disabled')).toBe('true');
-    q(el, '#ack').click();
-    expect(go.hasAttribute('aria-disabled')).toBe(false);
-  });
-
-  it('chart: one pressed bar per chart; a second click releases it', async () => {
-    const { el, host } = await render(Host);
-    const [a, b] = Array.from(el.querySelectorAll<HTMLElement>('.gw-chart__bar'));
-    a.click();
-    b.click();
-    expect([a.getAttribute('aria-pressed'), b.getAttribute('aria-pressed')]).toEqual(['false', 'true']);
-    expect(host.range).toBe(1);
-    b.click();
-    expect(b.getAttribute('aria-pressed')).toBe('false');
-    expect(host.range).toBeNull();
-  });
-
-  it('file drop: the chosen file is named; too large is an error', async () => {
-    const { el } = await render(Host);
-    const input = q<HTMLInputElement>(el, '#file');
-    const drop = q(el, '.gw-file-drop');
-    const pick = (f: File) => {
-      Object.defineProperty(input, 'files', { value: [f], configurable: true });
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-    pick(new File(['12345'], 'api.yaml'));
-    expect(drop.getAttribute('data-state')).toBe('uploaded');
-    expect(q(el, '[data-gw-file-name]').textContent).toBe('api.yaml');
-    pick(new File(['x'.repeat(20)], 'big.jar'));
-    expect(drop.getAttribute('data-state')).toBe('error');
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-  });
-});
-
-describe('shared UI behavior: keyboard shortcuts', () => {
-  @Component({
-    template: `<input id="search" aria-keyshortcuts="/"><textarea id="note"></textarea>`,
-  })
-  class Host {}
-
-  it('"/" focuses the search field unless typing; ⌘K toggles the palette', async () => {
-    const shortcuts = TestBed.inject(ShortcutService);
-    shortcuts.install();
-    let toggles = 0;
-    shortcuts.registerPalette(() => toggles++);
-    const { el } = await render(Host);
-    const search = q(el, '#search');
-    search.getClientRects = () => [{}] as unknown as DOMRectList;
-    const slash = key(document.body, '/');
-    expect(slash.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(search);
-    const note = q<HTMLTextAreaElement>(el, '#note');
-    note.focus();
-    expect(key(note, '/').defaultPrevented).toBe(false);
-    expect(document.activeElement).toBe(note);
-    key(document.body, 'k', { metaKey: true });
-    key(document.body, 'k', { ctrlKey: true });
-    expect(toggles).toBe(2);
-    shortcuts.setSingleKeys(false);
-    search.blur();
-    expect(key(document.body, '/').defaultPrevented).toBe(false);
-    shortcuts.setSingleKeys(true);
-  });
-});
-
-describe('shared UI behavior: countdown', () => {
-  const now = signal(Date.parse('2026-10-22T14:30:00+02:00'));
-  const fakeTime = {
-    now,
-    minute: now,
-    secondsUntil: (at: string) => (Date.parse(at) - now()) / 1000,
-  };
-
-  @Component({
-    imports: [GwCountdown],
-    template: `
-      <div gwCountdown="2026-10-22T14:32:00+02:00" [gwCountdownTotal]="300" gwCountdownAnnounce="1 minute left to decide" #c="gwCountdown" (ended)="ended = ended + 1">
-        <p role="timer"><i class="gw-fg-warning"></i>{{ c.text() }}</p>
-        <div class="gw-progress gw-progress--warning"></div>
-      </div>
-    `,
-  })
-  class Host {
-    ended = 0;
-  }
-
-  beforeEach(() => TestBed.overrideProvider(TimeService, { useValue: fakeTime }));
-
-  it('counts down on the core clock, turns urgent in the last minute and ends once', async () => {
-    vi.useFakeTimers();
-    const { el, fixture, host } = await render(Host);
-    const box = q(el, '[gwCountdown]');
-    expect(q(el, '[role="timer"]').textContent).toBe('2:00');
-    expect(box.style.getPropertyValue('--gw-countdown')).toBe('0.4');
-    expect(box.hasAttribute('data-urgent')).toBe(false);
-    now.set(now() + 75_000);
-    fixture.detectChanges();
-    expect(q(el, '[role="timer"]').textContent).toBe('0:45');
-    expect(box.hasAttribute('data-urgent')).toBe(true);
-    expect(q(el, '.gw-progress').classList.contains('gw-progress--danger')).toBe(true);
-    expect(q(el, '[role="timer"]').classList.contains('gw-fg-danger')).toBe(true);
-    vi.advanceTimersByTime(60);
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe('1 minute left to decide');
-    now.set(now() + 60_000);
-    fixture.detectChanges();
-    now.set(now() + 1_000);
-    fixture.detectChanges();
-    expect(box.hasAttribute('data-expired')).toBe(true);
-    expect(q(el, '.gw-progress').hidden).toBe(true);
-    expect(host.ended).toBe(1);
-  });
-
-  @Component({
-    imports: [GwCountdown],
-    template: `
-      <div id="cd" [gwCountdown]="deadline()" gwCountdownAnnounce="1 minute left to decide" #c="gwCountdown" (ended)="ended = ended + 1">
-        <p role="timer"><i class="gw-fg-warning"></i>{{ c.text() }}</p>
-        <div class="gw-progress gw-progress--warning"></div>
-      </div>
-    `,
-  })
-  class Switching {
-    readonly deadline = signal('2026-10-22T14:30:48+02:00');
-    ended = 0;
-  }
-
-  it('a new deadline is a new countdown: tone, bar, announcement and end start over', async () => {
-    vi.useFakeTimers();
-    now.set(Date.parse('2026-10-22T14:30:00+02:00'));
-    const { el, fixture, host } = await render(Switching);
-    const box = q(el, '#cd');
-    const alert = () => document.querySelector('[role="alert"]')?.textContent ?? '';
-    vi.advanceTimersByTime(60);
-    expect(alert()).toBe('1 minute left to decide');
-    now.set(now() + 49_000);
-    fixture.detectChanges();
-    expect(host.ended).toBe(1);
-    expect(q(el, '.gw-progress').hidden).toBe(true);
-
-    // Another request in the same element: 4:12 left, its own 100 %.
-    host.deadline.set('2026-10-22T14:35:01+02:00');
-    fixture.detectChanges();
-    expect(box.hasAttribute('data-urgent')).toBe(false);
-    expect(box.hasAttribute('data-expired')).toBe(false);
-    expect(box.style.getPropertyValue('--gw-countdown')).toBe('1');
-    expect(q(el, '.gw-progress').hidden).toBe(false);
-    expect(q(el, '.gw-progress').classList.contains('gw-progress--warning')).toBe(true);
-    expect(q(el, '.gw-progress').classList.contains('gw-progress--danger')).toBe(false);
-    expect(q(el, '[role="timer"]').classList.contains('gw-fg-danger')).toBe(false);
-    expect(q(el, '[role="timer"] i').classList.contains('gw-fg-warning')).toBe(true);
-
-    document.querySelector('[role="alert"]')!.textContent = '';
-    now.set(Date.parse('2026-10-22T14:34:30+02:00'));
-    fixture.detectChanges();
-    vi.advanceTimersByTime(60);
-    expect(box.hasAttribute('data-urgent')).toBe(true);
-    expect(alert()).toBe('1 minute left to decide');
-    now.set(Date.parse('2026-10-22T14:35:01+02:00'));
-    fixture.detectChanges();
-    expect(host.ended).toBe(2);
-  });
-});
-
-// ───────────────────────── additional shared interactions, one test per behaviour ─────────────────────────
-
-describe('shared UI behavior: aria-disabled radios and Space released', () => {
-  @Component({
-    template: `
-      <div role="radiogroup">
-        <label><input id="ro" type="radio" name="mode" value="read" aria-disabled="true" aria-describedby="why"> Read only</label>
-        <label><input id="ap" type="radio" name="mode" value="approval" checked> Approval</label>
-      </div>
-      <p id="why">sql_execute changes data</p>
-      <button id="off" type="button" aria-disabled="true">Approve</button>
-    `,
-  })
-  class Host {}
-
-  beforeEach(() => TestBed.inject(AriaDisabledGuard).install());
-
-  it('an arrow key that checks an unavailable radio is reverted to the one checked before', async () => {
-    const { el } = await render(Host);
-    const ro = q<HTMLInputElement>(el, '#ro');
-    const ap = q<HTMLInputElement>(el, '#ap');
-    // The browser's arrow key moves AND checks: snapshot on keydown, then the change lands on Read only.
-    key(ap, 'ArrowUp');
-    ro.checked = true;
-    ro.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(ro.checked).toBe(false);
-    expect(ap.checked).toBe(true);
-  });
-
-  it('Space released on an unavailable control is cancelled too', async () => {
-    const { el } = await render(Host);
-    const up = new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true });
-    q(el, '#off').dispatchEvent(up);
-    expect(up.defaultPrevented).toBe(true);
-    const other = new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true });
-    q(el, '#off').dispatchEvent(other);
-    expect(other.defaultPrevented).toBe(false);
   });
 });
 
@@ -819,97 +369,34 @@ describe('shared UI behavior: menus, the rest', () => {
   });
 });
 
-describe('shared UI behavior: tabs from the URL fragment', () => {
+describe('shared UI behavior: dialog guard and backdrop', () => {
   @Component({
-    imports: [GwTabs],
+    imports: [GwDialog],
     template: `
-      <div role="tablist" gwTabs>
-        <button role="tab" id="dev-tab" aria-controls="dev" aria-selected="true">dev</button>
-        <button role="tab" id="prod-tab" aria-controls="prod">prod</button>
-      </div>
-      <div role="tabpanel" id="dev">dev</div>
-      <div role="tabpanel" id="prod"><section id="prod-approvals">Approvals</section></div>
-    `,
-  })
-  class Host {}
-
-  it('#<id> inside a hidden panel selects its tab first', async () => {
-    const { el } = await render(Host);
-    expect(q(el, '#prod').hidden).toBe(true);
-    expect(selectFromFragment(document, 'prod-approvals')).toBe(true);
-    expect(q(el, '#prod-tab').getAttribute('aria-selected')).toBe('true');
-    expect(q(el, '#prod').hidden).toBe(false);
-    expect(q(el, '#dev').hidden).toBe(true);
-    expect(selectFromFragment(document, 'javascript:alert(1)')).toBe(false);
-    expect(selectFromFragment(document, 'nothing-here')).toBe(false);
-  });
-
-  it('a same-route navigation that only changes the fragment selects the tab', async () => {
-    @Component({ selector: 'gw-test-page', imports: [GwTabs], template: `<div role="tablist" gwTabs><button role="tab" id="a-tab" aria-controls="a" aria-selected="true">a</button><button role="tab" id="b-tab" aria-controls="b">b</button></div><div role="tabpanel" id="a">a</div><div role="tabpanel" id="b"><p id="b-inner">b</p></div>` })
-    class Page {}
-    @Component({ imports: [Page], hostDirectives: [GwFragmentTabs], template: `<gw-test-page />` })
-    class Shell {}
-    vi.useFakeTimers();
-    TestBed.configureTestingModule({ providers: [provideRouter([{ path: 'policies', children: [] }])] });
-    const { el, fixture } = await render(Shell);
-    const router = TestBed.inject(Router);
-    await router.navigateByUrl('/policies');
-    await router.navigateByUrl('/policies#b-inner');
-    vi.advanceTimersByTime(1);
-    fixture.detectChanges();
-    expect(q(el, '#b-tab').getAttribute('aria-selected')).toBe('true');
-    expect(q(el, '#b').hidden).toBe(false);
-  });
-});
-
-describe('shared UI behavior: dialog steps, guard and backdrop', () => {
-  @Component({
-    imports: [GwDialog, GwDialogOpen, GwDialogClose, GwDialogNext],
-    template: `
-      <button id="opener" type="button" [gwDialogOpen]="one">Issue token</button>
-      <dialog gwDialog #one="gwDialog" id="one">
-        <form method="dialog" [gwDialogNext]="two"><input id="name" required autofocus><button id="next" type="submit">Issue</button></form>
+      <dialog gwDialog id="guarded" gwDialogStatic [gwDialogGuard]="true">
+        <form method="dialog"><input id="stored" type="checkbox" required><button type="submit" autofocus>Done</button></form>
       </dialog>
-      <dialog gwDialog #two="gwDialog" id="two" gwDialogStatic [gwDialogGuard]="true" (closed)="closed.push($event)">
-        <form method="dialog"><input id="stored" type="checkbox" required><button id="done" type="submit" autofocus>Done</button></form>
-      </dialog>
-      <dialog gwDialog #plain="gwDialog" id="plain"><button id="x" type="button" gwDialogClose>Close</button></dialog>
-      <dialog gwDialog #fixed="gwDialog" id="fixed" gwDialogStatic><button type="button" gwDialogClose>Close</button></dialog>
+      <dialog gwDialog #plain="gwDialog" id="plain">Plain</dialog>
+      <dialog gwDialog #fixed="gwDialog" id="fixed" gwDialogStatic>Static</dialog>
     `,
   })
   class Host {
-    closed: string[] = [];
     readonly plain = viewChild.required<GwDialog>('plain');
     readonly fixed = viewChild.required<GwDialog>('fixed');
   }
 
-  it('a valid step hands over to the next dialog, and the last one returns focus to the first opener', async () => {
-    const { el, host } = await render(Host);
-    const opener = q(el, '#opener');
-    opener.focus();
-    opener.click();
-    q<HTMLInputElement>(el, '#name').value = 'cursor-laptop';
-    q(el, 'form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    expect(q(el, '#one').hasAttribute('open')).toBe(false);
-    expect(q(el, '#two').hasAttribute('open')).toBe(true);
-    expect(document.activeElement).toBe(q(el, '#done'));
-    q<HTMLDialogElement>(el, '#two').close('done');
-    expect(host.closed).toEqual(['done']);
-    expect(document.activeElement).toBe(opener);
-  });
-
   it('a guarded dialog cancels Esc while its form is invalid, and lets it through once valid', async () => {
     const { el, fixture } = await render(Host);
-    const two = q<HTMLDialogElement>(el, '#two');
-    two.showModal();
+    const guarded = q<HTMLDialogElement>(el, '#guarded');
+    guarded.showModal();
     fixture.detectChanges();
-    expect(two.hasAttribute('data-gw-static')).toBe(true);
+    expect(guarded.hasAttribute('data-gw-static')).toBe(true);
     const esc = new Event('cancel', { cancelable: true });
-    two.dispatchEvent(esc);
+    guarded.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
     q<HTMLInputElement>(el, '#stored').checked = true;
     const again = new Event('cancel', { cancelable: true });
-    two.dispatchEvent(again);
+    guarded.dispatchEvent(again);
     expect(again.defaultPrevented).toBe(false);
   });
 
@@ -927,47 +414,6 @@ describe('shared UI behavior: dialog steps, guard and backdrop', () => {
     fixed.getBoundingClientRect = () => ({ left: 100, right: 400, top: 100, bottom: 300 }) as DOMRect;
     fixed.dispatchEvent(new MouseEvent('click', outside));
     expect(fixed.hasAttribute('open')).toBe(true);
-  });
-});
-
-describe('shared UI behavior: remembered disclosures', () => {
-  @Component({
-    imports: [GwToggle],
-    template: `<button id="t" type="button" gwToggle gwTogglePersist="how-secrets" aria-controls="how">How it works</button><div id="how" hidden>Steps</div>`,
-  })
-  class Host {}
-
-  beforeEach(() => localStorage.removeItem('gw-toggle-how-secrets'));
-
-  it('toggling writes gw-toggle-<key>; the next render opens as remembered', async () => {
-    const first = await render(Host);
-    q(first.el, '#t').click();
-    expect(localStorage.getItem('gw-toggle-how-secrets')).toBe('open');
-    first.fixture.destroy();
-    document.body.innerHTML = '';
-
-    const second = await render(Host);
-    expect(q(second.el, '#t').getAttribute('aria-expanded')).toBe('true');
-    expect(q(second.el, '#how').hidden).toBe(false);
-    q(second.el, '#t').click();
-    expect(localStorage.getItem('gw-toggle-how-secrets')).toBe('closed');
-  });
-});
-
-describe('shared UI behavior: tooltip Esc', () => {
-  @Component({
-    template: `<span class="gw-tooltip"><button id="tip" type="button" aria-describedby="tip-text">i</button><span class="gw-tooltip__bubble" id="tip-text" role="tooltip">Why</span></span><button id="other" type="button">x</button>`,
-  })
-  class Host {}
-
-  it('Esc dismisses the focused tooltip until focus leaves it', async () => {
-    TestBed.inject(TooltipDismiss).install();
-    const { el } = await render(Host);
-    q(el, '#tip').focus();
-    key(q(el, '#tip'), 'Escape');
-    expect(q(el, '.gw-tooltip').hasAttribute('data-dismissed')).toBe(true);
-    q(el, '#other').focus();
-    expect(q(el, '.gw-tooltip').hasAttribute('data-dismissed')).toBe(false);
   });
 });
 
@@ -1006,90 +452,5 @@ describe('shared UI behavior: theme and contrast radios', () => {
     more.checked = true;
     more.dispatchEvent(new Event('change', { bubbles: true }));
     expect(sets.at(-1)).toEqual({ contrast: 'more' });
-  });
-});
-
-describe('shared UI behavior: chart roving focus', () => {
-  @Component({
-    imports: [GwChart],
-    template: `
-      <div class="gw-chart">
-        @for (b of bars(); track b) {
-          <button class="gw-chart__bar" type="button" aria-pressed="false" [attr.aria-label]="b">{{ b }}</button>
-        }
-      </div>
-    `,
-  })
-  class Host {
-    bars = signal(['10:00', '11:00', '12:00']);
-  }
-
-  it('one tab stop per chart; arrows, Home and End move it', async () => {
-    const { el } = await render(Host);
-    const bars = () => Array.from(el.querySelectorAll<HTMLElement>('.gw-chart__bar'));
-    expect(bars().map((b) => b.tabIndex)).toEqual([-1, -1, 0]);
-    bars()[2].focus();
-    key(bars()[2], 'ArrowLeft');
-    expect(document.activeElement).toBe(bars()[1]);
-    key(bars()[1], 'Home');
-    expect(document.activeElement).toBe(bars()[0]);
-    key(bars()[0], 'End');
-    expect(document.activeElement).toBe(bars()[2]);
-    expect(bars().map((b) => b.tabIndex)).toEqual([-1, -1, 0]);
-  });
-
-  it('bars rendered later for another range keep the single tab stop', async () => {
-    const { el, fixture, host } = await render(Host);
-    host.bars.set(['13:00', '14:00', '15:00', '16:00']);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r));
-    const stops = Array.from(el.querySelectorAll<HTMLElement>('.gw-chart__bar')).filter((b) => b.tabIndex === 0);
-    expect(stops.map((b) => b.textContent)).toEqual(['16:00']);
-  });
-});
-
-describe('shared UI behavior: shortcuts, the rest', () => {
-  @Component({ template: `<input id="search" aria-keyshortcuts="/"><dialog id="d"></dialog>` })
-  class Host {}
-
-  beforeEach(() => {
-    localStorage.removeItem('gw-single-keys');
-    document.documentElement.removeAttribute('data-gw-single-keys');
-  });
-
-  it('single-key shortcuts off: remembered, marked on <html>, and read back on the next start', async () => {
-    const shortcuts = TestBed.inject(ShortcutService);
-    shortcuts.install();
-    shortcuts.setSingleKeys(false);
-    expect(localStorage.getItem('gw-single-keys')).toBe('off');
-    expect(document.documentElement.getAttribute('data-gw-single-keys')).toBe('off');
-    expect(shortcuts.singleKeys()).toBe(false);
-
-    document.documentElement.removeAttribute('data-gw-single-keys');
-    TestBed.resetTestingModule();
-    const again = TestBed.inject(ShortcutService);
-    again.install();
-    expect(again.singleKeys()).toBe(false);
-    expect(document.documentElement.getAttribute('data-gw-single-keys')).toBe('off');
-    again.setSingleKeys(true);
-  });
-
-  it('⌘, and Ctrl+, open Settings, never over an open dialog', async () => {
-    TestBed.configureTestingModule({ providers: [provideRouter([{ path: 'settings/:section', children: [] }])] });
-    const shortcuts = TestBed.inject(ShortcutService);
-    shortcuts.install();
-    const router = TestBed.inject(Router);
-    const go = vi.spyOn(router, 'navigateByUrl');
-    await render(Host);
-    expect(key(document.body, ',', { metaKey: true }).defaultPrevented).toBe(true);
-    expect(key(document.body, ',', { ctrlKey: true }).defaultPrevented).toBe(true);
-    expect(go.mock.calls.map((c) => String(c[0]))).toEqual(['/settings/general', '/settings/general']);
-    expect(key(document.body, ',', { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
-    // A decision dialog is open: the shortcut doesn't navigate away from it. (Only this router is asked: services of
-    // earlier tests keep their document listeners, so defaultPrevented would speak for them too.)
-    TestBed.inject(DialogStack).push(document.getElementById('d') as HTMLDialogElement);
-    key(document.body, ',', { metaKey: true });
-    expect(go).toHaveBeenCalledTimes(2);
   });
 });

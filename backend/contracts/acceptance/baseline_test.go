@@ -68,7 +68,7 @@ func rows(t *testing.T, path string, n int) [][]string {
 
 func TestFrozenInputs(t *testing.T) {
 	m := load(t)
-	if len(m.Contracts) != 8 || len(m.Exports) != 127 {
+	if len(m.Contracts) != 8 || len(m.Exports) != 125 {
 		t.Fatal("incomplete workspace baseline")
 	}
 	verify(t, "design-cases.csv", "b0140640b2cbd80520a1468eebc0bd9e29735a64db4fc88fec31cf5041383079")

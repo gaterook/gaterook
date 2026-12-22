@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { captureRunScreen, isWindowInput, manageRunWindow, selectRunWindow, sendWindowInput } from '../src/main/run-window.ts';
+import { captureRunScreen, developmentRunId, isWindowInput, manageRunWindow, selectRunWindow, sendWindowInput } from '../src/main/run-window.ts';
 
 const run = 'dr_123456789abc';
 const instance = 'e'.repeat(64);
@@ -11,6 +11,14 @@ const signal = new AbortController().signal;
 const mac = process.platform === 'darwin';
 
 describe('window action requests', () => {
+  it('takes only the run ids that the core makes', () => {
+    assert.equal(developmentRunId(run), run);
+    for (const id of ['dr_ABC123DEF456', 'dr_abc123def45', 'dr_abc123def4567', 'dsi_abc123def456', 'dr_../abc12345',
+      `../${run}`, `${run}\n`, null, 7]) {
+      assert.equal(developmentRunId(id), null, String(id));
+    }
+  });
+
   it('requires a pinned target, exact point shapes and printable Unicode for input', async () => {
     for (const args of [
       { action: 'click' }, { action: 'mouse_move', x: 1, y: false },
