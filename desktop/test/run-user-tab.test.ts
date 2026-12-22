@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { UserTabShare, type ImportPreferences } from '../src/main/run-user-tab.ts';
+import { runInNewContext } from 'node:vm';
+import type { WebContents } from 'electron';
+import { copyTabPreferences, UserTabShare, type ImportPreferences } from '../src/main/run-user-tab.ts';
 
 const site = 'https://portal.example.test';
 const key = JSON.parse(readFileSync(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8')).key;
@@ -96,4 +98,34 @@ test('preference import accepts fixed values only and binds them to the shared s
   assert.equal((await post('attach', { origin: site, preferences: values })).status, 200);
   await paired;
   assert.deepEqual(imported, [{ origin: site, values }]);
+});
+
+test('a task preference is host-only and temporary, and an existing cookie is preserved', async () => {
+  const written: unknown[] = [];
+  let activeOrigin = site;
+  let stillAllowed = true;
+  const tab: Pick<WebContents, 'executeJavaScriptInIsolatedWorld'> = {
+    executeJavaScriptInIsolatedWorld: async (world, scripts) => {
+      assert.equal(world, 1002);
+      return runInNewContext(scripts[0]!.code, { location: { origin: activeOrigin }, cookieStore: {
+        get: async (name: string) => name === 'language' ? { value: 'en' } : null,
+        set: async (cookie: unknown) => { written.push(JSON.parse(JSON.stringify(cookie))); },
+      } });
+    },
+  };
+  const values = { theme: 'dark', language: 'es' };
+  await assert.rejects(copyTabPreferences(tab, site, values, () => false));
+  activeOrigin = 'https://other.example.test';
+  await assert.rejects(copyTabPreferences(tab, site, values, () => true));
+  activeOrigin = site;
+  await assert.rejects(copyTabPreferences(tab, site, values, () => {
+    const allowed = stillAllowed;
+    stillAllowed = false;
+    return allowed;
+  }));
+  assert.deepEqual(written, []);
+  assert.equal(await copyTabPreferences(tab, site, values, () => true), true);
+  assert.equal(await copyTabPreferences(tab, site, { language: 'es' }, () => true), false, 'no refresh for an existing cookie');
+  assert.equal(await copyTabPreferences(tab, site, {}, () => true), false, 'no refresh for an empty import');
+  assert.deepEqual(written, [{ path: '/', name: 'theme', value: 'dark', sameSite: 'strict' }]);
 });
