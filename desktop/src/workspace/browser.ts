@@ -789,10 +789,8 @@ export function installBrowser(
       );
       await computer.settings('review');
     } else if (action === 'profiles') {
-      await confirm(
-        'Find browser profiles?',
-        'Show the names of local Chrome, Edge, Brave, Chromium and Firefox profiles. Review sites separately before importing.',
-      );
+      // Preload binds this to a trusted click on Import cookies. That click opens the profiles for a few minutes.
+      required(win.isFocused());
       authorizedUntil = Date.now() + 300000;
       reviewed = undefined;
     } else if (action === 'files') {
@@ -808,7 +806,8 @@ export function installBrowser(
       const label = selected.browser + ' · ' + selected.profile;
       const read = async () => (await vault.action('sites', profile)) as ProfileSite[];
       if (action === 'sites') {
-        await confirm('Review sites in ' + label + '?', 'Read only the site list and counts for this profile.');
+        // Only site names and counts. Nothing is copied before the person confirms the import.
+        required(win.isFocused());
         const rows = await read();
         reviewed = { profile: selected.id, label, rows };
         return rows;

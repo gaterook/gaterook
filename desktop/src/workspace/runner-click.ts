@@ -20,8 +20,12 @@ export class RunnerClick {
       return;
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
-    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
+    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId, web } =
       button.dataset;
+    if (web === 'import') {
+      this.pending = { event, method: 'browser.profiles', id: '' };
+      return;
+    }
     if (excludeSite) {
       const dialog = button.closest('#signin-sites')?.closest('dialog[open]');
       const profile = dialog?.querySelector<HTMLSelectElement>('select#signin-profile:enabled')?.value;
@@ -56,6 +60,7 @@ export class RunnerClick {
     this.pending = undefined;
     if (!p || p.event.eventPhase === Event.NONE || p.method !== method || !input || typeof input !== 'object')
       return false;
+    if (method === 'browser.profiles') return true;
     const args = input as Record<string, unknown>;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;

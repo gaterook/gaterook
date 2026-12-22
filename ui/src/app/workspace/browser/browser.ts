@@ -726,7 +726,7 @@ export class BrowserSettings implements OnInit {
   ngOnInit() {
     if (!this.bare()) void this.act('settings');
   }
-  /** Asks for the browser profiles. The desktop confirms that, the choice of a profile and the import itself. */
+  /** Asks for the browser profiles. The desktop takes that only from a click on Import cookies, in the same turn. */
   start(address = '') {
     this.site.set(URL.parse(address)?.hostname ?? '');
     void this.act('profiles');
