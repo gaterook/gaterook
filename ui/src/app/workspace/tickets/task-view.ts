@@ -2,7 +2,7 @@ import { Injectable, computed, linkedSignal, signal } from '@angular/core';
 import { Binding, Issue, Provider, Sprint, failure, providers } from './tickets-store';
 import { request } from '../client';
 import type { Cost } from '../model';
-import { priceOf, toneOf } from '../usage/usage';
+import { fullPrice, priceOf, toneOf } from '../usage/usage';
 
 export interface TaskRun {
   id: string;
@@ -30,17 +30,19 @@ export function taskUsage(run?: TaskRun) {
   const context = reported(left) && reported(size) && size > 0 && left <= size;
   if (!context && (!reported(tokens) || tokens === 0)) return null;
   const percent = context ? Math.round((left * 100) / size) : null;
-  const price = reported(run?.cost?.micros) ? ' · ' + priceOf(run.cost) : '';
+  const cost = reported(run?.cost?.micros) ? run.cost : undefined;
   const label =
     (context ? count.format(left) + ' of ' + count.format(size) + ' tokens left · ' : '') +
     (reported(tokens) ? count.format(tokens) : '—') +
     ' tokens used' +
-    price;
+    (cost ? ' · ' + fullPrice(cost) : '');
   return {
     percent,
     tone: toneOf(percent ?? 100),
     label,
-    text: (context ? compact.format(left) + ' left' : compact.format(tokens!) + ' tokens') + price,
+    text:
+      (context ? compact.format(left) + ' left' : compact.format(tokens!) + ' tokens') +
+      (cost ? ' · ' + priceOf(cost) : ''),
   };
 }
 

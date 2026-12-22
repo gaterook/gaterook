@@ -27,7 +27,7 @@ func githubIdentity(raw string) string {
 // GitHubScope returns an identity for the authenticated GitHub adapter. Never
 // hand the original URL to a network child, credential helper or renderer.
 func GitHubScope(ctx context.Context, root string) (string, error) {
-	if _, err := Inspect(ctx, root); err != nil {
+	if _, err := inspect(ctx, root, false); err != nil {
 		return "", err
 	}
 	config, err := command(ctx, root, "config", "--local", "--no-includes", "--null", "--list")

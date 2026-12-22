@@ -21,6 +21,7 @@ import {
   readingOf,
   since,
   totalOf,
+  usedSince,
   windowsOf,
 } from './usage';
 
@@ -57,7 +58,7 @@ export class UsagePage {
   protected readonly ownerLabel = ownerLabel;
 
   private readonly owners = computed(() => ownersOf(this.accounts(), this.runs()));
-  /** What each account used in each run. */
+  /** What each account used in each run, on all of its days. */
   private readonly entries = computed(() =>
     entriesOf(this.runs()).map((entry) => ({
       ...entry,
@@ -76,12 +77,15 @@ export class UsagePage {
     this.used().some(({ id }) => id === this.view.account()) ? this.view.account() : '',
   );
   private readonly numbers = computed(() => numbersOf(this.runs()));
+  /** What was used in the chosen period by the chosen account. */
   private readonly shown = computed(() => {
     const from = since(this.view.days(), new Date(this.now()));
-    return this.entries().filter(
-      ({ share, owner }) =>
-        Date.parse(share.updated) >= from && (!this.account() || owner.id === this.account()),
-    );
+    return this.entries().flatMap((entry) => {
+      const share = usedSince(entry.share, from);
+      return share && (!this.account() || entry.owner.id === this.account())
+        ? { ...entry, share }
+        : [];
+    });
   });
   protected readonly total = computed(() => totalOf(this.shown()));
   protected readonly split = computed(() => {
@@ -91,9 +95,9 @@ export class UsagePage {
     return tokens === undefined ? 'Not reported' : 'Split not reported';
   });
   protected readonly charge = computed(() => {
-    const { estimated, priced } = this.total();
+    const { estimated, cost } = this.total();
     if (estimated !== undefined) return money(estimated) + ' estimated';
-    return priced ? 'Reported by agent' : 'No price reported';
+    return cost ? 'Reported by agent' : 'No price reported';
   });
 
   /** The most expensive account comes first. */

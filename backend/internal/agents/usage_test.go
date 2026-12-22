@@ -3,12 +3,14 @@ package agents
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,6 +51,10 @@ func TestPlanLimits(t *testing.T) {
 		{"claude rate of the week", claudeRate, `{"status":"allowed","rateLimitType":"seven_day","utilization":0.5}`, -1, 50, false},
 		{"claude rate without a share", claudeRate, `{"status":"allowed","rateLimitType":"five_hour"}`, -1, -1, false},
 		{"claude refuses", claudeRate, fmt.Sprintf(`{"status":"rejected","rateLimitType":"five_hour","resetsAt":%d}`, at), 0, -1, true},
+		{"claude rate of both windows", claudeRate, fmt.Sprintf(`{"status":"allowed","rateLimitType":"five_hour","resetsAt":%d,"unifiedWindows":{"five_hour":{"utilization":0.36,"resetsAt":%d,"status":"allowed"},"seven_day":{"utilization":0.58,"resetsAt":%d}}}`, at, at, at), 64, 42, true},
+		{"claude warning beside both windows", claudeRate, `{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.9,"unifiedWindows":{"five_hour":{"utilization":0.2},"seven_day":{"utilization":0.91}}}`, 80, 9, false},
+		{"claude refuses beside one window", claudeRate, fmt.Sprintf(`{"status":"rejected","rateLimitType":"five_hour","resetsAt":%d,"unifiedWindows":{"seven_day":{"utilization":0.58}}}`, at), 0, 42, true},
+		{"claude windows without a share", claudeRate, `{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"status":"allowed"},"seven_day":null}}`, -1, -1, false},
 		{"claude rate of one model", claudeRate, `{"status":"allowed","rateLimitType":"seven_day_opus","utilization":0.5}`, -1, -1, false},
 		{"no report", claudeRate, ``, -1, -1, false},
 	} {
@@ -86,6 +92,10 @@ func TestClaudeReportsWhatTheTurnUsed(t *testing.T) {
 		{"a turn that failed was charged for", []string{result("error_during_execution", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{Micros: 500000, Estimated: true}}}, false},
 		{"a model without a price", []string{result("success", fmt.Sprintf(models, "unknown")+`,"total_cost_usd":0.5`)}, []report{{total: 66}}, true},
 		{"no counts by model", []string{result("success", `,"total_cost_usd":0`)}, []report{{total: 55, cost: Cost{Estimated: true}}}, true},
+		{"what came since the last answer", []string{result("success", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5,"model_usage_since_last_result":{"opus":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheCreationInputTokens":4,"costUSD":0.02,"costBasis":"list"},"haiku":{"inputTokens":3,"outputTokens":1,"costUSD":0.001}}`)},
+			[]report{{total: 63, cost: Cost{Micros: 21000, Estimated: true}}}, true},
+		{"a new model without a price", []string{result("success", `,"total_cost_usd":0.5,"model_usage_since_last_result":{"opus":{"inputTokens":60,"costUSD":0.02,"costBasis":"unknown"}}`)}, []report{{total: 60}}, true},
+		{"nothing since the last answer", []string{result("success", `,"total_cost_usd":0.5,"model_usage_since_last_result":"later"`)}, []report{{total: 55}}, true},
 		{"counts that make no sense", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":-900}},"total_cost_usd":-1`)}, []report{{total: 55}}, true},
 		{"other shapes", []string{result("success", `,"modelUsage":[],"total_cost_usd":"free"`)}, []report{{total: 55}}, true},
 	} {
@@ -190,6 +200,7 @@ func TestClaudeNeverCountsAnEarlierTurnAgain(t *testing.T) {
 	const saved = `"session":{"total_cost_usd":0.02,"model_usage":{"opus":{"inputTokens":1000,"outputTokens":500}}}`
 	reply := `{"type":"assistant","session_id":"` + id + `","message":{"id":"one","model":"opus","usage":{"input_tokens":30,"output_tokens":5}}}`
 	result := `{"type":"result","session_id":"` + id + `","subtype":"success","result":"Done","usage":{"input_tokens":30,"output_tokens":5},"total_cost_usd":0.05,"modelUsage":{"opus":{"inputTokens":1030,"outputTokens":505,"contextWindow":200}}}`
+	since := strings.Replace(result, `"modelUsage"`, `"model_usage_since_last_result":{"opus":{"inputTokens":30,"outputTokens":5,"costUSD":0.03}},"modelUsage"`, 1)
 	for _, test := range []struct {
 		name   string
 		frames func(string) []string
@@ -199,6 +210,8 @@ func TestClaudeNeverCountsAnEarlierTurnAgain(t *testing.T) {
 		{"saved totals", func(r string) []string { return []string{planAnswer(r, saved), reply, result} }, 35, 30000},
 		// They may already include this turn, so nothing can be taken away.
 		{"answer after a reply", func(r string) []string { return []string{reply, planAnswer(r, saved), result} }, 1535, 50000},
+		{"a runner that tells what is new", func(r string) []string { return []string{reply, planAnswer(r, saved), since} }, 35, 30000},
+		{"totals taken away once", func(r string) []string { return []string{planAnswer(r, saved), reply, since} }, 35, 30000},
 		{"another answer", func(string) []string { return []string{planAnswer("another", saved), reply, result} }, 1535, 50000},
 		{"totals that cannot be right", func(r string) []string {
 			return []string{planAnswer(r, strings.Replace(strings.Replace(saved, "1000", "9000", 1), "0.02", "9", 1)), reply, result}
@@ -215,6 +228,101 @@ func TestClaudeNeverCountsAnEarlierTurnAgain(t *testing.T) {
 		if got.Kind != "usage" || got.TotalTokens != test.total || cost != test.cost || got.ContextUsed != 35 {
 			t.Error(test.name, got, cost)
 		}
+	}
+}
+
+// A stopped turn was charged for as well. Its runner says how much, and does
+// nothing else any more.
+func TestClaudeReportsWhatAStoppedTurnUsed(t *testing.T) {
+	const id = "d09948e4-4709-4f83-8810-77aedb25fa18"
+	const reply = `{"type":"assistant","session_id":"` + id + `","message":{"id":"one","model":"opus","usage":{"input_tokens":30,"output_tokens":1}}}`
+	const ask = `{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Agent","input":{}}}`
+	const result = `{"type":"result","session_id":"` + id + `","subtype":"error_during_execution","is_error":true,"result":"Partly","usage":{},"modelUsage":{"opus":{"inputTokens":30,"outputTokens":85,"contextWindow":200}},"total_cost_usd":0.03,"model_usage_since_last_result":{"opus":{"inputTokens":30,"outputTokens":85,"costUSD":0.03}}}`
+	const idle = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+	for _, test := range []struct {
+		name   string
+		frames []string
+		want   string
+	}{
+		{"result", []string{ask, result}, "31 false|115 30000"},
+		// Only a subagent was at work, so the main agent has nothing to answer.
+		{"no result", []string{idle, result}, "31 false"},
+		{"a runner that is stuck", nil, "31 false"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			answers, sent := io.Pipe()
+			requests, input := io.Pipe()
+			var allowed atomic.Int32
+			go func() {
+				for lines := bufio.NewScanner(requests); lines.Scan(); {
+					switch {
+					case strings.Contains(lines.Text(), `"type":"user"`):
+						go io.WriteString(sent, reply+"\n")
+					case strings.Contains(lines.Text(), `"subtype":"interrupt"`) && test.frames != nil:
+						go io.WriteString(sent, strings.Join(test.frames, "\n")+"\n")
+					case strings.Contains(lines.Text(), `"behavior":"allow"`):
+						allowed.Add(1)
+					}
+				}
+			}()
+			p := &claudeStream{input: input, lines: bufio.NewScanner(answers), cancel: func() { sent.Close() }}
+			var got []string
+			began := time.Now()
+			err := p.turn(ctx, Request{Session: id, Prompt: "test", current: func() bool { return true }}, 0, func(e Event) {
+				if e.Kind != "usage" {
+					t.Error("a stopped turn goes on", e)
+				} else if e.Cost != nil {
+					got = append(got, fmt.Sprint(e.TotalTokens, e.Cost.Micros))
+				} else {
+					got = append(got, fmt.Sprint(e.TotalTokens, e.Cost != nil))
+				}
+				stop()
+			})
+			if err != context.Canceled || strings.Join(got, "|") != test.want || allowed.Load() != 0 || time.Since(began) > 3*time.Second {
+				t.Fatal(got, err, allowed.Load(), time.Since(began))
+			}
+		})
+	}
+}
+
+// The question of a subagent can wait for a check of the account when the
+// developer stops the turn.
+func TestAStoppedTurnAllowsNothing(t *testing.T) {
+	const id = "d09948e4-4709-4f83-8810-77aedb25fa18"
+	const ask = `{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Agent","input":{}}}`
+	for _, stops := range []bool{false, true} {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		var out output
+		var checks atomic.Int32
+		p := &claudeStream{input: &out, lines: bufio.NewScanner(strings.NewReader(ask)), cancel: func() {}}
+		p.turn(ctx, Request{Session: id, Prompt: "test", current: func() bool {
+			if checks.Add(1) == 2 && stops {
+				stop()
+			}
+			return true
+		}}, 0, func(Event) {})
+		p.writes.Lock()
+		if allowed := strings.Contains(out.String(), `"behavior":"allow"`); allowed == stops || checks.Load() != 2 {
+			t.Fatal(stops, checks.Load(), out.String())
+		}
+		p.writes.Unlock()
+	}
+}
+
+// The provider charged the account that the turn began with.
+func TestClaudeReportsUsageOfATurnWhoseAccountIsGone(t *testing.T) {
+	const id = "d09948e4-4709-4f83-8810-77aedb25fa18"
+	const result = `{"type":"result","session_id":"` + id + `","subtype":"success","result":"Private","usage":{"input_tokens":30,"output_tokens":5}}`
+	var checks atomic.Int32
+	p := &claudeStream{input: claudeWrite{io.Discard}, lines: bufio.NewScanner(strings.NewReader(result))}
+	var got []Event
+	err := p.turn(t.Context(), Request{Session: id, Prompt: "test", current: func() bool { return checks.Add(1) == 1 }}, 0, func(e Event) { got = append(got, e) })
+	if err != accountChanged || len(got) != 1 || got[0].TotalTokens != 35 {
+		t.Fatal(got, err)
 	}
 }
 
@@ -260,36 +368,56 @@ func TestCodexUsageBelongsToTheBoundAccount(t *testing.T) {
 	dir := temp(t)
 	binding := sessionKey(Request{Agent: "codex", Profile: dir}, "member\x00dev@example.com\x00")
 	key := sessionKey(Request{Agent: "codex", Profile: dir, Directories: []string{"/one"}}, "member\x00dev@example.com\x00")
+	const other = "a09948e4-4709-4f83-8810-77aedb25fa18"
+	const native = `,"nativeUsageUsdMicros":120000`
+	begin := func(member string) []string { return []string{account(1, "member"), limits, account(3, member)} }
 	for _, test := range []struct {
 		name   string
 		frames []string
-		ok     bool
 		left   int
-		cost   *Cost
-		asked  bool
+		costs  map[string]*Cost
 	}{
-		{"reported price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000,"estimatedUsageUsdMicros":7`), account(4, "member")}, true, 81, &Cost{Micros: 120000}, true},
-		{"estimated price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":null,"estimatedUsageUsdMicros":380000`), account(4, "member")}, true, 81, &Cost{Micros: 380000, Estimated: true}, true},
-		{"tokens behind the price", []string{account(1, "member"), limits, strings.Replace(usage(3, thread, `,"nativeUsageUsdMicros":120000`), `"groups":[]`, `"groups":[{"model":"gpt","totalTokens":700},{"totalTokens":null},{"totalTokens":50}]`, 1), account(4, "member")}, true, 81, &Cost{Micros: 120000, Tokens: 750}, true},
-		{"unknown is not zero", []string{account(1, "member"), limits, usage(3, thread, ""), account(4, "member")}, true, 81, nil, true},
-		{"another conversation", []string{account(1, "member"), limits, usage(3, strings.Replace(thread, "d", "a", 1), `,"nativeUsageUsdMicros":120000`), account(4, "member")}, true, 81, nil, true},
-		{"negative price", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":-5`), account(4, "member")}, true, 81, nil, true},
-		{"no billing route", []string{account(1, "member"), limits, `{"id":3,"error":{"code":-32000}}`, account(4, "member")}, true, 81, nil, false},
-		{"no plan", []string{account(1, "member"), `{"id":2,"error":{"code":-32000}}`, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "member")}, true, -1, &Cost{Micros: 120000}, true},
-		{"another account", []string{account(1, "other"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "other")}, false, -1, nil, false},
-		{"the account changed meanwhile", []string{account(1, "member"), limits, usage(3, thread, `,"nativeUsageUsdMicros":120000`), account(4, "other")}, false, -1, nil, false},
-		{"interrupted", []string{account(1, "member"), limits}, false, -1, nil, false},
+		{"reported price", []string{usage(4, thread, native+`,"estimatedUsageUsdMicros":7`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 120000}}},
+		{"estimated price", []string{usage(4, thread, `,"nativeUsageUsdMicros":null,"estimatedUsageUsdMicros":380000`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 380000, Estimated: true}}},
+		{"tokens behind the price", []string{strings.Replace(usage(4, thread, native), `"groups":[]`, `"groups":[{"model":"gpt","totalTokens":700},{"totalTokens":null},{"totalTokens":50}]`, 1), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 120000, Tokens: 750}}},
+		{"unknown is not zero", []string{usage(4, thread, ""), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},
+		{"another conversation", []string{usage(4, other, native), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},
+		{"negative price", []string{usage(4, thread, `,"nativeUsageUsdMicros":-5`), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},
+		{"no billing route", []string{`{"id":4,"error":{"code":-32000}}`, `{"id":5,"error":{"code":-32000}}`}, 81, nil},
+		// What was read before a failure stays, and the rest is asked for again.
+		{"one conversation fails", []string{`{"id":4,"error":{"code":-32000}}`, usage(5, other, native), account(6, "member")}, 81, map[string]*Cost{key + other: {Micros: 120000}}},
+		{"the provider takes too long", []string{usage(4, thread, native), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 120000}}},
+		{"the account changed meanwhile", []string{usage(4, thread, native), account(5, "other"), usage(6, other, native), account(7, "other")}, 81, nil},
 	} {
 		out := new(output)
-		p := &session{in: out, out: bufio.NewScanner(strings.NewReader(strings.Join(test.frames, "\n"))), cancel: func() {}}
-		r, err := p.report(dir, binding, []string{key + thread, "not a session"})
-		cost, asked := r.Costs[key+thread]
-		if (err == nil) != test.ok || left(r.Limits.FiveHour) != test.left || asked != test.asked || fmt.Sprint(cost) != fmt.Sprint(test.cost) || len(r.Costs) > 1 {
+		p := &session{in: out, out: bufio.NewScanner(strings.NewReader(strings.Join(append(begin("member"), test.frames...), "\n"))), cancel: func() {}}
+		r, err := p.report(dir, binding, []string{key + thread, "not a session", key + other})
+		if err != nil || left(r.Limits.FiveHour) != test.left || len(r.Costs) != len(test.costs) {
 			t.Error(test.name, r, err)
+		}
+		for session, want := range test.costs {
+			if got, asked := r.Costs[session]; !asked || fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Error(test.name, got, asked)
+			}
 		}
 		if strings.Contains(out.String(), key) || strings.Contains(out.String(), "thread/start") || strings.Contains(out.String(), "thread/resume") {
 			t.Error(test.name, "sent more than the question", out.String())
 		}
+	}
+	for name, frames := range map[string][]string{
+		"another account":                      {account(1, "other"), limits, account(3, "other")},
+		"the account changed while it answers": begin("other"),
+		"interrupted":                          {account(1, "member"), limits},
+	} {
+		p := &session{in: new(output), out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), cancel: func() {}}
+		if r, err := p.report(dir, binding, []string{key + thread}); err == nil || r.Limits.reported() || len(r.Costs) != 0 {
+			t.Error(name, r, err)
+		}
+	}
+	noPlan := []string{account(1, "member"), `{"id":2,"error":{"code":-32000}}`, account(3, "member"), usage(4, thread, native), account(5, "member")}
+	p := &session{in: new(output), out: bufio.NewScanner(strings.NewReader(strings.Join(noPlan, "\n"))), cancel: func() {}}
+	if r, err := p.report(dir, binding, []string{key + thread}); err != nil || r.Limits.reported() || *r.Costs[key+thread] != (Cost{Micros: 120000}) {
+		t.Error("an account without a plan", r, err)
 	}
 	if _, err := ReadUsage(t.Context(), "codex", dir, "", nil); err != accountChanged {
 		t.Fatal("read an account without its binding", err)

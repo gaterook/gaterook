@@ -264,6 +264,12 @@ func startClaude(cmd *exec.Cmd, cancel context.CancelFunc) (*claudeStream, error
 	return &claudeStream{cmd: cmd, input: in, lines: lines, cancel: cancel}, nil
 }
 
+// interrupt lets a stopped turn say what it used. Its tools are gone by now.
+func (p *claudeStream) interrupt() {
+	time.AfterFunc(time.Second, p.cancel)
+	p.write(fields{"type": "control_request", "request_id": rand.Text(), "request": fields{"subtype": "interrupt"}})
+}
+
 // close ends the process before its input. Claude Code that sees the end of its
 // input saves what the conversation cost, and the next turn would report that
 // sum again. Every report must cover a single turn.
@@ -310,6 +316,7 @@ type claudeFrame struct {
 	// that cannot be read must not end the turn.
 	Message json.RawMessage
 	Models  json.RawMessage `json:"modelUsage"`
+	Since   json.RawMessage `json:"model_usage_since_last_result"`
 	Cost    json.RawMessage `json:"total_cost_usd"`
 	Rate    json.RawMessage `json:"rate_limit_info"`
 	// A nested agent's reply names the tool call that started it.
@@ -340,13 +347,14 @@ func (u claudeUsage) event() Event {
 	return Event{Kind: "usage", Turn: true, InputTokens: u.total() - u.Output, OutputTokens: u.Output, CachedTokens: u.CacheRead, CacheWrites: &u.CacheCreated, TotalTokens: u.total()}
 }
 
-// claudeTotals adds up every request that a process knows of, by model and in
-// all. The cost is nil when a model has no price.
+// claudeTotals adds up requests, by model and in all. The cost is nil when a
+// model has no price.
 type claudeTotals struct {
 	models map[string]struct {
 		InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens int64
 		ContextWindow                                                             int64
 		CostBasis                                                                 string
+		CostUSD                                                                   *float64
 	}
 	claudeUsage
 	cost *float64
@@ -386,16 +394,32 @@ func restored(answer json.RawMessage) claudeTotals {
 	return readTotals(p.Session.Cost, p.Session.Models)
 }
 
-// price is what the process cost since the earlier totals.
-func (t claudeTotals) price(before claudeTotals) *Cost {
-	if t.cost == nil {
-		return nil
+// plus adds what came after these totals. The report prices each model alone.
+func (t claudeTotals) plus(since json.RawMessage) claudeTotals {
+	more := readTotals(nil, since)
+	t.claudeUsage = t.claudeUsage.plus(more.claudeUsage)
+	if more.models == nil {
+		t.cost = nil
 	}
-	amount := *t.cost
-	if before.cost != nil {
-		amount -= *before.cost
+	for _, m := range more.models {
+		if t.cost == nil || m.CostUSD == nil || m.CostBasis == "unknown" {
+			t.cost = nil
+			break
+		}
+		amount := *t.cost + *m.CostUSD
+		t.cost = &amount
 	}
-	return dollars(&amount, true)
+	return t
+}
+
+// minus takes earlier totals away.
+func (t claudeTotals) minus(before claudeTotals) claudeTotals {
+	t.claudeUsage = t.claudeUsage.minus(before.claudeUsage)
+	if t.cost != nil && before.cost != nil {
+		amount := *t.cost - *before.cost
+		t.cost = &amount
+	}
+	return t
 }
 
 // claudeWork is what a system frame says about the session and about the work
@@ -535,6 +559,10 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 	if p.write(fields{"type": "user", "session_id": req.Session, "parent_tool_use_id": nil, "message": fields{"role": "user", "content": req.Prompt}}) != nil {
 		return protocolError
 	}
+	defer context.AfterFunc(ctx, p.interrupt)()
+	// A stop that comes during a check counts as well.
+	account := req.current
+	req.current = func() bool { return account() && ctx.Err() == nil }
 	// The answer comes while the turn goes on, or not at all.
 	plan := rand.Text()
 	if !req.Once {
@@ -556,31 +584,36 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 		Usage     claudeUsage
 	}
 	var reply message
-	var before claudeTotals
 	replies := map[string]claudeUsage{}
-	// What the turn used so far, its price as far as it is known, and the sum of
-	// what the results say about the main agent alone.
+	// What the turn used so far, its price as far as it is known, and what the
+	// results say: about the whole turn, and about the main agent alone.
 	var spent, main claudeUsage
 	var price *Cost
+	covered := claudeTotals{cost: new(float64)}
+	var before claudeTotals
 	// The agent answers more than once while subagents work, so its state ends
 	// the turn. One that reports no state ends it with the first result.
 	reports, answered, told := false, false, false
 	ended := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !told {
 			return protocolError
 		}
 		return nil
 	}
 	for p.lines.Scan() {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		var f claudeFrame
 		if json.Unmarshal(p.lines.Bytes(), &f) != nil || f.Session != "" && f.Session != req.Session {
 			return protocolError
 		}
+		stopped := ctx.Err() != nil
 		switch f.Type {
 		case "control_request":
+			if stopped {
+				break
+			}
 			if seen[f.RequestID] || len(seen) >= maxCalls || f.RequestID == "" || f.Request.Subtype != "can_use_tool" {
 				return protocolError
 			}
@@ -597,7 +630,7 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 				break
 			}
 			reports = true
-			if work.State == "idle" && answered {
+			if work.State == "idle" && (answered || stopped) {
 				return ended()
 			}
 		case "auth_status":
@@ -621,8 +654,8 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			if len(f.Parent) == 0 || string(f.Parent) == "null" {
 				reply = next
 			}
-			// A turn that the developer stops has no result. Until then its
-			// replies count, each once, whatever the number of its frames.
+			// Until the result its replies count, each once, whatever the number
+			// of its frames.
 			if next.ID != "" && replies[next.ID] != next.Usage {
 				spent = spent.plus(next.Usage).minus(replies[next.ID])
 				replies[next.ID] = next.Usage
@@ -634,23 +667,32 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			if f.Session != req.Session {
 				return protocolError
 			}
-			if !req.current() {
-				return accountChanged
-			}
-			// A turn that failed was charged for too. The totals include the
-			// subagents and what the runner asked for itself.
+			// A turn that failed or was stopped was charged for too. The totals
+			// include the subagents and what the runner asked for itself. An
+			// older runner reports them with those of its earlier turns.
 			now := readTotals(f.Cost, f.Models)
+			if len(f.Since) > 0 {
+				covered = covered.plus(f.Since)
+			} else {
+				covered = now.minus(before)
+			}
 			main = main.plus(f.Usage)
-			if spent = now.minus(before.claudeUsage); spent.total() < main.total() {
+			if spent = covered.claudeUsage; spent.total() < main.total() {
 				spent = main
 			}
 			usage := spent.event()
-			usage.Cost = now.price(before)
+			usage.Cost = dollars(covered.cost, true)
 			if used, window := reply.Usage.total(), now.models[reply.Model].ContextWindow; used <= window {
 				usage.ContextUsed, usage.ContextWindow = used, window
 			}
 			if usage.TotalTokens > 0 {
 				emit(usage)
+			}
+			if stopped {
+				return ctx.Err()
+			}
+			if !req.current() {
+				return accountChanged
 			}
 			// The replies that follow have no price until the next result.
 			if price = usage.Cost; price != nil {
@@ -667,6 +709,9 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 				return ended()
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return protocolError
 }
@@ -722,11 +767,14 @@ func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
 	}
 	stop := time.AfterFunc(35*time.Second, cancel)
 	defer stop.Stop()
-	p, e := openClaude(ctx, exe, req.Profile, work, endpoint, port, req, resume)
+	// The process outlives a stopped turn for a moment, and nothing before it.
+	p, e := openClaude(context.WithoutCancel(ctx), exe, req.Profile, work, endpoint, port, req, resume)
 	if e != nil {
 		return e
 	}
 	defer p.close()
+	starting := context.AfterFunc(ctx, p.cancel)
+	defer starting()
 	info, e := p.initialize()
 	if e != nil {
 		return e
@@ -744,7 +792,7 @@ func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
 			return e
 		}
 	}
-	if !stop.Stop() || !req.current() {
+	if !stop.Stop() || !req.current() || !starting() {
 		return accountChanged
 	}
 	recipient := sha256.Sum256([]byte(key + req.Session))

@@ -71,6 +71,8 @@ type summary struct {
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
+	// When the agent last said what it used.
+	Used time.Time `json:"used,omitzero"`
 	// Another app that was picked during a turn. It gets the next message.
 	Next *choice `json:"next,omitempty"`
 }
@@ -104,6 +106,8 @@ type run struct {
 	Checks                                    map[string]checklist
 	// What subagents used, where the app leaves them out of its totals.
 	Helped agents.Tokens `json:",omitzero"`
+	// What this session had used by the end of each earlier day.
+	Past []amount
 	// When the provider was last asked what this session costs.
 	Priced time.Time
 	// The sessions of the apps and accounts that worked in the run before.
@@ -517,7 +521,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		if err == nil {
 			err = start(ctx, req, func(ev agents.Event) {
-				if ctx.Err() != nil {
+				// A stopped turn can still say what it used, and nothing else.
+				if ctx.Err() != nil && ev.Kind != "usage" {
 					return
 				}
 				if ev.Kind == "limits" {

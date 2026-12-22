@@ -22,6 +22,8 @@ export function money(micros: number) {
 export function priceOf(cost?: Cost) {
   return cost ? (cost.estimated ? '≈' : '') + money(cost.micros) : '';
 }
+/** The price in a description, which has the room to say that a part of it is missing. */
+export const fullPrice = (cost?: Cost) => priceOf(cost) + (cost?.partial ? ' (partial)' : '');
 
 /** How much worry the rest of a context window or of a plan deserves. */
 export const toneOf = (left: number) => (left <= 10 ? 'danger' : left <= 20 ? 'warning' : 'brand');
@@ -38,7 +40,17 @@ export const answering = (run: Run): Pick<Share, 'agent' | 'account'> =>
   run.next ? { agent: run.next.agent, account: run.nextAccount } : run;
 /** What each account used in a run. Most runs stay with one. The numbers belong to the model that reported them. */
 export const sharesOf = (run: Run): readonly Share[] =>
-  run.shares ?? [run.previous ? { ...run, model: run.previous.model } : run];
+  run.shares ?? [
+    { ...run, model: run.previous?.model ?? run.model, updated: run.used ?? run.updated },
+  ];
+/** What a share used since the start of a day. Nothing if the last report is older. */
+export function usedSince(share: Share, from: number): Share | undefined {
+  if (Date.parse(share.updated) < from) return undefined;
+  const used = share.since?.find(({ updated }) => Date.parse(updated) >= from);
+  return used
+    ? { ...share, counts: undefined, cost: undefined, ...used, updated: share.updated }
+    : share;
+}
 /** What one account used in one run. */
 export interface Entry {
   readonly run: Run;
@@ -51,13 +63,14 @@ const distinct = (entries: readonly Entry[]) => new Set(entries.map((e) => e.run
 /** What several accounts used together in their runs, in full units. Only a view rounds it. */
 export function totalOf(entries: readonly Entry[]) {
   const shares = entries.map((e) => e.share);
-  const priced = entries.filter((e) => e.share.cost);
+  const runs = distinct(entries);
   const costs = shares.flatMap((s) => s.cost ?? []);
   const micros = sum(costs.map((c) => c.micros));
   const estimated = sum(costs.filter((c) => c.estimated).map((c) => c.micros));
   return {
-    runs: distinct(entries),
-    priced: distinct(priced),
+    runs,
+    /** The runs whose price covers all of their tokens. */
+    priced: runs - distinct(entries.filter(({ share }) => !share.cost || share.cost.partial)),
     tokens: sum(shares.map((s) => s.tokens || undefined)),
     input: sum(shares.map((s) => s.counts?.input)),
     output: sum(shares.map((s) => s.counts?.output)),

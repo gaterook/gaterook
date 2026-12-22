@@ -231,8 +231,9 @@ func TestEachAccountKeepsWhatItUsed(t *testing.T) {
 	change(t, s, func(st *state) {
 		r := run{summary: summary{ID: "run", Agent: "codex", Model: "one", Status: "In review", Revision: 4}, Binding: work.Binding}
 		turn := func(session string, age time.Duration, ev agents.Event) {
-			r.Session, r.Updated = "private-session-"+session, now.Add(-age)
+			r.Session = "private-session-" + session
 			r.use(ev, r.spent())
+			r.Used = now.Add(-age)
 		}
 		next := func(app agents.App, model string) {
 			r.Next, r.NextBinding = &choice{Agent: app.ID, Model: model}, app.Binding
@@ -317,7 +318,9 @@ func TestEachAccountKeepsWhatItUsed(t *testing.T) {
 func TestFirstCountsOfLeftAppsStay(t *testing.T) {
 	s := runWorkspace(t)
 	change(t, s, func(st *state) {
-		st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Status: "In review", Tokens: 5}, Earlier: map[string]int64{"cursor": 900, "claude-desktop": 40}}}
+		st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Status: "In review", Tokens: 5}, Earlier: map[string]int64{"cursor": 900, "claude-desktop": 40}},
+			{summary: summary{ID: "cursor", Agent: "cursor", Status: "In review", Tokens: 800, Counts: &counts{Input: 800}},
+				Parts: []part{{Agent: "copilot", amount: amount{Tokens: 70}}, {Agent: "antigravity", amount: amount{Tokens: 60, Cost: &cost{Micros: 3}}}}}}
 	})
 	for range 2 {
 		if err := s.Recover(); err != nil {
@@ -325,11 +328,200 @@ func TestFirstCountsOfLeftAppsStay(t *testing.T) {
 		}
 	}
 	r := stored(t, s, "run")
-	if !maps.Equal(r.left(), map[string]int64{"cursor": 900, "claude-desktop": 40}) || len(r.Parts) != 2 || r.Earlier != nil || r.Tokens != 5 {
+	if !maps.Equal(r.left(), map[string]int64{"claude-desktop": 40}) || len(r.Parts) != 1 || r.Earlier != nil || r.Tokens != 5 {
 		t.Fatal(r.Parts, r.Earlier)
 	}
-	if v := (&state{}).view(r, nil, nil); len(v.Shares) != 3 || v.Shares[2].Agent != "codex" || v.Shares[2].Tokens != 5 || v.Shares[0].Account != "" || v.Tokens != 945 || v.Unmeasured {
+	if v := (&state{}).view(r, nil, nil); len(v.Shares) != 2 || v.Shares[1].Agent != "codex" || v.Shares[1].Tokens != 5 || v.Shares[0].Account != "" || v.Tokens != 45 || v.Unmeasured {
 		t.Fatal(v)
+	}
+	// What was stored for the other apps is how full their context was. A price
+	// that they reported stays.
+	if r = stored(t, s, "cursor"); r.Tokens != 0 || r.Counts != nil || len(r.Parts) != 1 || r.Parts[0].Tokens != 0 || r.Parts[0].Cost.Micros != 3 {
+		t.Fatal(r.summary, r.Parts)
+	}
+}
+
+// A build of version 3 from before the days wrote these records.
+func TestEarlierRecordsKeepTheirUsage(t *testing.T) {
+	var r run
+	if err := json.Unmarshal([]byte(`{"id":"run","agent":"codex","tokens":5,"updated":"2026-12-03T10:00:00Z","Parts":[{"Agent":"claude-desktop","Binding":"b","Session":"s","Model":"opus","Tokens":40,"Counts":{"input":30,"output":10,"cacheReads":2},"Cost":{"micros":7},"Helped":3,"Updated":"2026-12-02T10:00:00Z","Priced":"0001-01-01T00:00:00Z"}]}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.correct() || r.correct() || !r.Used.Equal(r.Updated) || r.Used.Day() != 3 {
+		t.Fatal("when the earlier usage was reported", r.Used)
+	}
+	if p := r.Parts[0]; p.Tokens != 40 || p.Counts.Output != 10 || p.Cost.Micros != 7 || p.Helped != 3 || p.Updated.Day() != 2 || p.Model != "opus" {
+		t.Fatal(p)
+	}
+}
+
+// A conversation can go on for weeks. The usage page asks what was used from a
+// day on.
+func TestUsageIsKnownByTheDay(t *testing.T) {
+	when := func(days int) time.Time { return day(time.Now()).AddDate(0, 0, -days).Add(time.Hour).UTC() }
+	type entry struct {
+		days   int
+		tokens int64
+		cost   string
+	}
+	price := func(c *cost) string {
+		if c == nil {
+			return "none"
+		}
+		if c.Partial {
+			return fmt.Sprint(c.Micros, " partial")
+		}
+		return fmt.Sprint(c.Micros)
+	}
+	check := func(name string, got []amount, want ...entry) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatal(name, got)
+		}
+		for i, w := range want {
+			if a := got[i]; !a.Updated.Equal(when(w.days)) || a.Tokens != w.tokens || a.Tokens > 0 && a.Counts.Input+a.Counts.Output != w.tokens || price(a.Cost) != w.cost {
+				t.Error(name, i, a.Updated, a.Tokens, a.Counts, price(a.Cost))
+			}
+		}
+	}
+	seen := func(r *run) runView {
+		t.Helper()
+		var v runView
+		if err := json.Unmarshal(encodeRun(t, (&state{}).view(r, nil, nil)), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	on := func(r *run, days int, ev agents.Event, before spent) {
+		r.use(ev, before)
+		r.Used = when(days)
+	}
+
+	claude := &run{summary: summary{ID: "run", Agent: "claude-desktop", Model: "opus"}, Binding: "one"}
+	on(claude, 12, report(true, 1000, 0, 100), claude.spent())
+	check("one day", seen(claude).Since)
+	on(claude, 9, report(true, 10, 0, 10), claude.spent())
+	check("days that no page shows", seen(claude).Since)
+	on(claude, 3, report(true, 20, 5, 30), claude.spent())
+	check("a day after those", seen(claude).Since, entry{3, 25, "30"})
+	// This turn goes on over midnight. Its price comes at the end.
+	before := claude.spent()
+	on(claude, 1, report(true, 40, 0, -1), before)
+	on(claude, 0, report(true, 60, 10, 70), before)
+	v := seen(claude)
+	check("a turn over midnight", v.Since, entry{3, 95, "100"}, entry{1, 70, "70"}, entry{0, 30, "70 partial"})
+	if v.Tokens != 1105 || v.Cost.Micros != 210 || !v.Used.Equal(when(0)) || len(claude.Past) != 3 {
+		t.Fatal("the run itself shows all of it", v.Tokens, v.Cost, v.Used, claude.Past)
+	}
+
+	// Codex names one price for the whole conversation, and only afterwards.
+	codex := &run{summary: summary{ID: "run", Agent: "codex", Model: "one"}, Binding: "two"}
+	on(codex, 2, report(false, 100, 0, -1), codex.spent())
+	on(codex, 0, report(false, 300, 0, -1), codex.spent())
+	codex.Cost, codex.Priced = &cost{Micros: 900, Partial: true}, time.Now()
+	check("a price that nobody can split", seen(codex).Since, entry{2, 300, "900 partial"}, entry{0, 200, "none"})
+	codex.Past[0].Cost = &cost{Micros: 250}
+	check("a price from after the first day", seen(codex).Since, entry{2, 300, "900 partial"}, entry{0, 200, "650 partial"})
+	codex.Cost = codex.Past[0].Cost
+	check("no price for the second day yet", seen(codex).Since, entry{2, 300, "250"}, entry{0, 200, "0"})
+	codex.Cost = &cost{Micros: 250, Partial: true}
+	check("the price from before the second day", seen(codex).Since, entry{2, 300, "250 partial"}, entry{0, 200, "none"})
+
+	// Another account takes over. Each one keeps its days, over all of its
+	// sessions.
+	codex.leave()
+	codex.Binding = "three"
+	on(codex, 1, report(false, 7, 0, 7), codex.spent())
+	codex.leave()
+	codex.Binding = "two"
+	on(codex, 0, report(false, 40, 0, 5), codex.spent())
+	v = seen(codex)
+	if len(v.Shares) != 1 || v.Since != nil {
+		t.Fatal("accounts without a name are one", v.Shares)
+	}
+	check("all sessions", v.Shares[0].Since, entry{2, 347, "262 partial"}, entry{1, 247, "12 partial"}, entry{0, 240, "5 partial"})
+	list := codex.shares(map[string]string{"two": "work", "three": "home"})
+	if len(list) != 2 || list[1].Since != nil || list[1].Tokens != 7 {
+		t.Fatal(list)
+	}
+	check("sessions of one account", list[0].Since, entry{2, 340, "255 partial"}, entry{0, 240, "5 partial"})
+}
+
+// A provider prices the last turn only some time after it.
+func TestAPriceSettlesAfterTheTurn(t *testing.T) {
+	early := &cost{Micros: 5, Partial: true}
+	for _, test := range []struct {
+		name   string
+		ended  time.Duration
+		last   *cost
+		helped int64
+		price  agents.Cost
+		want   cost
+	}{
+		{"all tokens", time.Minute, nil, 0, agents.Cost{Micros: 9, Tokens: 100}, cost{Micros: 9}},
+		{"without the last turn", time.Minute, nil, 0, agents.Cost{Micros: 5, Tokens: 60}, cost{Micros: 5, Partial: true}},
+		{"tokens unknown", time.Minute, nil, 0, agents.Cost{Micros: 5}, cost{Micros: 5}},
+		{"the price of the turn before", time.Minute, early, 0, agents.Cost{Micros: 5}, cost{Micros: 5, Partial: true}},
+		{"a new price", time.Minute, early, 0, agents.Cost{Micros: 8}, cost{Micros: 8}},
+		{"settled", 20 * time.Minute, early, 0, agents.Cost{Micros: 5, Tokens: 60}, cost{Micros: 5}},
+		{"subagents have their own price", 20 * time.Minute, nil, 30, agents.Cost{Micros: 5, Tokens: 60}, cost{Micros: 5, Partial: true}},
+	} {
+		s := runWorkspace(t)
+		connect(t, s, signedIn("codex", "private-work", "private-identity", "work@example.com"))
+		change(t, s, func(st *state) {
+			st.Runs = []run{{summary: summary{ID: "run", Agent: "codex", Status: "In review", Tokens: 100, Cost: test.last, Used: time.Now().Add(-test.ended).UTC(), Updated: time.Now().UTC()}, Binding: "private-work", Session: "private-session", Helped: agents.Tokens{Total: test.helped}}}
+		})
+		if _, err := s.refreshUsage(t.Context(), []byte(`{}`), func(context.Context, string, string, string, []string) (agents.Report, error) {
+			return agents.Report{Costs: map[string]*agents.Cost{"private-session": &test.price}}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(t, s, "run").Cost; got == nil || *got != test.want {
+			t.Error(test.name, got)
+		}
+	}
+}
+
+// A provider can answer after a turn has reported something newer.
+func TestALateReadingReplacesNoNewerLimits(t *testing.T) {
+	s := runWorkspace(t)
+	work := signedIn("codex", "private-work", "private-identity", "work@example.com")
+	connect(t, s, work)
+	if _, err := s.refreshUsage(t.Context(), []byte(`{}`), func(context.Context, string, string, string, []string) (agents.Report, error) {
+		s.reported("codex", work.Binding, agents.Limits{FiveHour: &agents.Limit{Left: 30}})
+		return agents.Report{Limits: agents.Limits{FiveHour: &agents.Limit{Left: 40}, Weekly: &agents.Limit{Left: 50}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if l := usageOf(t, s).account("work@example.com").Limits; l.FiveHour == nil || l.FiveHour.Left != 30 || l.Weekly == nil || l.Weekly.Left != 50 {
+		t.Fatal(l.FiveHour, l.Weekly)
+	}
+}
+
+// The runner of a stopped turn says at the end what it was charged for. Nothing
+// else that it still sends counts.
+func TestAStoppedTurnKeepsWhatItUsed(t *testing.T) {
+	s := twoApps(t, run{Binding: "codex account", Session: "opaque", Messages: []message{{Role: "You", Text: "Fix it"}},
+		summary: summary{ID: "run", Agent: "codex", Revision: 5, Status: "Running", Mode: "manual", Tokens: 10}})
+	ctx, cancel := context.WithCancel(t.Context())
+	job := &turn{cancel: cancel}
+	s.turns["run"] = job
+	s.jobs.Add(1)
+	s.work(ctx, storedRun(t, s), job, "Fix it", func(ctx context.Context, _ agents.Request, emit func(agents.Event)) error {
+		emit(report(true, 30, 1, -1))
+		cancel()
+		emit(agents.Event{Kind: "message", Text: "Late"})
+		emit(agents.Event{Kind: "subagent", Subagent: &agents.Subagent{ID: "late", State: "working"}})
+		emit(agents.Event{Kind: "session", Session: "another"})
+		emit(report(true, 30, 85, 300))
+		return ctx.Err()
+	})
+	r := storedRun(t, s)
+	if r.Status != "Stopped" || r.Tokens != 125 || r.Counts != nil || *r.Cost != (cost{Micros: 300, Partial: true}) || r.Used.IsZero() {
+		t.Fatal(r.Status, r.Tokens, r.Counts, r.Cost)
+	}
+	if len(r.Messages) != 1 || len(r.Subagents) != 0 || r.Session != "opaque" {
+		t.Fatal("went on after the stop", r.Messages, r.Subagents, r.Session)
 	}
 }
 
@@ -481,7 +673,7 @@ func TestAWindowThatEndedSaysNothing(t *testing.T) {
 		}
 	}
 	old := &limit{Left: 5, Checked: now.Add(-time.Hour)}
-	if old.renew(nil, now) != old || old.renew(&agents.Limit{Left: 5}, now).Checked != now || (*limit)(nil).renew(&agents.Limit{Left: 7}, now).Left != 7 {
+	if old.renew(nil, now) != old || old.renew(&agents.Limit{Left: 5}, now).Checked != now || (*limit)(nil).renew(&agents.Limit{Left: 7}, now).Left != 7 || old.renew(&agents.Limit{Left: 7}, now.Add(-2*time.Hour)) != old {
 		t.Fatal("a report must renew its own window alone")
 	}
 }

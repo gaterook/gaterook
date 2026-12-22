@@ -28,12 +28,13 @@ type limits struct {
 	Weekly   *limit `json:"weekly,omitempty"`
 }
 
-// renew replaces a reading. A report that leaves the window out clears nothing.
-func (l *limit) renew(reported *agents.Limit, now time.Time) *limit {
-	if reported == nil || l != nil && l.Left == reported.Left && l.Reset.Equal(reported.Reset) && now.Sub(l.Checked) < usagePause {
+// renew replaces an earlier reading. A report that leaves the window out clears
+// nothing.
+func (l *limit) renew(reported *agents.Limit, read time.Time) *limit {
+	if reported == nil || l != nil && (l.Checked.After(read) || l.Left == reported.Left && l.Reset.Equal(reported.Reset) && read.Sub(l.Checked) < usagePause) {
 		return l
 	}
-	return &limit{reported.Left, reported.Reset.UTC(), now}
+	return &limit{reported.Left, reported.Reset.UTC(), read}
 }
 
 // live drops a reading once its window has ended. Nobody knows what the next
@@ -135,15 +136,15 @@ func (s *Service) noteAccount(st *state, app agents.App) {
 	})
 }
 
-// noteLimits keeps what an account reported about its plan.
-func (s *Service) noteLimits(st *state, agent, binding string, reported agents.Limits) {
-	now := time.Now().UTC()
+// noteLimits keeps what an account reported about its plan. A slow answer can
+// come after a later one, so it counts for the moment of the question.
+func (s *Service) noteLimits(st *state, agent, binding string, reported agents.Limits, read time.Time) {
 	s.editAccounts(st, func(list []account) []account {
 		list, i := entry(list, agent, binding)
 		for j := range list {
 			a := &list[j]
 			if i == j || a.Identity != "" && a.Identity == list[i].Identity {
-				a.Limits = limits{a.Limits.FiveHour.renew(reported.FiveHour, now), a.Limits.Weekly.renew(reported.Weekly, now)}
+				a.Limits = limits{a.Limits.FiveHour.renew(reported.FiveHour, read), a.Limits.Weekly.renew(reported.Weekly, read)}
 			}
 		}
 		return list
@@ -155,7 +156,7 @@ func (s *Service) reported(agent, binding string, l agents.Limits) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if st, _, err := s.read(); err == nil && st.Connected[agent] && st.Bindings[agent] == binding {
-		s.noteLimits(st, agent, binding, l)
+		s.noteLimits(st, agent, binding, l, time.Now().UTC())
 	}
 }
 

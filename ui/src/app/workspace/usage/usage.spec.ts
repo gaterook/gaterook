@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
-import type { Account, Run } from '../model';
+import type { Account, Run, Share } from '../model';
 import { TicketsStore } from '../tickets/tickets-store';
 import { RunUsage } from './run-usage';
 import { UsageDialog } from './usage-dialog';
@@ -16,8 +16,10 @@ import {
   priceOf,
   readingOf,
   resetOf,
+  sharesOf,
   since,
   totalOf,
+  usedSince,
   windowsOf,
 } from './usage';
 
@@ -92,7 +94,38 @@ describe('Usage numbers', () => {
     expect(sum(run('d'))).toMatchObject({ priced: 0, tokens: undefined, cost: undefined });
     // The price of one run can leave out some of its tokens.
     const part = run('a', { tokens: 9, cost: { micros: 0, partial: true } });
-    expect(sum(part).cost).toEqual({ micros: 0, estimated: false, partial: true });
+    expect(sum(part)).toMatchObject({
+      priced: 0,
+      cost: { micros: 0, estimated: false, partial: true },
+    });
+    // A run is priced once every account in it has a full price.
+    const share = { agent: 'codex', model: 'gpt', tokens: 9, updated: ago(1) };
+    const shares = [share, { ...share, account: 'second', cost: { micros: 5 } }];
+    expect(sum(run('a', { shares }), run('b', { tokens: 1, cost: { micros: 2 } }))).toMatchObject({
+      ...{ runs: 2, priced: 1, tokens: 19 },
+      cost: { micros: 7, partial: true },
+    });
+  });
+  it('belong to the days on which the tokens were used', () => {
+    const updated = ago(2 * 1440);
+    const counts = { input: 90, output: 10, cacheReads: 0 };
+    const today = { tokens: 7, updated: ago(3) };
+    const long: Share = {
+      ...{ agent: 'codex', model: 'gpt', tokens: 100, counts, cost: { micros: 900 } },
+      updated: today.updated,
+      since: [{ tokens: 40, counts, cost: { micros: 300 }, updated }, today],
+    };
+    const from = (days: number, share = long) => usedSince(share, since(days, NOW));
+    // Nobody knows yet what today cost, so the price of all days must not stand in for it.
+    expect(from(1)).toMatchObject({ ...today, counts: undefined, cost: undefined });
+    expect(from(3)).toMatchObject({ tokens: 40, cost: { micros: 300 }, updated: today.updated });
+    // The days before the last week are no part of it either.
+    expect(from(7)).toMatchObject({ tokens: 40, cost: { micros: 300 } });
+    const short = { ...long, since: undefined, updated };
+    expect([1, 3].map((days) => from(days, short))).toEqual([undefined, short]);
+    // A run that was only edited or merged since has used nothing since.
+    const [edited] = sharesOf(run('a', { tokens: 5, used: updated, updated: ago(1) }));
+    expect(edited.updated).toBe(updated);
   });
   it('tell two accounts with one name apart', () => {
     const twin = { ...work, id: 'codex-second', limits: {} };
@@ -228,6 +261,34 @@ describe('Usage page', () => {
     expect(host.querySelector<HTMLSelectElement>('#usage-account')!.value).toBe('');
     expect(texts('.studio-usage-row')).toHaveLength(3);
   });
+  it('counts a long run with the chosen days alone, and an edit is no usage', () => {
+    const since = [
+      { tokens: 700, cost: { micros: 700_000 }, updated: ago(4 * 1440) },
+      { tokens: 200, cost: { micros: 150_000, partial: true }, updated: ago(3) },
+    ];
+    const { fixture, host, texts } = show({
+      runs: [
+        run('long', { tokens: 5000, cost: { micros: 9_000_000 }, used: ago(3), since }),
+        run('edited', { tokens: 40, used: ago(2 * 1440) }),
+      ],
+      byRun: true,
+    });
+    const rows = () => texts('.studio-usage-row').map((text) => text.replace(/.*—/, ''));
+    expect(texts('.gw-stat')).toEqual([
+      'Cost · USD $0.70 Reported by agent',
+      'Total tokens 740 Split not reported',
+      'Runs 2 1 of 2 priced',
+    ]);
+    expect(rows()).toEqual([' 700 tokens $0.70', '']);
+    pick(host, 'usage-days', '1');
+    fixture.detectChanges();
+    expect(texts('.gw-stat')).toEqual([
+      'Cost · USD $0.15 Reported by agent',
+      'Total tokens 200 Split not reported',
+      'Runs 1 0 of 1 priced',
+    ]);
+    expect(rows()).toEqual([' 200 tokens $0.15 Partial']);
+  });
   it('hides the name of a ticket that the person may no longer see', () => {
     allows.mockImplementation((ticket) => !ticket);
     const { host, texts } = show({ byRun: true });
@@ -263,7 +324,7 @@ describe('Usage page', () => {
     const { fixture, host, texts } = show({ runs: [shared, run('own', { tokens: 5 })] });
     expect(texts('.gw-stat').slice(1)).toEqual([
       'Total tokens 165 Split not reported',
-      'Runs 2 1 of 2 priced',
+      'Runs 2 0 of 2 priced',
     ]);
     expect(texts('.studio-usage-row')).toEqual([
       expect.stringMatching(/^Claude DesktopSam · 1 run .* 60 tokens ≈\$0\.50$/),
@@ -329,6 +390,11 @@ describe('Run usage', () => {
     expect(five.classList.contains('gw-fg-brand')).toBe(false);
     expect(weekly.classList.contains('gw-fg-danger')).toBe(true);
     expect(weekly.querySelectorAll('circle')[1].getAttribute('stroke-dasharray')).toBe('9 100');
+    const early = { ...measured, cost: { micros: 380_000, estimated: true, partial: true } };
+    fixture.componentRef.setInput('run', early);
+    fixture.detectChanges();
+    expect(text(button)).toMatch(/ ≈\$0\.38$/);
+    expect(button.title).toMatch(/ tokens · ≈\$0\.38 \(partial\)$/);
     fixture.componentRef.setInput('run', run('r'));
     fixture.componentRef.setInput('limits', {});
     fixture.detectChanges();

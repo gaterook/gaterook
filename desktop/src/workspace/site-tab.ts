@@ -41,19 +41,33 @@ export const originOf = (url: string): string => {
   return parsed && ['http:', 'https:'].includes(parsed.protocol) ? parsed.origin : '';
 };
 
+const SECRET = /token|secret|pass|code|key(?!word)|auth(?!ors?\b)|\bsig\b|signature|session|jwt|otp/i;
+/** The ids that databases give to their records. They are long, and an agent needs them to find its way. */
+const RECORD = /^(?:[\da-f]{24}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i;
+/** A very long number, or a long part made mostly of letters mixed with digits. A title in an address is neither. */
+function random(part: string): boolean {
+  let text = part;
+  try {
+    text = decodeURIComponent(part);
+  } catch {
+    // It is no text, so it is judged as it stands.
+  }
+  if (RECORD.test(text)) return false;
+  const mixed = text.split(/[^\p{L}\p{N}]+/u).filter((word) => /\d/.test(word) && /\p{L}/u.test(word));
+  return /\d{20}/.test(text) || (text.length > 19 && mixed.join('').length * 3 > text.length * 2);
+}
 /**
- * An address for the agent. A query or a fragment can carry the key to a session, so a value that looks like one
- * stays out.
+ * An address for the agent. It can carry the key to a session or to an account, so what looks like one stays out.
  */
 export function shown(address: string): string {
-  const url = URL.parse(address);
+  const url = URL.parse(address.slice(0, 4000));
   if (!url) return '';
-  const rest = (url.search + url.hash).replace(/([^?#&=]*)=([^&#]*)/g, (pair, name: string, value: string) =>
-    value.length > 24 || (value.length > 6 && /token|secret|pass|code|key|auth|sig|session|jwt/i.test(name))
-      ? name + '=…'
-      : pair,
-  );
-  return (url.origin + url.pathname + rest).slice(0, 2000);
+  const rest = (url.pathname + url.search + url.hash)
+    .replace(/([^/?#&=]*)=([^&#]*)/g, (pair, name: string, value: string) =>
+      value.length > 24 || (value.length > 3 && SECRET.test(name)) ? name + '=…' : pair,
+    )
+    .replace(/[^/?#&=]+/g, (part) => (random(part) ? '…' : part));
+  return (url.origin + rest).slice(0, 2000);
 }
 
 /** Paints over parts of a picture of four bytes a pixel. A box is in pixels and can end outside. */

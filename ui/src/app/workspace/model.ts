@@ -73,17 +73,22 @@ export interface Account {
   connected?: boolean;
   limits: { fiveHour?: PlanLimit; weekly?: PlanLimit };
 }
-/** What one account used in a run. */
-export interface Share {
-  agent: string;
-  /** The id of the account. */
-  account?: string;
-  model: string;
+/** What was used up to its last report. */
+export interface Used {
   tokens: number;
   /** The split of `tokens`. Input includes cache reads and writes. */
   counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
   cost?: Cost;
   updated: string;
+}
+/** What one account used in a run. */
+export interface Share extends Used {
+  agent: string;
+  /** The id of the account. */
+  account?: string;
+  model: string;
+  /** What it used from each of the last days on, once there were several. The longest time comes first. */
+  since?: Used[];
 }
 export interface Run extends Choice, Share {
   appAccessRequested?: boolean;
@@ -97,6 +102,8 @@ export interface Run extends Choice, Share {
   shares?: Share[];
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
+  /** When the agent last reported its usage. Other changes of the run move only `updated`. */
+  used?: string;
   /** The last context reading that the agent reported for this model. */
   usage?: { contextLeft: number; contextSize: number };
   /** The app, account or model that goes on has reported nothing yet. */

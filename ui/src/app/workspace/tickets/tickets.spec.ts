@@ -67,9 +67,14 @@ describe('Workspace task filters', () => {
       taskUsage({
         ...run,
         usage: { contextLeft: 20000, contextSize: 200000 },
-        cost: { micros: 790_000, estimated: true },
+        cost: { micros: 790_000, estimated: true, partial: true },
       }),
-    ).toMatchObject({ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' });
+    ).toMatchObject({
+      ...{ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' },
+      label: expect.stringMatching(
+        /^20,000 of 200,000 tokens left · .* tokens used · ≈\$0\.79 \(partial\)$/,
+      ),
+    });
     expect(taskUsage({ ...run, tokens: 0 })).toBeNull();
   });
   it('groups a ticket only once and separates unplanned projects from the backlog', () => {

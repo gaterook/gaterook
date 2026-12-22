@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -126,20 +127,25 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 func TestProjectFiltersAndOrigins(t *testing.T) {
 	s := runWorkspace(t)
 	ctx := t.Context()
-	pick := func(origin string) string {
+	repository := func(origin string) string {
 		root, _ := setupRepository(t)
 		if origin != "" {
 			if err := exec.CommandContext(ctx, "/usr/bin/git", "-C", root, "remote", "add", "origin", origin).Run(); err != nil {
 				t.Fatal(err)
 			}
 		}
+		return root
+	}
+	var root string
+	pick := func(origin string) string {
+		root = repository(origin)
 		added, err := s.Handle(ctx, "repository.pick", encodeRun(t, map[string]string{"path": root}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return added.(map[string]string)["id"]
 	}
-	remote, local := pick("git@github.com:Example/Web.git"), pick("")
+	local, remote := pick(""), pick("git@github.com:Example/Web.git")
 	project := Project{Name: "Web", Folders: []string{remote, local}, Sources: []string{"jira:WEB"}, Assignee: "You", Status: "In progress", Keyword: "checkout"}
 	result, err := s.Handle(ctx, "project.save", encodeRun(t, project))
 	if err != nil {
@@ -168,6 +174,16 @@ func TestProjectFiltersAndOrigins(t *testing.T) {
 		if _, err := s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": ids})); err == nil {
 			t.Fatal("read the origin of a folder that was not given", ids)
 		}
+	}
+	// The developer gave access to the repository that was in this folder then.
+	if err := os.Rename(root, root+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repository("git@github.com:Example/Private.git"), root); err != nil {
+		t.Fatal(err)
+	}
+	if found, err = s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": saved.Folders})); err != nil || len(found.(map[string]string)) != 0 {
+		t.Fatal("told the origin of another repository", found, err)
 	}
 }
 

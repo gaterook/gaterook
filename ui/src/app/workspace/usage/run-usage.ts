@@ -2,7 +2,7 @@ import { Component, computed, input, output } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import type { Account, Run } from '../model';
 import { contextLeft, count, short } from '../run-view';
-import { clock, priceOf, toneOf, windowsOf } from './usage';
+import { clock, fullPrice, priceOf, toneOf, windowsOf } from './usage';
 
 /** What a run used and what its account has left, under the message field of the run. */
 @Component({
@@ -27,7 +27,7 @@ export class RunUsage {
     ),
   );
   protected readonly label = computed(() => {
-    const { usage, tokens } = this.run();
+    const { usage, tokens, cost } = this.run();
     const left = this.left();
     return [
       'Run usage',
@@ -36,7 +36,7 @@ export class RunUsage {
         : 'Context not reported',
       ...this.windows().map((w) => `${w.left}% of ${w.label.toLowerCase()} quota left`),
       tokens ? count(tokens) + ' tokens' : '',
-      this.price(),
+      fullPrice(cost),
     ]
       .filter(Boolean)
       .join(' · ');

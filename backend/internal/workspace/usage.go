@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -39,27 +40,33 @@ type reading struct {
 	Usage *usage `json:"usage,omitempty"`
 }
 
-// part is what a run used in one session, before another app or account took
-// over. The binding and the session stay in this encrypted record.
-type part struct {
-	Agent, Binding, Session, Model string
-	Tokens                         int64
-	Counts                         *counts
-	Cost                           *cost
-	// The tokens of its subagents, which a price can leave out.
-	Helped          int64
-	Updated, Priced time.Time
-}
-
-// share is what one account used in a run, over all of its sessions there.
-type share struct {
-	Agent   string    `json:"agent"`
-	Account string    `json:"account,omitempty"`
-	Model   string    `json:"model"`
+// amount is what was used, and when that was last reported.
+type amount struct {
 	Tokens  int64     `json:"tokens"`
 	Counts  *counts   `json:"counts,omitempty"`
 	Cost    *cost     `json:"cost,omitempty"`
 	Updated time.Time `json:"updated"`
+}
+
+// part is what a run used in one session, before another app or account took
+// over. The binding and the session stay in this encrypted record.
+type part struct {
+	Agent, Binding, Session, Model string
+	amount
+	// What it had used by the end of each earlier day.
+	Past []amount
+	// The tokens of its subagents, which a price can leave out.
+	Helped int64
+	Priced time.Time
+}
+
+// share is what one account used in a run, over all of its sessions there.
+type share struct {
+	Agent   string `json:"agent"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model"`
+	amount
+	Since []amount `json:"since,omitempty"`
 }
 
 // spent is what a run used up to some moment, and the model that goes on.
@@ -71,7 +78,21 @@ type spent struct {
 	model  string
 }
 
-func (r *run) spent() spent { return spent{r.Tokens, r.Counts, r.Cost, r.Helped, r.Model} }
+func (r *run) spent() spent   { return spent{r.Tokens, r.Counts, r.Cost, r.Helped, r.Model} }
+func (a amount) spent() spent { return spent{tokens: a.Tokens, counts: a.Counts, cost: a.Cost} }
+
+// session is what the present session used. The model is the one that it last
+// reported about.
+func (r *run) session() part {
+	model, at := r.Model, r.Used
+	if r.Previous != nil {
+		model = r.Previous.Model
+	}
+	if at.IsZero() {
+		at = r.Updated
+	}
+	return part{r.Agent, r.Binding, r.Session, model, amount{r.Tokens, r.Counts, r.Cost, at}, r.Past, r.Helped.Total, r.Priced}
+}
 
 // plus adds one turn. The split and the price of the sum say when a part of it
 // has none.
@@ -100,6 +121,74 @@ func (s spent) plus(turn spent) spent {
 	return sum
 }
 
+// minus is what came on top of an earlier total. Some providers name one price
+// for the whole session. It cannot be split while the earlier total has none.
+func (s spent) minus(e spent, whole bool) spent {
+	rest := spent{tokens: max(0, s.tokens-e.tokens)}
+	if e.tokens == 0 {
+		rest.counts = s.counts
+	} else if s.counts != nil && e.counts != nil {
+		rest.counts = &counts{Input: max(0, s.counts.Input-e.counts.Input), Output: max(0, s.counts.Output-e.counts.Output), CacheReads: max(0, s.counts.CacheReads-e.counts.CacheReads)}
+		if s.counts.CacheWrites != nil && e.counts.CacheWrites != nil {
+			writes := max(0, *s.counts.CacheWrites-*e.counts.CacheWrites)
+			rest.counts.CacheWrites = &writes
+		}
+	}
+	if s.cost != nil && e.cost != nil {
+		more, partial := max(0, s.cost.Micros-e.cost.Micros), s.cost.Partial || e.cost.Partial
+		if more > 0 || !partial {
+			rest.cost = &cost{more, s.cost.Estimated, partial}
+		}
+	} else if e.tokens == 0 || !whole {
+		rest.cost = s.cost
+	}
+	return rest
+}
+
+// day is the start of the day that a moment belongs to on this computer.
+func day(t time.Time) time.Time {
+	year, month, date := t.Local().Date()
+	return time.Date(year, month, date, 0, 0, 0, 0, time.Local)
+}
+
+// since tells what the sessions used from each of the last days on, the longest
+// time first. The time of an entry is the last report of its first day. Sessions
+// that worked on a single day need no such list.
+func since(sessions []part) []amount {
+	last := map[time.Time]time.Time{}
+	for _, p := range sessions {
+		for _, a := range append(slices.Clone(p.Past), p.amount) {
+			if at := day(a.Updated); a.Updated.After(last[at]) {
+				last[at] = a.Updated
+			}
+		}
+	}
+	if len(last) < 2 {
+		return nil
+	}
+	var list []amount
+	for _, first := range slices.SortedFunc(maps.Keys(last), time.Time.Compare) {
+		if time.Since(first) >= shownAge {
+			continue
+		}
+		var used spent
+		for _, p := range sessions {
+			if p.Updated.Before(first) {
+				continue
+			}
+			var before amount
+			for _, a := range p.Past {
+				if a.Updated.Before(first) {
+					before = a
+				}
+			}
+			used = used.plus(p.spent().minus(before.spent(), !p.Priced.IsZero()))
+		}
+		list = append(list, amount{used.tokens, used.counts, used.cost, last[first]})
+	}
+	return list
+}
+
 // use applies a report of the agent. The reports of one turn replace each other
 // on top of what the run used before it, so a repeated one is never counted
 // twice. Any other report covers the whole conversation.
@@ -107,6 +196,15 @@ func (r *run) use(ev agents.Event, before spent) {
 	if !ev.Sensible() {
 		return
 	}
+	now := time.Now().UTC()
+	if past := r.session(); (r.Tokens > 0 || r.Cost != nil) && past.Updated.Before(day(now)) {
+		r.Past = append(r.Past, past.amount)
+		// One older total is enough to tell what the shown days began with.
+		for len(r.Past) > 1 && now.Sub(day(r.Past[1].Updated)) >= shownAge {
+			r.Past = r.Past[1:]
+		}
+	}
+	r.Used = now
 	context := &r.Usage
 	if r.Model == before.model {
 		r.Previous = nil
@@ -167,17 +265,33 @@ func (r *run) choose(model string) {
 	}
 }
 
+// correct takes back what earlier builds of version 3 stored: how full the
+// context was, for the apps that never say what they used.
+func (r *run) correct() bool {
+	n := len(r.Parts)
+	r.Parts = slices.DeleteFunc(r.Parts, func(p part) bool { return !agents.ReportsUsage(p.Agent) && p.Tokens > 0 && p.Cost == nil })
+	wrong := len(r.Parts) < n
+	for i := range r.Parts {
+		if p := &r.Parts[i]; !agents.ReportsUsage(p.Agent) && p.Tokens > 0 {
+			p.Tokens, p.Counts, wrong = 0, nil, true
+		}
+	}
+	if !agents.ReportsUsage(r.Agent) && r.Tokens > 0 {
+		r.Tokens, r.Counts, wrong = 0, nil, true
+	}
+	if r.Used.IsZero() && (r.Tokens > 0 || r.Cost != nil) {
+		r.Used, wrong = r.Updated, true
+	}
+	return wrong
+}
+
 // leave closes the present session. What it used stays counted for its account.
 func (r *run) leave() {
-	model := r.Model
-	if r.Previous != nil {
-		model = r.Previous.Model
-	}
 	if r.Tokens > 0 || r.Cost != nil {
-		r.Parts = append(r.Parts, part{r.Agent, r.Binding, r.Session, model, r.Tokens, r.Counts, r.Cost, r.Helped.Total, r.Updated, r.Priced})
+		r.Parts = append(r.Parts, r.session())
 	}
-	r.Session, r.Tokens, r.Counts, r.Cost, r.Usage, r.Previous = "", 0, nil, nil, nil, nil
-	r.Helped, r.Priced = agents.Tokens{}, time.Time{}
+	r.Session, r.Tokens, r.Counts, r.Cost, r.Usage, r.Previous, r.Past = "", 0, nil, nil, nil, nil, nil
+	r.Helped, r.Used, r.Priced = agents.Tokens{}, time.Time{}, time.Time{}
 }
 
 // shares splits what a run used once more than one account may have worked in
@@ -190,15 +304,19 @@ func (r *run) shares(accounts map[string]string) []share {
 	all.Parts = slices.Clone(r.Parts)
 	all.leave()
 	var list []share
+	var sessions [][]part
 	for _, p := range all.Parts {
 		account := accounts[p.Binding]
 		i := slices.IndexFunc(list, func(s share) bool { return s.Agent == p.Agent && s.Account == account })
 		if i < 0 {
-			list, i = append(list, share{Agent: p.Agent, Account: account}), len(list)
+			list, sessions, i = append(list, share{Agent: p.Agent, Account: account}), append(sessions, nil), len(list)
 		}
-		s := &list[i]
-		sum := spent{tokens: s.Tokens, counts: s.Counts, cost: s.Cost}.plus(spent{tokens: p.Tokens, counts: p.Counts, cost: p.Cost})
-		s.Tokens, s.Counts, s.Cost, s.Model, s.Updated = sum.tokens, sum.counts, sum.cost, p.Model, p.Updated
+		sum := list[i].spent().plus(p.spent())
+		list[i].amount, list[i].Model = amount{sum.tokens, sum.counts, sum.cost, p.Updated}, p.Model
+		sessions[i] = append(sessions[i], p)
+	}
+	for i := range list {
+		list[i].Since = since(sessions[i])
 	}
 	return list
 }
@@ -210,7 +328,7 @@ const (
 	// A provider can take some time to price a conversation.
 	settled = 10 * time.Minute
 	// The usage page looks back a week. Later prices change nothing on it.
-	priceAge  = 8 * 24 * time.Hour
+	shownAge  = 8 * 24 * time.Hour
 	maxPriced = 20
 )
 
@@ -276,7 +394,7 @@ func (st *state) bills(binding string, turns map[string]*turn) []bill {
 	for i := range st.Runs {
 		r := &st.Runs[i]
 		if r.Binding == binding && turns[r.ID] == nil {
-			list = append(list, bill{r.Session, r.Tokens, r.Helped.Total, r.Updated, &r.Cost, &r.Priced})
+			list = append(list, bill{r.Session, r.Tokens, r.Helped.Total, r.session().Updated, &r.Cost, &r.Priced})
 		}
 		for j := range r.Parts {
 			if p := &r.Parts[j]; p.Binding == binding {
@@ -292,7 +410,7 @@ func (st *state) bills(binding string, turns map[string]*turn) []bill {
 func (st *state) unpriced(binding string, turns map[string]*turn, now time.Time) []bill {
 	list := slices.DeleteFunc(st.bills(binding, turns), func(b bill) bool {
 		given := *b.cost != nil && !(*b.cost).Partial && b.priced.IsZero()
-		return b.session == "" || b.tokens == 0 || given || now.Sub(b.updated) >= priceAge || !b.priced.Before(b.updated.Add(settled))
+		return b.session == "" || b.tokens == 0 || given || now.Sub(b.updated) >= shownAge || !b.priced.Before(b.updated.Add(settled))
 	})
 	slices.SortFunc(list, func(a, b bill) int { return b.updated.Compare(a.updated) })
 	return list[:min(len(list), maxPriced)]
@@ -311,7 +429,7 @@ func (s *Service) readUsage(ctx context.Context, app, binding string, sessions [
 	if err != nil || !st.Connected[app] || st.Bindings[app] != binding {
 		return
 	}
-	s.noteLimits(st, app, binding, report.Limits)
+	s.noteLimits(st, app, binding, report.Limits, began.UTC())
 	dirty := false
 	for _, b := range st.bills(binding, s.turns) {
 		price, asked := report.Costs[b.session]
@@ -322,9 +440,12 @@ func (s *Service) readUsage(ctx context.Context, app, binding string, sessions [
 		// message that is being written can still be sent.
 		*b.priced = time.Now().UTC()
 		if price != nil && (agents.Event{Cost: price}).Sensible() {
-			// Subagents have sessions of their own. The price of this one may
-			// leave them out.
-			*b.cost = &cost{price.Micros, price.Estimated, b.helped > 0 && price.Tokens < b.tokens}
+			// Subagents have sessions of their own, which this price may leave out.
+			// It can also be from before the last turn, for as long as it settles.
+			last, early := *b.cost, began.Before(b.updated.Add(settled))
+			partial := price.Tokens < b.tokens && (b.helped > 0 || early && price.Tokens > 0) ||
+				early && last != nil && last.Partial && last.Micros == price.Micros
+			*b.cost = &cost{price.Micros, price.Estimated, partial}
 		}
 		dirty = true
 	}

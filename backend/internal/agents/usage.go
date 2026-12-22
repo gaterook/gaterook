@@ -157,32 +157,38 @@ func claudeLimits(raw json.RawMessage) Limits {
 	return Limits{read(p.Limits.FiveHour), read(p.Limits.SevenDay)}
 }
 
-// claudeRate reads the report that comes with an answer. It covers one window
-// and gives its share from 0 to 1.
+// claudeRate reads the report that comes with an answer. It gives the share of
+// each window from 0 to 1. A warning can name its own window alone.
 func claudeRate(raw json.RawMessage) Limits {
-	var p struct {
-		Status, RateLimitType string
-		Utilization           *float64
-		ResetsAt              *int64
+	type window struct {
+		Utilization *float64
+		ResetsAt    *int64
 	}
-	var limits Limits
+	var p struct {
+		window
+		Status, RateLimitType string
+		UnifiedWindows        struct {
+			FiveHour *window `json:"five_hour"`
+			SevenDay *window `json:"seven_day"`
+		}
+	}
 	if json.Unmarshal(raw, &p) != nil {
-		return limits
+		return Limits{}
 	}
 	if p.Utilization == nil && p.Status == "rejected" {
 		all := 1.0
 		p.Utilization = &all
 	}
-	if p.Utilization == nil {
-		return limits
+	read := func(name string, w *window) *Limit {
+		if w == nil || w.Utilization == nil {
+			w = &p.window
+			if p.RateLimitType != name || w.Utilization == nil {
+				return nil
+			}
+		}
+		return planLimit(*w.Utilization*100, fromUnix(w.ResetsAt))
 	}
-	switch p.RateLimitType {
-	case "five_hour":
-		limits.FiveHour = planLimit(*p.Utilization*100, fromUnix(p.ResetsAt))
-	case "seven_day":
-		limits.Weekly = planLimit(*p.Utilization*100, fromUnix(p.ResetsAt))
-	}
-	return limits
+	return Limits{read("five_hour", p.UnifiedWindows.FiveHour), read("seven_day", p.UnifiedWindows.SevenDay)}
 }
 
 // identity names the provider's account wherever it is signed in. A binding
@@ -195,18 +201,19 @@ func identity(agent, account string) string {
 // Report is what a provider says about an account outside a turn.
 type Report struct {
 	Limits Limits
-	// Costs has an entry for every conversation that was asked about, by its
-	// session. Nil means that the provider has no price for it.
+	// Costs has an entry for every conversation that the provider answered about,
+	// by its session. Nil means that it has no price.
 	Costs map[string]*Cost
 }
 
-// ReportsUsage tells which apps can be asked for the limits of an account.
+// ReportsUsage tells which apps say what a conversation used and what a plan
+// still allows. The others tell how full the context is.
 func ReportsUsage(id string) bool { return id == "codex" || id == claudeID }
 
 // ReadUsage asks for the plan limits of a signed-in account and for the price
 // of its earlier conversations. It starts no conversation and never signs in.
-// The answer counts only when the account of the binding is signed in before
-// and after it.
+// An answer counts only when the account of the binding is signed in before and
+// after it. A provider that takes too long leaves the rest for the next time.
 func ReadUsage(ctx context.Context, id, profile, binding string, sessions []string) (Report, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -245,9 +252,11 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 	r := Report{Costs: map[string]*Cost{}}
 	var plan struct{ RateLimits json.RawMessage }
 	// An account without a plan still has priced conversations.
-	if s.call("account/rateLimits/read", fields{"excludeResetCreditDetails": true}, &plan) == nil {
-		r.Limits = codexLimits(plan.RateLimits)
+	s.call("account/rateLimits/read", fields{"excludeResetCreditDetails": true}, &plan)
+	if err := same(); err != nil {
+		return Report{}, err
 	}
+	r.Limits = codexLimits(plan.RateLimits)
 	for _, session := range sessions {
 		thread := session[strings.LastIndexByte(session, ':')+1:]
 		if !uuid.MatchString(thread) {
@@ -261,25 +270,25 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 			}
 		}
 		if s.call("account/usage/read", fields{"threadId": thread}, &answer) != nil {
-			break
+			continue
 		}
-		r.Costs[session] = nil
+		var price *Cost
 		if u := answer.ThreadUsage; u != nil && u.ThreadID == thread {
 			micros, estimated := u.NativeUsageUsdMicros, false
 			if micros == nil {
 				micros, estimated = u.EstimatedUsageUsdMicros, true
 			}
 			if micros != nil && *micros >= 0 && *micros <= maxDollars*1e6 {
-				cost := &Cost{Micros: *micros, Estimated: estimated}
+				price = &Cost{Micros: *micros, Estimated: estimated}
 				for _, group := range u.Groups {
-					cost.Tokens += group.TotalTokens
+					price.Tokens += group.TotalTokens
 				}
-				r.Costs[session] = cost
 			}
 		}
-	}
-	if err := same(); err != nil {
-		return Report{}, err
+		if same() != nil {
+			break
+		}
+		r.Costs[session] = price
 	}
 	return r, nil
 }

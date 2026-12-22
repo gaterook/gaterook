@@ -115,10 +115,13 @@ func (s *Service) Recover() error {
 		r := &st.Runs[i]
 		// Version 3 began with one number for each app that a run had left.
 		for _, agent := range slices.Sorted(maps.Keys(r.Earlier)) {
-			r.Parts = append(r.Parts, part{Agent: agent, Tokens: r.Earlier[agent], Updated: r.Updated})
+			r.Parts = append(r.Parts, part{Agent: agent, amount: amount{Tokens: r.Earlier[agent], Updated: r.Updated}})
 			dirty = true
 		}
 		r.Earlier = nil
+		if r.correct() {
+			dirty = true
+		}
 		if r.Status == "Running" || r.Status == "Needs you" {
 			r.Status = "Interrupted"
 			r.Questions = nil
@@ -167,6 +170,9 @@ type runView struct {
 	Account     string  `json:"account,omitempty"`
 	NextAccount string  `json:"nextAccount,omitempty"`
 	Shares      []share `json:"shares,omitempty"`
+	// Since tells what was used from each of the last days on, once there are
+	// several. The shares say it for themselves.
+	Since []amount `json:"since,omitempty"`
 	// Unmeasured is true until the choice that goes on has reported its usage.
 	Unmeasured         bool      `json:"unmeasured,omitempty"`
 	Messages           int       `json:"messages"`
@@ -185,9 +191,11 @@ func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string
 	if len(v.Shares) > 0 {
 		var all spent
 		for _, s := range v.Shares {
-			all = all.plus(spent{tokens: s.Tokens, counts: s.Counts, cost: s.Cost})
+			all = all.plus(s.spent())
 		}
 		v.Tokens, v.Counts, v.Cost = all.tokens, all.counts, all.cost
+	} else if len(r.Past) > 0 {
+		v.Since = since([]part{r.session()})
 	}
 	if r.Next != nil {
 		// The context that is left belongs to the app that goes.

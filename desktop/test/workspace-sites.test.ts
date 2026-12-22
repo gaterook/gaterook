@@ -339,6 +339,30 @@ test('an address for the agent leaves out what could open a session', () => {
   assert.equal(shown(A + '/x?q=' + 'a'.repeat(25)), A + '/x?q=…');
   assert.equal(shown('http://user:word@localhost:4200/'), A + '/');
   assert.equal(shown('nonsense'), '');
+  const [hex, web, jwt] = ['9f8e7d6c5b4a39281706f5e4d3c2b1a0', 'q3-Zk_9aLw1Tn4-Vb7xR2', 'eyJhbGciOiJIUzI1NiJ9'];
+  for (const [address, wanted] of [
+    [`/reset/${hex}/confirm`, '/reset/…/confirm'],
+    [`/invite/${web}`, '/invite/…'],
+    [`/#${jwt}.${jwt}.abc`, '/#…'],
+    [`/?${jwt}==`, '/?…=='],
+    [`/#/join/${hex}?otp=123456`, '/#/join/…?otp=…'],
+    ['/?code=123456&t=12345678901234567890', '/?code=…&t=…'],
+    [`/?to=${encodeURIComponent('/reset/' + hex)}`, '/?to=…'],
+  ])
+    assert.equal(shown(A + address), A + wanted);
+  // Everything that tells the agent where it is stays readable.
+  for (const address of [
+    '/blog/how-to-write-a-good-commit-message-in-2026',
+    '/orders/a09948e4-4709-4f83-8810-77aedb25fa18/edit?author=ada&keyword=blue+shoes',
+    '/orders/507f1f77bcf86cd799439011#/lines/12',
+    '/catalog/' + encodeURIComponent('красные-кроссовки-42'),
+    '/tasks/1f3b9c2e-fix-the-login-form?design=compact&state=open',
+    '/phones/iphone15promax-256gb-blue-titanium',
+  ])
+    assert.equal(shown(A + address), A + address);
+  assert.equal(shown(A + '/%ff/' + hex), A + '/%ff/…');
+  // A page can give itself an address of two million characters.
+  assert.equal(shown(A + '/#' + 'a'.repeat(2e6)).length, 2000);
 });
 
 test('hidden parts of a picture are painted over, also at its edges', () => {
