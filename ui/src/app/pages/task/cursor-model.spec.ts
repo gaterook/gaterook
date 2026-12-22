@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cursorFastVariant, cursorModelEffort, cursorModelFast, cursorModelLabel, cursorSpeeds, savedEffort, savedEffortKey,
+  cursorFastVariant, cursorModelEffort, cursorModelFast, cursorModelLabel, cursorSpeeds,
 } from './cursor-model';
 
 describe('Cursor model display', () => {
@@ -75,30 +75,6 @@ describe('Cursor Fast mode', () => {
 });
 
 describe('Cursor variants of one model', () => {
-  it('keeps one saved effort for both speeds, whatever level and parameter order the variant has', () => {
-    const key = 'grok-4.7[context=256k,thinking=true]';
-    for (const id of [
-      'grok-4.7[context=256k,reasoning_effort=high,thinking=true]',
-      'grok-4.7[thinking=true,fast=true,reasoning_effort=low,context=256k]',
-      'grok-4.7[thinking=true,context=256k]',
-    ]) expect(savedEffortKey('cursor', id)).toBe(key);
-    expect(savedEffortKey('cursor', 'grok-4.7[context=1m,thinking=true]')).not.toBe(key);
-    expect(savedEffortKey('cursor', 'composer-3[]')).toBe('composer-3');
-    expect(savedEffortKey('cursor', 'composer-3[fast=true]')).toBe('composer-3');
-    expect(savedEffortKey('cursor', 'composer-3-fast')).toBe('composer-3-fast');
-    expect(savedEffortKey('codex', 'gpt[fast=true]')).toBe('gpt[fast=true]');
-    expect(savedEffortKey('cursor', '')).toBe('');
-  });
-
-  it('restores a saved effort only while the provider offers it for the model', () => {
-    const saved = { 'grok-4.7[context=256k]': 'high', '': 'low', opus: 'max' };
-    expect(savedEffort(saved, 'cursor', 'grok-4.7[fast=true,context=256k,reasoning_effort=low]', ['low', 'high'])).toBe('high');
-    expect(savedEffort(saved, 'cursor', 'grok-4.7[context=256k]', ['low'])).toBe('');
-    expect(savedEffort(saved, 'claude-code', '', ['low'])).toBe('low');
-    expect(savedEffort(saved, 'claude-code', 'constructor', ['low'])).toBe('');
-    expect(savedEffort(undefined, 'claude-code', 'opus', ['max'])).toBe('');
-  });
-
   it('pairs the speeds of a model and leaves single variants alone', () => {
     const standard = { id: 'grok-4.7[context=256k,reasoning_effort=high]', label: 'Grok' };
     const fast = { id: 'grok-4.7[fast=true,reasoning_effort=high,context=256k]', label: 'Grok' };

@@ -23,8 +23,8 @@ import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
 import { GwToasts, Toasts } from '../kit/toast';
-import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
-import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
+import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
+import { GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
@@ -41,7 +41,7 @@ import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
-import { RunRepos, placement, repositoriesOf } from './run-repos';
+import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
@@ -97,6 +97,7 @@ const titles: Readonly<Record<string, string>> = {
   usage: 'Usage & limits',
 };
 const NO_EFFORTS: readonly string[] = [];
+const NO_FOLDERS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
@@ -151,6 +152,12 @@ const permissions = [
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
 const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));
+
+/** The repositories of an unsent run, as the person set them for a project. */
+interface Setup {
+  readonly project: string;
+  readonly rows: readonly Selection[];
+}
 
 @Component({
   selector: 'gw-root',
@@ -299,7 +306,9 @@ export class Workspace {
   editing?: { readonly project?: Project };
   selections: Selection[] = [];
   /** The repositories that the person set for an unsent run, until it starts. */
-  private readonly setups = new Map<string, { readonly project: string; readonly rows: readonly Selection[] }>();
+  private readonly setups = new Map<string, Setup>();
+  /** Where the unsent chat worked before it took a task. */
+  private before: { readonly project: string; readonly picked: boolean; readonly setup?: Setup } = { project: '', picked: false };
   /** Reading the branches of the selected project. */
   branches?: Promise<void>;
   queueID = '';
@@ -917,8 +926,12 @@ export class Workspace {
     if (!a.ready && a.runner) return a.desktop || a.id === 'codex' ? 'Check account' : 'Check app';
     return 'Detected';
   }
+  /** A connected app that needs its account again. That comes first, and Disconnect stays beside it. */
+  lapsed(a: Agent) {
+    return !!this.state?.connected[a.id] && (!!a.reconnect || a.canSignIn);
+  }
   primaryAction(a: Agent) {
-    if (this.state?.connected[a.id] && !a.reconnect) return 'disconnect';
+    if (this.state?.connected[a.id] && !this.lapsed(a)) return 'disconnect';
     return a.installed && (a.ready || a.canSignIn) ? 'connect' : 'locate';
   }
   actionLabel(a: Agent) {
@@ -1019,14 +1032,17 @@ export class Workspace {
     const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
     return agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
   };
-  chooseModel(app: Agent, model: string, effort: string) {
+  chooseModel(app: Agent, model: string) {
     if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
     const same = (id || app.defaultModel) === (this.offeredModel(app, this.draft.model) || app.defaultModel);
+    // The level goes along. A model without it runs at its default, until one that has it.
+    const saved = this.state?.savedEfforts?.[app.id] ?? '';
+    const kept = this.effort || (this.effortsOf(app, this.draft.model).includes(saved) ? '' : saved);
     this.settle(app, {
       model: id,
-      effort: this.effortsOf(app, id).includes(effort) ? effort : '',
+      effort: this.effortsOf(app, id).includes(kept) ? kept : '',
       // The modes stay with the model they were chosen for.
       ...(same ? {} : { fast: false, ultra: false }),
     });
@@ -1082,10 +1098,7 @@ export class Workspace {
     const change = this.changes.then(async () => {
       await this.attempt(async () => {
         const revision = this.state?.runs.find((r) => r.id === id)?.revision;
-        const saved = await request<Run>('run.configure', { id, revision, ...settings });
-        if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === id ? saved : r));
-        // A snapshot that was asked for before this does not know it yet.
-        this.loaded = this.loads + 1;
+        this.replaceRun(await request<Run>('run.configure', { id, revision, ...settings }));
       });
       if (this.changes !== change) return;
       this.configuring = '';
@@ -1097,6 +1110,25 @@ export class Workspace {
     });
     this.changes = change;
   }
+  /** Shows what a command answered. A snapshot that was asked for before it does not know that yet. */
+  private replaceRun(saved: Run) {
+    if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === saved.id ? saved : r));
+    this.loaded = this.loads + 1;
+    this.change.markForCheck();
+  }
+  /** The run works in other repositories from its next message on. */
+  readonly saveRepos: SaveRepos = async ({ id, revision }, checkouts) => {
+    try {
+      this.replaceRun(await request<Run>('run.checkouts.set', { id, revision, checkouts }));
+    } finally {
+      // After a refusal, or without an answer, the run can be different from what is shown here.
+      void this.poll();
+    }
+  };
+  readonly showProblem = (problem: string) => {
+    this.error = problem;
+    this.change.markForCheck();
+  };
   /** The levels of every model without a list of its own. */
   commonEfforts(app: Agent) {
     return modelAge(app) < MODEL_TTL_MS ? app.efforts ?? NO_EFFORTS : NO_EFFORTS;
@@ -1113,30 +1145,34 @@ export class Workspace {
     }
     return this.commonEfforts(a);
   }
-  /** A new chat starts at the level last chosen for its model. A run keeps its own. */
+  /** A new chat starts at the level last chosen in its account. A run keeps its own. */
   get effort() {
     const a = this.pickerApp;
     if (this.draft.effort || !a || this.run) return this.draft.effort;
     return this.lastEffort(a, this.draft.model);
   }
+  /** The level last chosen in the account, while the model offers it. */
   private lastEffort(a: Agent, model: string) {
-    const saved = this.state?.savedEfforts?.[a.id];
-    return savedEffort(saved, a.id, model || a.defaultModel || '', this.effortsOf(a, model));
+    const saved = this.state?.savedEfforts?.[a.id] ?? '';
+    return this.effortsOf(a, model).includes(saved) ? saved : '';
   }
-  saveEffort(app: Agent, { key, effort }: EffortChoice) {
+  /** A level for the model in view. The account keeps it for the chats that follow, and Default forgets it. */
+  chooseEffort(app: Agent, effort: string) {
     void this.attempt(async () => {
       const state = this.state;
       if (!state) return;
       // Show the choice at once. The core's copy follows, or puts back what it kept.
-      const { [key]: _previous, ...others } = state.savedEfforts?.[app.id] ?? {};
-      const levels = effort ? { ...others, [key]: effort } : others;
-      this.state = { ...state, savedEfforts: { ...state.savedEfforts, [app.id]: levels } };
+      const { [app.id]: _previous, ...others } = state.savedEfforts ?? {};
+      this.state = { ...state, savedEfforts: effort ? { ...others, [app.id]: effort } : others };
       try {
-        await request('agent.effort', { id: app.id, model: key, effort });
+        await request('agent.effort', { id: app.id, effort });
       } finally {
         await this.reload();
       }
     });
+    // The level is one of the model in view, which the message names from now on.
+    const model = this.offeredModel(app, this.draft.model || app.defaultModel || '');
+    this.settle(app, { effort, ...(model && app.models?.includes(model) ? { model } : {}) });
   }
   /** The account that answers the next message of a run. */
   accountOf(run: Run) {
@@ -1331,6 +1367,10 @@ export class Workspace {
       return this.selectedRows.map(({ name, base, direct }) => ({ name, base, direct, branch: '' }));
     });
   }
+  /** The folders that a run in the project of this one starts with. */
+  get projectFolders() {
+    return this.state?.projects.find((p) => p.id === this.run?.project)?.folders ?? NO_FOLDERS;
+  }
   get projectName() {
     const id = this.run?.project ?? this.draft.project;
     return this.state?.projects.find((p) => p.id === id)?.name ?? this.run?.repository ?? '';
@@ -1420,6 +1460,7 @@ export class Workspace {
         await request('workspace.welcome');
       });
     }
+    if (this.path !== last.path) this.leaveTask();
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
     this.followTicket();
     if (this.page === 'task' || this.run) this.remember(this.page === 'task' ? TASK + this.id : this.id);
@@ -1518,10 +1559,32 @@ export class Workspace {
     this.branches = undefined;
     if (this.messaging) void this.loadBranches();
   }
-  /** An unsent chat begins in the first project. One with anything in it stays as it was. */
+  /** The unsent chat of the last session, never with a task. It begins in the first project. */
   private launch(saved = blank()): Draft {
-    if (saved.text || saved.ticket || saved.project) return saved;
-    return { ...saved, project: this.state?.projects[0]?.id ?? '' };
+    const { text, ticket, project } = saved;
+    const settled = project !== UNDECIDED && (!!text || (!!project && !ticket));
+    return { ...saved, ticket: '', project: settled ? project : (this.state?.projects[0]?.id ?? '') };
+  }
+  /** The unsent chat takes a task, which can change its project. */
+  private take(ticket: string, project: string) {
+    const { draft, draftID: id } = this;
+    if (!draft.ticket) this.before = { project: draft.project, picked: this.chosen.has(id), setup: this.setups.get(id) };
+    Object.assign(draft, { ticket, project });
+  }
+  /**
+   * A task belongs to the page where the person chose it. The next page gets the rest of the unsent chat as it was
+   * before that choice. A message that is already on its way keeps its task.
+   */
+  private leaveTask() {
+    const id = 'launch';
+    const draft = this.drafts.get(id);
+    if (!draft?.ticket || this.outgoing === id) return;
+    const { project, picked, setup } = this.before;
+    Object.assign(draft, { ticket: '', project });
+    if (!picked) this.chosen.delete(id);
+    if (setup) this.setups.set(id, setup);
+    else this.setups.delete(id);
+    this.save(id, draft);
   }
   /** The next message of a run goes out with the settings that the run has now. */
   private matchRun() {
@@ -2036,16 +2099,16 @@ export class Workspace {
       });
       return;
     }
-    this.draft.ticket = i.id;
-    this.draft.project = resolveProject(
+    const project = resolveProject(
       i,
       this.state?.projects ?? [],
       this.state?.folders ?? {},
       this.state?.assignments[i.id],
       this.chosen.has(this.draftID) ? this.draft.project : '',
     );
+    this.take(i.id, project);
     this.edited();
-    const next = this.draft.project === UNDECIDED ? '' : ' Press Enter to start with the task or add instructions.';
+    const next = project === UNDECIDED ? '' : ' Press Enter to start with the task or add instructions.';
     this.announcer.announce(i.key + ' selected.' + next);
     void this.loadBranches();
     this.focus();
@@ -2119,7 +2182,8 @@ export class Workspace {
   private async startOn(ticket: string, { project, rows }: NonNullable<CreatedTicket['start']>) {
     const { draftID: id, path: from } = this;
     this.choosing = false;
-    Object.assign(this.draft, { ticket, project, text: '' });
+    this.take(ticket, project);
+    this.draft.text = '';
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
     this.edited();
@@ -2148,6 +2212,10 @@ export class Workspace {
       e.preventDefault();
       this.selectIssue(matches[0]);
     }
+  }
+  /** Whether there are tasks to start with. Until the ticket systems are known, the page counts on one. */
+  get canTrack() {
+    return !this.tickets.ready() || this.tickets.bindings().length > 0;
   }
   /** The window for files can also open the one for a task, where a message can still get one. */
   get contextLink() {
@@ -2207,7 +2275,7 @@ export class Workspace {
       this.choosing = true;
       return;
     }
-    if (!r && !d.ticket && !this.choosing && this.tickets.bindings().length) {
+    if (!r && !d.ticket && !this.choosing && this.canTrack) {
       this.choosing = true;
       setTimeout(() => document.getElementById('continue')?.focus());
       return;
@@ -2381,13 +2449,13 @@ export class Workspace {
     if (this.run) return 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
     if (this.draft.ticket) return 'Start agent';
-    return this.tickets.bindings().length && !this.choosing ? 'Choose how to start' : 'Send message';
+    return this.canTrack && !this.choosing ? 'Choose how to start' : 'Send message';
   }
   get sendHint() {
     if (this.draft.project === UNDECIDED) return 'Choose a project before starting the agent.';
     if (this.starting) return 'Enter starts the agent with this task. Additional instructions are optional.';
     if (this.choosing) return 'Enter continues without a ticket. Escape returns to your draft.';
-    return this.tickets.bindings().length
+    return this.canTrack
       ? 'Enter shows ticket options. Shift+Enter adds a new line.'
       : 'Enter sends. Shift+Enter adds a new line.';
   }
@@ -2395,7 +2463,7 @@ export class Workspace {
     // An answer goes to the agent that asked, any other message to the one that is next.
     if (this.run) return 'Message ' + agentName(this.question ? this.run.agent : this.draft.agent) + '…';
     if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';
-    return this.tickets.bindings().length
+    return this.canTrack
       ? 'Ask a question, describe a task, or paste an issue link…'
       : 'Ask a question or describe a task…';
   }

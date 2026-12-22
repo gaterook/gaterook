@@ -13,6 +13,7 @@ export class RunBrowserLoad {
     this.contents = contents;
     // did-navigate covers the main frame only, including HTTP errors with an empty body.
     contents.on('did-navigate', (_event, _url, status) => {
+      this.pending = undefined;
       this.error = status >= 400 && status < 600 ? status : undefined;
       this.reason = '';
     });
@@ -36,10 +37,12 @@ export class RunBrowserLoad {
   }
 
   get waitingUrl(): string | undefined {
+    if (this.contents.isDestroyed()) return undefined;
+    // The document comes a moment after the response. Until then a new tab has no address of its own.
+    if (this.pending && this.contents.isLoadingMainFrame()) return this.pending.url;
     // Keep a working document visible while a link opens. Replace a previous error with progress on retry.
-    if (!this.pending && this.error === undefined) return undefined;
-    if (this.contents.isDestroyed() || !this.contents.isWaitingForResponse()) return undefined;
-    return this.pending?.url ?? this.contents.getURL();
+    if (this.error === undefined || !this.contents.isWaitingForResponse()) return undefined;
+    return this.contents.getURL();
   }
 
   /** Never interrupt a navigation or refresh the page it is leaving. Check the final address and current access. */
@@ -62,7 +65,7 @@ export class RunBrowserLoad {
     const retry = waiting && this.pending;
     // Chromium can ignore a duplicate navigation while the first one is pending.
     if (waiting) this.contents.stop();
-    // Before the first response, reload() would load the previous document (often about:blank).
+    // Before the first document, reload() would load the previous one (often about:blank).
     // Only retry an address opened explicitly by GateRook. Leave form submissions to Chromium.
     if (retry) void this.open(retry.url).catch(() => undefined);
     else this.contents.reload();

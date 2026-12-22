@@ -53,6 +53,8 @@ type App struct {
 	Local       bool   `json:"local,omitempty"`
 	Extra       bool   `json:"extra,omitempty"`
 	Alternate   *App   `json:"alternate,omitempty"`
+	// signedOut tells a CLI without a sign-in from one that could not be asked.
+	signedOut bool
 	// Identity is the same for every profile that is signed in to the account.
 	Identity string `json:"-"`
 }
@@ -349,7 +351,8 @@ func (app App) withProfile(dir string) App {
 	app.Local = usesCLIAccount(dir)
 	app.Extra = usesExtraProfile(dir)
 	if app.Local {
-		app.CanSignIn = false
+		// GateRook never starts a browser sign-in for the CLI's own account.
+		app.signedOut, app.CanSignIn = app.CanSignIn, false
 	}
 	return app
 }
@@ -388,7 +391,7 @@ func inspectCodexProfile(ctx context.Context, app App, exe, profile string, cach
 	}
 	_, _, err := codexCredential(profile)
 	if os.IsNotExist(err) {
-		app.CanSignIn = !usesCLIAccount(profile)
+		app.CanSignIn = true
 		app.Reason = signInRequired.Error()
 		return app
 	}
@@ -408,7 +411,7 @@ func inspectCodexSession(app App, profile string, p *session, cache CachedModels
 	app.Version = p.version
 	account, err := p.account()
 	if err != nil {
-		app.CanSignIn = !usesCLIAccount(profile) && errors.Is(err, signInRequired)
+		app.CanSignIn = errors.Is(err, signInRequired)
 		app.Reason = err.Error()
 		return app
 	}

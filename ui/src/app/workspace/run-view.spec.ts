@@ -106,7 +106,7 @@ it('keeps the repositories of a run apart and leaves out the unchanged ones', ()
   const review = (patch: string, digest: string): Review => ({
     checkouts: [
       { ...row, id: 'api', name: 'API', head: 'aaa', changed: true },
-      { ...row, id: 'web', name: 'Web', head: 'bbb', changed: true },
+      { ...row, id: 'web', name: 'Web', head: 'bbb', changed: true, removed: true },
     ],
     diff: { digest, patch, truncated: false },
     head: '',
@@ -119,6 +119,7 @@ it('keeps the repositories of a run apart and leaves out the unchanged ones', ()
   const rows = repoChanges([review('', 'd1'), review(patch, 'd2')], ['api', 'web']);
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: 'web', name: 'Web', head: 'bbb', digest: 'd2' });
+  expect(rows[0].removed).toBe(true);
   expect(rows[0].files.map((f) => f.path)).toEqual(['x']);
 });
 

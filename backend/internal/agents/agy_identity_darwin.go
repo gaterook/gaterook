@@ -49,15 +49,18 @@ func agyGeneration(dir string) (string, error) {
 
 // Accept only a complete successful usage report from the verified runner.
 // A partial identity or a conflicting value cannot fall back to a profile.
+// The report also brings texts for people, such as a table of the limits. They
+// change with the usage and say nothing about the account, so no text and no
+// further field may end a sign-in.
 func agyIdentity(dir, generation string, raw []byte) (string, error) {
+	var fields map[string]json.RawMessage
 	var report struct {
-		Email, Account, User json.RawMessage
-		Status               string
-		Response             *string
-		Conversation         *string  `json:"conversation_id"`
-		Duration             *float64 `json:"duration_seconds"`
-		Turns                *int     `json:"num_turns"`
-		Usage                struct {
+		Email, Account, User, Error json.RawMessage
+		Status                      string
+		Conversation                *string  `json:"conversation_id"`
+		Duration                    *float64 `json:"duration_seconds"`
+		Turns                       *int     `json:"num_turns"`
+		Usage                       struct {
 			Input    *int64 `json:"input_tokens"`
 			Output   *int64 `json:"output_tokens"`
 			Thinking *int64 `json:"thinking_tokens"`
@@ -68,15 +71,16 @@ func agyIdentity(dir, generation string, raw []byte) (string, error) {
 			Name string
 			Data struct {
 				Groups []struct {
-					Name, Description string
-					Buckets           []map[string]json.RawMessage
+					Name    string
+					Buckets []map[string]json.RawMessage
 				}
 			}
 		}
 	}
-	if generation == "" || ipc.Decode(raw, &report) != nil || report.Status != "SUCCESS" ||
+	if generation == "" || ipc.Decode(raw, &fields) != nil || json.Unmarshal(raw, &report) != nil ||
+		report.Status != "SUCCESS" || report.Error != nil ||
 		report.Command.Name != "usage" || len(report.Command.Data.Groups) == 0 ||
-		report.Conversation == nil || *report.Conversation != "" || report.Response == nil || *report.Response != "" ||
+		report.Conversation == nil || *report.Conversation != "" ||
 		report.Duration == nil || *report.Duration < 0 || report.Turns == nil || *report.Turns < 0 {
 		return "", identityUnavailable
 	}
@@ -87,7 +91,7 @@ func agyIdentity(dir, generation string, raw []byte) (string, error) {
 		}
 	}
 	for _, group := range report.Command.Data.Groups {
-		if strings.TrimSpace(group.Name) == "" || strings.TrimSpace(group.Description) == "" || group.Buckets == nil {
+		if strings.TrimSpace(group.Name) == "" || group.Buckets == nil {
 			return "", identityUnavailable
 		}
 		for _, bucket := range group.Buckets {
@@ -104,7 +108,7 @@ func agyIdentity(dir, generation string, raw []byte) (string, error) {
 		var address string
 		if field != "email" && value[0] == '{' {
 			var nested struct{ Email string }
-			if ipc.Decode(value, &nested) != nil {
+			if json.Unmarshal(value, &nested) != nil {
 				return "", identityUnavailable
 			}
 			address = nested.Email

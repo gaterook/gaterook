@@ -5,7 +5,16 @@ import type { Core } from './core.ts';
 export interface KnownRun {
   id: string;
   title: string;
+  mode: string;
+  revision: number;
   checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
+}
+/** A repository as the page selects it for a run. */
+interface Selection {
+  id: string;
+  base: string;
+  head: string;
+  direct: boolean;
 }
 type Confirm = (options: MessageBoxOptions) => Promise<{ response: number }>;
 
@@ -42,6 +51,34 @@ const results: Record<string, string> = {
   rebase: 'GitHub rebases the commits onto that branch.',
 };
 
+/** The runs as the core had them last. A snapshot can arrive after a change that it does not have yet. */
+export function latest(known: ReadonlyMap<string, KnownRun>, runs: KnownRun[]) {
+  return new Map(
+    runs.map((run) => {
+      const had = known.get(run.id);
+      return [run.id, had && had.revision > run.revision ? had : run];
+    }),
+  );
+}
+
+/**
+ * The run that a question is about. The core reads JSON keys in any case, so only the exact names get
+ * through. It refuses a change when the settings of the run are newer than the revision that the page
+ * names. A revision from after the last answer could therefore hide what the question leaves out.
+ */
+function described(
+  input: Record<string, unknown>,
+  known: ReadonlyMap<string, KnownRun>,
+  names: readonly string[],
+) {
+  const run = known.get(String(input['id']));
+  const { revision } = input;
+  if (!run || typeof revision !== 'number' || !Object.keys(input).every((key) => names.includes(key)))
+    throw new Error('INVALID_INPUT');
+  if (revision > run.revision) throw new Error('STALE');
+  return run;
+}
+
 async function ask(confirm: Confirm, message: string, detail: string[], action: string) {
   const answer = await confirm({
     message,
@@ -53,7 +90,53 @@ async function ask(confirm: Confirm, message: string, detail: string[], action: 
   if (answer.response !== 1) throw new Error('CANCELLED');
 }
 
-const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
+/** Rebuilds the selected repositories. The core reads JSON keys in any case, so no other key may pass. */
+export function selections(value: unknown): Selection[] {
+  if (!Array.isArray(value) || value.length > 16) throw new Error('INVALID_INPUT');
+  return value.map((row) => {
+    if (
+      !row ||
+      typeof row.id !== 'string' ||
+      typeof row.base !== 'string' ||
+      typeof row.head !== 'string' ||
+      typeof row.direct !== 'boolean'
+    )
+      throw new Error('INVALID_INPUT');
+    return { id: row.id, base: row.base, head: row.head, direct: row.direct };
+  });
+}
+
+/** Asks before an agent edits original folders, or edits text or runs commands without asking. */
+export async function confirmEdits(
+  confirm: Confirm,
+  direct: Selection[],
+  mode: unknown,
+  path: (id: string) => Promise<unknown>,
+) {
+  const bypass = mode === 'bypass';
+  const automatic = mode === 'auto';
+  if (!direct.length && !automatic && !bypass) return;
+  const folders = await Promise.all(direct.map(async (c) => directFolder(await path(c.id), c.base)));
+  await ask(
+    confirm,
+    bypass
+      ? 'Allow commands without approval for this run?'
+      : direct.length
+        ? 'Allow direct edits in the original folders?'
+        : 'Allow automatic text edits in isolated worktrees?',
+    bypass
+      ? [...folders.map((folder) => 'Original folder: ' + folder), ...bypassDetail]
+      : [
+          ...folders,
+          automatic
+            ? 'The agent can edit text without asking again during this run.'
+            : 'Each edit requires your approval.',
+        ],
+    bypass ? 'Allow commands' : 'Allow edits',
+  );
+}
+
+const repositories = ['id', 'revision', 'checkouts'];
 
 /** What an agent may do without a review: nothing, edit text, or also run commands. */
 export const modes: readonly unknown[] = ['manual', 'auto', 'bypass'];
@@ -71,22 +154,33 @@ export function directFolder(name: unknown, base: string) {
 }
 
 /**
- * Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start
- * of a run. The core reads JSON keys in any case, so only the exact names get through.
+ * Checks a change of a run's repositories. An original folder that the run does not have yet
+ * needs the same consent as at its start. The core takes it only for the folders named here.
  */
+export async function confirmRepositories(
+  confirm: Confirm,
+  input: Record<string, unknown>,
+  known: ReadonlyMap<string, KnownRun>,
+  path: (id: string) => Promise<unknown>,
+) {
+  const run = described(input, known, repositories);
+  const checkouts = selections(input['checkouts']);
+  const added = checkouts.filter((c) => c.direct && !run.checkouts?.some((own) => own.id === c.id));
+  if (added.length) await confirmEdits(confirm, added, run.mode, path);
+  return { ...input, checkouts, confirmed: added.map((c) => c.id) };
+}
+
+const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
+
+/** Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start of a run. */
 export async function confirmSettings(
   confirm: Confirm,
   input: Record<string, unknown>,
   known: ReadonlyMap<string, KnownRun>,
 ) {
-  const run = known.get(String(input['id']));
+  const run = described(input, known, settings);
   const mode = input['mode'];
-  if (
-    !run ||
-    !Object.keys(input).every((key) => settings.includes(key)) ||
-    (mode !== undefined && !modes.includes(mode))
-  )
-    throw new Error('INVALID_INPUT');
+  if (mode !== undefined && !modes.includes(mode)) throw new Error('INVALID_INPUT');
   if (mode === undefined || mode === 'manual') return;
   const bypass = mode === 'bypass';
   await ask(

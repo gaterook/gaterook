@@ -185,7 +185,7 @@ describe('A started chat', () => {
 
   describe('takes another agent', () => {
     it('once the person confirms that it gets the conversation', async () => {
-      snapshot.savedEfforts = { 'claude-desktop': { opus: 'high' } };
+      snapshot.savedEfforts = { 'claude-desktop': 'high' };
       const { settled, get, click, text, pick, sheet, said, root } = await open();
       expect(text(agentButton)).toBe('Codex');
       expect(get(agentButton).title).toBe('Codex · work@example.com');
@@ -260,7 +260,7 @@ describe('A started chat', () => {
       expect(root.run?.agent).toBe('codex');
       // Another choice of model is for the agent that comes next.
       click(modelButton);
-      click(`${modelButton}-options [data-value="haiku"]`);
+      click(`${modelButton}-menu .studio-model-list [data-value="haiku"]`);
       await settled(() =>
         expect(root.run?.next).toMatchObject({ agent: 'claude-desktop', model: 'haiku' }),
       );
@@ -406,15 +406,17 @@ describe('A started chat', () => {
       await root.poll();
       fixture.detectChanges();
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(modelButton);
       click(`${modelButton}-effort [data-value="high"]`);
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      // The model takes the level of the run along. The level chosen after it follows once the first change is saved.
       await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
       expect(configure).toHaveBeenLastCalledWith({
         id: 'r1',
         revision: 8,
         model: 'gpt-6-luna',
-        effort: 'high',
+        effort: 'low',
         fast: false,
         ultra: false,
       });
@@ -426,6 +428,18 @@ describe('A started chat', () => {
       // What the core still has does not come back in between.
       await root.poll();
       fixture.detectChanges();
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      answer();
+      // The level follows with the revision that the first change made.
+      await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+      expect(configure).toHaveBeenLastCalledWith({
+        id: 'r1',
+        revision: 9,
+        model: 'gpt-6-luna',
+        effort: 'high',
+        fast: false,
+        ultra: false,
+      });
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
       answer();
       await settled(() => expect(get('#send').disabled).toBe(false));
@@ -446,17 +460,19 @@ describe('A started chat', () => {
       await settled(() => expect(root.run?.fast).toBe(true));
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low · Fast');
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      // The switch beside the levels of another model selects that model. Fast stays with the one it was for.
-      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      // Another model takes the level along. Fast stays with the one it was for.
+      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      expect(get(modelButton).getAttribute('aria-expanded')).toBe('false');
+      click(modelButton);
       expect(toggle('Fast mode').checked).toBe(false);
       toggle('Ultra mode').click();
       await settled(() => expect(root.run?.ultra).toBe(true));
       expect(configure.mock.calls.map(([input]) => input)).toEqual([
         { id: 'r1', revision: 7, model: 'gpt-6-sol', effort: 'low', fast: true, ultra: false },
-        { id: 'r1', revision: 8, model: 'gpt-6-luna', effort: '', fast: false, ultra: false },
-        { id: 'r1', revision: 9, model: 'gpt-6-luna', effort: '', fast: false, ultra: true },
+        { id: 'r1', revision: 8, model: 'gpt-6-luna', effort: 'low', fast: false, ultra: false },
+        { id: 'r1', revision: 9, model: 'gpt-6-luna', effort: 'low', fast: false, ultra: true },
       ]);
-      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Default · Ultra mode');
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Low · Ultra mode');
       await settled(() => expect(root.busy).toBe(false));
     });
 
@@ -464,7 +480,7 @@ describe('A started chat', () => {
       snapshot.runs = [started({ status: 'Running' })];
       configure.mockResolvedValue({ error: 'DENIED' });
       const { root, settled, text } = await open();
-      root.chooseModel(root.app!, 'gpt-6-luna', 'high');
+      root.chooseModel(root.app!, 'gpt-6-luna');
       await settled(() => expect(root.error).toContain('Access denied'));
       expect(configure).toHaveBeenCalledOnce();
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
@@ -576,6 +592,132 @@ describe('A started chat', () => {
     await settled(() => expect(text(modelButton)).toBe('Model and effort: Luna 6 · Low'));
     await root.send();
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ fast: false, ultra: false }));
+  });
+
+  describe('with repositories', () => {
+    const checkout = (id: string) => ({
+      ...{ id, name: id, base: 'main', branch: 'update/r1', direct: false, merged: false },
+    });
+    const [api, web, docs] = [checkout('api'), checkout('web'), checkout('docs')];
+    const picker = '.studio-run-picker';
+
+    beforeEach(() => {
+      snapshot.folders = { api: 'api', web: 'web', docs: 'docs' };
+      const project = { id: 'p', name: 'Payments', folders: ['api', 'docs'], sources: [] };
+      const filter = { assignee: '', status: '', keyword: '', memory: '', revision: 1 };
+      snapshot.projects = [{ ...project, ...filter }];
+      snapshot.runs = [started({ project: 'p', checkouts: [api, web] })];
+      const heads = { main: 'a' };
+      const branches = { branch: 'main', head: 'a', heads, branches: ['main'], dirty: false };
+      window.workspace!['repository.branches'] = async () => ({ value: branches });
+      // The person has decided about every folder before.
+      window.workspace!['repository.folders'] = async (input) => ({
+        value: (input as { ids: string[] }).ids.map((id) => ({ id, name: id, place: '~/' + id, trusted: false, projects: [] })),
+      });
+    });
+
+    it('works in other repositories from the next message on', async () => {
+      const change = vi.fn(async (_: object) => {
+        const [run] = snapshot.runs;
+        const next = { ...run, revision: run.revision + 1, checkouts: [api], removed: [web] };
+        snapshot = { ...snapshot, runs: [next] };
+        return { value: next };
+      });
+      window.workspace!['run.checkouts.set'] = change;
+      const { root, host, settled, click, get, text } = await open();
+      const dialog = () => host.querySelector<HTMLDialogElement>('dialog[open]');
+      await settled(() => expect(text(picker)).toContain('2 repos'));
+      click('#details-toggle');
+      const manage = Array.from(host.querySelectorAll<HTMLElement>('#details button')).find((b) =>
+        b.textContent!.includes('Manage repos'),
+      )!;
+      manage.click();
+      await settled(() => expect(dialog()?.querySelector('[data-remove-repo]')).toBeTruthy());
+      const offered = [...dialog()!.querySelectorAll('[data-add-repo]')];
+      expect(offered.map((b) => b.textContent!.trim())).toEqual(['docs']);
+      click('[data-remove-repo="web"]');
+      // A snapshot that was asked for before the change must not bring the old folders back.
+      const before = structuredClone(snapshot);
+      let late = (_: { value: unknown }) => {};
+      const read = window.workspace!['workspace.snapshot'];
+      window.workspace!['workspace.snapshot'] = () => new Promise((resolve) => (late = resolve));
+      const poll = root.poll();
+      window.workspace!['workspace.snapshot'] = read;
+      click('dialog[open] .gw-btn--primary');
+      await settled(() => expect(text(picker)).toContain('1 repo'));
+      late({ value: before });
+      await poll;
+      await settled(() => expect(text(picker)).toContain('1 repo'));
+      expect(change).toHaveBeenCalledExactlyOnceWith({
+        id: 'r1',
+        revision: 7,
+        checkouts: [{ id: 'api', base: 'main', head: '', direct: false }],
+      });
+      expect(dialog()).toBeNull();
+      expect(get('#details').textContent).not.toContain('web');
+
+      // A refusal can come after the person has gone. It means that something here is out of date.
+      let refuse = (_: { error: string }) => {};
+      window.workspace!['run.checkouts.set'] = () => new Promise((resolve) => (refuse = resolve));
+      click(picker);
+      await settled(() => expect(dialog()?.querySelector('[data-add-repo="docs"]')).toBeTruthy());
+      click('[data-add-repo="docs"]');
+      await settled(() =>
+        expect(dialog()?.querySelector('[data-remove-repo="docs"]')).toBeTruthy(),
+      );
+      click('dialog[open] .gw-btn--primary');
+      root.go('chats');
+      await settled(() => expect(host.querySelector(picker)).toBeNull());
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], revision: 9 }] };
+      refuse({ error: 'BUSY' });
+      await settled(() =>
+        expect(host.textContent).toContain('Explain the parser: Could not add docs.'),
+      );
+      await settled(() => expect(root.state!.runs[0].revision).toBe(9));
+    });
+
+    it('goes on with a change while the person is elsewhere, and tells how it ended', async () => {
+      const answers: ((reply: Reply) => void)[] = [];
+      const change = vi.fn((_: object) => new Promise<Reply>((resolve) => answers.push(resolve)));
+      window.workspace!['run.checkouts.set'] = change;
+      const { root, host, settled, click, get, text } = await open();
+      const dialog = () => host.querySelector<HTMLDialogElement>('dialog[open]');
+      const names = () =>
+        [...dialog()!.querySelectorAll('.studio-repo-name .gw-text-h3')].map((n) => n.textContent);
+      const all = ['api', 'web', 'docs'];
+      const apply = 'dialog[open] .gw-dialog__footer .gw-btn--primary';
+      /** Adds a folder, leaves the run and is back in the window before the answer. */
+      const leave = async () => {
+        await settled(() => expect(text(picker)).toContain('2 repos'));
+        click(picker);
+        await settled(() => expect(dialog()?.querySelector('[data-add-repo="docs"]')).toBeTruthy());
+        click('[data-add-repo="docs"]');
+        await settled(() => expect(names()).toEqual(all));
+        click(apply);
+        root.go('chats');
+        await settled(() => expect(host.querySelector(picker)).toBeNull());
+        root.go('chat/r1');
+        await settled(() => expect(get(picker)).toBeTruthy());
+        click(picker);
+        await settled(() => expect(names()).toEqual(all));
+        expect(get(apply).getAttribute('aria-busy')).toBe('true');
+        click(apply);
+      };
+
+      await leave();
+      answers[0]({ error: 'BUSY' });
+      await settled(() => expect(dialog()).toBeNull());
+      expect(host.textContent).toContain('Explain the parser: Could not add docs.');
+      expect(text(picker)).toContain('2 repos');
+
+      await leave();
+      const next = { ...snapshot.runs[0], revision: 8, checkouts: [api, web, docs] };
+      snapshot = { ...snapshot, runs: [next] };
+      answers[1]({ value: next });
+      await settled(() => expect(dialog()).toBeNull());
+      expect(text(picker)).toContain('3 repos');
+      expect(change).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('with subagents', () => {

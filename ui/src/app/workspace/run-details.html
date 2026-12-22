@@ -173,11 +173,7 @@
       @if (repositories().length) {
         <div class="gw-toolbar__end">
           <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="manage.emit()">
-            <svg
-              class="gw-icon gw-icon--sm"
-              [lucideIcon]="run() ? 'folder-git-2' : 'folder-plus'"
-            ></svg
-            >{{ run() ? 'Show repos' : 'Manage repos' }}
+            <svg class="gw-icon gw-icon--sm" lucideIcon="folder-plus"></svg>Manage repos
           </button>
         </div>
       }

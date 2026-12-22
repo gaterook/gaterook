@@ -53,6 +53,24 @@ func TestLocalAuth(t *testing.T) {
 			if args, policy, err := localAuthPolicy(dir, id); !errors.Is(err, os.ErrNotExist) || args != nil || policy != "" {
 				t.Fatal("issued policy after local sign-out")
 			}
+			// A CLI without a sign-in is no failed check, and GateRook never signs in for it.
+			app := App{ID: id, Installed: true}
+			ask := func() App {
+				if id == "codex" {
+					return inspectCodexProfile(t.Context(), app, "", dir, CachedModels{}).withProfile(dir)
+				}
+				return providers[id].inspectAccount(t.Context(), "", dir, app).withProfile(dir)
+			}
+			dir = CLIProfile(filepath.Join(dir, id))
+			if got := ask(); !got.Local || !got.signedOut || got.CanSignIn || got.Ready {
+				t.Fatal("a CLI without a sign-in looks signed in", got)
+			}
+			if err := os.WriteFile(source, []byte("synthetic"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if got := ask(); got.signedOut || got.CanSignIn || got.Ready {
+				t.Fatal("a sign-in that others can read counts as none", got)
+			}
 		})
 	}
 }

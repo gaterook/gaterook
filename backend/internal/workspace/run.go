@@ -3,11 +3,11 @@ package workspace
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -102,8 +102,10 @@ type run struct {
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
 	Subagents                                 []agents.Subagent
-	Questions                                 []agents.Question
-	Checks                                    map[string]checklist
+	// Repositories that the developer took out of the run.
+	Removed   []removed `json:",omitempty"`
+	Questions []agents.Question
+	Checks    map[string]checklist
 	// What subagents used, where the app leaves them out of its totals.
 	Helped agents.Tokens `json:",omitzero"`
 	// What this session had used by the end of each earlier day.
@@ -521,13 +523,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		return err == nil && answer[id] == "Approve" && call.Err() == nil
 	}
 	if r.Session == "" && len(r.Messages) == 1 {
-		var folders sync.WaitGroup
-		for i, c := range r.Checkouts {
-			if !c.Direct {
-				folders.Go(func() { git.Settle(ctx, r.Grants[i].Directory) })
-			}
-		}
-		folders.Wait()
+		r.settle(ctx, 0)
 	}
 	for {
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
@@ -654,6 +650,160 @@ func branchTaken(heads map[string]string, branch string) bool {
 	return false
 }
 
+// freeBranch is the one that the worktrees of a run share. It gets a number for a
+// repository that has it already.
+func (r *run) freeBranch(heads map[string]string) string {
+	name := "update/" + strings.ToLower(r.ID)
+	all := slices.Clone(r.Checkouts)
+	for _, v := range r.Removed {
+		all = append(all, v.Checkout)
+	}
+	if i := slices.IndexFunc(all, func(c checkout) bool { return !c.Direct }); i >= 0 {
+		name = all[i].Branch
+	}
+	branch := name
+	for n := 2; branchTaken(heads, branch); n++ {
+		branch = name + "-" + strconv.Itoa(n)
+	}
+	return branch
+}
+
+// admit adds a folder to a run once its grant and its refs are checked. It
+// creates nothing yet. A worktree gets a directory and a branch of its own. The
+// developer may have read the name of the branch, which is never replaced then.
+func (s *Service) admit(ctx context.Context, st *state, r *run, c selection, branch, suffix string) error {
+	f, ok := st.granted(c.ID)
+	if !ok {
+		return denied
+	}
+	found, err := f.open(ctx)
+	if err != nil {
+		return explained(err)
+	}
+	// The developer chose what this folder was a moment ago.
+	repo := found.Repository
+	if plain := repo == nil; plain != (c.Base == "") || plain != (c.Head == "") || !plain && repo.Heads[c.Base] != c.Head {
+		return stale
+	}
+	if found.Identity == "" {
+		return denied
+	}
+	st.Roots[c.ID] = f.known(found)
+	g := grant{Folder: c.ID, Directory: filepath.Join(s.Root, "checkouts", r.ID+"-"+suffix), Root: f.Path, BaseSHA: c.Head, Identity: found.Identity}
+	if c.Direct || repo == nil {
+		// Without branches there is nowhere else to work.
+		if !c.Direct || s.closed(found) || repo != nil && overlaps(f.Path, s.Root) {
+			return denied
+		}
+		if repo != nil && (repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head) {
+			return stale
+		}
+		g.Directory, branch = f.Path, c.Base
+	} else {
+		if branch == "" {
+			branch = r.freeBranch(repo.Heads)
+		}
+		if g.exists() || branchTaken(repo.Heads, branch) {
+			return stale
+		}
+	}
+	return r.add(checkout{ID: c.ID, Name: f.Name, Base: c.Base, Branch: branch, Direct: c.Direct}, g)
+}
+
+// exists tells whether anything is where the repository is or was checked out.
+func (g grant) exists() bool {
+	_, err := os.Lstat(g.Directory)
+	return !os.IsNotExist(err)
+}
+
+// add keeps the repositories of a run apart: each one is there once, and none
+// lies in the folder of another.
+func (r *run) add(c checkout, g grant) error {
+	for _, other := range r.Grants {
+		if other.Folder == g.Folder || g.Identity != "" && other.Identity == g.Identity || overlaps(other.Directory, g.Directory) {
+			return denied
+		}
+	}
+	r.Checkouts, r.Grants = append(r.Checkouts, c), append(r.Grants, g)
+	return nil
+}
+
+// create makes the worktrees of the repositories from one on, or none of them.
+func (r *run) create(ctx context.Context, from int) error {
+	for i, c := range r.Checkouts[from:] {
+		if err := c.create(ctx, r.Grants[from+i]); err != nil {
+			r.discard(ctx, from, from+i)
+			return err
+		}
+	}
+	return nil
+}
+
+// create makes the worktree of a repository. An original folder only has to be
+// as it was when it was checked.
+func (c checkout) create(ctx context.Context, g grant) error {
+	if c.plain() {
+		if !g.here(ctx) {
+			return stale
+		}
+		return nil
+	}
+	if c.Direct {
+		repo, e := git.Inspect(ctx, g.Root)
+		if e != nil || repo.Dirty || repo.Head != g.BaseSHA || repo.Branch != c.Base || repo.Identity() != g.Identity {
+			return stale
+		}
+		return nil
+	}
+	if os.MkdirAll(filepath.Dir(g.Directory), 0700) != nil {
+		return denied
+	}
+	repo, e := git.Prepare(ctx, g.Root, c.Base, g.BaseSHA, c.Branch, g.Directory)
+	if e != nil || repo.Identity() != g.Identity {
+		return stale
+	}
+	return nil
+}
+
+// discard takes back worktrees that were just made. Nobody has worked in them,
+// and another attempt would need other names for their branches.
+func (r *run) discard(ctx context.Context, from, to int) {
+	for i, c := range r.Checkouts[from:to] {
+		if g := r.Grants[from+i]; !c.Direct {
+			git.Discard(context.WithoutCancel(ctx), g.Root, c.Branch, g.BaseSHA, g.Directory)
+		}
+	}
+}
+
+// intact tells whether a repository of a run is still as the run needs it.
+func (st *state) intact(ctx context.Context, c checkout, g grant) error {
+	if !st.gives(c, g) {
+		return denied
+	}
+	if c.plain() {
+		if !g.here(ctx) {
+			return stale
+		}
+		return nil
+	}
+	repo, e := git.Inspect(ctx, g.Directory)
+	if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
+		return stale
+	}
+	return nil
+}
+
+// settle makes later commands in new worktrees faster.
+func (r *run) settle(ctx context.Context, from int) {
+	var folders sync.WaitGroup
+	for i, c := range r.Checkouts[from:] {
+		if !c.Direct {
+			folders.Go(func() { git.Settle(ctx, r.Grants[from+i].Directory) })
+		}
+	}
+	folders.Wait()
+}
+
 // Resolve all grants and refs before creating the first worktree. A folder
 // without branches has none, and only the developer can let an agent into it. Native
 // consent is a separate trusted desktop field, never supplied by an agent.
@@ -680,83 +830,22 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 	if len(choices) > maxFolders || choices[0].ID != pr.Folders[0] {
 		return denied
 	}
-	// The developer read this name before the start, so it is never replaced.
-	newBranch := p.Branch
-	if newBranch == "" {
-		newBranch = "update/" + strings.ToLower(r.ID)
-	}
-	if len(newBranch) > 72 || !branchName.MatchString(newBranch) {
+	if p.Branch != "" && (len(p.Branch) > 72 || !branchName.MatchString(p.Branch)) {
 		return invalid
 	}
-	seen := map[string]bool{}
-	parent := filepath.Join(s.Root, "checkouts")
 	for i, c := range choices {
-		f, ok := st.granted(c.ID)
-		if !ok || c.Direct && !p.DirectConfirmed {
+		if c.Direct && !p.DirectConfirmed {
 			return denied
 		}
-		found, err := f.open(ctx)
-		if err != nil {
-			return explained(err)
+		if err := s.admit(ctx, st, r, c, p.Branch, strconv.Itoa(i)); err != nil {
+			return err
 		}
-		// The developer chose what this folder was a moment ago.
-		repo := found.Repository
-		if plain := repo == nil; plain != (c.Base == "") || plain != (c.Head == "") || !plain && repo.Heads[c.Base] != c.Head {
-			return stale
-		}
-		key := found.Identity
-		if key == "" || seen[key] {
-			return denied
-		}
-		seen[key] = true
-		st.Roots[c.ID] = f.known(found)
-		branch := newBranch
-		dir := filepath.Join(parent, fmt.Sprintf("%s-%d", r.ID, i))
-		if c.Direct || repo == nil {
-			// Without branches there is nowhere else to work.
-			if !c.Direct || s.closed(found) || repo != nil && (repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head || overlaps(f.Path, s.Root)) {
-				return denied
-			}
-			if s.reserved(st, r.ID, f.Path) {
-				return busy
-			}
-			dir = f.Path
-			branch = c.Base
-		} else {
-			if _, e := os.Lstat(dir); !os.IsNotExist(e) || branchTaken(repo.Heads, branch) {
-				return stale
-			}
-		}
-		for _, previous := range r.Grants {
-			if overlaps(previous.Directory, dir) {
-				return denied
-			}
-		}
-		r.Checkouts = append(r.Checkouts, checkout{ID: c.ID, Name: f.Name, Base: c.Base, Branch: branch, Direct: c.Direct})
-		r.Grants = append(r.Grants, grant{Folder: c.ID, Directory: dir, Root: f.Path, BaseSHA: c.Head, Identity: key})
 	}
-	for i, c := range r.Checkouts {
-		g := r.Grants[i]
-		if c.plain() {
-			if !g.here(ctx) {
-				return stale
-			}
-			continue
-		}
-		if c.Direct {
-			repo, e := git.Inspect(ctx, g.Root)
-			if e != nil || repo.Dirty || repo.Head != g.BaseSHA || repo.Branch != c.Base || repo.Identity() != g.Identity {
-				return stale
-			}
-			continue
-		}
-		if os.MkdirAll(parent, 0700) != nil {
-			return denied
-		}
-		repo, e := git.Prepare(ctx, g.Root, c.Base, g.BaseSHA, c.Branch, g.Directory)
-		if e != nil || repo.Identity() != g.Identity {
-			return stale
-		}
+	if s.shares(st, r, 0) {
+		return busy
+	}
+	if err := r.create(ctx, 0); err != nil {
+		return err
 	}
 	primary, g := r.Checkouts[0], r.Grants[0]
 	r.Folder, r.Repository, r.Branch, r.Base = primary.ID, primary.Name, primary.Branch, primary.Base
@@ -771,18 +860,11 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
-		if !st.gives(c, g) || s.reserved(st, r.ID, g.Directory) {
+		if s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
-		if c.plain() {
-			if !g.here(ctx) {
-				return stale
-			}
-			continue
-		}
-		repo, e := git.Inspect(ctx, g.Directory)
-		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
-			return stale
+		if e := st.intact(ctx, c, g); e != nil {
+			return e
 		}
 		// Merges from before a run could go on after them left no commit to compare
 		// with. The next review shows all of the work again.

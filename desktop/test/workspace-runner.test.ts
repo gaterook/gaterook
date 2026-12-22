@@ -119,6 +119,23 @@ test('an extra managed profile can sign in and switch back to either primary pro
   }
 });
 
+test('an unconfirmed CLI account cannot be connected, only left for a sign-in of its own', async () => {
+  const id = 'antigravity';
+  const signIn = app(id, { ready: false, canSignIn: true });
+  const unconfirmed = { local: true, ready: false, canSignIn: false, connected: true, alternate: signIn };
+  const { action, calls } = setup(id, unconfirmed);
+  await assert.rejects(action(), /STALE/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await action('agent.switch'), app(id));
+  await assert.rejects(action('agent.switch'), /STALE/);
+  assert.deepEqual(calls, [['agent.connect', { id, account: '' }]]);
+  for (const change of [{ local: false }, { canSignIn: true }, { alternate: undefined }, { runnerIssue: 'protocol' }]) {
+    const other = setup(id, { ...unconfirmed, ...change });
+    await assert.rejects(other.action('agent.switch'), /STALE/);
+    assert.deepEqual(other.calls, []);
+  }
+});
+
 test('a profile switch never carries over stale reconnect metadata or an old nested alternative', async () => {
   const id = 'cursor';
   const local = app(id, { local: true, account: 'cli@example.org' });

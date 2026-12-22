@@ -27,7 +27,8 @@ type Operation =
   'agent.connect' | 'agent.switch' | 'agent.open' | 'agent.install' | 'agent.cancel' | 'agent.disconnect';
 type Login = { controller: AbortController; result: Promise<unknown> };
 type Profile = { row: Record<string, unknown>; kind: 'local' | 'managed' | 'extra'; account: string };
-type Choices = { primary: Profile; alternate?: Profile };
+// The account of a CLI that could not be confirmed has no primary choice, only another one.
+type Choices = { primary?: Profile; alternate?: Profile };
 
 function identity(value: unknown, id: string) {
   const { name, runner } = selectedApp({ id });
@@ -44,7 +45,7 @@ function identity(value: unknown, id: string) {
   return app;
 }
 
-function profile(row: Record<string, unknown>): Profile {
+function kindOf(row: Record<string, unknown>): Profile['kind'] {
   if (
     row.alternate !== undefined ||
     row.runnerIssue ||
@@ -53,7 +54,11 @@ function profile(row: Record<string, unknown>): Profile {
     (row.local && row.extra)
   )
     throw new Error('DENIED');
-  const kind = row.local ? 'local' : row.extra ? 'extra' : 'managed';
+  return row.local ? 'local' : row.extra ? 'extra' : 'managed';
+}
+
+function profile(row: Record<string, unknown>): Profile {
+  const kind = kindOf(row);
   const value = row.account;
   if (
     kind !== 'local' &&
@@ -113,10 +118,10 @@ export class RunnerActions {
       if (matches.length !== 1) continue;
       try {
         const { alternate, ...row } = identity(matches[0], id);
-        const primary = profile(row);
         const other = alternate === undefined ? undefined : profile(identity(alternate, id));
-        if (primary.kind === other?.kind) continue;
-        this.displayed.set(id, { primary, alternate: other });
+        if (kindOf(row) === other?.kind) continue;
+        const unconfirmed = row.local === true && row.ready === false && row.canSignIn === false;
+        this.displayed.set(id, { primary: unconfirmed ? undefined : profile(row), alternate: other });
       } catch {
         // Missing and unverified apps have no connectable account.
       }
@@ -196,7 +201,7 @@ export class RunnerActions {
     if (primary.kind !== expected.kind || (expected.account && primary.account !== expected.account))
       throw new Error('STALE');
     const latest = this.displayed.get(id);
-    const other = latest?.primary.kind === primary.kind ? latest.alternate : latest?.primary;
+    const other = latest?.primary?.kind === primary.kind ? latest.alternate : latest?.primary;
     let alternate: Profile | undefined;
     if (other && other.account !== primary.account) {
       const { reconnect, connected, ...row } = other.row;

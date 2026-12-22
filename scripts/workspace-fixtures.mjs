@@ -838,6 +838,22 @@ function install({
     "pull.read": alter({}),
     "pull.merge": alter({ state: "merged" }),
     "pull.draft": alter({ draft: true }),
+    "run.checkouts.set": async ({ id, checkouts }) => {
+      const at = state.runs.findIndex((r) => r.id === id);
+      const run = state.runs[at];
+      const had = [...run.checkouts, ...(run.removed ?? [])];
+      const taken = ({ id, base, direct }) => ({
+        ...{ id, name: state.folders[id], base, direct, merged: false },
+        branch: direct ? base : run.branch,
+      });
+      state.runs[at] = {
+        ...run,
+        checkouts: checkouts.map((row) => had.find((c) => c.id === row.id) ?? taken(row)),
+        removed: had.filter((c) => !checkouts.some((row) => row.id === c.id)),
+        revision: run.revision + 1,
+      };
+      return { value: state.runs[at] };
+    },
     "workspace.snapshot": ok(state),
     "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
@@ -852,12 +868,12 @@ function install({
         patch: patches[of] ?? "",
         truncated: false,
       });
-      const others = run.checkouts.filter(
-        (c) => c.id !== folder && patches[c.id],
-      );
+      const away = (run.removed ?? []).filter((c) => !c.direct && patches[c.id] && !c.merged);
+      const all = [...run.checkouts, ...away.map((c) => ({ ...c, removed: true }))];
+      const others = all.filter((c) => c.id !== folder && patches[c.id]);
       return {
         value: {
-          checkouts: run.checkouts.map((c) => ({
+          checkouts: all.map((c) => ({
             ...c,
             head,
             changed: !!patches[c.id],

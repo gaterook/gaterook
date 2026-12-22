@@ -102,6 +102,15 @@ func chooseProfiles(binding string, managed, local, extra App) App {
 		}
 	}
 	if !primary.Ready {
+		// The account of a CLI stays the one of this connection while it cannot
+		// be confirmed, for example without a network. It is not signed out, and
+		// another sign-in would leave its conversations behind.
+		if strings.HasPrefix(binding, localBinding) && local.Installed && !local.signedOut {
+			primary = local
+			if managed.CanSignIn {
+				primary.Alternate = &managed
+			}
+		}
 		return primary
 	}
 	for _, other := range profiles {

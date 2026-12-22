@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
-import { type Agent, blank, nextMatch, ticketCommand, type Run, type Snapshot } from './model';
+import { type Agent, blank, type Draft, nextMatch, ticketCommand, type Run, type Snapshot } from './model';
 import { UNDECIDED } from './project-picker';
 import { repositoriesOf } from './run-repos';
 import type { Issue } from './tickets/tickets-store';
@@ -548,13 +548,14 @@ describe('Workspace', () => {
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
     click('#studio-model-picker');
-    click('.other-models');
+    click('[data-other-models]');
     const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
     field.value = 'composer 2';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
     click('[data-value="composer-2[]"]');
-    expect(root.draft.model).toBe('');
+    expect(root.draft.model).toBe('composer-2[]');
+    click('#studio-model-picker');
     click('#studio-model-picker-effort [data-value="high"]');
     expect(root.draft).toMatchObject({ agent: 'cursor', model: 'composer-2[]', effort: 'high' });
     await root.send();
@@ -581,7 +582,7 @@ describe('Workspace', () => {
     const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
     trigger.click();
     fixture.detectChanges();
-    host.querySelector<HTMLElement>('.other-models')!.click();
+    host.querySelector<HTMLElement>('[data-other-models]')!.click();
     fixture.detectChanges();
     const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
     field.value = 'composer';
@@ -610,7 +611,7 @@ describe('Workspace', () => {
     expect(former.id).toBe(claude.id);
     pending.get(claude.id)!({ error: 'STALE' });
     await vi.waitFor(() => expect(root.pickerApp?.id).toBe('cursor'));
-    root.chooseModel(former, 'opus', '');
+    root.chooseModel(former, 'opus');
     expect(root.draft.model).toBe('');
     snapshot.connected['cursor'] = false;
     await root.reload();
@@ -627,7 +628,7 @@ describe('Workspace', () => {
     expect(root.pickerApp).toBeUndefined();
     pending.get(claude.id)!({ error: 'DENIED' });
     await vi.waitFor(() => expect(root.pickerApp?.id).toBe('cursor'));
-    root.chooseModel(root.pickerApp!, 'composer-2[]', '');
+    root.chooseModel(root.pickerApp!, 'composer-2[]');
     root.draft.text = 'Read the parser';
     pending.get('cursor')!({ value: [{ ...pickerCursor, connected: true, models: ['composer-4[]'] }] });
     await vi.waitFor(() => expect(root.app?.account).toBe(pickerCursor.account));
@@ -649,7 +650,7 @@ describe('Workspace', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000);
     try {
       expect(root.pickerApp).toBeUndefined();
-      root.chooseModel(preview, 'composer-2[]', '');
+      root.chooseModel(preview, 'composer-2[]');
       expect(root.draft.model).toBe('');
     } finally {
       clock.mockRestore();
@@ -677,13 +678,12 @@ describe('Workspace', () => {
       fixture.detectChanges();
     };
     const trigger = '#studio-model-picker';
-    const rows = () => [...host.querySelectorAll<HTMLElement>('#studio-model-picker-options [role="option"]')];
+    const rows = () => [...host.querySelectorAll<HTMLElement>('#studio-model-picker-menu .studio-model-list [role="option"]')];
     root.append('Review the parser');
     click(trigger);
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]']);
     expect(rows()[1].querySelector('.gw-menu__label')?.textContent).toBe('Super Grok');
-    expect(rows()[1].querySelector('.gw-menu__hint')?.textContent).toContain('Medium');
-    click('.other-models');
+    click('[data-other-models]');
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', 'default[]', 'grok-4.6[]']);
     expect(rows().find(row => row.dataset['value'] === 'default[]')?.textContent).toContain('Auto');
     const search = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
@@ -693,18 +693,20 @@ describe('Workspace', () => {
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', fast]);
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     fixture.detectChanges();
+    expect(root.draft.model).toBe(fast);
+    click(trigger);
     const levels = [...host.querySelectorAll<HTMLElement>('#studio-model-picker-effort [role="option"]')];
     expect(levels.map(row => row.dataset['value'])).toEqual(['', 'medium', 'high']);
     click('#studio-model-picker-effort [data-value="high"]');
     expect(root.draft).toMatchObject({ agent: 'cursor', model: fast, effort: 'high', text: 'Review the parser' });
     expect(host.querySelector(trigger)?.textContent).toContain('Super Grok · High · Fast');
     expect(host.querySelector(trigger)?.textContent).not.toContain('reasoning_effort');
-    expect(remember).toHaveBeenCalledExactlyOnceWith({ id: 'cursor', model: 'grok-4.7[context=256k]', effort: 'high' });
+    expect(remember).toHaveBeenCalledExactlyOnceWith({ id: 'cursor', effort: 'high' });
     expect(send).not.toHaveBeenCalled();
     click(trigger);
-    click('.picker-main [role="switch"]');
+    click('#studio-model-picker-menu [role="switch"]');
     expect(root.draft).toMatchObject({ model: slow, effort: 'high' });
-    click('.picker-main [role="switch"]');
+    click('#studio-model-picker-menu [role="switch"]');
     await root.send();
     expect(scan).not.toHaveBeenCalled();
     expect(save).toHaveBeenLastCalledWith({
@@ -712,63 +714,79 @@ describe('Workspace', () => {
     });
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: fast, effort: 'high' });
   });
-  describe('with an effort saved for each model', () => {
+  describe('with the effort last chosen in an account', () => {
     const app: Agent = { ...claude, models: ['opus', 'haiku'], modelLabels: { opus: 'Opus 9', haiku: 'Haiku 9' },
       efforts: ['low', 'high', 'max'], modelEfforts: { haiku: [] } };
     const trigger = '#studio-model-picker';
     const summary = (host: HTMLElement) => host.querySelector(trigger)?.textContent?.replace(/\s+/g, ' ').trim();
     beforeEach(() => {
       snapshot.connected = { [app.id]: true };
-      snapshot.savedEfforts = { [app.id]: { opus: 'high', haiku: 'high', '': 'retired' }, codex: { opus: 'low' } };
+      snapshot.savedEfforts = { [app.id]: 'high', codex: 'low' };
       // The core keeps the choice and answers every later snapshot with it.
       window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
     });
     it.each([
       ['opus', 'high', 'Model and effort: Opus 9 · High'],
       ['haiku', '', 'Model: Haiku 9'],
-      ['', '', 'Model: Default model'],
-    ])('starts a new chat with "%s" at its last chosen level while the provider offers it', async (model, effort, label) => {
+      ['', 'high', 'Model and effort: Default model · High'],
+    ])('starts a new chat with "%s" at the level last chosen while the model offers it', async (model, effort, label) => {
       snapshot.drafts['launch'] = { ...blank(), agent: app.id, model, text: 'Review the parser' };
       const { root, host } = await composerWith([app]);
       expect(summary(host)).toBe(label);
       await root.send();
       expect(send.mock.calls[0][0]).toMatchObject({ agent: app.id, model, effort });
     });
-    it('saves only an explicit level, for one app and model, and shows it before the core answers', async () => {
+    it('takes the level along to the next model and saves only an explicit one, before the core answers', async () => {
       let answer!: () => void;
       const saved = new Promise<void>(resolve => { answer = resolve; });
       const save = vi.fn(async (input: object) => {
         await saved;
-        const { id, model, effort } = input as { id: string; model: string; effort: string };
-        snapshot.savedEfforts![id] = { ...snapshot.savedEfforts![id], [model]: effort };
+        const { id, effort } = input as { id: string; effort: string };
+        snapshot.savedEfforts![id] = effort;
         return { value: true };
       });
       window.workspace!['agent.effort'] = save;
       const { root, host, fixture } = await composerWith([app]);
       const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
-      const hint = () => host.querySelector(`${trigger}-options [data-value="opus"] .gw-menu__hint`)?.textContent;
       click(trigger);
-      click(`${trigger}-options [data-value="haiku"]`);
+      click(`${trigger}-models [data-value="haiku"]`);
       expect(root.draft).toMatchObject({ agent: app.id, model: 'haiku', effort: '' });
       click(trigger);
-      expect(hint()).toContain('High');
-      click(`${trigger}-options [data-value="opus"]`);
-      expect(host.querySelector(`${trigger}-effort [aria-selected="true"]`)?.textContent).toContain('High');
+      expect(host.querySelector(`${trigger}-effort`)).toBeNull();
+      click(`${trigger}-models [data-value="opus"]`);
+      // A model that has the level gets it back.
+      expect(root.draft).toMatchObject({ model: 'opus', effort: 'high' });
       expect(save).not.toHaveBeenCalled();
+      click(trigger);
       click(`${trigger}-effort [data-value="max"]`);
       expect(root.draft).toMatchObject({ model: 'opus', effort: 'max' });
-      expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, model: 'opus', effort: 'max' });
+      expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, effort: 'max' });
       root.draft = { ...blank(), agent: app.id, model: 'opus' };
       expect(root.effort).toBe('max');
       answer();
       await vi.waitFor(() => expect(root.state?.savedEfforts).toEqual(snapshot.savedEfforts));
       expect(root.effort).toBe('max');
-      expect(root.state?.savedEfforts?.['codex']).toEqual({ opus: 'low' });
+      expect(root.state?.savedEfforts?.['codex']).toBe('low');
+    });
+    it('forgets the level with Default', async () => {
+      const save = vi.fn(async (_input: object) => {
+        delete snapshot.savedEfforts![app.id];
+        return { value: true };
+      });
+      window.workspace!['agent.effort'] = save;
+      snapshot.drafts['launch'] = { ...blank(), agent: app.id, model: 'opus', effort: 'max' };
+      const { root, host, fixture } = await composerWith([app]);
+      const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
+      click(trigger);
+      click(`${trigger}-effort [data-value=""]`);
+      expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, effort: '' });
+      expect(root.draft).toMatchObject({ model: 'opus', effort: '' });
+      expect(root.effort).toBe('');
     });
     it('puts back a level the core refused to keep', async () => {
       window.workspace!['agent.effort'] = async () => ({ error: 'DENIED' });
       const { root } = await composerWith([app]);
-      root.saveEffort(app, { key: 'opus', effort: 'max' });
+      root.chooseEffort(app, 'max');
       root.draft = { ...blank(), agent: app.id, model: 'opus' };
       expect(root.effort).toBe('max');
       await vi.waitFor(() => expect(root.error).toContain('Access denied'));
@@ -795,7 +813,7 @@ describe('Workspace', () => {
     toggle();
     await vi.waitFor(() => {
       fixture.detectChanges();
-      expect(host.querySelector('.picker-main [role="status"]')?.textContent).toContain('Loading models');
+      expect(host.querySelector('#studio-model-picker-menu [role="status"]')?.textContent).toContain('Loading models');
     });
     toggle();
     toggle();
@@ -813,12 +831,13 @@ describe('Workspace', () => {
   });
   it('serves models instantly for 55 minutes and swaps labels and settings together in the background', async () => {
     snapshot.connected = { cursor: true };
+    snapshot.savedEfforts = { cursor: 'low' };
     const model = 'composer-3[]';
     const now = Date.now();
     const { root, host, fixture } = await composerWith([{
       ...pickerCursor, models: [model], modelsCheckedAt: now, modelEfforts: { [model]: ['low'] },
     }]);
-    root.chooseModel(root.app!, model, 'low');
+    root.chooseModel(root.app!, model);
     let finish!: (result: { value: Agent }) => void;
     const pending = new Promise<{ value: Agent }>(resolve => { finish = resolve; });
     const refresh = vi.fn(() => pending);
@@ -833,7 +852,7 @@ describe('Workspace', () => {
       clock.mockReturnValue(now + 55 * 60_000);
       toggle();
       expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
-      expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
+      expect(host.querySelector('#studio-model-picker-menu [role="status"]')).toBeNull();
       expect(trigger.textContent).toContain('Composer 3');
       expect(root.efforts).toEqual(['low']);
       finish({ value: {
@@ -866,7 +885,7 @@ describe('Workspace', () => {
       await root.refreshModels();
       fixture.detectChanges();
       expect(host.querySelector('[data-value="composer-3[]"]')).toBeNull();
-      expect(host.querySelector('.picker-main [role="status"]')?.textContent).toContain('Models unavailable');
+      expect(host.querySelector('#studio-model-picker-menu [role="status"]')?.textContent).toContain('Models unavailable');
       await root.send();
       expect(send).not.toHaveBeenCalled();
       expect(root.error).toContain('expired');
@@ -908,7 +927,7 @@ describe('Workspace', () => {
     });
     await root.scan();
     fixture.detectChanges();
-    expect(host.querySelector<HTMLElement>('#studio-model-picker-options [aria-selected="true"]')?.dataset['value'])
+    expect(host.querySelector<HTMLElement>('#studio-model-picker-models [aria-selected="true"]')?.dataset['value'])
       .toBe(current);
     await root.send();
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: current, effort: 'high' });
@@ -938,7 +957,7 @@ describe('Workspace', () => {
     fixture.detectChanges();
     host.querySelector<HTMLButtonElement>('#studio-model-picker')!.click();
     fixture.detectChanges();
-    expect(host.querySelector('.picker-main [role="status"]')).toBeNull();
+    expect(host.querySelector('#studio-model-picker-menu [role="status"]')).toBeNull();
     for (const [id, finish] of pending) if (id !== 'cursor') finish({ value: [] });
     await vi.waitFor(() => expect(root.scanning).toBe(false));
     expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
@@ -1100,6 +1119,40 @@ describe('Workspace', () => {
     const reason = 'Account changed. Reconnect to confirm this account.';
     expect(details({ local: true, reconnect: true, reason })).toEqual(['Signed in locally as dev@acme.example', reason]);
     expect(details({ ready: false, runnerIssue: 'unverified', reason: 'Locate a signed copy.' })).toEqual(['Locate a signed copy.']);
+  });
+  it('offers the sign-in first when a connected app is signed out, and names an account it could not check', async () => {
+    history.replaceState(null, '', '#settings/apps');
+    snapshot.connected = { cursor: true };
+    const lost = { ...separate, connected: true };
+    const { root, fixture, host } = await composerWith([lost]);
+    const row = () => host.querySelector<HTMLElement>('[data-ai-app="cursor"]')!;
+    const shown = () => [row().querySelector('.gw-status')!.textContent!.trim(),
+      row().querySelector('.gw-card__description')!.textContent,
+      ...Array.from(row().querySelectorAll('button'), (b) => [b.textContent!.trim(), b.dataset['agentAction']])];
+    const signIn = vi.fn(async () => {
+      window.workspace!['agent.list'] = async () => ({ value: [{ ...cursor, connected: true }] });
+      return { value: { ...cursor, connected: true } };
+    });
+    window.workspace!['agent.connect'] = signIn;
+    expect(shown()).toEqual(['Sign in', 'Sign in to start using this app.', ['Disconnect', undefined], ['Sign in', 'connect']]);
+    const [leave, main] = Array.from(row().querySelectorAll('button'));
+    leave.click();
+    fixture.detectChanges();
+    expect(host.querySelector('dialog[open]')?.getAttribute('aria-label')).toBe('Disconnect Cursor?');
+    root.close();
+    main.click();
+    await vi.waitFor(() => expect(root.appActions.size).toBe(0));
+    fixture.detectChanges();
+    expect(signIn).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+    expect(shown()).toEqual(['Connected', cursor.account + ' account', ['Disconnect', undefined]]);
+
+    // The account of the CLI is signed in, but nobody could ask it. A second sign-in is only the other way.
+    const reason = 'The runner did not confirm the current account. Check its sign-in and scan again.';
+    const unconfirmed = { ...localCursor, account: '', ready: false, connected: true, reason, alternate: separate };
+    window.workspace!['agent.list'] = async () => ({ value: [unconfirmed] });
+    await root.rescan();
+    fixture.detectChanges();
+    expect(shown()).toEqual(['Check account', reason, ['Sign in with another account', 'switch'], ['Disconnect', undefined]]);
   });
   it('tells what a scan has brought until something else changes, and keeps the focus on its button', async () => {
     history.replaceState(null, '', '#settings/apps');
@@ -1644,6 +1697,10 @@ describe('Workspace', () => {
       root.append(text);
       return root;
     }
+    function visit(root: Workspace, page: string) {
+      history.replaceState(null, '', '#' + page);
+      root.route();
+    }
     it('shows unsent words only to the window that opens next to them', async () => {
       const root = await ready('Private words');
       root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
@@ -1677,6 +1734,77 @@ describe('Workspace', () => {
       root.selectIssue(reply as Issue);
       expect(root.draft.project).toBe(UNDECIDED);
       expect(say).toHaveBeenLastCalledWith(issue.key + ' selected.');
+    });
+    it('leaves a chosen task on its page and takes the rest of the unsent chat along', async () => {
+      const save = vi.fn(async (_input: object) => ({ value: 1 }));
+      window.workspace!['draft.save'] = save;
+      const root = await ready('Look at this first');
+      root.attach([{ id: 'f1', name: 'trace.txt', size: 1 }]);
+      root.selectProject('web');
+      await root.branches;
+      root.setRepos(root.selections.map((row) => ({ ...row, direct: true })));
+      const chat = { ticket: '', project: 'web', text: 'Look at this first' };
+      for (const page of ['new', 'home', 'tasks', 'new']) {
+        root.selectIssue(reply as Issue);
+        expect(root.draft).toMatchObject({ ...chat, ticket: issue.id, project: 'api' });
+        visit(root, page);
+        expect(root.draft).toMatchObject(chat);
+        await vi.waitFor(() => expect(save.mock.lastCall?.[0]).toMatchObject({ id: 'launch', draft: chat }));
+      }
+      await root.branches;
+      expect(root.selections).toMatchObject([{ id: 'web', direct: true }]);
+      expect(root.files).toHaveLength(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('keeps the task of a message that is on its way when the person goes on to another page', async () => {
+      const root = await ready();
+      const reading = Promise.all([window.workspace!['repository.branches']({ id: 'api' })]);
+      let read = () => {};
+      window.workspace!['repository.branches'] = async () => {
+        await new Promise<void>((resolve) => (read = resolve));
+        return (await reading)[0];
+      };
+      root.selectIssue(reply as Issue);
+      const sent = root.send();
+      visit(root, 'tasks');
+      read();
+      await vi.waitFor(() => {
+        read();
+        expect(send).toHaveBeenCalledOnce();
+      });
+      await sent;
+      expect(send.mock.calls[0][0]).toMatchObject({ ticket: issue.id, project: 'api', checkouts: [{ id: 'api' }] });
+      visit(root, 'new');
+      expect(root.draft).toMatchObject({ ticket: '', project: 'api', text: '' });
+    });
+    it.each<[string, Partial<Draft>, Partial<Draft>]>([
+      ['a task', { ticket: issue.id, project: UNDECIDED }, { project: 'api', text: '' }],
+      ['a task and its project', { ticket: issue.id, project: 'web' }, { project: 'api', text: '' }],
+      ['a task with instructions', { ticket: issue.id, project: 'web', text: 'Tests first' }, { project: 'web', text: 'Tests first' }],
+      ['a chat in a project', { project: 'web' }, { project: 'web', text: '' }],
+      ['a chat without folders', { text: 'What is a webhook?' }, { project: '', text: 'What is a webhook?' }],
+    ])('never opens with the task of the last session: %s', async (_name, saved, kept) => {
+      snapshot.drafts['launch'] = { ...blank(), agent: 'codex', mode: 'auto', revision: 7, ...saved };
+      const root = await setup();
+      expect(root.draft).toMatchObject({ agent: 'codex', mode: 'auto', revision: 7, ...kept, ticket: '' });
+    });
+    it('offers the tasks at once, and to connect a ticket system only when there is none', async () => {
+      let answer = (_value: unknown[]) => {};
+      window.workspace!['integration.status'] = () =>
+        new Promise((resolve) => (answer = (value) => resolve({ value })));
+      const fixture = TestBed.createComponent(Workspace);
+      const root = fixture.componentInstance;
+      await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+      const scope = () => {
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector('.studio-scope').textContent;
+      };
+      expect(scope()).toContain('Select task');
+      expect(root.sendLabel).toBe('Choose how to start');
+      answer([]);
+      await vi.waitFor(() => expect(scope()).toContain('Connect a ticket system'));
+      expect(scope()).not.toContain('Select task');
+      expect(root.sendLabel).toBe('Send message');
     });
     it('links a chat to the ticket that its first message became', async () => {
       snapshot.runs = [{ ...blank(), id: 'r1', title: 'Webhooks', ticket: '', linked: '', project: 'api', agent: 'codex',

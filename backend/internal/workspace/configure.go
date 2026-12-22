@@ -36,7 +36,7 @@ func (s *Service) offered(ctx context.Context, c choice, binding string, inspect
 }
 
 // configure changes who answers the next message of a run and how, or how the run
-// admits text edits and commands. The folders and the ticket stay with the run. A turn in
+// admits text edits and commands. The folders and the ticket stay as they are. A turn in
 // progress keeps its app, account and model, but its next edit already follows the
 // new mode. The desktop asks the developer before it requests automatic edits or
 // commands.
@@ -168,6 +168,12 @@ func (st *state) surroundings(r *run) string {
 				text += ", a folder without Git. Its files have no earlier version to go back to"
 			}
 			text += "\n"
+		}
+	}
+	if len(r.Removed) != 0 {
+		text += "\nRepositories that the developer took out of this run. Leave their files alone:\n"
+		for _, v := range r.Removed {
+			text += fmt.Sprintf("%q\n", v.Checkout.Name)
 		}
 	}
 	if pr := st.project(r.Project); pr != nil && pr.Memory != "" {

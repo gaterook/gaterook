@@ -25,7 +25,7 @@ func bindAccount(t *testing.T, s *Service, app, binding string) {
 	}
 }
 
-func snapshotEfforts(t *testing.T, s *Service) map[string]map[string]string {
+func snapshotEfforts(t *testing.T, s *Service) map[string]string {
 	t.Helper()
 	snap, err := s.Handle(t.Context(), "workspace.snapshot", []byte("{}"))
 	if err != nil {
@@ -35,7 +35,7 @@ func snapshotEfforts(t *testing.T, s *Service) map[string]map[string]string {
 	if bytes.Contains(wire, []byte("private-binding")) {
 		t.Fatal("snapshot exposed an account binding")
 	}
-	var result struct{ SavedEfforts map[string]map[string]string }
+	var result struct{ SavedEfforts map[string]string }
 	if err := json.Unmarshal(wire, &result); err != nil {
 		t.Fatal(err)
 	}
@@ -44,67 +44,82 @@ func snapshotEfforts(t *testing.T, s *Service) map[string]map[string]string {
 
 func TestSavedEffortFollowsTheConnectedAccount(t *testing.T) {
 	s := runWorkspace(t)
-	save := func(app, model, effort string) error {
-		_, err := s.Handle(t.Context(), "agent.effort", encodeRun(t, map[string]string{"id": app, "model": model, "effort": effort}))
+	save := func(app, effort string) error {
+		_, err := s.Handle(t.Context(), "agent.effort", encodeRun(t, map[string]string{"id": app, "effort": effort}))
 		return err
 	}
-	if save("codex", "gpt-6", "high") == nil {
+	saved := func(want map[string]string) {
+		t.Helper()
+		if got := snapshotEfforts(t, s); !maps.Equal(got, want) {
+			t.Fatal("unexpected saved levels", got)
+		}
+	}
+	if save("codex", "high") == nil {
 		t.Fatal("saved a level without a connected account")
 	}
 	bindAccount(t, s, "codex", "private-binding-work")
 	bindAccount(t, s, "cursor", "private-binding-cursor")
-	for _, step := range [][3]string{
-		{"codex", "gpt-6", "low"},
-		{"codex", "gpt-6", "high"},
-		{"codex", "", "medium"},
-		{"cursor", "grok-4.7[context=256k]", "xhigh"},
-	} {
-		if err := save(step[0], step[1], step[2]); err != nil {
+	for _, step := range [][2]string{{"codex", "low"}, {"cursor", "xhigh"}, {"codex", "high"}} {
+		if err := save(step[0], step[1]); err != nil {
 			t.Fatal(step, err)
 		}
 	}
-	work := map[string]string{"gpt-6": "high", "": "medium"}
-	got := snapshotEfforts(t, s)
-	if !maps.Equal(got["codex"], work) || !maps.Equal(got["cursor"], map[string]string{"grok-4.7[context=256k]": "xhigh"}) {
-		t.Fatal("unexpected saved levels", got)
-	}
+	saved(map[string]string{"codex": "high", "cursor": "xhigh"})
 
-	// Another account starts without them. They return with their own account.
+	// Another account starts without a level. It returns with its own account.
 	bindAccount(t, s, "codex", "private-binding-personal")
-	if got := snapshotEfforts(t, s); len(got["codex"]) != 0 {
-		t.Fatal("one account's levels reached another", got)
-	}
-	if err := save("codex", "gpt-6", "max"); err != nil {
+	saved(map[string]string{"cursor": "xhigh"})
+	if err := save("codex", "max"); err != nil {
 		t.Fatal(err)
 	}
 	bindAccount(t, s, "codex", "private-binding-work")
-	if got := snapshotEfforts(t, s); !maps.Equal(got["codex"], work) {
-		t.Fatal("the account lost its levels", got)
-	}
-	if err := save("codex", "gpt-6", ""); err != nil {
+	saved(map[string]string{"codex": "high", "cursor": "xhigh"})
+	if err := save("codex", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshotEfforts(t, s); !maps.Equal(got["codex"], map[string]string{"": "medium"}) {
-		t.Fatal("Default did not clear the saved level", got)
-	}
+	saved(map[string]string{"cursor": "xhigh"})
+	bindAccount(t, s, "codex", "private-binding-personal")
+	saved(map[string]string{"codex": "max", "cursor": "xhigh"})
 	bindAccount(t, s, "codex", "")
-	if got := snapshotEfforts(t, s); got["codex"] != nil || save("codex", "gpt-6", "low") == nil {
-		t.Fatal("a disconnected app kept its levels", got)
+	saved(map[string]string{"cursor": "xhigh"})
+	if save("codex", "low") == nil {
+		t.Fatal("saved a level for a disconnected app")
+	}
+}
+
+// A workspace of an earlier version has a level for every model, newest first.
+func TestTheLastLevelOfAnyModelBecomesTheOneOfTheAccount(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "codex", "private-binding")
+	bindAccount(t, s, "cursor", "private-binding-cursor")
+	type earlier struct{ Binding, Model, Effort string }
+	if err := s.DB.Put(effortsKey, 0, []earlier{
+		{"private-binding-cursor", "grok-4.7[context=256k]", "retired"},
+		{"private-binding", "gpt-6", "high"},
+		{"private-binding-cursor", "auto", "low"},
+		{"private-binding", "gpt-5", "low"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshotEfforts(t, s); !maps.Equal(got, map[string]string{"codex": "high"}) {
+		t.Fatal("unexpected saved levels", got)
+	}
+	if _, err := s.Handle(t.Context(), "agent.effort", []byte(`{"id":"codex","effort":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshotEfforts(t, s); len(got) != 0 {
+		t.Fatal("a level of another model came back", got)
 	}
 }
 
 func TestSavedEffortRefusesUnknownInput(t *testing.T) {
 	s := runWorkspace(t)
 	bindAccount(t, s, "codex", "private-binding")
-	bindAccount(t, s, "cursor", "private-binding")
 	for _, input := range []string{
-		`{"id":"codex","model":"gpt-6","effort":"extreme"}`,
-		`{"id":"codex","model":"../gpt","effort":"high"}`,
-		`{"id":"codex","model":"grok-4.7[context=256k]","effort":"high"}`,
-		`{"id":"cursor","model":"grok-4.7[shell=true]","effort":"high"}`,
-		`{"id":"cursor","model":"grok-4.7[context=256k","effort":"high"}`,
-		`{"id":"unknown","model":"gpt-6","effort":"high"}`,
-		`{"id":"codex","model":"gpt-6","effort":"high","binding":"other"}`,
+		`{"id":"codex","effort":"extreme"}`,
+		`{"id":"unknown","effort":"high"}`,
+		`{"id":"codex","model":"gpt-6","effort":"high"}`,
+		`{"id":"codex","effort":"high","binding":"other"}`,
 		`{}`,
 	} {
 		if _, err := s.Handle(t.Context(), "agent.effort", []byte(input)); err == nil {
@@ -119,17 +134,21 @@ func TestSavedEffortRefusesUnknownInput(t *testing.T) {
 func TestSavedEffortsAreBoundedAndEncryptedAcrossRestart(t *testing.T) {
 	s := runWorkspace(t)
 	bindAccount(t, s, "codex", "private-binding")
-	for i := range maxEfforts + 1 {
-		input := fmt.Sprintf(`{"id":"codex","model":"model-%d","effort":"high"}`, i)
-		if _, err := s.Handle(t.Context(), "agent.effort", []byte(input)); err != nil {
-			t.Fatal(err)
-		}
+	full := make([]savedEffort, maxEfforts)
+	for i := range full {
+		full[i] = savedEffort{fmt.Sprintf("private-binding-%d", i), "low"}
+	}
+	if err := s.DB.Put(effortsKey, 0, full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle(t.Context(), "agent.effort", []byte(`{"id":"codex","effort":"high"}`)); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.DB.Close(); err != nil {
 		t.Fatal(err)
 	}
 	file, err := os.ReadFile(filepath.Join(s.Root, "workspace.db"))
-	if err != nil || bytes.Contains(file, []byte("private-binding")) || bytes.Contains(file, []byte("model-500")) {
+	if err != nil || bytes.Contains(file, []byte("private-binding")) {
 		t.Fatal("plaintext preference on disk", err)
 	}
 	db, err := store.Open(s.Root, "test", make([]byte, 32))
@@ -141,9 +160,12 @@ func TestSavedEffortsAreBoundedAndEncryptedAcrossRestart(t *testing.T) {
 	if err := cold.Recover(); err != nil {
 		t.Fatal(err)
 	}
-	got := snapshotEfforts(t, cold)["codex"]
-	if len(got) != maxEfforts || got["model-0"] != "" || got["model-1"] != "high" || got["model-500"] != "high" {
-		t.Fatal("unexpected saved levels after restart", len(got))
+	if got := snapshotEfforts(t, cold); !maps.Equal(got, map[string]string{"codex": "high"}) {
+		t.Fatal("unexpected saved levels after restart", got)
+	}
+	var list []savedEffort
+	if _, err := db.Get(effortsKey, &list); err != nil || len(list) != maxEfforts || list[maxEfforts-1].Binding != "private-binding-498" {
+		t.Fatal("unexpected bound", len(list), err)
 	}
 }
 

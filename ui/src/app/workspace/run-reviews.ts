@@ -21,6 +21,7 @@ export interface Pull {
 }
 interface Reading {
   readonly repos: readonly RepoChanges[];
+  readonly unread: readonly string[];
   readonly saved: Review['saved'];
   readonly folder: string;
   readonly digest: string;
@@ -32,7 +33,10 @@ interface PullReading {
 }
 /** Patches take memory, so only the runs opened last keep theirs. */
 const KEPT = 8;
-const NONE: readonly RepoChanges[] = [];
+const NONE: readonly never[] = [];
+
+/** Every repository that the run has or had. A pull request stays with its repository. */
+const checkoutsOf = (run: Run) => [...(run.checkouts ?? []), ...(run.removed ?? [])];
 
 const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
 const outdated = () =>
@@ -79,8 +83,12 @@ export class RunReviews {
   private readonly asked = new Map<string, number>();
   private readonly pullsAsked = new Map<string, PullReading>();
 
-  repos(run: Run | undefined) {
+  repos(run: Run | undefined): readonly RepoChanges[] {
     return (run && this.readings().get(run.id)?.repos) || NONE;
+  }
+  /** The repositories that left the run and whose changes cannot be read, by name. */
+  unread(run: Run | undefined): readonly string[] {
+    return (run && this.readings().get(run.id)?.unread) || NONE;
   }
   /** The checklist steps done for the current content. New changes start them again. */
   done(run: Run, env: Environment): readonly string[] {
@@ -95,11 +103,14 @@ export class RunReviews {
     return this.failures().get(folder ? run.id + '/' + folder : run.id) ?? '';
   }
   pull(run: Run, folder: string) {
-    return this.pulls().get(run.id + '/' + folder);
+    const pull = this.pulls().get(run.id + '/' + folder);
+    const own = checkoutsOf(run).find((c) => c.id === folder);
+    // A repository that started again in this run has another branch than its earlier pull request.
+    return pull && own && own.branch !== pull.head ? undefined : pull;
   }
   /** The number is known before GitHub answers. */
   pullNumber(run: Run, folder: string) {
-    return this.pull(run, folder)?.number ?? run.checkouts?.find((c) => c.id === folder)?.pull;
+    return this.pull(run, folder)?.number ?? checkoutsOf(run).find((c) => c.id === folder)?.pull;
   }
   /** Whether a repository comes from GitHub, where its pull requests are. */
   hosted(folder: string) {
@@ -126,7 +137,7 @@ export class RunReviews {
    * change them there, so a reading older than `maxAge` milliseconds is repeated.
    */
   async readPulls(run: Run, maxAge = Infinity) {
-    const opened = (run.checkouts ?? []).filter((c) => this.pullNumber(run, c.id));
+    const opened = checkoutsOf(run).filter((c) => this.pullNumber(run, c.id));
     const asked = [run.revision, ...opened.map((c) => this.pullNumber(run, c.id))].join();
     const last = this.pullsAsked.get(run.id);
     if (!opened.length || (last?.asked === asked && Date.now() - last.at < maxAge)) return;
@@ -185,6 +196,7 @@ export class RunReviews {
       if (!current()) return false;
       this.keep(run.id, {
         repos: repoChanges(reviews, ids),
+        unread: main.unread ?? NONE,
         saved: main.saved,
         folder: first,
         digest: main.diff.digest,

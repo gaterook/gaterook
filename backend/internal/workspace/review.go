@@ -38,7 +38,12 @@ type reviewed struct {
 	Head    string `json:"head"`
 	Dirty   bool   `json:"dirty"`
 	Changed bool   `json:"changed"`
+	// The repository left the run with this work. It can be read, and acting on
+	// it waits until the repository is back.
+	Removed bool `json:"removed,omitempty"`
 	base    string
+	grant   grant
+	diff    git.Diff
 }
 
 type reviewSet struct {
@@ -51,6 +56,11 @@ type reviewSet struct {
 	// others has the patches of the remaining repositories that fit into the
 	// same answer, by folder.
 	others map[string]git.Diff
+	// What the rows leave out of the repositories that left the run: work that a
+	// merge has, and the names of those whose worktree does not tell, because it is
+	// on another branch or has something that cannot be read.
+	merged bool
+	unread []string
 }
 
 // answerRoom is how much of an answer all patches of a run may take together.
@@ -88,33 +98,44 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	if folder == "" {
 		folder = r.Checkouts[0].ID
 	}
-	for i, c := range r.Checkouts {
-		if !st.gives(c, r.Grants[i]) {
-			return set, denied
-		}
-	}
-	// Each repository takes a dozen Git commands, so they are read side by side.
-	found := make([]struct {
+	type part struct {
+		checkout
+		grant  grant
 		repo   git.Repository
 		diff   git.Diff
 		base   string
 		merged bool
 		err    error
-	}, len(r.Grants))
+	}
+	found := make([]part, 0, len(r.Checkouts)+len(r.Removed))
+	for i, c := range r.Checkouts {
+		if !st.gives(c, r.Grants[i]) {
+			return set, denied
+		}
+		found = append(found, part{checkout: c, grant: r.Grants[i]})
+	}
+	// The work in a repository that left the run stays in sight until it is merged.
+	// An original folder belongs to the developer alone again.
+	for _, v := range r.Removed {
+		if !v.Checkout.Direct && st.gives(v.Checkout, v.Grant) {
+			found = append(found, part{checkout: v.Checkout, grant: v.Grant})
+		}
+	}
+	// Each repository takes a dozen Git commands, so they are read side by side.
 	var jobs sync.WaitGroup
-	for i, g := range r.Grants {
+	for i := range found {
 		jobs.Go(func() {
 			v := &found[i]
-			if r.Checkouts[i].plain() {
-				if !g.here(ctx) {
+			if v.plain() {
+				if !v.grant.here(ctx) {
 					v.err = stale
 				}
 				return
 			}
-			if v.repo, v.err = git.Inspect(ctx, g.Directory); v.err != nil {
+			if v.repo, v.err = git.Inspect(ctx, v.grant.Directory); v.err != nil {
 				return
 			}
-			if v.base, v.merged, v.err = g.part(ctx, r.Checkouts[i], v.repo); v.err != nil {
+			if v.base, v.merged, v.err = v.grant.part(ctx, v.checkout, v.repo); v.err != nil {
 				return
 			}
 			v.diff, v.err = v.repo.Changes(ctx, v.base)
@@ -124,35 +145,46 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	hash := sha256.New()
 	fmt.Fprintf(hash, "v1/%s/%d\n", r.ID, len(r.Checkouts))
 	set.selected = -1
-	for i, c := range r.Checkouts {
-		g, repo, d := r.Grants[i], found[i].repo, found[i].diff
+	for i, v := range found {
+		c, g, repo, d, base := v.checkout, v.grant, v.repo, v.diff, v.base
+		away := i >= len(r.Checkouts)
+		// Removed folders without branches are original folders, and are not read.
 		if c.plain() {
-			if found[i].err != nil {
+			if v.err != nil {
 				return set, stale
 			}
 			// Nothing tells what changed there. A check counts until the next turn.
 			fmt.Fprintf(hash, "plain/%q/%s/%d\n", c.ID, g.Identity, r.rounds())
-			set.rows = append(set.rows, reviewed{checkout: c})
 			if c.ID == folder {
-				set.selected = i
+				set.selected = len(set.rows)
+			}
+			set.rows = append(set.rows, reviewed{checkout: c, grant: g})
+			continue
+		}
+		if v.err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
+			if !away {
+				return set, stale
+			}
+			if g.exists() {
+				set.unread = append(set.unread, c.Name)
 			}
 			continue
 		}
-		if found[i].err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
-			return set, stale
+		if away && (v.merged || d.Patch == "") {
+			set.merged = set.merged || v.merged
+			continue
 		}
-		if !found[i].merged {
+		if !v.merged {
 			c.Merged, c.Into = false, ""
 		}
-		base := found[i].base
 		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
 		set.incomplete = set.incomplete || d.Truncated
-		set.rows = append(set.rows, reviewed{c, repo.Head, repo.Dirty, d.Patch != "", base})
 		if c.ID == folder {
-			set.selected = i
+			set.selected = len(set.rows)
 			set.diff = d
 			set.localDigest = d.Digest
 		}
+		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, base: base, grant: g, diff: d})
 	}
 	if set.selected < 0 {
 		return set, denied
@@ -166,11 +198,11 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	set.diff = sign(set.diff, folder)
 	set.others = map[string]git.Diff{}
 	room := answerRoom - ipc.Size(set.diff.Patch)
-	for i, c := range r.Checkouts {
-		d := found[i].diff
+	for i, row := range set.rows {
+		d := row.diff
 		if size := ipc.Size(d.Patch); i != set.selected && d.Patch != "" && size <= room {
 			room -= size
-			set.others[c.ID] = sign(d, c.ID)
+			set.others[row.ID] = sign(d, row.ID)
 		}
 	}
 	return set, nil
@@ -199,17 +231,23 @@ func (r *run) finished() bool {
 
 // status is that of a finished run. It is merged once merges have all of its work.
 func (set reviewSet) status() string {
-	merged := false
+	merged := set.merged
 	for _, v := range set.rows {
 		if v.Changed && !v.Merged {
 			return "In review"
 		}
 		merged = merged || v.Merged
 	}
-	if merged {
+	if merged && len(set.unread) == 0 {
 		return "Merged"
 	}
 	return "In review"
+}
+
+// merged tells whether a merge has taken work of the run already.
+func (r *run) merged() bool {
+	return slices.ContainsFunc(r.Checkouts, func(c checkout) bool { return c.Merged }) ||
+		slices.ContainsFunc(r.Removed, func(v removed) bool { return v.Checkout.Merged })
 }
 
 // outcome is the status after a turn. One that changes nothing leaves the work
@@ -219,8 +257,7 @@ func (s *Service) outcome(ctx context.Context, id string) string {
 	st, _, e := s.read()
 	s.mu.Unlock()
 	if e == nil {
-		r := st.find(id)
-		if r != nil && slices.ContainsFunc(r.Checkouts, func(c checkout) bool { return c.Merged }) {
+		if r := st.find(id); r != nil && r.merged() {
 			if set, e := inspectSet(ctx, st, r, ""); e == nil {
 				return set.status()
 			}
@@ -238,7 +275,7 @@ func (set reviewSet) answer(r *run) map[string]any {
 			saved[env] = v
 		}
 	}
-	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}
+	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "unread": set.unread, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}
 }
 
 // reviewable finds a run that no turn or publication holds. The work so far can
@@ -309,9 +346,10 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	if e != nil {
 		return nil, e
 	}
-	g, row := r.Grants[set.selected], set.rows[set.selected]
+	row := set.rows[set.selected]
+	g := row.grant
 	if m == "review.commit" || m == "review.execute" {
-		if !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
+		if row.Removed || !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
 			return nil, stale
 		}
 		var head string

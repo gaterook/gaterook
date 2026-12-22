@@ -21,6 +21,8 @@ describe('RunReviews', () => {
   let calls: string[];
   /** The repositories that fit into the answer about another one. */
   let fitting: string[];
+  /** The repositories that left the run and whose worktree cannot be read. */
+  let unread: string[] | null;
   /** Errors to answer with, by method and folder. */
   let failing: Record<string, string>;
   const pull = {
@@ -93,6 +95,7 @@ describe('RunReviews', () => {
     saved = {};
     calls = [];
     fitting = [];
+    unread = null;
     failing = {};
     found = { ...pull };
     opened = {};
@@ -147,6 +150,7 @@ describe('RunReviews', () => {
             checkouts: rows(),
             diff: diff(folder),
             others: Object.fromEntries(fitting.map((id) => [id, diff(id)])),
+            unread,
             head,
             branch: 'update/r1',
             dirty,
@@ -230,6 +234,17 @@ describe('RunReviews', () => {
     await reviews.load(run());
     expect(calls).toHaveLength(6);
     expect(reviews.repos(undefined)).toEqual([]);
+  });
+
+  it('names the repositories that cannot be read, also without other changes', async () => {
+    await reviews.load(run());
+    expect(reviews.unread(run())).toEqual([]);
+    unread = ['Billing'];
+    for (const repo of Object.values(repos)) repo.patch = '';
+    revision++;
+    await reviews.load(run());
+    expect([reviews.repos(run()), reviews.unread(run())]).toEqual([[], ['Billing']]);
+    expect(reviews.unread(undefined)).toEqual([]);
   });
 
   it('takes what fits from one answer and reads the rest one at a time', async () => {
@@ -406,6 +421,25 @@ describe('RunReviews', () => {
     revision++;
     await reviews.readPulls(run());
     expect(calls).toHaveLength(6);
+  });
+
+  it('keeps the pull request of a repository that left the run', async () => {
+    opened = { api: 7, web: 9 };
+    const { checkouts, ...rest } = run();
+    const left = {
+      ...rest,
+      checkouts: checkouts!.filter((c) => c.id !== 'web'),
+      removed: checkouts!.filter((c) => c.id === 'web'),
+    };
+    expect(reviews.pullNumber(left, 'web')).toBe(9);
+    await reviews.readPulls(left);
+    expect(calls).toEqual(['read pull api', 'read pull web']);
+    expect(reviews.pull(left, 'web')).toMatchObject({ number: 9, state: 'open' });
+    // It starts again on another branch, which this pull request does not have.
+    const web = { ...left.removed[0], branch: 'update/r1-2', pull: 0 };
+    const again = { ...rest, checkouts: [...left.checkouts, web] };
+    expect(reviews.pull(again, 'web')).toBeUndefined();
+    expect(reviews.pull(again, 'api')).toMatchObject({ number: 7 });
   });
 
   it('keeps what GitHub said last while it does not answer', async () => {

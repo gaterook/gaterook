@@ -106,7 +106,7 @@ export class RunDetails {
   protected readonly done = computed(() => this.steps().filter((s) => s.state === 'done').length);
   protected readonly hasChanges = computed(() => {
     const run = this.run();
-    return !!run && this.reviews.repos(run).length > 0;
+    return this.reviews.repos(run).length + this.reviews.unread(run).length > 0;
   });
   /** The folders whose changes nobody can list. */
   protected readonly unlisted = computed(() => {

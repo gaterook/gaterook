@@ -29,11 +29,11 @@ export function onlyFolders({ dataTransfer }: DragEvent) {
 export const FOLDERS_ONLY = 'Drop folders only. Remove any individual files and try again.';
 
 /** Why a folder did not open. Closing the folder window is an answer, not a problem. */
-export function folderProblem(e: unknown) {
+export function folderProblem(e: unknown, name = 'this folder') {
   const code = codeOf(e);
   if (code === 'CANCELLED') return '';
   if (code !== 'DENIED' && e instanceof Error) return downloadProblem(code) ?? e.message;
-  return 'Could not open this folder. Check that it is still there and that you can read it.';
+  return `Could not open ${name}. Check that it is still there and that you can read it.`;
 }
 
 export const folderIcon = (branches: boolean) => (branches ? 'folder-git-2' : 'folder');

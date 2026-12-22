@@ -10,7 +10,7 @@
     (click)="open(opener)"
   >
     <svg class="gw-icon gw-icon--sm" lucideIcon="folders"></svg>
-    @if (started()) {
+    @if (run()) {
       <span class="gw-truncate studio-picker-name">{{ project() }} ·</span>
     }
     <span>{{ plural(used().length, unit()) }}</span
@@ -32,7 +32,7 @@
   class="gw-dialog gw-dialog--lg"
   gwDialog
   gwDialogInShell
-  [gwDialogStatic]="!started()"
+  gwDialogStatic
   aria-label="Repositories & branches"
   (closed)="closed()"
 >
@@ -45,7 +45,7 @@
       <p class="gw-dialog__description">
         {{ project() }} ·
         {{
-          started()
+          run()
             ? 'Existing branches and worktrees are fixed for this run.'
             : 'Changes apply to this run only.'
         }}
@@ -65,16 +65,15 @@
           class="gw-stack gw-stack--sm"
           id="repo-sources"
           data-run-setup
-          (dragover)="started() || drag($event)"
-          (drop)="started() || drop($event)"
+          [inert]="saving()"
+          (dragover)="drag($event)"
+          (drop)="drop($event)"
         >
           <div class="gw-card studio-checkouts">
             <div class="studio-checkout-grid studio-checkout-head gw-text-caption gw-fg-secondary">
               <div class="studio-meta">
                 <span id="repo-heading">Repositories</span
-                ><span class="gw-counter" role="status" id="repo-count">{{
-                  started() ? used().length : chosen().length
-                }}</span>
+                ><span class="gw-counter" role="status" id="repo-count">{{ chosen().length }}</span>
               </div>
               <div class="studio-base-heading">
                 <span>Base branch</span>
@@ -92,111 +91,86 @@
               <span>Worktree</span>
             </div>
             <ul id="repo-list" aria-labelledby="repo-heading">
-              @for (repo of checkouts(); track repo.id) {
+              @for (repo of chosen(); track repo.id) {
                 <li class="studio-checkout-grid">
                   <div class="studio-meta studio-repo-name">
-                    <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!!repo.base)"></svg
+                    <svg
+                      class="gw-icon gw-icon--sm"
+                      [lucideIcon]="folderIcon(repo.fixed ? !!repo.base : !repo.repo.plain)"
+                    ></svg
                     ><span class="gw-text-h3 gw-wrap-anywhere">{{ repo.name }}</span>
                     @if ($first) {
                       <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
                     }
                   </div>
-                  @if (repo.base) {
+                  @if (!repo.fixed && repo.repo.plain) {
+                    @let why = withoutBranches(repo.repo.plain);
+                    <div class="studio-meta">
+                      <span class="gw-text-small gw-fg-muted" [title]="why.hint">{{
+                        why.label
+                      }}</span>
+                      @if (repo.repo.plain === 'missing') {
+                        <gw-remedy code="GIT_REQUIRED" (done)="reread(repo.id)" />
+                      }
+                    </div>
+                  } @else if (!repo.base && (repo.fixed || repo.direct)) {
+                    <span class="gw-text-small gw-fg-muted">No branch</span>
+                  } @else if (repo.fixed || repo.direct) {
                     <span
                       class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
-                      [title]="'Base branch for ' + repo.name"
+                      [title]="
+                        repo.fixed
+                          ? 'Base branch for ' + repo.name
+                          : 'Direct edits use the branch that is checked out'
+                      "
                       ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
                       >{{ repo.base }}</span
                     >
                   } @else {
-                    <span class="gw-text-small gw-fg-muted">No branch</span>
+                    <gw-branch-menu
+                      [index]="$index"
+                      [repository]="repo.name"
+                      [branches]="repo.repo.branches"
+                      [value]="repo.base"
+                      [initial]="$first"
+                      (picked)="pickBase(repo.id, $event)"
+                    />
                   }
-                  <label class="gw-switch" title="Already started"
-                    ><input
-                      type="checkbox"
-                      role="switch"
-                      class="gw-switch__input"
-                      [attr.aria-label]="'Use a worktree for ' + repo.name"
-                      [checked]="!repo.direct"
-                      disabled
-                    /><span class="gw-switch__control" aria-hidden="true"></span
-                    ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
-                  >
-                </li>
-              } @empty {
-                @for (repo of chosen(); track repo.id) {
-                  <li class="studio-checkout-grid">
-                    <div class="studio-meta studio-repo-name">
-                      <svg
-                        class="gw-icon gw-icon--sm"
-                        [lucideIcon]="folderIcon(!repo.repo.plain)"
-                      ></svg
-                      ><span class="gw-text-h3 gw-wrap-anywhere">{{ repo.name }}</span>
-                      @if ($first) {
-                        <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
-                      }
-                    </div>
-                    @if (repo.repo.plain; as plain) {
-                      @let why = withoutBranches(plain);
-                      <div class="studio-meta">
-                        <span class="gw-text-small gw-fg-muted" [title]="why.hint">{{
-                          why.label
-                        }}</span>
-                        @if (plain === 'missing') {
-                          <gw-remedy code="GIT_REQUIRED" (done)="reread(repo.id)" />
-                        }
-                      </div>
-                    } @else if (repo.direct) {
-                      <span
-                        class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
-                        title="Direct edits use the branch that is checked out"
-                        ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-                        >{{ repo.base }}</span
-                      >
-                    } @else {
-                      <gw-branch-menu
-                        [index]="$index"
-                        [repository]="repo.name"
-                        [branches]="repo.repo.branches"
-                        [value]="repo.base"
-                        [initial]="$first"
-                        (picked)="pickBase(repo.id, $event)"
-                      />
-                    }
-                    <label
-                      class="gw-switch"
-                      [title]="
-                        repo.repo.plain
+                  <label
+                    class="gw-switch"
+                    [title]="
+                      repo.fixed
+                        ? 'Already started'
+                        : repo.repo.plain
                           ? 'A folder without branches cannot have a worktree'
                           : repo.repo.dirty
                             ? 'This folder has uncommitted changes, so the run needs its own worktree'
                             : 'Create a separate worktree for ' + repo.name
-                      "
-                      ><input
-                        type="checkbox"
-                        role="switch"
-                        class="gw-switch__input"
-                        #worktree
-                        [attr.aria-label]="'Use a worktree for ' + repo.name"
-                        [checked]="!repo.direct"
-                        [disabled]="repo.repo.dirty || !!repo.repo.plain"
-                        (change)="isolate(repo.id, worktree.checked)"
-                      /><span class="gw-switch__control" aria-hidden="true"></span
-                      ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
+                    "
+                    ><input
+                      type="checkbox"
+                      role="switch"
+                      class="gw-switch__input"
+                      #worktree
+                      [attr.aria-label]="'Use a worktree for ' + repo.name"
+                      [checked]="!repo.direct"
+                      [disabled]="repo.fixed || repo.repo.dirty || !!repo.repo.plain"
+                      (change)="isolate(repo.id, worktree.checked)"
+                    /><span class="gw-switch__control" aria-hidden="true"></span
+                    ><span class="gw-switch__label" aria-hidden="true">Worktree</span></label
+                  >
+                  @if (!$first) {
+                    <button
+                      type="button"
+                      class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
+                      [attr.aria-label]="'Remove ' + repo.name"
+                      [attr.data-remove-repo]="repo.id"
+                      (click)="remove(repo.id)"
                     >
-                    @if (!$first) {
-                      <button
-                        type="button"
-                        class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
-                        [attr.aria-label]="'Remove ' + repo.name"
-                        [attr.data-remove-repo]="repo.id"
-                        (click)="remove(repo.id)"
-                      >
-                        <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
-                      </button>
-                    }
-                  </li>
-                }
+                      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+                    </button>
+                  }
+                </li>
               }
             </ul>
           </div>
@@ -216,7 +190,7 @@
                 policy() || 'Separate worktrees keep your local folders untouched.'
               }}</span>
             </div>
-            @if (!started() && changeable().length > 1) {
+            @if (changeable().length > 1) {
               <button
                 type="button"
                 class="gw-btn gw-btn--link gw-btn--sm"
@@ -227,87 +201,78 @@
               </button>
             }
           </div>
-          @if (!started()) {
-            <button
-              type="button"
-              class="gw-card gw-card--dashed"
-              id="repo-choose"
-              autofocus
-              aria-label="Choose folder"
-              aria-describedby="repo-drop-hint repo-note repo-error"
-              [gwBusy]="adding()"
-              [attr.aria-disabled]="adding() ? true : null"
-              [attr.aria-invalid]="error() ? true : null"
-              (click)="choose()"
-            >
-              <span class="studio-meta gw-text-h3"
-                ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-open"></svg> Choose
-                folder</span
-              ><span class="gw-text-small gw-fg-muted" id="repo-drop-hint"
-                >or drop folders here</span
+          <button
+            type="button"
+            class="gw-card gw-card--dashed"
+            id="repo-choose"
+            autofocus
+            aria-label="Choose folder"
+            aria-describedby="repo-drop-hint repo-note repo-error"
+            [gwBusy]="adding()"
+            [attr.aria-disabled]="adding() ? true : null"
+            [attr.aria-invalid]="error() ? true : null"
+            (click)="choose()"
+          >
+            <span class="studio-meta gw-text-h3"
+              ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-open"></svg> Choose folder</span
+            ><span class="gw-text-small gw-fg-muted" id="repo-drop-hint">or drop folders here</span>
+          </button>
+          <p class="gw-field__error" id="repo-error" role="alert" [hidden]="!error()">
+            {{ error() }}
+          </p>
+          @if (known().length) {
+            <div class="gw-toolbar" id="repo-known">
+              <span class="gw-text-small gw-fg-muted">Quick add</span>
+              <div
+                class="gw-toolbar"
+                id="repo-suggestions"
+                role="group"
+                aria-label="Available folders"
               >
-            </button>
-            <p class="gw-field__error" id="repo-error" role="alert" [hidden]="!error()">
-              {{ error() }}
-            </p>
-            @if (known().length) {
-              <div class="gw-toolbar" id="repo-known">
-                <span class="gw-text-small gw-fg-muted">Quick add</span>
-                <div
-                  class="gw-toolbar"
-                  id="repo-suggestions"
-                  role="group"
-                  aria-label="Available folders"
-                >
-                  @for (folder of known(); track folder.id) {
-                    <button
-                      type="button"
-                      class="gw-btn gw-btn--sm"
-                      [attr.data-add-repo]="folder.id"
-                      [title]="folder.name"
-                      (click)="add(folder)"
-                    >
-                      <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg
-                      ><span class="gw-truncate">{{ folder.name }}</span>
-                    </button>
-                  }
-                </div>
+                @for (folder of known(); track folder.id) {
+                  <button
+                    type="button"
+                    class="gw-btn gw-btn--sm"
+                    [attr.data-add-repo]="folder.id"
+                    [title]="folder.name"
+                    (click)="add(folder)"
+                  >
+                    <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg
+                    ><span class="gw-truncate">{{ folder.name }}</span>
+                  </button>
+                }
               </div>
-            }
+            </div>
           }
         </div>
-        @if (!started()) {
-          <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note">
-            <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>Adding a folder only reads
-            its branches. Your files stay unchanged.
-          </p>
-        }
+        <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>{{ note() }}
+        </p>
       </div>
     </div>
     <footer class="gw-dialog__footer">
-      @if (started()) {
-        <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
-      } @else {
-        <div class="studio-ticket-extra">
-          <button
-            type="button"
-            class="gw-btn gw-btn--ghost gw-btn--sm"
-            id="repo-restore"
-            (click)="restore()"
-          >
-            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-ccw"></svg>Restore defaults
-          </button>
-        </div>
-        <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+      <div class="studio-ticket-extra">
         <button
           type="button"
-          class="gw-btn gw-btn--primary"
-          [disabled]="adding()"
-          (click)="apply()"
+          class="gw-btn gw-btn--ghost gw-btn--sm"
+          id="repo-restore"
+          [disabled]="saving()"
+          (click)="restore()"
         >
-          Apply to run
+          <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-ccw"></svg>Restore defaults
         </button>
-      }
+      </div>
+      <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+      <button
+        type="button"
+        class="gw-btn gw-btn--primary"
+        aria-describedby="repo-note"
+        [gwBusy]="saving()"
+        [disabled]="adding() || working()"
+        (click)="apply()"
+      >
+        Apply to run
+      </button>
     </footer>
   }
 </dialog>

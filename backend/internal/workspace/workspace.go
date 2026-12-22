@@ -182,6 +182,8 @@ type runView struct {
 	// Since tells what was used from each of the last days on, once there are
 	// several. The shares say it for themselves.
 	Since []amount `json:"since,omitempty"`
+	// Removed has the repositories that left the run and can come back.
+	Removed []checkout `json:"removed,omitempty"`
 	// Unmeasured is true until the choice that goes on has reported its usage.
 	Unmeasured         bool      `json:"unmeasured,omitempty"`
 	Messages           int       `json:"messages"`
@@ -197,6 +199,9 @@ func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string
 		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
 		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
+	for _, away := range r.Removed {
+		v.Removed = append(v.Removed, away.Checkout)
+	}
 	if len(v.Shares) > 0 {
 		var all spent
 		for _, s := range v.Shares {
@@ -456,6 +461,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.control(ctx, m, b)
 	case "run.configure":
 		return s.configure(ctx, b, agents.InspectApp)
+	case "run.checkouts.set":
+		return s.setCheckouts(ctx, b)
 	case "run.subagent.stop":
 		return s.stopSubagent(b)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":

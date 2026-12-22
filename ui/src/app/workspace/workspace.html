@@ -602,7 +602,7 @@
                                 <p class="gw-card__description" role="status">Follow the steps in your browser.</p>
                               }
                               @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
-                              @let disconnect = a.reconnect && s.connected[a.id];
+                              @let disconnect = lapsed(a) && !pending?.signIn;
                               @let other = pending?.signIn ? undefined : alternate(a);
                               @if (install || disconnect || other) {
                                 <div class="gw-toolbar">
@@ -1432,7 +1432,7 @@
       } @else if (disconnected; as lost) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
           <gw-agent-mark [agent]="lost.id" />
-          <span>{{ accountLabel(lost) }} is disconnected</span>
+          <span>{{ accountLabel(lost) }} {{ canConnect(lost) ? 'is disconnected' : 'could not be checked' }}</span>
           @if (canConnect(lost)) {
             <button type="button" class="gw-btn gw-btn--sm" data-agent-action="connect" [attr.data-agent-id]="lost.id"
               (click)="connectFromPicker(lost)"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>{{ lost.canSignIn ? 'Sign in' : 'Reconnect' }}</button>
@@ -1623,14 +1623,13 @@
               [effort]="effort"
               [effortLevels]="commonEfforts(selectedApp)"
               [modelEfforts]="selectedApp.modelEfforts"
-              [savedEfforts]="state?.savedEfforts?.[selectedApp.id]"
               [disabled]="busy && !configuring"
               [loading]="!models.length && modelsLoading(selectedApp)"
               [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
               [hint]="run && active(run) ? 'Changes apply after this turn' : ''"
               (opened)="openModels(selectedApp)"
-              (picked)="chooseModel(selectedApp, $event.model, $event.effort)"
-              (effortSaved)="saveEffort(selectedApp, $event)"
+              (modelPicked)="chooseModel(selectedApp, $event)"
+              (effortPicked)="chooseEffort(selectedApp, $event)"
               (ultraPicked)="settle(selectedApp, { ultra: $event })"
               (fastPicked)="settle(selectedApp, { fast: $event })"
             />
@@ -1737,7 +1736,14 @@
       @if (run; as r) {
         <div class="gw-toolbar__start gw-fg-muted gw-text-caption">
           @if (r.checkouts?.length) {
-            <gw-run-repos [project]="projectName" [checkouts]="r.checkouts" />
+            <gw-run-repos
+              [project]="projectName"
+              [run]="r"
+              [defaults]="projectFolders"
+              [folders]="state?.folders ?? {}"
+              [save]="saveRepos"
+              [report]="showProblem"
+            />
           } @else {
             {{ projectName || 'No project' }}
           }
@@ -1779,7 +1785,7 @@
           }
         </div>
         @if (page !== 'task' && !choosing) {
-          @if (tickets.bindings().length) {
+          @if (canTrack) {
             <button
               type="button"
               class="gw-btn gw-btn--ghost gw-btn--sm"

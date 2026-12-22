@@ -10,7 +10,6 @@ import { MenuService } from '../../kit/menu.service';
 import { GwSearchClearButton } from '../../kit/search';
 import {
   CursorLabelDetail, CursorSpeeds, cursorFastVariant, cursorModelEffort, cursorModelFast, cursorModelLabel, cursorModelOption, cursorSpeeds,
-  savedEffort, savedEffortKey,
 } from './cursor-model';
 import { latestModels } from './latest-models';
 import { TASK_LEVELS, effortLabel } from './task.data';
@@ -22,22 +21,12 @@ const NO_SPEEDS: ReadonlyMap<string, CursorSpeeds> = new Map();
 const CURSOR_DETAILS: readonly CursorLabelDetail[] = ['name', 'settings', 'variant'];
 /** What the menu itself acts on. Every other shortcut of the application works from the search field. */
 const MENU_KEYS: readonly string[] = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape'];
-/** The pointer rests this long on a model before its levels show. */
+/** The mouse rests this long on Other models before they show. */
 const OPEN_DELAY_MS = 120;
-/** The levels stay this long once the pointer leaves, so it can cross the edge between the panels. */
-const CLOSE_DELAY_MS = 150;
-
-/** A model and its effort. They are always picked together. An empty string is the provider's default. */
-export interface ModelPick {
-  readonly model: string;
-  readonly effort: string;
-}
-
-/** A level the person chose for a model, under the key all its variants share. */
-export interface EffortChoice {
-  readonly key: string;
-  readonly effort: string;
-}
+/** They stay this long once it rests on another control of the menu, so it can cross to them on a slant. */
+const CLOSE_DELAY_MS = 250;
+/** The room that the kit leaves around a panel. */
+const GAP = 4;
 
 interface ModelRow {
   /** The listed option. It stays the same when the other speed of its model is selected. */
@@ -46,14 +35,10 @@ interface ModelRow {
   readonly model: string;
   readonly label: string;
   readonly title: string | null;
-  readonly effort: string;
-  readonly hint: string;
-  /** Has levels to choose from. Any other model is picked at once. */
-  readonly opens: boolean;
   readonly selected: boolean;
 }
 
-/** A switch follows the model whose levels are in view. */
+/** A switch belongs to the selected model. */
 interface ModeSwitch {
   readonly on: boolean;
   readonly disabled: boolean;
@@ -62,9 +47,9 @@ interface ModeSwitch {
 }
 
 /**
- * Chooses a model and its effort in one block. The newest model of each family is at hand. Other models holds the rest
- * and a search over them. Each model shows the effort it runs with. Resting on it, or entering it, opens its levels
- * beside the list. Browsing changes nothing: a level commits both, and is the only choice to remember for the model.
+ * Chooses a model, and the effort it runs with, in one menu. The newest model of each family is at hand, and one click
+ * picks it at the level in use. Other models holds the rest and a search over them in a panel beside the menu. One
+ * block of levels stands for whichever model is selected.
  */
 @Component({
   selector: 'gw-model-picker',
@@ -93,44 +78,38 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   /** The levels of a model without its own. An empty list means the runner has no effort control. */
   readonly effortLevels = input(TASK_LEVELS);
   readonly modelEfforts = input<Readonly<Record<string, readonly string[] | null>>>();
-  /** The level last chosen for each model of this account. */
-  readonly savedEfforts = input<Readonly<Record<string, string>>>();
   readonly ultraMode = input<boolean | null>(null);
   readonly fastMode = input<boolean | null>(null);
   /** The provider is still being asked which modes the selected model has. */
   readonly checkingModes = input(false);
   readonly opened = output<void>();
-  readonly picked = output<ModelPick>();
-  /** Comes before the pick. Nothing else a person does here is a choice of level. */
-  readonly effortSaved = output<EffortChoice>();
+  readonly modelPicked = output<string>();
+  /** A level for the selected model. Nothing else a person does here is a choice of level. */
+  readonly effortPicked = output<string>();
   readonly ultraPicked = output<boolean>();
   readonly fastPicked = output<boolean>();
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly menus = inject(MenuService);
   private readonly popup = viewChild(GwMenu);
-  private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
+  private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
   /** Holds the focus for the models at hand. The search field does for the other ones. */
   private readonly own = viewChild.required<ElementRef<HTMLElement>>('own');
-  private readonly field = viewChild<ElementRef<HTMLInputElement>>('field');
-  private readonly models = viewChild.required<ElementRef<HTMLElement>>('models');
   private readonly more = viewChild<ElementRef<HTMLElement>>('more');
-  private readonly effortPanel = viewChild<ElementRef<HTMLElement>>('effortPanel');
-  private readonly backButton = viewChild<ElementRef<HTMLElement>>('backButton');
+  /** The panel of the other models. */
+  private readonly side = viewChild<ElementRef<HTMLElement>>('side');
+  private readonly field = viewChild<ElementRef<HTMLInputElement>>('field');
 
   private readonly session = computed(() => this.popup()?.open ? this.accountId() : null);
   protected readonly query = linkedSignal({ source: this.session, computation: () => '' });
+  /** The other models show. */
   protected readonly expanded = linkedSignal({ source: this.session, computation: () => false });
-  /** The model whose levels are open. */
-  private readonly preview = linkedSignal({ source: this.session, computation: (): string | null => null });
-  /** Another model's levels are about to replace the open ones. */
-  protected readonly changing = signal(false);
+  /** The focus is among them. A resting mouse shows them without it. */
+  protected readonly entered = linkedSignal({ source: this.session, computation: () => false });
   /** The active row shows a focus ring for the keyboard only, as a focused menu item does. */
   protected readonly keys = signal(false);
   private timer?: ReturnType<typeof setTimeout>;
-  /** The model under the pointer, or the open one while the pointer is on its levels. */
-  private resting?: string;
-  /** Counts requests to bring the active row into view. A resting pointer makes none, so the list stays put under it. */
+  /** Counts requests to bring the active row into view. */
   private readonly reveal = signal(0);
 
   /** The closed control keeps a chosen model. Loading stays in the open list until a catalog exists. */
@@ -213,31 +192,34 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   protected readonly primary = computed(() => this.groups().primary.map(option => this.row(option)));
   protected readonly others = computed(() => this.found().map(option => this.row(option)));
   protected readonly rows = computed(() => [...this.primary(), ...this.others()]);
-  /** Where the arrow keys are among the rows: at the first of the other models once they show, else at the selected one. */
+  /** Where the arrow keys are among the rows: at the selected model, or at the first of the other ones once inside. */
   protected readonly active = linkedSignal(() => {
     // Each opening starts afresh.
     this.session();
     const { primary } = this.groups();
-    if (this.expanded()) return this.found().length ? primary.length : -1;
+    if (this.entered()) return this.found().length ? primary.length : -1;
     return primary.findIndex(option => option.id === this.selectedEntry()?.id);
   });
   /** A catalog that is read again keeps its rows still. */
   protected readonly status = computed(() => this.loading() ? this.options().length ? null : 'Loading models…' : this.note());
 
-  /** Both panels are laid out whenever a model has levels: the list never moves as they come and go. */
-  protected readonly hasEffort = computed(() => !!this.effort() || this.effortLevels().length > 0 ||
-    this.options().some(option => this.levelIds(option.id).length > 0));
-  protected readonly openRow = computed(() => this.rows().find(row => row.opens && row.key === this.preview()));
-  /** The model the levels and the switches describe: the one being browsed, else the selected one. */
-  protected readonly shown = computed(() => this.openRow() ?? this.rows().find(row => row.selected) ??
+  /** The row of the model in view, which the levels and the switches describe. */
+  private readonly shown = computed(() => this.rows().find(row => row.selected) ??
     this.row(this.selectedEntry() ?? { id: this.value(), label: this.value() }));
+  /** The levels of the selected model, or none for a model without effort. */
   protected readonly levels = computed(() => {
-    const { model } = this.shown();
+    const model = this.selectedId();
+    const ids = this.levelIds(model);
+    const effort = this.effort();
+    if (!ids.length && !effort) return [];
     const native = this.nativeEffort(model);
-    return [
+    const levels = [
       { id: '', label: native ? `Default (${effortLabel(native)})` : 'Default' },
-      ...this.levelIds(model).map(id => ({ id, label: effortLabel(id) })),
+      ...ids.map(id => ({ id, label: effortLabel(id) })),
     ];
+    // Tab leads to the level in use, or to the first one while none is.
+    const tab = Math.max(0, levels.findIndex(level => level.id === effort));
+    return levels.map((level, index) => ({ ...level, selected: level.id === effort, tab: index === tab }));
   });
 
   private readonly fastVariant = computed(() => this.variantOf(this.effectiveModel(), this.effort()));
@@ -246,46 +228,49 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     const offered = this.fastMode() !== null || !!this.fastVariant() || this.options().some(option => option.supportsFast) ||
       [...this.speeds().values()].some(speeds => speeds.standard && speeds.fast);
     if (!offered) return null;
-    const { model, effort, label } = this.shown();
-    if (this.agent() !== 'cursor') return this.modeSwitch('Fast mode', this.fastMode(), 'supportsFast');
-    const id = model || this.defaultModel();
-    const disabled = !this.variantOf(id, effort);
+    if (this.agent() !== 'cursor') return this.modeSwitch('Fast mode', this.fastMode());
+    const { label } = this.shown();
+    const id = this.selectedId() || this.defaultModel();
+    const disabled = !this.variantOf(id, this.effort());
     return { on: cursorModelFast(id), disabled, title: disabled ? `Unavailable for ${label}` : label };
   });
   protected readonly ultra = computed(() => this.ultraMode() !== null || this.options().some(option => option.supportsUltra)
-    ? this.modeSwitch(this.ultraName(), this.ultraMode(), 'supportsUltra') : null);
+    ? this.modeSwitch(this.ultraName(), this.ultraMode()) : null);
 
   constructor() {
     effect(() => {
       const session = this.session();
-      this.rest();
+      clearTimeout(this.timer);
       if (!session) return;
       this.showActive();
       this.opened.emit();
     });
     afterNextRender(() => {
       // Listen outside the template: a pointer that only moves must not check the page for changes.
-      const panel = this.popup()!.element;
-      panel.addEventListener('pointermove', event => this.follow(event));
-      panel.addEventListener('pointerleave', event => this.follow(event));
+      const menu = this.popup()!.element;
+      menu.addEventListener('pointerover', event => this.follow(event));
+      menu.addEventListener('pointermove', event => { if (event.pointerType === 'mouse') this.keys.set(false); });
+      menu.addEventListener('pointerleave', () => clearTimeout(this.timer));
+      window.addEventListener('resize', this.fit);
     });
     afterRenderEffect(() => {
       if (!this.popup()?.open) return;
-      // All that decides the size of the panels.
-      this.rows();
+      // All that decides the size of the menu.
+      this.primary();
       this.levels();
       this.fast();
       this.ultra();
       this.status();
-      const models = this.models().nativeElement;
-      const top = models.scrollTop;
-      // The other models make the most of the side the menu is on.
-      this.menus.place(this.expanded());
-      models.scrollTop = top;
+      const scrollers = [this.main().nativeElement, this.own().nativeElement];
+      const tops = scrollers.map(scroller => scroller.scrollTop);
+      this.menus.place();
+      scrollers.forEach((scroller, index) => scroller.scrollTop = tops[index]);
+      if (untracked(this.expanded)) this.dock();
     });
     afterRenderEffect(() => {
       if (!this.reveal()) return;
-      this.models().nativeElement.querySelectorAll('[role="option"]')[untracked(this.active)]?.scrollIntoView?.({ block: 'nearest' });
+      const row = `#${this.controlId()}-option-${untracked(this.active)}`;
+      this.popup()?.element.querySelector(row)?.scrollIntoView?.({ block: 'nearest' });
     });
   }
 
@@ -297,6 +282,7 @@ export class GwModelPicker implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     clearTimeout(this.timer);
+    window.removeEventListener('resize', this.fit);
     this.popup()?.close(false);
   }
 
@@ -333,97 +319,96 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     const { standard, fast } = this.speeds().get(option.id) ?? {};
     const selectedId = this.selectedId();
     const selected = option.id === selectedId || option.id === standard?.id && fast?.id === selectedId;
-    const model = selected ? selectedId : option.id;
-    const levels = this.levelIds(model);
-    const effort = selected ? this.effort() : savedEffort(this.savedEfforts(), this.agent(), model, levels);
     const variant = this.modelLabel(option, 'variant');
     // The fast speed that a search finds on its own has no entry in the list.
     const label = this.names().get(option.id) ?? variant;
-    return {
-      key: option.id, model, label, effort, selected,
-      title: variant === label ? null : variant,
-      hint: effortLabel(effort || this.nativeEffort(model)),
-      opens: levels.length > 0 || !!effort,
-    };
+    return { key: option.id, model: selected ? selectedId : option.id, label, selected, title: variant === label ? null : variant };
   }
 
-  private modeSwitch(name: string, value: boolean | null, supported: 'supportsFast' | 'supportsUltra'): ModeSwitch {
-    const { model, selected, label } = this.shown();
-    const offered = this.options().find(option => option.id === (model || this.defaultModel()))?.[supported];
-    // Another model starts without the mode. Some providers report support for the selected one only.
-    if (selected ? value !== null : offered) return { on: selected && !!value, disabled: false, title: label };
-    const title = selected && this.checkingModes() ? `Checking ${label} for ${name}…`
-      : selected || offered === false ? `Unavailable for ${label}` : `Choose ${label} to check for ${name}`;
+  private modeSwitch(name: string, value: boolean | null): ModeSwitch {
+    const { label } = this.shown();
+    // The page knows whether the selected model has the mode. Some providers report it for that one only.
+    if (value !== null) return { on: value, disabled: false, title: label };
+    const title = this.checkingModes() ? `Checking ${label} for ${name}…` : `Unavailable for ${label}`;
     return { on: false, disabled: true, title };
   }
 
-  /** Touch and compact screens show one panel at a time, with Back between them. */
-  private onePanel(): boolean {
-    return !!this.backButton()?.nativeElement.offsetParent;
-  }
-
-  /** Opens the levels of the model the mouse rests on, and keeps them while it crosses over to them. */
+  /** A mouse that rests on Other models shows them and leaves the focus where it is. They go once it rests on another control. */
   private follow(event: PointerEvent): void {
     if (event.pointerType !== 'mouse') return;
-    this.keys.set(false);
-    const target = event.type === 'pointermove' && event.target instanceof Element ? event.target : null;
-    const open = this.openRow();
-    const value = target?.closest<HTMLElement>('[role="option"]')?.dataset['value'];
-    const row = this.effortPanel()?.nativeElement.contains(target) ? open : this.rows().find(({ model }) => model === value);
-    const next = row?.opens ? row : undefined;
-    if (next?.key === this.resting) return;
-    this.rest(next?.key);
-    if (next?.key === open?.key || this.onePanel()) return;
-    // Fade the levels of the previous model while the pointer settles.
-    this.changing.set(!!next && !!open);
+    const zone = (target: EventTarget | null) => target instanceof Element
+      ? target.closest('.studio-model-others') ?? target.closest('.gw-menu__item, .gw-switch') : null;
+    const control = zone(event.target);
+    if (!control || control === zone(event.relatedTarget)) return;
+    clearTimeout(this.timer);
+    const side = this.side()?.nativeElement;
+    const show = control === side || control === this.more()?.nativeElement;
+    // Nothing is taken from somebody who uses them.
+    if (!this.more() || show === this.expanded() || side?.contains(document.activeElement)) return;
     this.timer = setTimeout(() => {
-      const levels = this.effortPanel()?.nativeElement.querySelector(':focus');
-      if (next) this.open(next);
-      else this.collapse();
-      // The models take the focus back from levels that are about to change or hide.
-      if (levels) this.focusActive();
-    }, next ? OPEN_DELAY_MS : CLOSE_DELAY_MS);
+      this.showOthers(show);
+      // Covering the menu takes a click.
+      if (show && this.popup()!.element.dataset['side'] === 'over') this.showOthers(false);
+    }, show ? OPEN_DELAY_MS : CLOSE_DELAY_MS);
   }
 
-  private rest(key?: string): void {
+  private showOthers(open: boolean): void {
     clearTimeout(this.timer);
-    this.changing.set(false);
-    this.resting = key;
+    // Every time they show, their search is empty.
+    this.query.set('');
+    this.expanded.set(open);
+    if (!open) this.entered.set(false);
+    this.cdr.detectChanges();
+    if (open) this.dock();
   }
+
+  /** By a click or a key: the focus goes along. */
+  protected enterOthers(open: boolean): void {
+    this.showOthers(open);
+    if (!open) {
+      this.more()?.nativeElement.focus();
+      return;
+    }
+    this.entered.set(true);
+    this.cdr.detectChanges();
+    this.field()!.nativeElement.focus({ preventScroll: true });
+    this.showActive();
+  }
+
+  protected toggleOthers(): void {
+    this.enterOthers(!this.side()!.nativeElement.contains(document.activeElement));
+  }
+
+  /** The other models stand beside their row: on the right, else on the left. Without room for either they cover the menu. */
+  private dock(): void {
+    const menu = this.popup()!.element;
+    const side = this.side()?.nativeElement;
+    const more = this.more()?.nativeElement;
+    if (!side || !more) return;
+    const box = menu.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    // Covering the menu widens them, so they are measured beside it.
+    menu.dataset['side'] = 'right';
+    const room = side.offsetWidth + 2 * GAP;
+    const where = box.right + room <= clientWidth ? 'right' : box.left >= room ? 'left' : 'over';
+    menu.dataset['side'] = where;
+    const top = Math.max(GAP, Math.min(more.getBoundingClientRect().top - GAP, clientHeight - GAP - side.offsetHeight));
+    side.style.top = where === 'over' ? '' : `${top - box.top}px`;
+  }
+
+  private readonly fit = () => {
+    if (!this.popup()?.open || !this.expanded()) return;
+    this.menus.place();
+    this.dock();
+  };
 
   private showActive(): void {
     this.reveal.update(requests => requests + 1);
   }
 
-  private focusActive(): void {
-    const { nativeElement: own } = this.own();
-    (this.active() < this.primary().length ? own : this.field()?.nativeElement ?? own).focus();
-  }
-
-  private activate(row: ModelRow): void {
-    this.active.set(this.rows().findIndex(({ key }) => key === row.key));
-  }
-
-  /** The focus came by Tab or a press to a list whose `count` rows start at `first`. The arrow keys go on from there. */
-  protected arrive(first: number, count: number): void {
-    if (this.active() < first || this.active() >= first + count) this.active.set(count ? first : -1);
-  }
-
-  private open(row: ModelRow): void {
-    this.rest(this.resting);
-    this.preview.set(row.key);
-    this.activate(row);
-  }
-
-  protected collapse(): void {
-    this.rest();
-    this.preview.set(null);
-  }
-
-  /** Fast mode describes the selected model again before a quick press on it becomes a click. */
-  protected settle(): void {
-    this.collapse();
-    this.cdr.detectChanges();
+  /** The focus came by Tab to the models at hand. The arrow keys go on from there. */
+  protected arrive(): void {
+    if (this.active() < 0 || this.active() >= this.primary().length) this.active.set(this.primary().length ? 0 : -1);
   }
 
   /** The menu closes once the focus leaves it. A press moves the focus only to the search field or to a switch. */
@@ -431,67 +416,27 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
   }
 
-  protected enter(row: ModelRow): void {
-    if (!row.opens) {
-      this.pick(row);
-      return;
-    }
-    this.open(row);
-    // The levels take the focus once they are visible.
-    this.cdr.detectChanges();
-    const options = this.effortPanel()!.nativeElement;
-    (options.querySelector<HTMLElement>('[aria-selected="true"]') ?? options.querySelector<HTMLElement>('[role="option"]'))?.focus();
-  }
-
-  protected back(): void {
-    const row = this.openRow();
-    this.settle();
-    if (row) this.activate(row);
-    this.showActive();
-    this.focusActive();
-  }
-
-  protected pick(row: ModelRow, effort = row.effort): void {
-    this.picked.emit({ model: row.model, effort });
+  protected pick(row: ModelRow): void {
+    this.modelPicked.emit(row.model);
     this.popup()?.close();
   }
 
   protected commit(effort: string): void {
-    const row = this.shown();
-    this.effortSaved.emit({ key: savedEffortKey(this.agent(), row.model), effort });
-    this.pick(row, effort);
+    this.effortPicked.emit(effort);
+    this.popup()?.close();
   }
 
   protected changeFast(enabled: boolean): void {
     const variant = this.fastVariant();
-    if (variant) this.picked.emit({ model: variant.target, effort: this.effort() });
+    if (variant) this.modelPicked.emit(variant.target);
     else this.fastPicked.emit(enabled);
   }
 
-  /** The switch stands with one model's levels, so it selects that model as a level does. */
   protected changeUltra(enabled: boolean): void {
-    const { selected, model, effort } = this.shown();
-    if (!selected) this.picked.emit({ model, effort });
     this.ultraPicked.emit(enabled);
   }
 
-  protected toggleOthers(): void {
-    this.collapse();
-    // The search goes away together with the other models, so it cannot keep the focus.
-    if (this.field()?.nativeElement.parentElement!.contains(document.activeElement)) this.own().nativeElement.focus();
-    this.query.set('');
-    this.expanded.update(expanded => !expanded);
-    if (!this.expanded()) return;
-    this.cdr.detectChanges();
-    this.menus.place(true);
-    // They start at the top of the list when it has no room for all.
-    const [models, more] = [this.models().nativeElement, this.more()!.nativeElement];
-    models.scrollTop = more.offsetTop - models.offsetTop;
-    this.field()!.nativeElement.focus({ preventScroll: true });
-  }
-
   protected search(query: string): void {
-    this.collapse();
     this.query.set(query);
     this.showActive();
   }
@@ -499,41 +444,46 @@ export class GwModelPicker implements OnChanges, OnDestroy {
   protected listKey(event: KeyboardEvent): void {
     this.keys.set(true);
     const field = this.field()?.nativeElement;
-    const typing = event.target === field;
-    const row = typing || event.target === this.own().nativeElement ? this.rows()[this.active()] : undefined;
+    const target = event.target as HTMLElement;
+    const typing = target === field;
+    const inside = !!this.side()?.nativeElement.contains(target);
+    const level = !!target.closest('.studio-model-levels');
+    const row = typing || target === this.own().nativeElement ? this.rows()[this.active()] : undefined;
     // The menu would move the focus out of the field, or close while an input method is still composing.
     if (typing && MENU_KEYS.includes(event.key)) event.stopPropagation();
     if (event.isComposing) return;
     const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
-    // The caret comes first while it still has text to cross.
-    const past = (end: number | undefined) => !typing || !modified && field!.selectionStart === end && field!.selectionEnd === end;
+    // The caret comes first while it still has text to cross. A held arrow stops at its start.
+    const atStart = !typing || !modified && !event.repeat && field!.selectionStart === 0 && field!.selectionEnd === 0;
     switch (event.key) {
       case 'Escape':
-        if (this.openRow()) this.collapse();
+        if (inside) this.enterOthers(false);
         else this.popup()?.close();
         break;
       case ' ':
       case 'Enter':
-        if (typing ? event.key === ' ' : !row && (event.key === ' ' || !flip(event.target))) return;
+        if (typing ? event.key === ' ' : !row && (event.key === ' ' || !flip(target))) return;
         // A key still held from opening the menu chooses nothing.
-        if (row && !event.repeat) this.enter(row);
-        break;
-      case 'ArrowRight':
-        if (!row?.opens || !past(field?.value.length)) return;
-        this.enter(row);
+        if (row && !event.repeat) this.pick(row);
         break;
       case 'ArrowLeft':
-        if (!this.openRow() || !past(0)) return;
-        this.collapse();
+        if (inside && atStart) this.enterOthers(false);
+        else if (level) this.cross(target, -1);
+        else return;
+        break;
+      case 'ArrowRight':
+        if (target === this.more()?.nativeElement) this.enterOthers(true);
+        else if (level) this.cross(target, 1);
+        else return;
         break;
       case 'Home':
       case 'End':
         if (typing && field!.value) return;
-        this.move(event);
+        this.move(event, inside);
         break;
       case 'ArrowDown':
       case 'ArrowUp':
-        this.move(event);
+        this.move(event, inside);
         break;
       default:
         return;
@@ -542,40 +492,37 @@ export class GwModelPicker implements OnChanges, OnDestroy {
     event.stopPropagation();
   }
 
-  /** The models, Other models and Fast mode are one group, in the order they are shown. */
-  private move(event: KeyboardEvent): void {
-    const find = (stops: string) => Array.from(this.list().nativeElement.querySelectorAll<HTMLElement>(stops));
-    const rows = find('[role="option"]');
-    // The search field stands for the models it finds, or for itself without any.
-    const stops = find('[role="option"], .other-models, [role="switch"]:enabled' + (this.others().length ? '' : ', [role="combobox"]'));
-    const target = event.target as HTMLElement;
-    const from = stops.includes(target) ? target : rows[this.active()];
-    const next = stops[step(event.key, stops.indexOf(from), stops.length)];
-    this.collapse();
-    this.active.set(rows.indexOf(next));
-    if (this.active() < 0) {
-      next.focus();
+  /** The models, Other models, the levels and the switches are one group, in the order they show. The other models are another. */
+  private move(event: KeyboardEvent, inside: boolean): void {
+    const models = this.primary().length;
+    if (inside) {
+      // The search field stands for the models it finds.
+      const found = this.others().length;
+      if (!found) return;
+      this.active.set(models + step(event.key, this.active() - models, found));
+      this.field()!.nativeElement.focus();
+      this.showActive();
       return;
     }
+    if (this.expanded()) this.showOthers(false);
+    const items = Array.from(this.main().nativeElement.querySelectorAll<HTMLElement>(
+      '[role="option"], [data-other-models], [role="switch"]:enabled',
+    ));
+    const at = items.indexOf(event.target as HTMLElement);
+    const next = step(event.key, at < 0 ? this.active() : at, items.length);
+    if (next >= models) {
+      items[next].focus();
+      return;
+    }
+    this.active.set(next);
+    this.own().nativeElement.focus();
     this.showActive();
-    this.focusActive();
   }
 
-  protected levelKey(event: KeyboardEvent): void {
-    this.keys.set(true);
-    const panel = event.currentTarget as HTMLElement;
-    if (event.key === 'Escape' || event.key === 'ArrowLeft') {
-      this.back();
-    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      const items = Array.from(panel.querySelectorAll<HTMLElement>(
-        (this.onePanel() ? '.effort-back, ' : '') + '[role="option"], [role="switch"]:enabled',
-      ));
-      items[step(event.key, items.indexOf(event.target as HTMLElement), items.length)]?.focus();
-    } else if (event.key !== 'Enter' || !flip(event.target)) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
+  /** The levels stand in two columns, each read from top to bottom. */
+  private cross(level: HTMLElement, by: number): void {
+    const levels = Array.from(level.parentElement!.children) as HTMLElement[];
+    levels[levels.indexOf(level) + by * Math.ceil(levels.length / 2)]?.focus();
   }
 }
 
