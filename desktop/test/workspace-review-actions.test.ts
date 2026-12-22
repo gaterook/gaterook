@@ -75,13 +75,23 @@ test('only automatic edits of a known run need consent, and no spelling goes aro
     [dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId],
     [['Cancel', 'Allow edits'], 0, 0],
   );
+  await confirmSettings(confirm, { id: 'run-2', revision: 3, mode: 'bypass' }, runs);
+  assert.equal(dialogs[2]!.message, 'Allow commands without approval for this run?');
+  assert.match(dialogs[2]!.detail!, /\nOriginal folder: "orders-service" · "main"\nThe agent can edit text and run shell/);
+  assert.match(dialogs[2]!.detail!, /with your user rights, also outside the working folder/);
+  assert.deepEqual(
+    [dialogs[2]!.buttons, dialogs[2]!.defaultId, dialogs[2]!.cancelId],
+    [['Cancel', 'Allow commands'], 0, 0],
+  );
+  await assert.rejects(confirmSettings(setup(0).confirm, { id: 'run-1', mode: 'bypass' }, runs), /CANCELLED/);
   await assert.rejects(confirmSettings(setup(0).confirm, { id: 'run-1', mode: 'auto' }, runs), /CANCELLED/);
   for (const input of [
     { id: 'run-3', mode: 'auto' },
     { id: 'run-1', Mode: 'auto' },
     { id: 'run-1', mode: 'manual', MODE: 'auto' },
     { id: 'run-1', mode: 'Auto' },
-    { id: 'run-1', mode: 'bypass' },
+    { id: 'run-1', mode: 'Bypass' },
+    { id: 'run-1', mode: ['bypass'] },
     { id: 'run-1', mode: ['auto'] },
   ]) {
     const asked = setup();

@@ -24,10 +24,12 @@ import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
 import {
+  bypassDetail,
   confirmMerge,
   confirmNewPull,
   confirmPull,
   confirmSettings,
+  modes,
   type KnownRun,
   type NewPull,
 } from './review-actions.ts';
@@ -373,7 +375,7 @@ async function launch() {
           ];
           if (
             !Object.keys(input).every((k) => fields.includes(k)) ||
-            !['auto', 'manual'].includes(String(input['mode']))
+            !modes.includes(input['mode'])
           )
             throw new Error('INVALID_INPUT');
           const rows = input['checkouts'] ?? [];
@@ -391,7 +393,8 @@ async function launch() {
           });
           const direct = checkouts.filter((c) => c.direct);
           const automatic = input['mode'] === 'auto';
-          if (direct.length || automatic) {
+          const bypass = input['mode'] === 'bypass';
+          if (direct.length || automatic || bypass) {
             const names = await Promise.all(
               direct.map(
                 async (c) =>
@@ -401,16 +404,22 @@ async function launch() {
               ),
             );
             const choice = await dialog.showMessageBox(win, {
-              message: direct.length
-                ? 'Allow direct edits in the original folders?'
-                : 'Allow automatic text edits in isolated worktrees?',
+              message: bypass
+                ? 'Allow commands without approval for this run?'
+                : direct.length
+                  ? 'Allow direct edits in the original folders?'
+                  : 'Allow automatic text edits in isolated worktrees?',
               detail: [
-                ...names,
-                automatic
-                  ? 'The agent can edit text without asking again during this run.'
-                  : 'Each edit requires your approval.',
+                ...(bypass ? names.map((name) => 'Original folder: ' + name) : names),
+                ...(bypass
+                  ? bypassDetail
+                  : [
+                      automatic
+                        ? 'The agent can edit text without asking again during this run.'
+                        : 'Each edit requires your approval.',
+                    ]),
               ].join('\n'),
-              buttons: ['Cancel', 'Allow edits'],
+              buttons: ['Cancel', bypass ? 'Allow commands' : 'Allow edits'],
               defaultId: 0,
               cancelId: 0,
             });

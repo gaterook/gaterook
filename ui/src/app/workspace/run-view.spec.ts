@@ -201,6 +201,10 @@ describe('conversation', () => {
       label: 'Listed 2 folders',
       lines: ['Listed the project folder', 'Listed web'],
     });
+    expect(activityOf([step('listed', '.'), step('ran', 'ls src/.')])).toEqual({
+      label: 'Ran 1 command',
+      lines: ['Listed the project folder', 'Ran ls src/.'],
+    });
     const many = Array.from({ length: 100 }, (_, i) => step('read', 'src/' + i));
     expect(activityOf(many)?.label).toBe('Read 100 files and more');
     expect(activityOf([])).toBeUndefined();

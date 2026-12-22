@@ -609,7 +609,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 	return s.send(response)
 }
 
-func tools(count int, personal, sites bool) []fields {
+func tools(count int, personal, sites, commands bool) []fields {
 	var result []fields
 	add := func(name, desc string, props fields, required ...string) {
 		spec := fields{"type": "object", "properties": props, "additionalProperties": false}
@@ -650,6 +650,9 @@ func tools(count int, personal, sites bool) []fields {
 		add("workspace_list", "List granted project paths relative to the selected root. Start at root 0 with path .", fields{"root": root, "path": text}, "root", "path")
 		add("workspace_read", "Read granted text and its revision.", fields{"root": root, "path": text}, "root", "path")
 		add("workspace_write", "Save text using the exact revision just read or new for a new file. Manual mode requires user approval.", fields{"root": root, "path": text, "text": text, "revision": text}, "root", "path", "text", "revision")
+		if commands {
+			commandTool(add, root)
+		}
 	}
 	return result
 }
@@ -703,6 +706,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 			result, err = req.Sites(ctx, action)
 			text, jpeg = result.Text, result.JPEG
 		}
+	} else if tool == CommandTool {
+		text, err = runCommand(ctx, req, args)
 	} else if strings.HasPrefix(tool, "workspace_") {
 		text, err = files.invoke(ctx, req, tool, args)
 	} else if req.Services != nil {
@@ -745,6 +750,9 @@ func stepOf(tool string, args json.RawMessage) (Step, bool) {
 		return Step{"changed", p.Path, p.Root}, true
 	case "workspace_list":
 		return Step{"listed", p.Path, p.Root}, true
+	case CommandTool:
+		_, command, ok := parseCommand(args)
+		return Step{Kind: "ran", Name: commandName(command)}, ok
 	case "call_read_tool", "call_tool":
 		return Step{Kind: "used", Name: p.Tool}, serviceTool.MatchString(p.Tool)
 	case SiteTool:
