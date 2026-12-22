@@ -105,19 +105,20 @@
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">
           @for (item of nav; track item[0]) {
+            @let count = item[0] === 'tasks' ? waiting.length : 0;
             <li
               ><a
                 class="gw-nav__item"
                 [class.gw-btn]="$first"
                 [href]="'#' + item[0]"
-                [attr.aria-label]="item[1]"
+                [attr.aria-label]="count ? item[1] + ', ' + count + ' waiting' : item[1]"
                 [attr.aria-current]="page === item[0] ? 'page' : null"
                 ><svg [lucideIcon]="item[2]" class="gw-icon gw-nav__icon"></svg
                 ><span class="gw-nav__label">{{ item[1] }}</span>
                 @if ($first) {
                   <kbd class="gw-btn__kbd">⌥⌘N</kbd>
                 }
-                @if (item[0] === 'tasks' && waiting.length; as count) {
+                @if (count) {
                   <span class="gw-nav__counter gw-counter">{{ count }}</span>
                 }
               </a></li
@@ -488,6 +489,8 @@
             [assignments]="s.assignments"
             [runs]="s.runs"
             [opened]="lastRun"
+            [simulated]="!!s.capabilities?.simulated"
+            [browserAuth]="!!s.capabilities?.browserAuth"
             (chat)="newChat()"
             (edit)="edit(p)"
             (changed)="sourcesSaved()"
@@ -587,12 +590,12 @@
                               <p class="gw-card__description gw-wrap-anywhere"
                                 [title]="[a.runner, a.version].join(' ').trim()">{{ line }}</p>
                             }
+                            @if (appErrors.get(a.id); as message) {
+                              <p class="gw-card__description" role="alert">{{ message }}</p>
+                            }
                             @if (a.installed) {
                               @if (working && pending?.signIn) {
                                 <p class="gw-card__description" role="status">Follow the steps in your browser.</p>
-                              }
-                              @if (appErrors.get(a.id); as message) {
-                                <p class="gw-card__description" role="alert">{{ message }}</p>
                               }
                               @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
                               @let disconnect = a.reconnect && s.connected[a.id];
@@ -892,8 +895,10 @@
       #sheet
       [attr.aria-label]="dialogTitle"
       (cancel)="close()"
+      (click)="beside($event)"
     >
       @if (dialog === 'Search workspace') {
+        @let found = results;
         <div class="gw-command-palette__search"
           ><div class="gw-search"
             ><svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
@@ -906,10 +911,11 @@
               autocapitalize="off"
               spellcheck="false"
               role="combobox"
-              aria-expanded="true"
+              aria-autocomplete="list"
               aria-controls="matches"
-              [attr.aria-activedescendant]="results.length ? 'result-' + index : null"
-              aria-label="Search workspace"
+              [attr.aria-expanded]="found.length > 0"
+              [attr.aria-activedescendant]="found.length ? 'result-' + index : null"
+              aria-label="Find a task, chat or project"
               placeholder="Find a task, chat or project…"
               [(ngModel)]="query"
               (ngModelChange)="index = 0"
@@ -924,8 +930,8 @@
             ></button> </div
         ></div>
         <div class="gw-command-palette__results"
-          ><div class="gw-command-palette__list" role="listbox" id="matches" aria-label="Results">
-            @for (row of results; track row[0]) {
+          ><div class="gw-command-palette__list" role="listbox" id="matches" aria-label="Results" [hidden]="!found.length">
+            @for (row of found; track row[0]) {
               <a
                 class="gw-menu__item"
                 [attr.data-active]="$index === index ? '' : null"
@@ -934,20 +940,25 @@
                 tabindex="-1"
                 [attr.aria-selected]="$index === index"
                 [id]="'result-' + $index"
+                (mousemove)="point($event, $index)"
                 (mousedown)="$event.preventDefault()"
                 (click)="$event.preventDefault(); choose(row[0])"
                 ><svg [lucideIcon]="row[2]" class="gw-icon gw-menu__icon"></svg
                 ><span class="gw-menu__label">{{ row[1] }}</span
                 ><span class="gw-menu__hint">{{ row[3] }}</span></a
               >
-            } @empty {
-              <div class="gw-empty gw-empty--compact" role="status"
-                ><p class="gw-empty__title">No matches for “{{ query }}”</p
-                ><p class="gw-empty__text">Try a ticket key, chat title or project name.</p></div
-              >
             }
-          </div></div
-        >
+          </div>
+          @if (!found.length) {
+            <div class="gw-empty gw-empty--compact"
+              ><p class="gw-empty__title">No matches for “{{ query.trim() }}”</p
+              ><p class="gw-empty__text">Try a ticket key, chat title or project name.</p></div
+            >
+          }
+        </div>
+        <p class="gw-sr-only" role="status">{{
+          !query.trim() ? '' : found.length ? plural(found.length, 'result') : 'No results'
+        }}</p>
       } @else {
         <header class="gw-dialog__header">
           @if (dialog === 'Task browsers are off') {
@@ -1135,6 +1146,7 @@
     [assignments]="state?.assignments ?? {}"
     [project]="run ? run.project : draft.project"
     [value]="run ? run.linked : draft.ticket"
+    [text]="run ? '' : draft.text"
     (picked)="selectIssue($event)"
     (create)="close(); newTicket()"
   />
@@ -1282,8 +1294,8 @@
         ><gw-workspace-browser
           [runId]="id"
           [agent]="run.agent"
-          [connected]="!!app"
-          [account]="app?.account ?? ''"
+          [connected]="!!worker"
+          [account]="worker?.account ?? ''"
           [requested]="!!run.appAccessRequested"
           (answered)="poll()"
           (dismiss)="showBrowser(false)"
@@ -1411,16 +1423,16 @@
           <span>{{ accountLabel(lost) }} is disconnected</span>
           @if (canConnect(lost)) {
             <button type="button" class="gw-btn gw-btn--sm" data-agent-action="connect" [attr.data-agent-id]="lost.id"
-              (click)="connectFromPicker(lost)"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>{{ connectLabel(lost) }}</button>
+              (click)="connectFromPicker(lost)"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>{{ lost.canSignIn ? 'Sign in' : 'Reconnect' }}</button>
           } @else {
             <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
           }
         </div>
       } @else if (!app) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
-          ><span class="studio-agent-logo gw-icon-tile gw-icon-tile--mark gw-icon-tile--sm"
-            ><img src="assets/integrations/claude-desktop.png" alt="" /></span
-          ><span>{{ scanning ? 'Looking for apps…' : scanFailed ? 'Some apps could not be checked.' :
+          ><gw-agent-mark [agent]="missing || 'claude-desktop'"
+          /><span>{{ scanning ? 'Looking for apps…' : scanFailed ? 'Some apps could not be checked.' :
+            missing ? agentName(missing) + ' was not found' :
             found ? 'Connect a coding app to send your draft.' : 'No AI apps found' }}</span
           ><a href="#settings/apps" class="gw-btn gw-btn--sm">Find AI apps</a></div
         >

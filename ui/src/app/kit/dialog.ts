@@ -1,6 +1,13 @@
 import { DOCUMENT, Directive, ElementRef, Injector, OnDestroy, afterNextRender, booleanAttribute, inject, input, output, signal } from '@angular/core';
 import { MenuService } from './menu.service';
 
+/** A click beside a dialog: the event target is the <dialog> itself, outside its box. */
+export function besideDialog(e: MouseEvent, dialog: HTMLDialogElement): boolean {
+  if (e.target !== dialog || !dialog.open) return false;
+  const r = dialog.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+}
+
 /**
  * `<dialog class="gw-dialog" gwDialog #d="gwDialog">` and `<dialog class="gw-drawer" gwDialog>`: `open()` calls
  * `showModal()` (focus trap, Esc, inert page, top layer); the initial focus is the markup's `autofocus` (first field,
@@ -94,10 +101,7 @@ export class GwDialog implements OnDestroy {
   }
 
   protected onClick(e: MouseEvent): void {
-    // A backdrop click: the event target is the <dialog> itself, outside its box.
-    if (e.target !== this.element || !this.element.open || this.gwDialogStatic() || this.gwDialogGuard()) return;
-    const r = this.element.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) this.close('');
+    if (!this.gwDialogStatic() && !this.gwDialogGuard() && besideDialog(e, this.element)) this.close('');
   }
 
   /** The opener, or the trigger of the open menu the opener sat in (that item is hidden once the menu closes). */

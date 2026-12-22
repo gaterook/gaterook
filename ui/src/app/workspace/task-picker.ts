@@ -1,6 +1,7 @@
 import {
   Component,
   ElementRef,
+  OnInit,
   booleanAttribute,
   computed,
   inject,
@@ -25,6 +26,14 @@ export function issueURL(
   return host ? 'https://' + host + '/browse/' + issue.key : '';
 }
 
+/** The ticket that a text names with its key or its address. */
+export function issueIn(text: string, issues: readonly Issue[], bindings: readonly Binding[]) {
+  const words = new Set(text.toLowerCase().split(/\s+/));
+  return issues.find((i) =>
+    [i.key, issueURL(i, bindings)].some((name) => name && words.has(name.toLowerCase())),
+  );
+}
+
 const phases = ['todo', 'active', 'done'];
 /** More rows than anyone reads would only slow the search down. */
 const ROWS = 60;
@@ -35,7 +44,7 @@ const ROWS = 60;
   imports: [GwIcon, SourceMark],
   templateUrl: './task-picker.html',
 })
-export class TaskPicker {
+export class TaskPicker implements OnInit {
   readonly projects = input<readonly Project[]>([]);
   readonly assignments = input<Readonly<Record<string, string>>>({});
   /** Tasks of this project come first. */
@@ -44,6 +53,8 @@ export class TaskPicker {
   readonly unassigned = input(false, { transform: booleanAttribute });
   /** The id of the task chosen earlier. */
   readonly value = input('');
+  /** The unsent message. The search starts with the task that it names. */
+  readonly text = input('');
   readonly picked = output<Issue>();
   readonly create = output<void>();
 
@@ -88,6 +99,10 @@ export class TaskPicker {
   });
   protected readonly count = computed(() => this.found().length);
   protected readonly rows = computed(() => this.found().slice(0, ROWS));
+
+  ngOnInit() {
+    this.query.set(issueIn(this.text(), this.issues(), this.store.bindings())?.key ?? '');
+  }
 
   protected hint(i: Issue) {
     return [i.key, this.store.scopeName(i), i.status].join(' · ');

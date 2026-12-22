@@ -384,7 +384,11 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			ID    string
 			Value json.RawMessage
 		}
-		if ipc.Decode(b, &p) != nil || (p.ID != "filters" && p.ID != "tasksMine") || len(b) > 128<<10 {
+		if ipc.Decode(b, &p) != nil || len(b) > 128<<10 {
+			return nil, invalid
+		}
+		valid, known := preferences[p.ID]
+		if !known {
 			return nil, invalid
 		}
 		var value json.RawMessage
@@ -395,11 +399,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if m == "preferences.get" {
 			return value, nil
 		}
-		if p.ID == "tasksMine" {
-			if string(p.Value) != "true" && string(p.Value) != "false" {
-				return nil, invalid
-			}
-		} else if len(p.Value) == 0 || p.Value[0] != '[' {
+		if !valid(p.Value) {
 			return nil, invalid
 		}
 		return true, s.DB.Put(p.ID, n, p.Value)

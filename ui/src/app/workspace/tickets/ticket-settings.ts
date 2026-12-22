@@ -1,5 +1,15 @@
 import { DatePipe } from '@angular/common';
-import { Component, DestroyRef, inject, input, output, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  DestroyRef,
+  booleanAttribute,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Announcer } from '../../kit/announcer';
 import { GwDialog } from '../../kit/dialog';
@@ -18,10 +28,13 @@ import {
   selector: 'gw-ticket-settings',
   imports: [DatePipe, FormsModule, GwDialog, GwIcon],
   templateUrl: './ticket-settings.html',
+  host: { '[style.display]': "bare() ? 'contents' : null" },
 })
 export class TicketSettings {
   readonly store = inject(TicketsStore);
   readonly compact = input(false);
+  /** Only the window. The page that it belongs to opens it. */
+  readonly bare = input(false, { transform: booleanAttribute });
   readonly simulated = input(false);
   readonly browserAuth = input(false);
   readonly unavailable = 'Browser sign-in is unavailable. Use a token instead.';
@@ -33,6 +46,7 @@ export class TicketSettings {
   readonly waiting = signal(false);
   private readonly lifetime = inject(DestroyRef);
   private readonly announcer = inject(Announcer);
+  private readonly change = inject(ChangeDetectorRef);
   private attempt = 0;
   checked(date: string) {
     const minutes = Math.floor((Date.now() - Date.parse(date)) / 60000);
@@ -80,6 +94,8 @@ export class TicketSettings {
   }
   readonly browse = output<void>();
   readonly settings = output<void>();
+  /** The window has closed, with or without a change. */
+  readonly closed = output<void>();
   readonly providers = providers;
   protected readonly accountName = accountName;
   readonly busy = signal(false);
@@ -94,7 +110,8 @@ export class TicketSettings {
   selectedScopes: string[] = [];
 
   ngOnInit() {
-    if (!this.store.ready()) void this.store.refresh();
+    // A page that only borrows the window reads the store itself.
+    if (!this.bare() && !this.store.ready()) void this.store.refresh();
   }
 
   ngOnDestroy() {
@@ -118,6 +135,10 @@ export class TicketSettings {
     if (site && !this.busy()) this.open('jira', 'review', site);
   }
 
+  /** Lets the person choose how to connect, where there is a choice. */
+  connect(provider: Provider) {
+    this.open(provider, this.browserAuth() ? 'choose' : 'connect');
+  }
   open(
     provider: Provider,
     mode: 'choose' | 'connect' | 'review' | 'disconnect',
@@ -134,6 +155,8 @@ export class TicketSettings {
       binding?.pending && binding.method === 'signin' && !this.simulated()
         ? []
         : (binding?.scopes.slice() ?? []);
+    // The page around it can open the window too.
+    this.change.markForCheck();
     this.dialog().open();
   }
 

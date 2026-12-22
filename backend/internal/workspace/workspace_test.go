@@ -25,12 +25,17 @@ func TestSnapshotApplicationVersion(t *testing.T) {
 	}
 }
 
-func TestTaskDefaultIsSeparateFromSavedFilters(t *testing.T) {
+func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	s := runWorkspace(t)
 	for _, body := range []string{
 		`{"id":"tasksMine","value":"false"}`, `{"id":"tasksMine","value":null}`,
 		`{"id":"tasksMine","value":[]}`, `{"id":"filters","value":true}`,
-		`{"id":"bindings","value":[]}`,
+		`{"id":"bindings","value":[]}`, `{"id":"","value":[]}`,
+		`{"id":"recent"}`, `{"id":"recent","value":null}`, `{"id":"recent","value":"r1"}`,
+		`{"id":"recent","value":[1]}`, `{"id":"recent","value":[null]}`, `{"id":"recent","value":[""]}`,
+		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7"]}`,
+		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err == nil {
 			t.Fatalf("accepted invalid preference %s", body)
@@ -41,12 +46,15 @@ func TestTaskDefaultIsSeparateFromSavedFilters(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
+		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for id, want := range map[string]string{"tasksMine": "false", "filters": `[{"name":"Team"}]`} {
+	for id, want := range map[string]string{
+		"tasksMine": "false", "filters": `[{"name":"Team"}]`, "recent": `["task/b.1","r1"]`,
+	} {
 		got, err := s.Handle(t.Context(), "preferences.get", encodeRun(t, map[string]string{"id": id}))
 		if err != nil || string(encodeRun(t, got)) != want {
 			t.Fatalf("%s returned %s, %v", id, encodeRun(t, got), err)

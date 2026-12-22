@@ -682,9 +682,13 @@ export class BrowserSettings implements OnInit {
   readonly review = signal(false);
   readonly error = signal('');
   readonly notice = signal('');
+  /** Why the domain in the field cannot be excluded. */
+  readonly problem = signal('');
   readonly files = errors['FILES'];
   readonly dialog = viewChild.required(GwDialog);
   private readonly toasts = inject(Toasts);
+  private readonly injector = inject(Injector);
+  private readonly lifetime = inject(DestroyRef);
   /** The site of the page in front. Its sign-in comes first in the list. */
   private readonly site = signal('');
   current(site: string) {
@@ -730,9 +734,12 @@ export class BrowserSettings implements OnInit {
   }
   async act(name: string, data: object = {}) {
     if (this.busy()) return;
+    const from = document.activeElement;
+    const ruleChange = name === 'excludeSite' || name === 'exclude' || name === 'include';
     this.busy.set(true);
     this.error.set('');
     this.notice.set('');
+    this.problem.set('');
     try {
       if (name === 'sites') {
         this.rows.set([]);
@@ -754,9 +761,10 @@ export class BrowserSettings implements OnInit {
         ];
         this.notice.set(missing.filter(Boolean).join(' '));
         this.dialog().close();
+        // Beside a conversation no list of imported sites has to follow.
+        if (this.bare()) return;
         name = 'settings';
       }
-      const ruleChange = name === 'excludeSite' || name === 'exclude' || name === 'include';
       const profile = ruleChange && this.dialog().isOpen() && this.profile();
       const { profileSites, ...state } = await browser<Settings & { profileSites?: Site[] }>(
         name,
@@ -768,6 +776,7 @@ export class BrowserSettings implements OnInit {
         this.query.set('');
         this.review.set(false);
         this.profile.set('');
+        this.clear();
         this.dialog().openAfterRender();
       }
       if (ruleChange) {
@@ -786,18 +795,34 @@ export class BrowserSettings implements OnInit {
       }
     } finally {
       this.busy.set(false);
+      this.resume(from, ruleChange);
     }
   }
-  exclude(domain: string) {
+  /** The controls rest while the desktop works, and a row can leave with its button. The keyboard goes on close to it. */
+  private resume(from: Element | null, ruleChange: boolean) {
+    if (!from || from === document.body || this.lifetime.destroyed) return;
+    afterNextRender(
+      () => {
+        const near = this.dialog().isOpen() ? '#signin-domain' : ruleChange ? '#web-domain' : '#web-settings [data-web=import]';
+        for (const target of [from, document.querySelector(near)])
+          if (document.activeElement === document.body) (target as HTMLElement | null)?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
+  /** The window and the page share the field, never what was left in it. */
+  clear() {
+    this.domain = '';
+    this.problem.set('');
+    if (this.bare()) this.error.set('');
+  }
+  exclude(domain: string, field: HTMLElement) {
     const d = domain.trim().toLowerCase().replace(/\.$/, '');
-    if (!d || /[\s/:?#@]/.test(d)) {
-      this.error.set('Enter a domain without protocol, port or path.');
-      return;
-    }
-    if (this.state()?.excluded.some((x) => x === d || d.endsWith('.' + x))) {
-      this.error.set('This domain is already excluded.');
-      return;
-    }
-    void this.act('exclude', { domain: d });
+    const rule = this.state()?.excluded.find((x) => x === d || d.endsWith('.' + x));
+    // A name without a dot would cover every site under a top-level domain.
+    const whole = d.includes('.') || d === 'localhost';
+    if (whole && !rule && !/[\s/:?#@]/.test(d)) return void this.act('exclude', { domain: d });
+    this.problem.set(rule ? `Already excluded by ${rule}.` : 'Enter a domain without a protocol or path.');
+    field.focus();
   }
 }

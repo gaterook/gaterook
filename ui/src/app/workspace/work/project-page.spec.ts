@@ -184,6 +184,24 @@ describe('Project page', () => {
     await show({ assignments: { 'j.PAY-9': 'pay' } });
     await until(() => expect(groups()['Project tasks']).toEqual(['An older ticket']));
   });
+  it('asks for a few of its own tickets one by one, in every project anew', async () => {
+    const get = vi.fn(async (_input: object) => ({ error: 'UNAVAILABLE' }));
+    window.workspace!['issue.get'] = get;
+    const mine = (name: string) => Array.from({ length: 12 }, (_, i) => `j.${name}-${i + 20}`);
+    const assignments = Object.fromEntries([
+      ...mine('PAY').map((id) => [id, 'pay']),
+      ...mine('OPS').map((id) => [id, 'web']),
+    ]);
+    await show({ assignments });
+    await until(() => expect(get).toHaveBeenCalledTimes(10));
+    fixture.componentRef.setInput('project', other);
+    await until(() => expect(get).toHaveBeenCalledTimes(20));
+    const asked = get.mock.calls.map(([input]) => (input as { id: string }).id);
+    expect(asked).toEqual([...mine('PAY').slice(0, 10), ...mine('OPS').slice(0, 10)]);
+    fixture.componentRef.setInput('project', project);
+    fixture.detectChanges();
+    expect(get).toHaveBeenCalledTimes(20);
+  });
   it('narrows the work by words and by where it comes from', async () => {
     await show({ runs: [run('Refund chat')] });
     const kinds = text('#project-kind label');
@@ -221,6 +239,33 @@ describe('Project page', () => {
     fixture.detectChanges();
     expect(text('.studio-source-line')[1]).toBe('GitHub Connect GitHub');
     expect(text('#project-kind label')).toEqual(['All work', 'Jira', 'Chats']);
+  });
+  it('connects a ticket system without leaving the page', async () => {
+    bindings = [jira];
+    const list = vi.spyOn(TestBed.inject(TicketsStore), 'refresh');
+    await show({ browserAuth: true });
+    // The window reads nothing on its own.
+    expect(list).toHaveBeenCalledOnce();
+    const connect = button('Connect GitHub');
+    expect(connect.getAttribute('aria-haspopup')).toBe('dialog');
+    connect.focus();
+    connect.click();
+    fixture.detectChanges();
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog.querySelector('.gw-dialog__title')?.textContent?.trim()).toBe('Connect GitHub Issues');
+    expect(dialog.textContent).toContain('Sign in with GitHub');
+    dialog.querySelector<HTMLButtonElement>('[aria-label^="Close"]')!.click();
+    await until(() => expect(document.activeElement).toBe(connect));
+    // The button leaves with the missing connection, so the keyboard goes on from what took its place.
+    connect.click();
+    bindings = [jira, github];
+    await store.refresh();
+    fixture.detectChanges();
+    dialog.close();
+    await until(() =>
+      expect(document.activeElement).toBe(host.querySelector('[data-system=GitHub] button')),
+    );
+    expect(document.activeElement?.textContent).not.toContain('Connect');
   });
   it('keeps a suggestion here and goes on from its row', async () => {
     await show();
@@ -297,6 +342,7 @@ describe('Project page', () => {
       });
       expect(TestBed.inject(Toasts).all()).toMatchObject([{ title: 'Task sources updated' }]);
       await until(() => expect(document.querySelector('dialog[open]')).toBeNull());
+      expect(document.activeElement).toBe(button('Manage task sources'));
     });
     it('forget the filters together with the last Jira project', async () => {
       await open({ project: { ...project, status: 'To do' } });

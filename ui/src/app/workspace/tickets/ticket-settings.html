@@ -1,4 +1,4 @@
-@if (store.error()) {
+@if (store.error() && !bare()) {
   <p class="gw-field__error" role="alert">
     {{ store.error() }}
     <button type="button" class="gw-btn gw-btn--sm" (click)="store.refresh()">Retry</button>
@@ -13,7 +13,7 @@
           type="button"
           class="gw-btn"
           [disabled]="busy() || waiting()"
-          (click)="active ? settings.emit() : open(p.id, browserAuth() ? 'choose' : 'connect')"
+          (click)="active ? settings.emit() : connect(p.id)"
           [attr.aria-haspopup]="active ? null : 'dialog'"
         >
           <img [src]="'mcp-logos/' + (p.id === 'jira' ? 'atlassian' : 'github') + '.png'" alt="" />
@@ -42,7 +42,7 @@
       </div>
     }
   </div>
-} @else {
+} @else if (!bare()) {
   <p class="gw-text-small gw-fg-secondary">
     Choose which projects and repositories appear in Tasks, search and the ticket picker.
   </p>
@@ -242,7 +242,7 @@
   [gwDialogGuard]="busy()"
   class="gw-dialog gw-dialog--md"
   aria-labelledby="tracker-title"
-  (closed)="cancel()"
+  (closed)="cancel(); closed.emit()"
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"

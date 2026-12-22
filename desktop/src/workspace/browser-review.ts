@@ -19,6 +19,11 @@ export function canExcludeSite(review: SiteReview, domain: unknown) {
   return review.rows.some((row) => row.site === domain && !row.excluded);
 }
 
+// A name without a dot would cover every site under a top-level domain.
+export function canExcludeDomain(domain: string) {
+  return domain === 'localhost' || /[.[]/.test(domain);
+}
+
 // Keep the reviewed counts. Import still compares them with a fresh read after confirmation.
 export function applySiteRules(rows: ProfileSite[], state: BrowserSignIns): ProfileSite[] {
   const imported = new Set(state.sites.map((s) => s.site));

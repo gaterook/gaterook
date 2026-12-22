@@ -48,6 +48,7 @@
         <h2 class="gw-card__title">Task sources</h2>
         <div class="gw-toolbar__end">
           <button
+            #manage
             type="button"
             class="gw-btn gw-btn--sm gw-btn--ghost"
             aria-haspopup="dialog"
@@ -80,7 +81,14 @@
                 </button>
               }
             } @else if (store.ready()) {
-              <a class="gw-btn gw-btn--link gw-btn--sm" href="#settings">Connect {{ system[1] }}</a>
+              <button
+                type="button"
+                class="gw-btn gw-btn--link gw-btn--sm"
+                aria-haspopup="dialog"
+                (click)="accounts.connect(system[0])"
+              >
+                Connect {{ system[1] }}
+              </button>
             }
           </div>
         }
@@ -214,9 +222,16 @@
     [folders]="folders()"
     [assignments]="assignments()"
     (saved)="saved()"
-    (dismiss)="choosing.set(false)"
+    (dismiss)="chosen()"
   />
 }
+<gw-ticket-settings
+  #accounts
+  bare
+  [simulated]="simulated()"
+  [browserAuth]="browserAuth()"
+  (closed)="connectedTo(accounts.selected.name)"
+/>
 <dialog
   #tasks="gwDialog"
   class="gw-dialog gw-dialog--md"

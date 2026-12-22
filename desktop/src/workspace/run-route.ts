@@ -5,3 +5,10 @@ export function runOnPage(url: string): string {
   if (page === 'chat') return run ? '' : id;
   return page === 'task' && id ? run : '';
 }
+
+// The import of sign-ins also opens beside a conversation. Everything else about browsers has its page in Settings.
+const importing = new Set(['profiles', 'sites', 'import', 'exclude', 'excludeSite', 'include', 'files']);
+export function mayConfigure(url: string, action: string, hasRun: (id: string) => boolean): boolean {
+  const run = runOnPage(url);
+  return run ? importing.has(action) && hasRun(run) : URL.parse(url)?.hash === '#settings/browser';
+}

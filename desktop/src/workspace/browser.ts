@@ -23,8 +23,8 @@ import { captureRunScreen, manageRunWindow, selectRunWindow, sendWindowInput } f
 import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
-import { activeReview, applySiteRules, canExcludeSite, type SiteReview } from './browser-review.ts';
-import { runOnPage } from './run-route.ts';
+import { activeReview, applySiteRules, canExcludeDomain, canExcludeSite, type SiteReview } from './browser-review.ts';
+import { mayConfigure, runOnPage } from './run-route.ts';
 import { notAllowed, SiteAgent, type AgentTab } from './site-agent.ts';
 import { cover, originOf, shown, type Box, type Size } from './site-tab.ts';
 import { SiteDesk } from './sites.ts';
@@ -847,6 +847,7 @@ export function installBrowser(
           if (!plan) throw new Error('STALE');
           required(win.isFocused() && domain === data['domain'] && canExcludeSite(plan, domain));
         } else {
+          required(canExcludeDomain(domain));
           const affected = stored.sites.filter((s) => underDomain(s.site, domain) || underDomain(domain, s.site));
           await confirm(
             'Exclude ' + domain + ' and its subdomains?',
@@ -920,7 +921,7 @@ export function installBrowser(
     };
     try {
       if (settings.has(action)) {
-        required(new URL(here).hash === '#settings/browser');
+        required(mayConfigure(here, action, owner));
         if (busy) return { error: 'BUSY' };
         busy = true;
         try {

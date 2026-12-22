@@ -20,6 +20,7 @@ import { Origins, type FolderNames } from '../folders';
 import { relevant, type Project, type Run } from '../model';
 import { runPath } from '../run-view';
 import { TaskPicker } from '../task-picker';
+import { TicketSettings } from '../tickets/ticket-settings';
 import { TicketsStore, type Issue, type Provider } from '../tickets/tickets-store';
 import { ProjectSources } from './project-sources';
 import { githubSummary, jiraSummary, repositoriesOf } from './sources';
@@ -29,7 +30,7 @@ import { WorkSearch } from './work-search';
 
 const ALL = 'All work';
 const CHATS = 'Chats';
-/** Tickets of the project that the loaded lists leave out come one by one, so only a few of them do. */
+/** Tickets of a project that the loaded lists leave out come one by one, so only a few of them do. */
 const EXTRA = 10;
 
 interface Row {
@@ -45,7 +46,7 @@ interface Row {
 /** The folders and the task sources of a project, and all the work that belongs to it. */
 @Component({
   selector: 'div[gwProjectPage]',
-  imports: [GwDialog, GwIcon, ProjectSources, TaskPicker, WorkRow, WorkSearch],
+  imports: [GwDialog, GwIcon, ProjectSources, TaskPicker, TicketSettings, WorkRow, WorkSearch],
   templateUrl: './project-page.html',
   host: { class: 'gw-page gw-page--narrow studio-catalog studio-project' },
 })
@@ -58,6 +59,8 @@ export class ProjectPage {
   readonly runs = input<readonly Run[]>([]);
   /** The run opened last for each ticket. */
   readonly opened = input<ReadonlyMap<string, string>>(new Map());
+  readonly simulated = input(false);
+  readonly browserAuth = input(false);
   /** The person starts a chat in this project. */
   readonly chat = output<void>();
   readonly edit = output<void>();
@@ -75,6 +78,7 @@ export class ProjectPage {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly field = viewChild.required(WorkSearch);
   private readonly tasks = viewChild<GwDialog>('tasks');
+  private readonly manage = viewChild.required<ElementRef<HTMLButtonElement>>('manage');
 
   protected readonly systems = [
     ['jira', 'Jira'],
@@ -192,9 +196,11 @@ export class ProjectPage {
       const { folders } = this.project();
       untracked(() => void this.origins.load(folders));
     });
-    const asked = new Set<string>();
+    const projects = new Map<string, Set<string>>();
     effect(() => {
       if (this.loading()) return;
+      const asked = projects.get(this.id()) ?? new Set<string>();
+      projects.set(this.id(), asked);
       const missing = this.own().filter((id) => !asked.has(id) && !this.store.known(id));
       untracked(() => {
         for (const id of missing.slice(0, EXTRA - asked.size)) {
@@ -221,9 +227,30 @@ export class ProjectPage {
     this.adding.set(true);
     this.tasks()?.openAfterRender();
   }
+  private updated = false;
   protected saved() {
+    this.updated = true;
     this.changed.emit();
     this.toasts.report('Task sources updated');
+  }
+  /** New sources can replace the button that led to them, so the keyboard goes on from the one that stays. */
+  protected chosen() {
+    this.choosing.set(false);
+    if (!this.updated) return;
+    this.updated = false;
+    this.manage().nativeElement.focus();
+  }
+  /** Where the button to connect a system was, there are its sources now. */
+  protected connectedTo(system: string) {
+    afterNextRender(
+      () => {
+        const at = document.activeElement;
+        // The button of a closed window can still have the keyboard for a moment.
+        if (at && at !== document.body && !at.closest('dialog:not([open])')) return;
+        this.host.querySelector<HTMLElement>(`[data-system="${system}"] button`)?.focus();
+      },
+      { injector: this.injector },
+    );
   }
   protected add(ticket: string) {
     this.tasks()?.close();

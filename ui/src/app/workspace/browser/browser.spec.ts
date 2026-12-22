@@ -53,6 +53,70 @@ describe('Workspace browser', () => {
     expect(settings.query()).toBe('first');
   });
 
+  it('refuses a domain at its field and keeps the keyboard there', async () => {
+    let excluded = state.excluded;
+    const call = vi.fn(async (name: string, data: { domain?: string }) => {
+      if (name === 'exclude' || name === 'excludeSite') excluded = [...excluded, data.domain!];
+      const rows = sites.map((r) => ({ ...r, excluded: excluded.includes(r.site) }));
+      return { value: name === 'sites' ? rows : { ...state, excluded, profileSites: rows } };
+    });
+    vi.stubGlobal('workspaceBrowser', call);
+    const f = TestBed.createComponent(BrowserSettings);
+    document.body.append(f.nativeElement);
+    try {
+      const settings = f.componentInstance;
+      const idle = async () => {
+        await vi.waitFor(() => expect(settings.busy()).toBe(false));
+        f.detectChanges();
+        await f.whenStable();
+      };
+      f.detectChanges();
+      await idle();
+      const { element } = settings.dialog();
+      const add = async (prefix: string, value: string) => {
+        const input: HTMLInputElement = f.nativeElement.querySelector(`#${prefix}-domain`);
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        f.detectChanges();
+        const before = f.nativeElement.querySelector(`#${prefix}-domain-error`);
+        input.form!.dispatchEvent(new Event('submit', { cancelable: true }));
+        await idle();
+        expect(before).toBeNull();
+        expect(document.activeElement).toBe(input);
+        return f.nativeElement.querySelector(`#${prefix}-domain-error`)?.textContent ?? '';
+      };
+      for (const wrong of ['', 'com', 'https://bank.example', 'bank.example/login', 'bank.example:443'])
+        expect(await add('web', wrong)).toBe('Enter a domain without a protocol or path.');
+      expect(await add('web', 'sub.HIDDEN.example.')).toBe('Already excluded by hidden.example.');
+      expect(call.mock.calls.map(([name]) => name)).toEqual(['settings']);
+      f.nativeElement.querySelector('#web-domain').focus();
+      for (const right of ['LocalHost', 'nothidden.example']) {
+        expect(await add('web', right)).toBe('');
+        expect(call).toHaveBeenLastCalledWith('exclude', { domain: right.toLowerCase() });
+      }
+
+      settings.start();
+      await idle();
+      expect(element.open).toBe(true);
+      expect(element.querySelector<HTMLInputElement>('#signin-domain')!.value).toBe('');
+      settings.profile.set('example');
+      await settings.act('sites');
+      await idle();
+      expect(await add('signin', 'com')).toBe('Enter a domain without a protocol or path.');
+      expect(f.nativeElement.querySelector('#web-domain-error')).toBeNull();
+      // The row keeps its place, its button does not.
+      const row = element.querySelector<HTMLButtonElement>('[data-exclude-site="second.example"]')!;
+      row.focus();
+      row.click();
+      await idle();
+      expect(row.isConnected).toBe(false);
+      expect(document.activeElement?.id).toBe('signin-domain');
+    } finally {
+      f.destroy();
+      f.nativeElement.remove();
+    }
+  });
+
   it('marks exclusions in place without rereading the profile or losing the filter', async () => {
     const call = vi.fn(async (name: string, _data: object) => {
       if (name === 'sites') return { value: sites };
@@ -109,23 +173,6 @@ describe('Workspace browser', () => {
     f.detectChanges();
     expect(dialog.querySelectorAll('#signin-review li')).toHaveLength(1);
     expect(dialog.querySelector('#signin-review')?.textContent).toContain('first.example');
-  });
-
-  it('checks domain boundaries and rejects a duplicate rule before invoking the desktop', async () => {
-    const call = vi.fn(async () => ({ value: state }));
-    vi.stubGlobal('workspaceBrowser', call);
-    const f = TestBed.createComponent(BrowserSettings);
-    f.detectChanges();
-    await f.whenStable();
-    const settings = f.componentInstance;
-    await vi.waitFor(() => expect(settings.state()).toEqual(state));
-    settings.exclude('sub.HIDDEN.example.');
-    expect(settings.error()).toContain('already excluded');
-    settings.exclude('https://other.example');
-    expect(settings.error()).toContain('protocol');
-    expect(call).toHaveBeenCalledTimes(1);
-    settings.exclude('nothidden.example');
-    expect(call).toHaveBeenLastCalledWith('exclude', { domain: 'nothidden.example' });
   });
 
   it('keeps Stop available while collapsed and isolates the banner by run', async () => {
@@ -456,17 +503,21 @@ describe('Workspace browser', () => {
     });
 
     it('imports cookies over the conversation, with the site in front first', async () => {
+      // The rest of Settings is out of reach here.
       const answers: Record<string, unknown> = {
         profiles: state,
         sites,
-        settings: state,
         import: { sites: 2, cookies: 2, storage: 4, storageError: null, unreadable: 0 },
         shareState: null,
       };
       // The person closes the question that the desktop asks before this step.
       let refused = '';
       const desktop = vi.fn(async (name: string) =>
-        name === refused ? { error: 'CANCELLED' } : { value: name in answers ? answers[name] : reply },
+        name === refused
+          ? { error: 'CANCELLED' }
+          : name === 'settings'
+            ? { error: 'DENIED' }
+            : { value: name in answers ? answers[name] : reply },
       );
       vi.stubGlobal('workspaceBrowser', desktop);
       reply = page({ address: 'https://app.second.example/orders' });

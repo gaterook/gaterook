@@ -4,7 +4,7 @@ import { BranchMenu } from './branch-menu';
 import { workspaceIcons } from './icons';
 import type { Project, Selection } from './model';
 import { RunRepos } from './run-repos';
-import { TaskPicker, issueURL } from './task-picker';
+import { TaskPicker, issueIn, issueURL } from './task-picker';
 import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 
 beforeEach(() => {
@@ -411,6 +411,18 @@ describe('TaskPicker', () => {
     expect(picked).toHaveBeenCalledOnce();
     search('nothing');
     expect(host.querySelector('#matches')?.textContent).toContain('No matching tasks');
+  });
+
+  it('starts with the task that the message names', async () => {
+    const { field, keys } = await show({ text: 'Why is pay-2 slow?' });
+    expect([field.value, keys()]).toEqual(['PAY-2', ['PAY-2']]);
+    const all = [...issues, remote];
+    const named = (text: string) => issueIn(text, all, bindings)?.key;
+    expect(named('See\nhttps://github.com/acme/web/issues/7 first')).toBe('web#7');
+    expect(named('https://example.atlassian.net/browse/PAY-9')).toBe('PAY-9');
+    // Part of a word, or an address on another host, names nothing.
+    for (const text of ['', 'pay', 'XPAY-2', 'PAY-22', 'https://example.com/browse/PAY-9'])
+      expect(named(text)).toBeUndefined();
   });
 
   it('moves from the search into the list and back', async () => {
