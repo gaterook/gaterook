@@ -59,16 +59,19 @@ const browser = await chromium.launch({
     '--disable-gpu-rasterization',
   ],
 });
-const variants = [['light', 1320, 'light', 'no-preference']];
-if (process.argv.includes('--matrix'))
-  variants.push(
-    ['dark', 1320, 'dark', 'no-preference'],
-    ['high', 1320, 'light', 'more'],
-    ['dark-high', 1320, 'dark', 'more'],
-    ['narrow', 780, 'light', 'no-preference'],
-    ['phone', 390, 'light', 'no-preference'],
-    ['small', 320, 'light', 'no-preference'],
-  );
+// --matrix compares every variant, and --matrix=phone,small only the named ones.
+const matrix = process.argv.find((arg) => /^--matrix(=|$)/.test(arg));
+const names = matrix?.split('=')[1]?.split(',') ?? (matrix ? undefined : ['light']);
+const variants = [
+  ['light', 1320, 'light', 'no-preference'],
+  ['dark', 1320, 'dark', 'no-preference'],
+  ['high', 1320, 'light', 'more'],
+  ['dark-high', 1320, 'dark', 'more'],
+  ['narrow', 780, 'light', 'no-preference'],
+  ['phone', 390, 'light', 'no-preference'],
+  ['small', 320, 'light', 'no-preference'],
+].filter(([name]) => !names || names.includes(name));
+if (!variants.length) throw new Error('Unknown variant: ' + names);
 
 const reports = [];
 const pages = populatedOnly
@@ -185,7 +188,8 @@ try {
     }
     const snaps = await Promise.all(
       [a, b].map(async (p, i) => {
-        await p.waitForSelector('h1', { timeout: 6000 });
+        // A narrow window hides the heading under an open browser.
+        await p.waitForSelector('h1', { timeout: 6000, state: 'attached' });
         await p.evaluate(() => document.fonts.ready);
         await p.waitForTimeout(150);
         const layout = await p
@@ -237,8 +241,8 @@ try {
     await ctx.close();
   };
   for (const variant of variants)
-    for (let i = 0; i < pages.length; i += 3)
-      await Promise.all(pages.slice(i, i + 3).map((route) => compare(route, variant)));
+    for (let i = 0; i < pages.length; i += 5)
+      await Promise.all(pages.slice(i, i + 5).map((route) => compare(route, variant)));
   reports.sort((a, b) => pages.indexOf(a.route) - pages.indexOf(b.route));
   const version = browser.version();
   writeFileSync(join(output, 'index.html'), report(reports, version));

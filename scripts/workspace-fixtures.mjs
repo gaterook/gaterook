@@ -18,10 +18,16 @@ const views = {
     task: "PAY-311",
     tab: "issue",
     query: "task=loading",
-    ready: ".studio-loading",
+    ready: ".studio-brief .studio-loading",
   },
   "new-run-populated": { task: "ORD-485", query: "", ready: "#prompt" },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
+  // The desktop draws the page itself, so the app leaves its place empty here.
+  "browser-populated": {
+    task: "PAY-318",
+    query: "browser=open",
+    ready: ".studio-answer",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
@@ -41,7 +47,18 @@ const usage = {
   "web#412": [83800],
 };
 
-function snapshot(reports) {
+// What the agent says about its suggested answers. The kit keeps this apart from its records.
+const answers = {
+  "PAY-311": {
+    recommended: "5 retries",
+    descriptions: {
+      "3 retries": "Flag the failure after 4 delivery attempts.",
+      "5 retries": "Allow up to 6 delivery attempts before flagging a failure.",
+    },
+  },
+};
+
+function snapshot({ usage: reports, answers }) {
   const {
     issues,
     systems,
@@ -180,6 +197,14 @@ function snapshot(reports) {
       "",
     ].join("\n");
   }
+  // The app names the files an agent worked with. The kit writes its own summary of them.
+  function steps({ activity }, files) {
+    if (!activity) return undefined;
+    const changed = /files? changed/.test(activity.label);
+    return changed
+      ? files.map(({ path }) => ({ kind: "changed", name: path }))
+      : activity.lines.map((name) => ({ kind: "read", name }));
+  }
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
@@ -188,21 +213,23 @@ function snapshot(reports) {
     const id = (ticket ? "run-" : "chat-") + n + (more ? "-more" : "");
     const agent = agentIDs[i.agent];
     const repos = i.repos?.length ? i.repos : [];
+    const asked = i.question && { ...answers[i.key], ...i.question };
+    const question = asked && {
+      id: "ask-" + n,
+      title: asked.title + "\n" + asked.text,
+      options: asked.choices.map((choice) =>
+        choice === asked.recommended ? choice + " (Recommended)" : choice,
+      ),
+      details: asked.choices.map((choice) => asked.descriptions?.[choice]),
+    };
     threads[id] = {
       messages: i.messages.map((m) => ({
         role: m.by === "you" ? "You" : agent,
         text: m.text,
         time: posted(m.time),
+        steps: steps(m, i.files ?? []),
       })),
-      questions: i.question
-        ? [
-            {
-              id: "ask-" + n,
-              title: i.question.title + "\n" + i.question.text,
-              options: i.question.choices,
-            },
-          ]
-        : null,
+      questions: question ? [question] : null,
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
     };
     changes[id] = {};
@@ -353,8 +380,20 @@ function install({
     cursor: ["Composer 2"],
     copilot: ["GPT-5.5"],
   };
-  if (connected)
+  if (connected) {
     state.connected = Object.fromEntries(ids.map((id) => [id, true]));
+    // The settings of the last chat, which a first run on a task starts with.
+    state.drafts.launch = {
+      text: "",
+      project: "",
+      agent: "codex",
+      model: samples.codex[0],
+      effort: "high",
+      mode: "manual",
+      ticket: "",
+      revision: 1,
+    };
+  }
   const head = "0f3c9d2b7a6e4c1d8b5a90e2f7c3d6a1b4e8f905";
   window.workspace = {
     "workspace.snapshot": ok(state),
@@ -484,22 +523,31 @@ function install({
     unavailable: null,
   };
   // One run has a page open. No run asks for access to this computer.
-  const page = {
+  const page = (title, address) => ({
     current: "tab",
-    imported: false,
-    tabs: [{ id: "tab", title: "Refund RF-2048" }],
-    address: "https://dev.acme.example/refunds/RF-2048",
+    imported: "",
+    tabs: [{ id: "tab", title }],
+    address,
     failed: false,
     loading: false,
     back: false,
     forward: false,
     selecting: false,
-  };
+  });
   const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
+  const pages = new Map([
+    [
+      opened,
+      page("Refund RF-2048", "https://dev.acme.example/refunds/RF-2048"),
+    ],
+  ]);
   window.workspaceBrowser = async (action, input) => {
-    if (action === "shareState") return { value: null };
-    if (action !== "status" && action !== "open") return { value: browser };
-    return { value: input?.runId === opened ? page : { closed: true } };
+    if (action === "shareState" || action === "hide") return { value: null };
+    if (!input?.runId) return { value: browser };
+    if (action === "show" && !pages.has(input.runId))
+      pages.set(input.runId, page("New tab", ""));
+    if (action === "end") pages.delete(input.runId);
+    return { value: pages.get(input.runId) ?? { closed: true } };
   };
 }
 
@@ -526,7 +574,7 @@ export async function openPopulated(
       "#" +
       path(view.task),
   );
-  const data = await reference.evaluate(snapshot, usage);
+  const data = await reference.evaluate(snapshot, { usage, answers });
   const waiting = route === "ticket-loading-populated";
   await app.addInitScript(install, { ...data, connected, waiting });
   // The kit opens the first run of a task and the app the latest one.
@@ -534,6 +582,10 @@ export async function openPopulated(
   const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
   await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
   await app.waitForSelector(view.ready, { timeout: 6000 });
+  if (view.query === "browser=open") {
+    await app.locator("#browser-toggle").click({ timeout: 5000 });
+    await app.waitForSelector("#web-pane .studio-web-tab", { timeout: 5000 });
+  }
   if (create) {
     await Promise.all(
       [reference, app].map(async (page) => {
