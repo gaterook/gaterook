@@ -69,19 +69,20 @@ func readAttachment(path string) (os.FileInfo, []byte, string) {
 	return info, text, ""
 }
 
-// titles names the files of one message. Files that share a name get the folders that tell them apart, two at most:
-// a name goes to the page and to the agent, so it must not lead back to the whole path. A number separates the rest.
-func titles(files []attachment) []string {
-	tail := func(f attachment, folders int) string {
-		parts := strings.Split(filepath.ToSlash(f.Path), "/")
+// titles names the files of one message, or several folders. Those that share a name get the folders that tell them
+// apart, two at most: a name goes to the page and to the agent, so it must not lead back to the whole path. A number
+// separates the rest.
+func titles(paths []string) []string {
+	tail := func(path string, folders int) string {
+		parts := strings.Split(filepath.ToSlash(path), "/")
 		return strings.Join(parts[max(1, len(parts)-1-folders):], "/")
 	}
-	list := make([]string, len(files))
+	list := make([]string, len(paths))
 	same := map[string]int{}
-	for i, f := range files {
+	for i, path := range paths {
 		for folders := range 3 {
-			list[i] = tail(f, folders)
-			if !slices.ContainsFunc(slices.Delete(slices.Clone(files), i, i+1), func(other attachment) bool {
+			list[i] = tail(path, folders)
+			if !slices.ContainsFunc(slices.Delete(slices.Clone(paths), i, i+1), func(other string) bool {
 				return tail(other, folders) == list[i]
 			}) {
 				break
@@ -93,6 +94,14 @@ func titles(files []attachment) []string {
 		}
 	}
 	return list
+}
+
+func places(files []attachment) []string {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
+	}
+	return paths
 }
 
 // pick registers the chosen files. Files lists the ones that the message has already: the answer names all of them,
@@ -163,7 +172,7 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 		return nil, busy
 	}
 	list := make([]file, len(files))
-	for i, title := range titles(files) {
+	for i, title := range titles(places(files)) {
 		if ids[i] == "" {
 			ids[i] = rand.Text()
 		}
@@ -189,7 +198,7 @@ func (s *Service) attach(ids []string) ([]string, string, error) {
 		}
 		files[i] = f
 	}
-	names := titles(files)
+	names := titles(places(files))
 	var out strings.Builder
 	size := 0
 	for i, f := range files {

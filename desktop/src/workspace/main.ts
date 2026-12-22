@@ -15,13 +15,13 @@ import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installGrai } from './grai.ts';
-import { addDropped, SENT_FILES } from './context.ts';
+import { addDropped, addFolders, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
@@ -221,20 +221,10 @@ async function launch() {
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });
   const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
-  ipcMain.handle('workspace:drop', async (event, path: unknown) => {
+  ipcMain.handle('workspace:drop', async (event, paths: unknown) => {
     const valid = fromPage(event);
-    if (!valid() || typeof path !== 'string' || !path || path !== resolve(path) || /[\x00-\x1f]/.test(path))
-      return { error: 'DENIED' };
-    const choice = await confirm({
-      message: 'Allow GateRook to use this folder?',
-      detail: path,
-      buttons: ['Cancel', 'Use folder'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (choice.response !== 1 || !valid()) return { error: 'CANCELLED' };
     try {
-      return { value: await addFolder(confirm, path, core, valid) };
+      return { value: await addFolders(paths, valid, (path) => addFolder(confirm, path, core, valid)) };
     } catch (e) {
       return failure(e);
     }
@@ -349,6 +339,13 @@ async function launch() {
           data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
         }
         if (method === 'integration.begin') data = await trackerToken(input);
+        if (method === 'repository.trust') {
+          const { id, trusted } = input;
+          if (typeof id !== 'string' || typeof trusted !== 'boolean') throw new Error('INVALID_INPUT');
+          if (trusted && (!win.isVisible() || !win.isFocused() || !wc.isFocused())) throw new Error('DENIED');
+          // Exact spellings, because the core also reads others that the preload did not look at.
+          data = { id, trusted };
+        }
         if (method === 'repository.index') {
           const { id, enabled } = input;
           if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('INVALID_INPUT');

@@ -304,6 +304,7 @@ export const navigation = [
 export const settings = [
   ['settings', 'Ticket systems', 'blocks'],
   ['settings/apps', 'AI apps', 'bot'],
+  ['settings/folders', 'Folders', 'folder-git-2'],
   ['settings/browser', 'Browser', 'globe'],
   ['settings/general', 'General', 'settings-2'],
   ['settings/grai', 'GRAI', 'database'],

@@ -142,6 +142,16 @@ describe('Task page', () => {
         heads: { main: 'aaa' },
         dirty: false,
       }),
+      // The person has decided about every folder before.
+      'repository.folders': async (input) => ({
+        value: (input as { ids: string[] }).ids.map((id) => ({
+          id,
+          name: id,
+          place: '~/' + id,
+          trusted: false,
+          projects: [],
+        })),
+      }),
       'run.items': async (input) => ({
         value: {
           run: snapshot.runs.find((r) => 'id' in input && r.id === input.id),

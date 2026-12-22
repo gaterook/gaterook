@@ -22,7 +22,7 @@ export class RunnerClick {
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
-    const { web, importProfile } = button.dataset;
+    const { web, importProfile, trustFolder } = button.dataset;
     if (web === 'import') {
       this.pending = { event, method: 'browser.profiles', id: '' };
       return;
@@ -43,6 +43,13 @@ export class RunnerClick {
       // The question names the site and the account, so the answer counts only there.
       if (runId && button.closest('dialog[open]'))
         this.pending = { event, method: 'browser.siteAllow', id: allowSite, run: runId };
+      return;
+    }
+    if (trustFolder) {
+      // The question shows where the folder is, so the answer counts only there. The second click of a double
+      // click still belongs to what opened the question.
+      if (event.detail < 2 && button.closest('dialog[open]')?.querySelector('#trust-place'))
+        this.pending = { event, method: 'repository.trust', id: trustFolder };
       return;
     }
     if (trackerAction === 'signin' && trackerProvider) {

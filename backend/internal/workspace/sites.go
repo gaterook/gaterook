@@ -314,18 +314,10 @@ func (s *Service) nextSite(ctx context.Context, since int64) (any, error) {
 	return map[string]any{"version": d.version, "grants": grants, "commands": commands, "running": running}, nil
 }
 
-// siteTurn returns the access that a live turn has now. The run is the one that
-// the turn began with. The caller holds s.mu.
+// siteTurn returns the access that a live turn has now. The caller holds s.mu.
 func (s *Service) siteTurn(job, ctx context.Context, own *run, t *turn) (*siteGrant, error) {
-	if job.Err() != nil || ctx.Err() != nil || s.turns[own.ID] != t || t.finishing {
-		return nil, siteEnded
-	}
-	st, _, err := s.read()
-	if err != nil {
-		return nil, siteEnded
-	}
-	r := st.find(own.ID)
-	if r == nil || r.Status != "Running" && r.Status != "Needs you" || r.Agent != own.Agent || r.Binding != own.Binding || !siteAccount(st, r) {
+	st, r := s.live(job, own, t)
+	if r == nil || ctx.Err() != nil {
 		return nil, siteEnded
 	}
 	return s.siteAccess(st, r.ID), nil

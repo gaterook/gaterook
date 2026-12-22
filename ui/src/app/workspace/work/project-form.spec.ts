@@ -79,6 +79,16 @@ describe('Project form', () => {
     window.workspace = {
       'project.save': save as (input: object) => Promise<Reply>,
       'repository.pick': pick,
+      // The person has decided about every folder before.
+      'repository.folders': async (input: object) => ({
+        value: (input as { ids: string[] }).ids.map((id) => ({
+          id,
+          name: id,
+          place: '~/' + id,
+          trusted: true,
+          projects: [],
+        })),
+      }),
       'repository.origins': async (input: object) => ({
         value: Object.fromEntries(
           (input as { ids: string[] }).ids.flatMap((id) =>

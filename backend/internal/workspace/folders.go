@@ -112,7 +112,7 @@ type picked struct {
 }
 
 // addFolder gives a folder to GateRook. It can be any folder. The person chose
-// it in the window of the system, or confirmed its path there.
+// it in the window of the system, or dropped it on the window of GateRook.
 func (s *Service) addFolder(ctx context.Context, raw []byte) (any, error) {
 	var p struct {
 		Path       string

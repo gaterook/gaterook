@@ -14,14 +14,17 @@ export type FolderNames = Readonly<Record<string, string>>;
 export const MOST_FOLDERS = 16;
 
 /** The desktop shows its own folder window and registers what the person picks there. */
-export const pickFolder = () => request<Folder>('repository.pick');
+export const pickFolder = async (): Promise<readonly Folder[]> => [
+  await request<Folder>('repository.pick'),
+];
 
-/** Opens the folders that the person dropped. Anything else among them gives nothing. */
-export function droppedFolders({ dataTransfer }: DragEvent) {
+/** Registers the folders of a drop. The desktop takes them only while the page handles that drop. */
+export const droppedFolders = () => request<readonly Folder[]>('repository.drop');
+
+/** Whether the person dropped folders and nothing else. */
+export function onlyFolders({ dataTransfer }: DragEvent) {
   const entries = Array.from(dataTransfer?.items ?? [], (item) => item.webkitGetAsEntry());
-  const files = Array.from(dataTransfer?.files ?? []);
-  if (!files.length || entries.some((entry) => !entry?.isDirectory)) return undefined;
-  return files.map((file) => () => request<Folder>('repository.drop', { file }));
+  return !!entries.length && entries.every((entry) => entry?.isDirectory);
 }
 export const FOLDERS_ONLY = 'Drop folders only. Remove any individual files and try again.';
 

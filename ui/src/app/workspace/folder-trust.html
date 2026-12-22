@@ -1,0 +1,68 @@
+<dialog
+  class="gw-dialog gw-dialog--md"
+  id="folder-trust"
+  gwDialog
+  gwDialogStatic
+  gwDialogInShell
+  aria-labelledby="trust-title"
+  aria-describedby="trust-place"
+  (closed)="closed($event)"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" [lucideIcon]="folderIcon(!folder()?.plain)"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="trust-title">Trust this folder?</h2>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <p class="gw-text-code-sm gw-wrap-anywhere" id="trust-place">{{ folder()?.place }}</p>
+      <div class="studio-auth gw-stack gw-stack--sm" [attr.aria-busy]="busy() || null">
+        <button
+          type="button"
+          class="gw-btn"
+          [attr.data-trust-folder]="folder()?.id"
+          (click)="answer(true, $event)"
+        >
+          <svg class="gw-icon gw-fg-brand" lucideIcon="shield-check"></svg>
+          <span class="gw-card__heading"
+            ><span class="gw-text-h3">Trust folder</span
+            ><span class="gw-text-small gw-fg-muted"
+              >Agents in every task and chat can read it. Where you did not add it, they ask before
+              they change a file.</span
+            ></span
+          >
+          <svg class="gw-icon gw-fg-muted" lucideIcon="chevron-right"></svg>
+        </button>
+        <button type="button" class="gw-btn" (click)="answer(false, $event)">
+          <svg class="gw-icon gw-fg-brand" [lucideIcon]="folderIcon(!folder()?.plain)"></svg>
+          <span class="gw-card__heading"
+            ><span class="gw-text-h3">Only where I add it</span
+            ><span class="gw-text-small gw-fg-muted"
+              >Agents can use it only in the tasks and projects that include it.</span
+            ></span
+          >
+          <svg class="gw-icon gw-fg-muted" lucideIcon="chevron-right"></svg>
+        </button>
+      </div>
+      @if (error()) {
+        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      }
+      <p class="gw-field__hint">
+        Trust only folders with files you know. Text in them can influence an agent. You can change
+        this in Settings → Folders.
+      </p>
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+  </footer>
+</dialog>
