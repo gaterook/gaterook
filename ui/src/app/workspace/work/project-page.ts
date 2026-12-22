@@ -16,7 +16,7 @@ import {
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { Toasts } from '../../kit/toast';
-import { Origins, type FolderNames } from '../folders';
+import { Origins, folderIcon, type FolderNames } from '../folders';
 import { relevant, type Project, type Run } from '../model';
 import { runPath } from '../run-view';
 import { TaskPicker } from '../task-picker';
@@ -54,6 +54,8 @@ export class ProjectPage {
   readonly project = input.required<Project>();
   readonly projects = input<readonly Project[]>([]);
   readonly folders = input<FolderNames>({});
+  /** The ones among them that have no branches. */
+  readonly branchless = input<Readonly<Record<string, boolean>>>({});
   /** The work projects of tickets. */
   readonly assignments = input<Readonly<Record<string, string>>>({});
   readonly runs = input<readonly Run[]>([]);
@@ -84,6 +86,10 @@ export class ProjectPage {
     ['jira', 'Jira'],
     ['github', 'GitHub'],
   ] as const;
+  protected readonly folderIcon = folderIcon;
+  protected readonly versioned = computed(
+    () => !this.project().folders.some((id) => this.branchless()[id]),
+  );
   private readonly id = computed(() => this.project().id);
   /** Another project starts without the search of this one. */
   protected readonly query = linkedSignal({ source: this.id, computation: () => '' });

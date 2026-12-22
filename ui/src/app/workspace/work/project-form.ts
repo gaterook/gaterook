@@ -18,6 +18,7 @@ import {
   MOST_FOLDERS,
   Origins,
   droppedFolders,
+  folderIcon,
   folderProblem,
   pickFolder,
   type Folder,
@@ -41,6 +42,8 @@ export class ProjectForm implements OnInit {
   readonly projects = input<readonly Project[]>([]);
   /** The folders of all projects. */
   readonly folders = input<FolderNames>({});
+  /** The ones among them that have no branches. */
+  readonly branchless = input<Readonly<Record<string, boolean>>>({});
   readonly simulated = input(false, { transform: booleanAttribute });
   readonly saved = output<Project>();
   readonly dismiss = output<void>();
@@ -49,6 +52,7 @@ export class ProjectForm implements OnInit {
   private readonly origins = inject(Origins);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly longest = NAME;
+  protected readonly folderIcon = folderIcon;
   protected readonly name = signal('');
   protected readonly rows = signal<readonly Folder[]>([]);
   protected readonly memory = signal('');
@@ -60,9 +64,9 @@ export class ProjectForm implements OnInit {
   private closed = false;
 
   protected readonly known = computed(() =>
-    Object.entries(this.folders())
-      .map(([id, name]) => ({ id, name }))
-      .filter(({ id }) => !this.rows().some((row) => row.id === id)),
+    Object.keys(this.folders())
+      .filter((id) => !this.rows().some((row) => row.id === id))
+      .map((id) => this.stored(id)),
   );
 
   constructor() {
@@ -73,7 +77,10 @@ export class ProjectForm implements OnInit {
     if (!project) return;
     this.name.set(project.name);
     this.memory.set(project.memory);
-    this.rows.set(project.folders.map((id) => ({ id, name: this.folders()[id] ?? '' })));
+    this.rows.set(project.folders.map((id) => this.stored(id)));
+  }
+  private stored(id: string): Folder {
+    return { id, name: this.folders()[id] ?? '', plain: this.branchless()[id] };
   }
 
   protected choose() {
@@ -114,11 +121,12 @@ export class ProjectForm implements OnInit {
       this.focus('#repo-choose');
     }
   }
-  private include({ id, name }: Folder) {
+  private include(folder: Folder) {
+    const { id, name } = folder;
     if (this.rows().some((row) => row.id === id)) return;
     if (this.rows().length >= MOST_FOLDERS)
       throw Error(`A project can have up to ${MOST_FOLDERS} folders.`);
-    this.rows.update((rows) => [...rows, { id, name }]);
+    this.rows.update((rows) => [...rows, folder]);
     if (this.project() || this.name().trim()) return;
     this.name.set(this.free(name));
     this.nameError.set('');

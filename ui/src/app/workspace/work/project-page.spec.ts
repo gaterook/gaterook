@@ -155,6 +155,18 @@ describe('Project page', () => {
     for (const mock of [save, assign, changed]) mock.mockClear();
   });
 
+  it('names its folders after what they are', async () => {
+    await show();
+    expect(text('.gw-card__title')[0]).toBe('Repositories 2');
+    fixture.componentRef.setInput('branchless', { 'f-web': true });
+    fixture.detectChanges();
+    expect(text('.gw-card__title')[0]).toBe('Folders 2');
+    const icons = Array.from(host.querySelectorAll('li.studio-meta > svg'), (icon) =>
+      icon.classList.contains('lucide-folder-git-2'),
+    );
+    expect(icons).toEqual([true, false]);
+  });
+
   it('sorts the work into tasks of its own, suggestions and chats', async () => {
     await show({
       assignments: { 'j.PAY-1': 'pay', 'j.PAY-3': 'web', 'j.OPS-1': 'pay' },
@@ -252,7 +264,9 @@ describe('Project page', () => {
     connect.click();
     fixture.detectChanges();
     const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
-    expect(dialog.querySelector('.gw-dialog__title')?.textContent?.trim()).toBe('Connect GitHub Issues');
+    expect(dialog.querySelector('.gw-dialog__title')?.textContent?.trim()).toBe(
+      'Connect GitHub Issues',
+    );
     expect(dialog.textContent).toContain('Sign in with GitHub');
     dialog.querySelector<HTMLButtonElement>('[aria-label^="Close"]')!.click();
     await until(() => expect(document.activeElement).toBe(connect));

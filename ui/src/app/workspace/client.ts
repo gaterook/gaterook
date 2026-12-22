@@ -30,7 +30,14 @@ const errors: Record<string, string> = {
   INCOMPATIBLE: 'This action is unavailable on this system.',
   OUTCOME_UNKNOWN: 'The result is unknown. Check the destination before trying again.',
   AUTHOR_REQUIRED: 'Git needs your name and email for a commit. Set user.name and user.email, then try again.',
+  GIT_REQUIRED: 'This needs Git, and this computer has no recent version of it.',
+  GITHUB_CLI_REQUIRED: 'GateRook opens pull requests with the GitHub CLI, and this computer has no recent version of it.',
+  GITHUB_SIGN_IN: 'Sign in to GitHub to work with pull requests.',
+  FOLDER_PRIVATE: 'This folder holds private data of your account or your apps. Choose another folder.',
 };
+/** The code of a refusal, or nothing for any other error. */
+export const codeOf = (e: unknown) =>
+  e instanceof Error && 'code' in e && typeof e.code === 'string' ? e.code : '';
 export async function request<T>(method: string, input: object = {}): Promise<T> {
   const api = window.workspace;
   if (!api || !Object.hasOwn(api, method)) throw new Error('Open the GateRook workspace desktop build.');
