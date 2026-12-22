@@ -31,12 +31,12 @@ describe('Toasts', () => {
     expect(region.getAttribute('aria-live')).toBe('polite');
     for (const n of [1, 2, 3, 4]) toasts.report('Saved ' + n);
     expect(titles()).toEqual(['Saved 2', 'Saved 3', 'Saved 4']);
-    vi.advanceTimersByTime(9000);
+    vi.advanceTimersByTime(14_000);
     toasts.report('Saved 5');
     expect(titles()).toEqual(['Saved 3', 'Saved 4', 'Saved 5']);
     vi.advanceTimersByTime(1000);
     expect(titles()).toEqual(['Saved 5']);
-    vi.advanceTimersByTime(9000);
+    vi.advanceTimersByTime(14_000);
     expect(titles()).toEqual([]);
   });
   it('leaves at once when the person dismisses it', () => {
@@ -55,7 +55,7 @@ describe('Toasts', () => {
     vi.advanceTimersByTime(60_000);
     expect(titles()).toEqual(['Saved']);
     toast.dispatchEvent(new MouseEvent('mouseleave'));
-    vi.advanceTimersByTime(3900);
+    vi.advanceTimersByTime(8900);
     expect(titles()).toEqual(['Saved']);
     vi.advanceTimersByTime(100);
     expect(titles()).toEqual([]);
@@ -73,5 +73,45 @@ describe('Toasts', () => {
     dialog.dispatchEvent(new Event('close'));
     expect(region.parentElement).toBe(document.body);
     expect(titles()).toEqual(['Saved']);
+  });
+  it('waits behind a dialog that opens later, and its time goes on', () => {
+    const shown = () => {
+      titles();
+      TestBed.tick();
+      fixture.detectChanges();
+      return Array.from(region.querySelectorAll('.gw-toast:not([hidden])'), (t) =>
+        t.textContent!.trim(),
+      );
+    };
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    // What a browser does, which jsdom does not.
+    const open = () => {
+      dialog.dispatchEvent(Object.assign(new Event('beforetoggle'), { newState: 'open' }));
+      dialog.setAttribute('open', '');
+      dialog.dataset['gwModal'] = '';
+      dialog.dispatchEvent(Object.assign(new Event('toggle'), { newState: 'open' }));
+    };
+    const close = () => {
+      dialog.removeAttribute('open');
+      dialog.dispatchEvent(new Event('close'));
+    };
+    toasts.report('Before');
+    expect(shown()).toEqual(['Before']);
+    region.querySelector('.gw-toast')!.dispatchEvent(new MouseEvent('mouseenter'));
+    open();
+    expect(region.parentElement).toBe(dialog);
+    expect(shown()).toEqual([]);
+    toasts.report('Inside');
+    expect(shown()).toEqual(['Inside']);
+    close();
+    expect(region.parentElement).toBe(document.body);
+    expect(shown()).toEqual(['Before', 'Inside']);
+    // Another opening of the same dialog is a new decision.
+    open();
+    expect(shown()).toEqual([]);
+    vi.advanceTimersByTime(15_000);
+    close();
+    expect(shown()).toEqual([]);
   });
 });

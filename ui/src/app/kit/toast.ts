@@ -20,7 +20,7 @@ interface Toast {
 }
 /** A fourth toast takes the place of the oldest. */
 const MOST = 3;
-const SHOWN_MS = 10_000;
+const SHOWN_MS = 15_000;
 
 /** Short confirmations of what the person has just changed. A problem needs a place that stays. */
 @Injectable({ providedIn: 'root' })
@@ -42,6 +42,7 @@ export class Toasts {
   selector: '[gwToast]',
   host: {
     class: 'gw-toast gw-toast--success',
+    '[hidden]': 'waits()',
     '(mouseenter)': 'pause()',
     '(focusin)': 'pause()',
     '(mouseleave)': 'resume()',
@@ -51,6 +52,8 @@ export class Toasts {
 export class GwToast {
   /** The id of the toast. */
   readonly gwToast = input.required<number>();
+  /** Behind a window that opened later. */
+  readonly waits = input(false);
   private readonly toasts = inject(Toasts);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private left = SHOWN_MS;
@@ -59,6 +62,9 @@ export class GwToast {
 
   constructor() {
     afterNextRender(() => this.resume());
+    effect(() => {
+      if (this.waits()) this.resume();
+    });
     inject(DestroyRef).onDestroy(() => clearTimeout(this.timer));
   }
   protected pause() {
@@ -68,19 +74,22 @@ export class GwToast {
     this.left -= Date.now() - this.since;
   }
   protected resume() {
-    if (this.timer || this.host.matches(':hover, :focus-within')) return;
+    if (this.timer || (!this.waits() && this.host.matches(':hover, :focus-within'))) return;
     this.since = Date.now();
     this.timer = setTimeout(() => this.toasts.dismiss(this.gwToast()), this.left);
   }
 }
 
-/** The toasts of the window. They move into an open dialog, because everything around it is out of reach. */
+/**
+ * The toasts of the window. They move into an open dialog, because everything around it is out of reach. There they
+ * must not cover a new decision: what came before the dialog waits until it closes, and its time goes on.
+ */
 @Component({
   selector: 'section[gwToasts]',
   imports: [GwIcon, GwToast],
   template: `
     @for (toast of toasts.all(); track toast.id) {
-      <div [gwToast]="toast.id">
+      <div [gwToast]="toast.id" [waits]="toast.id <= before()">
         <svg class="gw-icon gw-toast__icon" lucideIcon="circle-check"></svg>
         <div class="gw-toast__content">
           <p class="gw-toast__title">{{ toast.title }}</p>
@@ -108,14 +117,31 @@ export class GwToasts {
   private readonly doc = inject(DOCUMENT);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
+  /** The last toast before the dialog in front opened. */
+  protected readonly before = signal(0);
+  private readonly openings = new WeakMap<Element, number>();
+
   constructor() {
     effect(() => {
       if (this.toasts.all().length) this.place();
     });
-    inject(DestroyRef).onDestroy(() => this.host.remove());
+    const toggle = ({ type, target, newState }: ToggleEvent) => {
+      const latest = this.toasts.all().at(-1);
+      if (newState !== 'open' || !(target instanceof HTMLDialogElement)) return;
+      if (type === 'beforetoggle') this.openings.set(target, latest?.id ?? 0);
+      else if (latest) this.place();
+    };
+    for (const type of ['beforetoggle', 'toggle'] as const)
+      this.doc.addEventListener(type, toggle, true);
+    inject(DestroyRef).onDestroy(() => {
+      for (const type of ['beforetoggle', 'toggle'] as const)
+        this.doc.removeEventListener(type, toggle, true);
+      this.host.remove();
+    });
   }
   private place() {
     const top = topLayer(this.doc);
+    this.before.set(this.openings.get(top) ?? 0);
     if (this.host.parentElement === top) return;
     top.append(this.host);
     top.addEventListener('close', () => this.place(), { once: true });
