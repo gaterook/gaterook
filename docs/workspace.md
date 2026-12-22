@@ -26,6 +26,8 @@ The first window opens maximized within the available work area. This developmen
 
 ## Work on a task
 
+The task list starts with your own tasks. **Filters** selects values in each field, and **Saved filters** keeps a combination on this computer. A task with several runs shows the one that you opened last, or its latest run. A status tab also finds the other runs of a task.
+
 A task opens at once with what the task list already knows. The description, comments and fields follow when the provider answers. The ticket and each of its runs are tabs of one page. **New run** prepares another run on the same page and keeps its message, app, model and approval mode until you send it. Every ticket and every conversation holds its own unsent text.
 
 - **Edit ticket** changes the fields that the provider offers for this ticket. Only changed values are sent, and GateRook reads the ticket again before it reports them as saved. If somebody else changed the same value in the meantime, both versions appear and you decide. Jira descriptions and comments appear as plain text. An edit keeps the links, marks and pictures of every paragraph that it leaves alone.

@@ -110,14 +110,30 @@ describe('Workspace task filters', () => {
         .total,
     ).toBe(0);
   });
-  it('finds an earlier waiting run but counts each ticket once', () => {
-    const run = { id: 'one', status: 'Needs you', ticket: issue.id, agent: 'demo' };
-    const page = groupTasks([issue], [{ ...run, status: 'Running' }, run, { ...run, id: 'two' }], {
-      ...empty(),
-      tab: 'Needs you',
-    });
-    expect(page.needs).toBe(1);
-    expect(page.groups[0].rows[0].run).toBe(run);
+  it('lists the run that the ticket opens, and an earlier one only under its own status', () => {
+    const run = (id: string, status: string) => ({ id, status, ticket: issue.id, agent: 'demo' });
+    const runs = [run('one', 'In review'), run('two', 'Needs you'), run('three', 'Running')];
+    const listed = (tab: string, opened?: string) => {
+      const page = groupTasks(
+        [issue],
+        runs,
+        { ...empty(), tab },
+        new Map(opened ? [[issue.id, opened]] : []),
+      );
+      // The ticket waits for the person whichever run its row shows, and counts once.
+      expect(page.needs).toBe(1);
+      return page.groups[0]?.rows.map((row) => row.run?.id).join();
+    };
+    expect(listed('All')).toBe('three');
+    expect(listed('All', 'one')).toBe('one');
+    expect(listed('All', 'deleted')).toBe('three');
+    expect(listed('Needs you', 'one')).toBe('two');
+    expect(listed('Running')).toBe('three');
+    expect(listed('Done')).toBeUndefined();
+    const chat = { ...run('chat', 'Stopped'), ticket: '', linked: issue.id };
+    const [row] = groupTasks([issue], [...runs, chat], empty()).groups[0].rows;
+    expect(row.run?.id).toBe('three');
+    expect(groupTasks([issue], [chat], empty()).groups[0].rows[0].run?.id).toBe('chat');
   });
   it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
     let finish!: (result: { value: boolean }) => void;
@@ -155,8 +171,12 @@ describe('Workspace task filters', () => {
     await view.load();
     view.update({ source: 'jira' });
     expect(await view.save('  My view  ')).toBe(true);
+    expect(view.matching()?.name).toBe('My view');
+    expect(view.nameProblem(' ')).toBe('Enter a filter name.');
+    expect(view.nameProblem('my VIEW ')).toContain('already in use');
     expect(await view.save('my VIEW')).toBe(false);
     view.update({ source: 'github' });
+    expect(view.matching()).toBeUndefined();
     expect(view.saved()[0].view.source).toBe('jira');
     const next = new TaskView();
     await next.load();
@@ -203,22 +223,6 @@ describe('Direct tracker workflows', () => {
     f.componentRef.setInput('assignments', { [issue.id]: 'b' });
     expect(f.componentInstance.locations().get(issue.id)?.text).toBe('Second');
   });
-  it('dismisses staged filters without changing the list', async () => {
-    const f = TestBed.createComponent(Tasks);
-    f.componentInstance.clear();
-    await f.componentInstance.store.refresh();
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.choose('labels', 'missing');
-    c.filters().close();
-    expect(c.results().total).toBe(1);
-    c.stage();
-    c.choose('labels', 'missing');
-    c.apply();
-    expect(c.results().total).toBe(0);
-  });
   it('starts with my assignments and toggles people independently, including unassigned', async () => {
     const rows = [['Alice', 'You'], ['Bob'], [], ['You']].map((assignees, n) => ({
       ...issue,
@@ -243,54 +247,7 @@ describe('Direct tracker workflows', () => {
     expect(c.results().total).toBe(4);
     button('Unassigned').click();
     expect(c.groups()[0].rows.map((r) => r.issue.id)).toEqual(['b.2']);
-    c.stage();
-    expect(c.selected().assignees).toEqual(['Unassigned']);
     expect(c.store.issues()).toHaveLength(4);
-  });
-  it('persists the startup choice only on Apply and keeps temporary avatar changes local', async () => {
-    let mine = true;
-    const save = vi.fn(async (input: object) => {
-      mine = (input as { value: boolean }).value;
-      return { value: true };
-    });
-    window.workspace!['preferences.get'] = async (p) => ({
-      value: (p as { id: string }).id === 'tasksMine' ? mine : [],
-    });
-    window.workspace!['preferences.save'] = save;
-    const f = TestBed.createComponent(Tasks);
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.changeDefault(false);
-    c.filters().close();
-    expect(save).not.toHaveBeenCalled();
-    expect(c.filter().choices.assignees).toEqual(['You']);
-    c.stage();
-    expect(c.defaultMine()).toBe(true);
-    c.changeDefault(false);
-    await c.apply();
-    expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'tasksMine', value: false });
-    expect(c.results().total).toBe(1);
-    c.toggleChoice('assignees', 'You');
-    const view = new TaskView();
-    await view.load();
-    expect(view.mineByDefault()).toBe(false);
-    expect(view.current().choices).toEqual({});
-  });
-  it('keeps the filter dialog open on a failed default save', async () => {
-    window.workspace!['preferences.save'] = async () => ({ error: 'UNAVAILABLE' });
-    const f = TestBed.createComponent(Tasks);
-    f.detectChanges();
-    await f.whenStable();
-    const c = f.componentInstance;
-    c.stage();
-    c.changeDefault(false);
-    await c.apply();
-    expect(c.view.defaultError()).toBeTruthy();
-    expect(c.view.mineByDefault()).toBe(true);
-    expect(c.filter().choices.assignees).toEqual(['You']);
-    expect(c.filters().element.open).toBe(true);
   });
   it('paginates filtered rows, keeps the page on refresh and resets on criteria and size changes', async () => {
     const rows = Array.from({ length: 1000 }, (_, index) => ({

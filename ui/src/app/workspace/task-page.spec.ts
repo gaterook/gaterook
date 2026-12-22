@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from './icons';
 import type { Run, Snapshot } from './model';
+import { TaskView, empty } from './tickets/task-view';
 import type { Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
 
@@ -439,6 +440,26 @@ describe('Task page', () => {
     expect(root.browser).toBe(false);
   });
 
+  it('leads from the list to the run opened last, and names it in its usage', async () => {
+    const run = (id: string, status: string): Run => ({
+      ...started(id),
+      title: 'PAY-1 · Costs $& more · again',
+      status,
+    });
+    snapshot.runs = [run('r1', 'In review'), run('r2', 'Stopped')];
+    const { root, get, go, settled } = await open('#task/b.10001/r1');
+    TestBed.inject(TaskView).current.set(empty());
+    get('#run-usage').click();
+    const subtitle = () => get('dialog[open] .gw-dialog__description').textContent;
+    await settled(() => expect(subtitle()).toBe('PAY-1 · Run 1 · Costs $& more · again'));
+    await go('tasks');
+    await settled(() => expect(get('.studio-row')?.textContent).toContain('In review'));
+    get<HTMLAnchorElement>('.studio-row').click();
+    await settled(() => expect(root.run?.id).toBe('r1'));
+    await go('task/b.10001/r2');
+    await go('tasks');
+    await settled(() => expect(get('.studio-row')?.textContent).toContain('Stopped'));
+  });
   it('says that task browsers are off only to a person who opens one', async () => {
     snapshot.runs = [started('r1')];
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({

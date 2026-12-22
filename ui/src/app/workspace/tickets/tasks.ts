@@ -13,35 +13,39 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
-import { GwDialog } from '../../kit/dialog';
 import { type Project, relevant } from '../model';
 import { runStates } from '../parts';
+import { SavedFilters } from './saved-filters';
+import { TaskFilter } from './task-filter';
 import { TicketsStore, providers } from './tickets-store';
 import {
   TaskRun,
   TaskView,
   Field,
-  Choices,
+  type Names,
   empty,
   facets,
   groupTasks,
+  nameOf,
+  projectNames,
   taskPage,
   signature,
+  sprintName,
   tabs,
   toggle,
-  values,
 } from './task-view';
 
 @Component({
   selector: 'gw-tasks',
   providers: [ticketIcons],
   templateUrl: './tasks.html',
-  imports: [DatePipe, FormsModule, GwIcon, GwDialog, NgTemplateOutlet],
+  imports: [DatePipe, FormsModule, GwIcon, NgTemplateOutlet, SavedFilters, TaskFilter],
   host: { '(window:keydown)': 'shortcut($event)' },
 })
 export class Tasks {
   readonly initials = initials;
   readonly personTone = personTone;
+  readonly nameOf = nameOf;
   readonly states = runStates;
   private readonly dates = new Intl.DateTimeFormat('en-US', {
     month: 'short',
@@ -61,9 +65,14 @@ export class Tasks {
         .join(' · ') || 'Not started'
     );
   }
+  progress(active: number, done: number, total: number) {
+    return `${total - active - done} to do · ${active} in progress · ${done} done`;
+  }
   readonly store = inject(TicketsStore);
   readonly view = inject(TaskView);
   readonly runs = input<readonly TaskRun[]>([]);
+  /** The run that the person opened last for each ticket. */
+  readonly opened = input<ReadonlyMap<string, string>>(new Map());
   readonly projects = input<readonly Project[]>([]);
   readonly assignments = input<Readonly<Record<string, string>>>({});
   readonly locations = computed(() => {
@@ -90,12 +99,14 @@ export class Tasks {
   readonly openRun = output<string>();
   readonly search = viewChild<ElementRef<HTMLInputElement>>('query');
   readonly work = viewChild<ElementRef<HTMLElement>>('work');
-  readonly filters = viewChild.required<GwDialog>('filters');
-  readonly saved = viewChild.required<GwDialog>('saved');
+  /** The window over the list. */
+  readonly window = signal<'' | 'filter' | 'saved'>('');
   readonly providers = providers;
   readonly tabs = tabs;
   readonly filter = this.view.current;
-  readonly results = computed(() => groupTasks(this.store.issues(), this.runs(), this.filter()));
+  readonly results = computed(() =>
+    groupTasks(this.store.issues(), this.runs(), this.filter(), this.opened()),
+  );
   readonly page = computed(() => taskPage(this.results(), this.view.page(), this.view.pageSize()));
   readonly groups = computed(() => this.page().groups);
   readonly more = computed(() =>
@@ -124,12 +135,22 @@ export class Tasks {
     };
   });
   readonly allGroups = computed(() => groupTasks(this.store.issues(), [], empty()).groups);
+  /** What the filter's codes are called, for its tags and for the saved filters. */
+  readonly names = computed<Names>(() => ({
+    projects: projectNames(this.store.bindings(), this.store.issues()),
+    sprints: new Map(this.allGroups().map((g) => [g.id, g.title])),
+  }));
   readonly sprintOptions = computed(() => {
     const groups = this.allGroups();
+    const { sprint } = this.filter();
+    // A chosen sprint stays in the list after its last task has left it.
+    const gone = sprint && !groups.some((g) => g.id === sprint);
+    const other = groups.filter((g) => !g.sprint).map(({ id, title }) => ({ id, title }));
+    if (gone) other.push({ id: sprint, title: sprintName(this.names(), sprint) });
     return [
       { label: 'Active', options: groups.filter((g) => g.sprint?.state === 'active') },
       { label: 'Upcoming', options: groups.filter((g) => g.sprint?.state === 'future') },
-      { label: 'Other tasks', options: groups.filter((g) => !g.sprint) },
+      { label: 'Other tasks', options: other },
     ].filter((group) => group.options.length);
   });
   readonly collapsed = linkedSignal({
@@ -139,36 +160,16 @@ export class Tasks {
     computation: () => new Set<string>(),
   });
   readonly hiddenTooltip = signal('');
-  readonly selected = signal<Choices>({});
-  readonly defaultMine = linkedSignal(this.view.mineByDefault);
-  readonly findPerson = signal('');
-  readonly name = signal('');
 
-  readonly matching = computed(
-    () => this.view.saved().find((s) => signature(s.view) === signature(this.filter()))?.name,
-  );
   readonly filtered = computed(() => signature(this.filter()) !== signature(empty()));
+  /** A search has its own button, and each status tab leads back to All. */
+  readonly clearable = computed(() => {
+    const { query, source, sprint, tab, choices } = this.filter();
+    return !!(source || sprint || Object.keys(choices).length || (query.trim() && tab !== 'All'));
+  });
   readonly onlyMine = computed(
     () => signature(this.filter()) === signature({ ...empty(), choices: { assignees: ['You'] } }),
   );
-  readonly allChoices = computed(() =>
-    facets
-      .filter(([key]) => key !== 'assignees')
-      .map(([key, name]) => ({
-        key,
-        name,
-        options: [...new Set(this.store.issues().flatMap((i) => values(i, key)))].sort(),
-      })),
-  );
-  readonly people = computed(() => {
-    const names = new Set(this.store.issues().flatMap((issue) => issue.assignees ?? []));
-    names.delete('You');
-    return ['You', 'Unassigned', ...[...names].sort()];
-  });
-  readonly matchingPeople = computed(() => {
-    const query = this.findPerson().trim().toLowerCase();
-    return this.people().filter((name) => name.toLowerCase().includes(query));
-  });
   readonly chips = computed(() =>
     facets.flatMap(
       ([key, name]) => this.filter().choices[key]?.map((value) => ({ key, name, value })) ?? [],
@@ -183,10 +184,11 @@ export class Tasks {
     void this.store.refresh();
   }
   available(source: string) {
-    return !source || this.store.bindings().some((b) => b.provider === source);
+    return this.store.bindings().some((b) => b.provider === source);
   }
   clear() {
     this.view.current.set(empty());
+    this.search()?.nativeElement.focus();
   }
   async loadMore(id: string) {
     if (this.store.busy()) return;
@@ -214,35 +216,8 @@ export class Tasks {
         source: select.value === 'jira' ? 'jira' : select.value === 'github' ? 'github' : '',
       });
   }
-  stage() {
-    this.selected.set(this.filter().choices);
-    this.defaultMine.set(this.view.mineByDefault());
-    this.findPerson.set('');
-    this.filters().open();
-  }
-  changeDefault(mine: boolean) {
-    this.defaultMine.set(mine);
-    const choices = { ...this.selected() };
-    if (mine) choices.assignees = ['You'];
-    else if (choices.assignees?.length === 1 && choices.assignees[0] === 'You')
-      delete choices.assignees;
-    this.selected.set(choices);
-  }
-  choose(field: Field, value: string) {
-    this.selected.update((s) => toggle(s, field, value));
-  }
   toggleChoice(field: Field, value: string) {
     this.view.update({ choices: toggle(this.filter().choices, field, value) });
-  }
-  async apply() {
-    const mine = this.defaultMine();
-    const choices = this.selected();
-    if (mine !== this.view.mineByDefault() && !(await this.view.saveDefault(mine))) return;
-    this.view.update({ choices });
-    this.filters().close();
-  }
-  async save() {
-    if (await this.view.save(this.name())) this.saved().close();
   }
   fold(id: string) {
     this.collapsed.update((old) => {

@@ -1,0 +1,128 @@
+<dialog
+  gwDialog
+  class="gw-dialog gw-dialog--md"
+  aria-labelledby="saved-title"
+  (closed)="left($event)"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="bookmark"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="saved-title">
+      {{ naming() ? 'Save filter' : 'Saved filters' }}
+    </h2>
+    @if (naming()) {
+      <p class="gw-dialog__description">Saved on this computer.</p>
+    }
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @if (naming()) {
+        @let error = problem() || view.error();
+        <div class="gw-field">
+          <label class="gw-field__label" for="task-filter-name">Filter name</label>
+          <input
+            #field
+            class="gw-input"
+            id="task-filter-name"
+            autocomplete="off"
+            placeholder="My open bugs"
+            maxlength="60"
+            required
+            aria-describedby="task-name-error"
+            [attr.aria-invalid]="problem() ? 'true' : null"
+            [ngModel]="name()"
+            (ngModelChange)="rename($event)"
+            (keydown.enter)="enter($event)"
+          />
+          <span class="gw-field__error" id="task-name-error" role="alert" [hidden]="!error">{{
+            error
+          }}</span>
+        </div>
+        <p class="gw-text-small gw-fg-muted">{{ summary() }}</p>
+      } @else if (view.ready()) {
+        @if (view.error()) {
+          <p class="gw-field__error" role="alert">{{ view.error() }}</p>
+        }
+        @for (row of rows(); track row.name) {
+          <div class="studio-saved-filter">
+            <button
+              type="button"
+              class="gw-menu__item"
+              [disabled]="!row.connected"
+              [attr.autofocus]="$first && row.connected ? '' : null"
+              [attr.aria-current]="row.view === view.matching()?.view ? 'true' : null"
+              (click)="use(row.view)"
+            >
+              <span class="gw-menu__label"
+                >{{ row.name }}<span class="gw-menu__hint">{{ row.summary }}</span></span
+              >
+              @if (row.connected) {
+                <svg
+                  class="gw-icon gw-icon--sm"
+                  [lucideIcon]="row.view === view.matching()?.view ? 'check' : 'arrow-right'"
+                ></svg>
+              } @else {
+                <span class="gw-menu__hint">Disconnected</span>
+              }
+            </button>
+            <button
+              type="button"
+              class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+              title="Delete filter"
+              [attr.aria-label]="'Delete filter ' + row.name"
+              (click)="remove(row.name)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="trash-2"></svg>
+            </button>
+          </div>
+        }
+        @if (unsaved()) {
+          <div class="gw-stack gw-stack--sm">
+            <h3 class="gw-text-h3">Current filter</h3>
+            <p class="gw-text-small gw-fg-secondary">{{ summary() }}</p>
+          </div>
+        } @else if (!rows().length) {
+          <p>
+            Choose a sprint, search for tasks or add filters. You can save that combination here.
+          </p>
+        }
+      } @else if (view.error()) {
+        <p class="gw-field__error" role="alert">{{ view.error() }}</p>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="view.load()">Retry</button>
+      } @else {
+        <p role="status">Loading saved filters…</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (naming()) {
+      <button type="button" class="gw-btn" (click)="close()">Cancel</button>
+      <button type="button" class="gw-btn gw-btn--primary" (click)="save()">Save filter</button>
+    } @else {
+      @if (view.ready() && unsaved()) {
+        <button type="button" class="gw-btn gw-btn--primary" id="task-save" (click)="startNaming()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="bookmark"></svg>Save current filter
+        </button>
+      } @else if (view.ready() && !rows().length) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--primary"
+          id="task-choose"
+          (click)="close('choose')"
+        >
+          Choose filters
+        </button>
+      }
+      <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
+    }
+  </footer>
+</dialog>

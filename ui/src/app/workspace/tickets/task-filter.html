@@ -1,0 +1,97 @@
+<dialog
+  gwDialog
+  class="gw-dialog gw-dialog--md"
+  aria-labelledby="filter-title"
+  [gwDialogStatic]="view.savingDefault()"
+  (closed)="dismiss.emit()"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="list-filter"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="filter-title">Filter tasks</h2>
+    <p class="gw-dialog__description">Select one or more values in each field.</p>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @for (field of fields(); track field.key) {
+        <section
+          class="studio-task-options"
+          role="group"
+          [attr.aria-labelledby]="'task-field-' + field.key"
+        >
+          <h3 class="gw-text-h3" [id]="'task-field-' + field.key">{{ field.name }}</h3>
+          @if (field.searchable) {
+            <input
+              type="search"
+              class="gw-input"
+              placeholder="Find an assignee…"
+              aria-label="Find an assignee"
+              [ngModel]="person()"
+              (ngModelChange)="person.set($event)"
+            />
+          }
+          <div class="gw-toolbar">
+            @for (value of field.options; track value) {
+              @let name = nameOf(names(), field.key, value);
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm"
+                [attr.aria-pressed]="selected()[field.key]?.includes(value) || false"
+                [attr.autofocus]="field.key === 'scope' && $first ? '' : null"
+                (click)="choose(field.key, value)"
+              >
+                <span class="gw-truncate" [title]="name">{{ name }}</span>
+              </button>
+            } @empty {
+              <span class="gw-fg-muted" role="status">No matching assignees</span>
+            }
+          </div>
+          @if (field.key === 'assignees') {
+            <label class="gw-checkbox">
+              <input
+                type="checkbox"
+                class="gw-checkbox__input"
+                [disabled]="view.loading() || view.savingDefault()"
+                [ngModel]="mine()"
+                (ngModelChange)="changeDefault($event)"
+              />
+              <span class="gw-checkbox__control"></span>
+              <span class="gw-checkbox__label">Show only my tasks by default</span>
+            </label>
+            @if (view.defaultError()) {
+              <p role="alert" class="gw-field__error">{{ view.defaultError() }}</p>
+            }
+          }
+        </section>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--sm"
+      id="task-clear-options"
+      (click)="selected.set({})"
+    >
+      Clear selection
+    </button>
+    <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+    <button
+      type="button"
+      class="gw-btn gw-btn--primary"
+      [disabled]="view.savingDefault()"
+      (click)="apply()"
+    >
+      Apply filters
+    </button>
+  </footer>
+</dialog>

@@ -407,6 +407,7 @@
             [projects]="s.projects"
             [assignments]="s.assignments"
             [runs]="s.runs"
+            [opened]="lastRun"
             (settings)="go('settings')"
             (newTicket)="newTicket()"
             (openTicket)="ticket($event)"
@@ -1788,7 +1789,12 @@
           }
         </div>
         <span class="gw-sr-only" id="send-hint">Enter sends · Shift+Enter for a new line</span>
-        <gw-run-usage [run]="r" [account]="appLabel(r.agent)" [model]="runModelLabel(r)" />
+        <gw-run-usage
+          [run]="r"
+          [number]="ticketRuns.indexOf(r) + 1"
+          [account]="appLabel(r.agent)"
+          [model]="runModelLabel(r)"
+        />
       } @else {
         <div class="gw-toolbar__start">
           @if (!state?.projects?.length && !draft.ticket) {

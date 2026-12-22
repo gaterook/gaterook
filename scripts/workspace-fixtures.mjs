@@ -58,6 +58,13 @@ const views = {
     ready: ".studio-brief .studio-loading",
   },
   "new-run-populated": { task: "ORD-485", query: "", ready: "#prompt" },
+  "saved-filters-populated": {
+    route: "tasks",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Save or apply a filter",
+    opens: "dialog[open] #task-choose",
+  },
   "add-context-populated": {
     task: "ORD-485",
     query: "",
@@ -769,6 +776,16 @@ export async function openPopulated(
     answers,
     ask: view.ask,
   });
+  if (view.route === "tasks") {
+    // Until a person opens another run, the kit lists the first run of a task and the app the latest.
+    const { runs } = data.state;
+    const first = (run) =>
+      run.ticket && runs.find((r) => r.ticket === run.ticket) === run;
+    data.state.runs = [
+      ...runs.filter((run) => !first(run)),
+      ...runs.filter(first),
+    ];
+  }
   const waiting = route === "ticket-loading-populated";
   const launch = {
     project: view.project ?? "",

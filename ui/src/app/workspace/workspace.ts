@@ -243,7 +243,7 @@ export class Workspace {
   private readonly changedFilesOnce = remembered<ChangedFile[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
-  private readonly lastRun = new Map<string, string>();
+  lastRun: ReadonlyMap<string, string> = new Map();
   /** Unsent messages whose project the person picked. */
   private readonly chosen = new Set<string>();
   /** The tab whose message box takes the focus: a new run, or a run that has just started. */
@@ -1076,7 +1076,7 @@ export class Workspace {
       // The address always names the run, so the desktop knows whose browser may open.
       this.path = TASK + encodeURIComponent(this.id) + '/' + this.tab;
       if (location.hash !== '#' + this.path) history.replaceState(history.state, '', '#' + this.path);
-      if (this.run) this.lastRun.set(this.id, this.run.id);
+      if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
     }
     this.thread = this.run && this.threads.get(this.run.id);

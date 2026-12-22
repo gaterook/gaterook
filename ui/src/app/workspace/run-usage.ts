@@ -13,9 +13,16 @@ import { contextLeft, count, short } from './run-view';
 })
 export class RunUsage {
   readonly run = input.required<Run>();
+  /** Its place among the runs of the ticket, from 1. A chat has none. */
+  readonly number = input(0);
   readonly account = input('');
   readonly model = input('');
   private readonly dialog = viewChild.required(GwDialog);
+  /** The core starts the title of a ticket's run with the key of the ticket. */
+  protected readonly title = computed(() => {
+    const { title } = this.run();
+    return this.number() ? title.replace(' · ', () => ` · Run ${this.number()} · `) : title;
+  });
   protected readonly count = count;
   protected readonly short = short;
   protected readonly left = computed(() => contextLeft(this.run()));
