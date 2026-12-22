@@ -74,7 +74,10 @@ const variants = [
 if (!variants.length) throw new Error('Unknown variant: ' + names);
 
 const reports = [];
-const pages = populatedOnly
+// --view=tasks,chats compares only these views.
+const only = process.argv.find((arg) => arg.startsWith('--view='))?.slice(7).split(',');
+const pages = (
+  populatedOnly
   ? populatedRoutes
   : [
       'welcome',
@@ -94,7 +97,9 @@ const pages = populatedOnly
       'account',
       'notifications',
       'grai',
-    ];
+      ]
+).filter((page) => !only || only.includes(page));
+if (!pages.length) throw new Error('Unknown view: ' + only);
 const triggers = {
   'new-project': '[aria-label="New project"]',
   search: '#workspace-search',

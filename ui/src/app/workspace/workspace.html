@@ -1368,6 +1368,9 @@
       <aside id="web-pane" tabindex="-1" aria-label="Embedded browser"
         ><gw-workspace-browser
           [runId]="id"
+          [agent]="run.agent"
+          [connected]="!!app"
+          [account]="app?.account ?? ''"
           [requested]="!!run.appAccessRequested"
           (answered)="poll()"
           (dismiss)="showBrowser(false)"

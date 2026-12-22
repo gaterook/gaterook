@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   Injectable,
+  Injector,
   type OnChanges,
   type OnInit,
   afterNextRender,
@@ -22,6 +23,8 @@ import {
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import { workspaceIcons } from '../icons';
+import { AgentMark, agentName } from '../parts';
+import { Announcer } from '../../kit/announcer';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
 
@@ -251,6 +254,8 @@ interface Page {
   loading: boolean;
   failed: boolean;
   selecting: boolean;
+  /** The origins that the agent of this run can use. */
+  sites: string[];
   /** Where the sign-in for this page was imported from. */
   imported: string;
   mention?: string;
@@ -316,6 +321,36 @@ export class WebPeek {
   }
 }
 
+/** What the window about site access says. */
+type SiteQuestion = 'allow' | 'connect' | 'expired' | 'refused' | 'approvals' | 'limit' | 'failed';
+const siteQuestions: Record<string, SiteQuestion> = {
+  STALE: 'expired',
+  DENIED: 'refused',
+  APPROVALS: 'approvals',
+  LIMIT: 'limit',
+};
+const siteAnswers: Record<SiteQuestion, { title: string; text: string }> = {
+  allow: { title: 'Allow access to this site?', text: '' },
+  connect: { title: 'Connect an AI app first', text: '' },
+  expired: {
+    title: 'Site access expired',
+    text: 'Check the current tab and connected AI account before allowing access.',
+  },
+  refused: {
+    title: 'Site access unavailable',
+    text: 'Open the page in this run and choose Allow agent again.',
+  },
+  approvals: {
+    title: 'Site access unavailable',
+    text: 'You approve what agents do in GRAI on this page, so no agent can use it.',
+  },
+  limit: {
+    title: 'Too many allowed sites',
+    text: 'Remove a site under Browser options, then allow this one.',
+  },
+  failed: { title: 'Site access unavailable', text: 'Nothing was allowed. Try again.' },
+};
+
 /** The size of the pane and of its page stay as the person left them. */
 @Injectable({ providedIn: 'root' })
 class BrowserLayout {
@@ -325,7 +360,7 @@ class BrowserLayout {
 
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
+  imports: [AgentMark, GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
   providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
@@ -337,6 +372,11 @@ class BrowserLayout {
 })
 export class WorkspaceBrowser {
   readonly runId = input.required<string>();
+  readonly agent = input('');
+  /** The app of this run is connected with the account that the run belongs to. */
+  readonly connected = input(false);
+  /** The name of that account. Not every app tells it. */
+  readonly account = input('');
   readonly requested = input(false);
   readonly answered = output<void>();
   readonly dismiss = output<void>();
@@ -352,6 +392,18 @@ export class WorkspaceBrowser {
   readonly split = this.layout.split;
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
+  readonly access = viewChild.required<GwDialog>('access');
+  readonly question = signal<{ kind: SiteQuestion; origin: string }>({ kind: 'allow', origin: '' });
+  readonly answer = computed(() => siteAnswers[this.question().kind]);
+  readonly allowing = signal(false);
+  readonly name = computed(() => agentName(this.agent()));
+  readonly origin = computed(() => {
+    const address = this.state()?.address;
+    return address ? new URL(address).origin : '';
+  });
+  readonly allowed = computed(() => !!this.state()?.sites?.includes(this.origin()));
+  private readonly announcer = inject(Announcer);
+  private readonly injector = inject(Injector);
   readonly banner = viewChild.required(AccessBanner);
   readonly importer = viewChild.required(BrowserSettings);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
@@ -369,7 +421,11 @@ export class WorkspaceBrowser {
       const observer = new ResizeObserver(() => void this.position());
       observer.observe(this.viewport().nativeElement);
       const modal = new MutationObserver(() => void this.position());
-      modal.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
+      modal.observe(document.body, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open', 'aria-modal'],
+      });
       const timer = window.setInterval(() => void this.position(), 500);
       this.cleanup = () => {
         window.clearInterval(timer);
@@ -409,7 +465,10 @@ export class WorkspaceBrowser {
     this.pending = true;
     if (name !== 'show') this.error.set('');
     try {
-      const page = await browser<Page | { closed: true } | { off: true }>(name, { runId: this.runId(), ...data });
+      const page = await browser<Page | { closed: true } | { off: true }>(name, {
+        runId: this.runId(),
+        ...data,
+      });
       if (!this.alive) return;
       if ('closed' in page) {
         this.alive = false;
@@ -455,6 +514,75 @@ export class WorkspaceBrowser {
   showOptions() {
     this.park();
     this.options().open();
+  }
+
+  // The desktop checks every answer again. It knows the page in front, and the core knows the account.
+  async askAccess() {
+    const origin = this.origin();
+    this.park();
+    this.question.set({ kind: this.connected() ? 'allow' : 'connect', origin });
+    this.access().openAfterRender();
+    if (!this.connected()) return;
+    try {
+      const { connected } = await browser<{ connected: boolean }>('site', {
+        runId: this.runId(),
+        origin,
+      });
+      if (!connected) this.answerAccess(origin, 'connect');
+    } catch (e) {
+      this.refuseAccess(origin, e);
+    }
+  }
+  async allowAccess() {
+    if (this.allowing()) return;
+    const { origin } = this.question();
+    // Only the click itself can allow the site. Nothing may come before this call.
+    const answer = browser<string[]>('siteAllow', { runId: this.runId(), origin });
+    this.allowing.set(true);
+    try {
+      const sites = await answer;
+      // Closing the question before the answer means no.
+      if (!this.access().element.open) return await this.revokeAccess(origin);
+      this.access().close();
+      this.settleAccess(origin, sites);
+    } catch (e) {
+      this.refuseAccess(origin, e);
+    } finally {
+      this.allowing.set(false);
+    }
+  }
+  async revokeAccess(origin: string) {
+    const answer = browser<string[]>('siteRevoke', { runId: this.runId(), origin });
+    this.options().close();
+    try {
+      this.settleAccess(origin, await answer);
+    } catch {
+      // The desktop has already ended the access. It goes on telling the core.
+      const left = this.state()?.sites.filter((site) => site !== origin) ?? [];
+      this.settleAccess(origin, left);
+    }
+  }
+  private settleAccess(origin: string, sites: string[]) {
+    if (!this.alive) return;
+    this.state.update((page) => page && { ...page, sites });
+    this.announcer.announce(
+      sites.includes(origin)
+        ? `${this.name()} can use ${origin} for this run.`
+        : `${this.name()} can no longer use ${origin}.`,
+    );
+    if (this.origin() !== origin) return;
+    afterNextRender(() => this.pane.querySelector<HTMLElement>('#web-site-access')?.focus({ preventScroll: true }), {
+      injector: this.injector,
+    });
+  }
+  private refuseAccess(origin: string, error: unknown) {
+    this.answerAccess(origin, siteQuestions[(error as { code?: string }).code ?? ''] ?? 'failed');
+  }
+  private answerAccess(origin: string, kind: SiteQuestion) {
+    if (!this.alive || this.question().origin !== origin) return;
+    this.question.set({ kind, origin });
+    if (!this.access().element.open)
+      this.access().openAfterRender(this.pane.querySelector<HTMLElement>('#web-site-access'));
   }
   startImport() {
     this.options().close();

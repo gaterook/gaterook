@@ -76,9 +76,13 @@ const browserActions = new Set([
   'files',
   'computer',
   'select',
+  'site',
+  'siteAllow',
+  'siteRevoke',
 ]);
+const clicked = new Set(['excludeSite', 'siteAllow']);
 contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: unknown) =>
-  browserActions.has(action) && (action !== 'excludeSite' || clicks.take('browser.excludeSite', payload))
+  browserActions.has(action) && (!clicked.has(action) || clicks.take('browser.' + action, payload))
     ? ipcRenderer.invoke('workspace:browser', action, payload)
     : Promise.resolve({ error: 'DENIED' }),
 );

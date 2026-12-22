@@ -96,7 +96,10 @@ func main() {
 			c.Send(req.ID, nil, "INVALID_INPUT")
 			continue
 		}
-		if req.Method != "run.stop" {
+		// Stopping never waits for a slot. The window's request for browser
+		// actions takes none, because it stays open while there is nothing to do.
+		unlimited := req.Method == "run.stop" || req.Method == "private.sites.next"
+		if !unlimited {
 			select {
 			case slots <- struct{}{}:
 			default:
@@ -111,7 +114,7 @@ func main() {
 			defer jobs.Done()
 			defer stop()
 			defer active.Delete(req.ID)
-			if req.Method != "run.stop" {
+			if !unlimited {
 				defer func() { <-slots }()
 			}
 			if kind == "write" && db.Reserve(req.Operation, req.Method) != nil {

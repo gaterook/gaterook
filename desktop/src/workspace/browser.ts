@@ -1,5 +1,6 @@
 // User-driven browser and personal access. No page, agent, task tool or GRAI process receives
-// a reference to the workspace bridge, the sign-in store or a native helper.
+// a reference to the workspace bridge, the sign-in store or a native helper. An agent acts only through
+// SiteAgent, on sites that the person allowed for the run.
 import {
   app,
   BrowserWindow,
@@ -7,6 +8,7 @@ import {
   clipboard,
   powerMonitor,
   ipcMain,
+  nativeImage,
   safeStorage,
   session,
   shell,
@@ -23,6 +25,9 @@ import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
 import { activeReview, applySiteRules, canExcludeSite, type SiteReview } from './browser-review.ts';
 import { runOnPage } from './run-route.ts';
+import { notAllowed, SiteAgent, type AgentTab } from './site-agent.ts';
+import { cover, originOf, shown, type Box, type Size } from './site-tab.ts';
+import { SiteDesk } from './sites.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -45,16 +50,21 @@ import {
 } from '../main/run-browser-policy.ts';
 import { IPC, type BrowserSignIns as SignInState, type ProfileSite } from '../shared/contract.ts';
 
-type Tab = {
-  id: string;
+type Tab = AgentTab & {
   view: WebContentsView;
-  load: RunBrowserLoad;
-  failed: boolean;
-  selection?: string;
   mention?: string;
   escape?: boolean;
+  /** Drawn in the window behind the scenes. */
+  parked?: boolean;
 };
-type Run = { id: string; session: Session; tabs: Map<string, Tab>; current: string; ready: Promise<void> };
+type Run = {
+  id: string;
+  session: Session;
+  tabs: Map<string, Tab>;
+  current: string;
+  used?: string;
+  ready: Promise<void>;
+};
 type Input = Record<string, unknown>;
 const channel = 'workspace:browser';
 const settings = new Set([
@@ -83,6 +93,7 @@ const command = new Set([
   'select',
   'end',
 ]);
+const siteActions = new Set(['site', 'siteAllow', 'siteRevoke']);
 const required = (ok: unknown): void => {
   if (!ok) throw new Error('DENIED');
 };
@@ -92,9 +103,53 @@ function address(raw: string): string {
   return url && siteOf(raw) ? url.origin + url.pathname.slice(0, 2048) : '';
 }
 
+/** A JPEG for the agent within the limits of the core, without what belongs to other sites. */
+function draw(jpeg: Buffer, view: Size, hidden: readonly Box[], part?: Box): string {
+  let image = nativeImage.createFromBuffer(jpeg);
+  const size = image.getSize();
+  const [across, down] = [size.width / view.width, size.height / view.height];
+  const scaled = (box: Box) => ({
+    x: Math.round(box.x * across),
+    y: Math.round(box.y * down),
+    width: Math.round(box.width * across),
+    height: Math.round(box.height * down),
+  });
+  if (hidden.length) {
+    const pixels = image.toBitmap();
+    cover(pixels, size, hidden.map(scaled));
+    image = nativeImage.createFromBitmap(pixels, size);
+  }
+  if (part) {
+    const { x, y, width, height } = scaled(part);
+    const [left, top] = [Math.max(0, x), Math.max(0, y)];
+    const crop = {
+      x: left,
+      y: top,
+      width: Math.min(size.width, x + width) - left,
+      height: Math.min(size.height, y + height) - top,
+    };
+    if (crop.width < 1 || crop.height < 1) throw new ToolError('not_found', 'The element is not visible.');
+    image = image.crop(crop);
+  }
+  const { width, height } = image.getSize();
+  const fit = 1280 / Math.max(width, height);
+  if (fit < 1)
+    image = image.resize({
+      width: Math.max(1, Math.round(width * fit)),
+      height: Math.max(1, Math.round(height * fit)),
+      quality: 'good',
+    });
+  for (const quality of [80, 60, 40, 20]) {
+    const picture = image.toJPEG(quality);
+    if (picture.length <= 512 << 10) return picture.toString('base64');
+  }
+  throw new ToolError('not_found', 'The picture is too large. Take one of a single element with ref.');
+}
+
 // An isolated world with no preload API. Only genuine clicks and key presses
 // count. Never read field values, selection text, hrefs or data attributes.
-const select = `new Promise(done => {
+// The element stays in that world, so an allowed agent can find it by the token.
+const select = (token: string) => `new Promise(done => {
   const cancel = new AbortController();
   const finish = value => { cancel.abort(); clearTimeout(timer); done(value) };
   const timer = setTimeout(() => finish(null), 60000);
@@ -106,6 +161,7 @@ const select = `new Promise(done => {
     const control = el.closest('button, a, h1, h2, h3, [role="button"]');
     const label = control && !control.querySelector('input, textarea, select, [contenteditable]') && !control.closest('[contenteditable]')
       ? (control.getAttribute('aria-label') || control.innerText || '').slice(0, 80) : '';
+    globalThis.gaterookSelected = { token: '${token}', element: control || el };
     finish({ tag: el.localName, label });
   };
   for (const name of ['click', 'keydown']) window.addEventListener(name, pick, {capture: true, signal: cancel.signal});
@@ -215,11 +271,96 @@ export function installBrowser(
   const excluded = (host: string) => exclusions.some((d) => underDomain(host.replace(/\.$/, ''), d));
   const hide = () => {
     cancelSelection(visible);
-    if (visible && !win.isDestroyed()) win.contentView.removeChildView(visible.view);
+    const tab = visible;
     visible = undefined;
+    if (tab && !win.isDestroyed()) win.contentView.removeChildView(tab.view);
+    if (tab?.site) park(tab);
   };
+
+  // An agent can work in a tab that the person does not see. Chromium draws a page only in a window.
+  let backstage: BrowserWindow | undefined;
+  function park(tab: Tab) {
+    if (tab === visible || tab.parked || win.isDestroyed() || tab.view.webContents.isDestroyed()) return;
+    backstage ??= new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 800,
+      title: 'GateRook browser',
+      skipTaskbar: true,
+      focusable: false,
+      paintWhenInitiallyHidden: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
+    });
+    const { width, height } = tab.view.getBounds();
+    backstage.contentView.addChildView(tab.view);
+    tab.view.setBounds({ x: 0, y: 0, width: width || 1280, height: height || 800 });
+    tab.parked = true;
+  }
+  function unpark(tab: Tab) {
+    if (tab.parked && backstage && !backstage.isDestroyed()) backstage.contentView.removeChildView(tab.view);
+    tab.parked = false;
+  }
+  const agent: SiteAgent = new SiteAgent({
+    run: (id) => (enabled && hasRun(id) ? runs.get(id) : undefined),
+    allowed: (id) => sites?.of(id) ?? [],
+    add: (id) => {
+      const run = runs.get(id);
+      return run && run.tabs.size < 8 ? add(run, true) : undefined;
+    },
+    close: (id, tab) => {
+      const run = runs.get(id);
+      const own = run?.tabs.get(tab.id);
+      if (run && own) close(run, own);
+    },
+    place: (tab) => park(tab as Tab),
+    draw,
+  });
+  const sites: SiteDesk | undefined =
+    core && new SiteDesk(core, (command, signal) => agent.perform(command, signal), leave);
+  /** Takes the tabs of a run away from its agent, as far as their sites are no longer allowed. */
+  function leave(id: string) {
+    for (const tab of runs.get(id)?.tabs.values() ?? []) {
+      if (sites?.of(id).includes(originOf(tab.view.webContents.getURL()))) continue;
+      agent.release(tab, 'Access to this site ended.');
+      unpark(tab);
+    }
+    if ([...runs.keys()].some((run) => sites?.of(run).length)) return;
+    backstage?.destroy();
+    backstage = undefined;
+  }
+  /** The page in front of the person, by the address that they see. An approval counts only for this page. */
+  function place(id: string) {
+    const run = runs.get(id);
+    const tab = run && current(run);
+    if (!enabled || !tab || !owner(id)) return;
+    const origin = originOf(tab.load.waitingUrl ?? tab.view.webContents.getURL());
+    return origin ? { run: id, tab: tab.id, origin } : undefined;
+  }
+  async function siteAccess(id: string, action: string, data: Input) {
+    const origin = data['origin'];
+    required(sites && owner(id) && typeof origin === 'string');
+    if (action === 'siteRevoke') await sites!.revoke(id, String(origin));
+    else if (action === 'siteAllow') {
+      // Preload binds a trusted click to this run and site. The rest is read here.
+      required(enabled && win.isFocused());
+      await sites!.allow(String(origin), () => place(id));
+    } else {
+      const here = place(id);
+      if (!here || here.origin !== origin) throw new Error('STALE');
+      try {
+        return await sites!.ask(here);
+      } catch (error) {
+        // The core refuses only the page on which the person decides about this agent.
+        throw error instanceof Error && error.message === 'DENIED' ? new Error('APPROVALS') : error;
+      }
+    }
+    return [...sites!.of(id)];
+  }
+
   function close(run: Run, tab: Tab) {
+    agent.release(tab, 'The tab was closed.');
     if (tab === visible) hide();
+    unpark(tab);
     cancelSelection(tab);
     run.tabs.delete(tab.id);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
@@ -227,6 +368,7 @@ export function installBrowser(
     if (!run.tabs.size) {
       if (owner(run.id)) revoke();
       runs.delete(run.id);
+      if (sites?.of(run.id).length) void sites.revoke(run.id).catch(() => undefined);
       vault.detach(run.session);
       void run.session.closeAllConnections().catch(() => undefined);
       void run.session.clearStorageData().catch(() => undefined);
@@ -236,9 +378,9 @@ export function installBrowser(
     for (const tab of run.tabs.values()) close(run, tab);
   };
 
-  function add(run: Run) {
+  function add(run: Run, behind = false) {
     required(run.tabs.size < 8);
-    hide();
+    if (!behind) hide();
     const view = new WebContentsView({
       webPreferences: {
         session: run.session,
@@ -252,30 +394,46 @@ export function installBrowser(
         navigateOnDragDrop: false,
         allowRunningInsecureContent: false,
         disableDialogs: true,
+        // A page that loads on its own or for an agent must not take the keyboard from the person.
+        focusOnNavigation: false,
       },
     });
     const wc = view.webContents;
     const tab: Tab = { id: randomUUID(), view, load: new RunBrowserLoad(wc), failed: false };
     run.tabs.set(tab.id, tab);
-    run.current = tab.id;
+    if (!behind) run.current = tab.id;
     wc.on('login', (event, _details, _authInfo, reply) => {
       event.preventDefault();
       reply();
     });
     wc.setAudioMuted(true);
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.setWindowOpenHandler(({ url }) => {
+      if (tab.interrupt)
+        tab.site?.notes.push(`The page tried to open a new window: ${shown(url)}. Use open if you need this address.`);
+      return { action: 'deny' };
+    });
+    wc.on('will-prevent-unload', () => {
+      if (!tab.interrupt) return;
+      tab.refused = 'The page has unsaved changes, so it stays open. Ask the developer before you leave it.';
+      wc.stop();
+    });
     wc.on('will-attach-webview', (e) => e.preventDefault());
-    wc.on('will-frame-navigate', (e) => {
+    // While the agent leads a tab, the page goes only where the agent may go. Otherwise it stays as it is.
+    const leads = (e: { url: string; isMainFrame: boolean; preventDefault: () => void }) => {
       if (!siteOf(e.url)) e.preventDefault();
-    });
-    wc.on('will-redirect', (e) => {
-      if (!siteOf(e.url)) e.preventDefault();
-    });
+      else if (e.isMainFrame && tab.interrupt && !sites?.of(run.id).includes(originOf(e.url))) {
+        tab.refused = `The page tried to open ${originOf(e.url)}. ${notAllowed}`;
+        e.preventDefault();
+      }
+    };
+    wc.on('will-frame-navigate', leads);
+    wc.on('will-redirect', leads);
     wc.on('did-start-navigation', (e) => {
       if (e.isMainFrame) {
         cancelSelection(tab);
         tab.mention = undefined;
+        tab.selected = undefined;
         tab.failed = false;
       }
     });
@@ -283,7 +441,13 @@ export function installBrowser(
       tab.failed = true;
       if (tab === visible) hide();
     });
+    // The person always comes first. What the agent sends does not count, and it never sends more than it began.
+    const person = () => tab.interrupt?.('The developer used the page just now. Take a new snapshot, then go on.');
+    wc.on('before-mouse-event', (_event, mouse) => {
+      if (!tab.site?.injecting && ['mouseDown', 'mouseWheel'].includes(mouse.type)) person();
+    });
     wc.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown') person();
       if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) {
         event.preventDefault();
         if (tab.selection) cancelSelection(tab);
@@ -312,11 +476,8 @@ export function installBrowser(
       const wc = details.webContents;
       const main = details.resourceType === 'mainFrame';
       const parsed = URL.parse(details.url);
-      const known = () =>
-        !!wc &&
-        !wc.isDestroyed() &&
-        runs.get(id) === run &&
-        [...run.tabs.values()].some((t) => t.view.webContents === wc);
+      const tab = wc && [...run.tabs.values()].find((t) => t.view.webContents === wc);
+      const known = () => !!tab && !wc!.isDestroyed() && runs.get(id) === run && run.tabs.has(tab.id);
       // A parent-domain cookie can cover an excluded child in document.cookie.
       // Refuse to load such a child in an authenticated partition.
       if (
@@ -339,6 +500,12 @@ export function installBrowser(
                 ),
           ))
       ) {
+        reply({ cancel: true });
+        return;
+      }
+      if (main && tab!.interrupt && !sites?.of(id).includes(originOf(details.url))) {
+        // The last word on what an agent opens. Usually the page has not come this far.
+        tab!.refused = `The page tried to open ${originOf(details.url)}. ${notAllowed}`;
         reply({ cancel: true });
         return;
       }
@@ -440,6 +607,7 @@ export function installBrowser(
     }
     if (visible !== tab) {
       hide();
+      unpark(tab);
       win.contentView.addChildView(tab.view);
       visible = tab;
     }
@@ -466,6 +634,8 @@ export function installBrowser(
     const tab = current(run)!;
     const wc = tab.view.webContents;
     if (action === 'show') show(tab, data);
+    if (['open', 'back', 'forward', 'reload', 'select'].includes(action))
+      tab.interrupt?.('The developer uses this page now. Take a new snapshot, then go on.');
     if (action === 'new') add(run);
     if (action === 'tab' || action === 'close') {
       const target = run.tabs.get(String(data['tab']));
@@ -487,11 +657,12 @@ export function installBrowser(
       if (!url || new URL(url).search || new URL(url).hash) throw new Error('ADDRESS');
       tab.load.error = undefined;
       void tab.load.open(url).catch(() => undefined);
+      if (tab === visible) wc.focus();
     }
     if (action === 'end') {
       await confirm(
-        'Close this browser?',
-        'Close all tabs in this conversation. Your draft and saved sign-ins stay available.',
+        'Close browser?',
+        'Close all tabs in this run and end any shared access. The chat and imported sign-ins stay available.',
       );
       if (owner(id) && runs.get(id) === run) end(run);
     }
@@ -502,7 +673,7 @@ export function installBrowser(
         const token = (tab.selection = randomUUID());
         const url = wc.getURL();
         void wc
-          .executeJavaScriptInIsolatedWorld(101, [{ code: select }])
+          .executeJavaScriptInIsolatedWorld(101, [{ code: select(token) }])
           .then((item: unknown) => {
             if (tab.selection !== token || visible !== tab || wc.isDestroyed() || wc.getURL() !== url || !owner(id))
               return;
@@ -518,6 +689,7 @@ export function installBrowser(
                 .replace(/[\p{Cc}\p{Cf}\[\]]/gu, ' ')
                 .trim()
                 .slice(0, 90);
+              tab.selected = { token, label };
               tab.mention = '[' + label + ' · ref ' + token + ' in browser tab ' + tab.id + ' · ' + siteOf(url) + ']';
             }
           })
@@ -534,6 +706,7 @@ export function installBrowser(
     const state = {
       current: active.id,
       imported: host && !excluded(host) ? vault.importedFrom(host) : '',
+      sites: [...(sites?.of(id) ?? [])],
       tabs: [...run.tabs.values()].map((t) => ({
         id: t.id,
         title: t.view.webContents.getTitle().slice(0, 100) || 'New tab',
@@ -649,6 +822,11 @@ export function installBrowser(
             if (host && underDomain(host, domain)) close(run, tab);
           }
       }
+      if (action === 'exclude' || action === 'excludeSite') {
+        for (const run of runs.values())
+          for (const origin of sites?.of(run.id) ?? [])
+            if (underDomain(new URL(origin).hostname, domain)) void sites!.revoke(run.id, origin).catch(() => undefined);
+      }
       const change = action === 'excludeSite' ? 'exclude' : action;
       state = (await vault.action(change, change === 'remove' ? [domain] : domain)) as SignInState;
       if (action !== 'remove' && plan && plan === activeReview(reviewed, data['profile'], state, authorizedUntil)) {
@@ -717,6 +895,10 @@ export function installBrowser(
         if (visible && runs.get(id)?.tabs.has(visible.id)) hide();
         return { value: null };
       }
+      if (siteActions.has(action)) {
+        const value = await siteAccess(id, action, data);
+        return valid() && owner(id) ? { value } : { error: 'DENIED' };
+      }
       if (personalActions.has(action) || action === 'permissions' || action === 'extension') {
         required(owner(id));
         if (action === 'pair' || action === 'extension') required(enabled && runs.has(id));
@@ -755,7 +937,7 @@ export function installBrowser(
       if (refusalAnswer(e)) return { error: 'FILES' };
       return {
         error:
-          e instanceof Error && ['CANCELLED', 'STALE', 'ADDRESS', 'DENIED'].includes(e.message)
+          e instanceof Error && ['CANCELLED', 'STALE', 'ADDRESS', 'DENIED', 'APPROVALS', 'LIMIT'].includes(e.message)
             ? e.message
             : 'UNAVAILABLE',
       };
@@ -781,6 +963,7 @@ export function installBrowser(
     ipcMain.removeListener(IPC.runStorageSeed, seed);
     app.off('select-client-certificate', denyClientCertificate);
     for (const run of runs.values()) end(run);
+    backstage?.destroy();
     computer?.cancel();
     void vault.flush().catch(() => undefined);
   });

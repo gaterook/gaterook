@@ -496,6 +496,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 	if r.Agent == "codex" {
 		req.Browser = s.browser(ctx, r.ID, t)
 	}
+	req.Sites = s.useSites(ctx, r.ID, t)
 	var asking sync.Mutex
 	ask := func(ctx context.Context, provided []agents.Question, consent bool) (map[string]string, error) {
 		if !asking.TryLock() {

@@ -153,12 +153,16 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		stop := context.AfterFunc(r.Context(), cancel)
 		defer stop()
 		defer cancel()
-		text, invokeErr := invokeTool(ctx, b.req, b.files, call.Name, call.Arguments)
+		result, invokeErr := invokeTool(ctx, b.req, b.files, call.Name, call.Arguments)
 		if ctx.Err() != nil || !b.req.current() {
 			w.WriteHeader(403)
 			return
 		}
-		response["result"] = fields{"isError": invokeErr != nil, "content": []fields{{"type": "text", "text": text}}}
+		content := []fields{{"type": "text", "text": result.Text}}
+		if result.JPEG != "" {
+			content = append(content, fields{"type": "image", "data": result.JPEG, "mimeType": "image/jpeg"})
+		}
+		response["result"] = fields{"isError": invokeErr != nil, "content": content}
 	default:
 		failed()
 	}

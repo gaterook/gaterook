@@ -47,6 +47,8 @@ type Service struct {
 	mu           sync.Mutex
 	turns        map[string]*turn
 	files        map[string]attachment
+	sites        siteDesk
+	serves       func(context.Context, int) (bool, error)
 	jobs         sync.WaitGroup
 }
 type Project struct {
@@ -93,6 +95,7 @@ func (s *Service) read() (*state, int64, error) {
 func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
+	s.sites = newSiteDesk()
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -314,6 +317,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.index(ctx, m, b)
 	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
+	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
+		return s.site(ctx, m, b)
 	case "agent.locate":
 		var req struct{ ID, Path string }
 		if ipc.Decode(b, &req) != nil || req.ID == "" || !filepath.IsAbs(req.Path) {
@@ -545,6 +550,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if !st.Connected[app] || old != binding {
 			s.drafts.cancel(app)
+			s.sites.forget(app)
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()

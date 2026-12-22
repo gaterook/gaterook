@@ -53,7 +53,19 @@ export interface SnapshotOptions {
   readonly maxChars?: number;
   /** Fields (backend node ids) whose value is a card's details or a one-time code: it never shows. */
   readonly secret?: ReadonlySet<number>;
+  readonly words?: SnapshotWords;
 }
+
+/** What a snapshot says of what it leaves out, in the words of the browser that takes it. */
+export interface SnapshotWords {
+  /** After a frame of another site. */
+  readonly elsewhere: string;
+  /** After a page that was cut. */
+  readonly more: string;
+}
+
+const WORDS: SnapshotWords = { elsewhere: 'another site: act on it by x and y from a picture',
+  more: 'The page is longer than this. Use browser_snapshot with a ref or interactive, or browser_find.' };
 
 export const SNAPSHOT_LINES = 1500;
 export const SNAPSHOT_CHARS = 48_000;
@@ -148,6 +160,7 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     o: SnapshotOptions = {}): { text: string; truncated: boolean } {
   const maxLines = o.maxLines ?? SNAPSHOT_LINES;
   const maxChars = o.maxChars ?? SNAPSHOT_CHARS;
+  const words = o.words ?? WORDS;
   const lines: string[] = [];
   let chars = 0;
   let truncated = false;
@@ -194,7 +207,7 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     const value = field ? valueOf(n, o.secret) : '';
     const inline = !o.interactive && !name && !field ? onlyText(t, n) : null;
     const frame = role === 'Iframe' && n.backendDOMNodeId !== undefined ? frameTree.get(n.backendDOMNodeId) : undefined;
-    const other = frame === null ? ' (another site: act on it by x and y from a picture)' : '';
+    const other = frame === null ? ` (${words.elsewhere})` : '';
     const tail = value ? `: ${quoted(value)}` : inline ? `: ${quoted(inline)}` : '';
     emit(`${pad}- ${label}${flags(n)}${reference}${other}${tail}`);
     if (inline || (field && holdsOnlyItsValue(n, o.secret))) return;
@@ -215,7 +228,7 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     if (main?.root) children(main, main.root, 0, '');
   }
   if (truncated) {
-    lines.push('… The page is longer than this. Use browser_snapshot with a ref or interactive, or browser_find.');
+    lines.push(`… ${words.more}`);
   }
   return { text: lines.join('\n') || '(The page is empty.)', truncated };
 }
@@ -337,23 +350,24 @@ export interface CdpTabOptions {
    * the tab started listening: `replace` then brings what its page's origin has. For the imported sign-ins.
    */
   readonly storage?: (origin: string, change: StorageChange) => void;
+  readonly words?: SnapshotWords;
 }
 
 export interface Viewport { readonly width: number; readonly height: number; readonly mobile: boolean }
 
-interface Ref { readonly node: number; readonly label: string }
+export interface Ref { readonly node: number; readonly label: string }
 /** A console line or a request, with the origin of the page it came from and whether the person had control then. */
 interface LogLine { readonly level: string; readonly text: string; readonly origin: string; readonly person: boolean }
 interface Request {
   method: string; url: string; type: string; status?: number; size?: number; failed?: string;
   readonly origin: string; readonly person: boolean;
 }
-interface FrameTree { readonly frame: { readonly id: string; readonly url: string }; readonly childFrames?: readonly FrameTree[] }
+export interface FrameTree { readonly frame: { readonly id: string; readonly url: string }; readonly childFrames?: readonly FrameTree[] }
 
-const COMMAND_MS = 10_000;
+export const COMMAND_MS = 10_000;
 const LOG_LINES = 500;
 const REQUESTS = 500;
-const TEXT_PAGE = 40_000;
+export const TEXT_PAGE = 40_000;
 const BODY_BYTES = 256 * 1024;
 const RESULT_BYTES = 64 * 1024;
 /** Select element turns itself off after this long without a pick. */
@@ -405,14 +419,14 @@ const FOCUSED = `(() => { let d = document; let e = d.activeElement;
   }
   return { password: !!e && e.type === 'password', url: (${DOC_URL})(d) }; })()`;
 /** The focused element through the page's own frames: the frame element when the focus is in another origin's. */
-const FOCUSED_ELEMENT = `(() => { let e = document.activeElement;
+export const FOCUSED_ELEMENT = `(() => { let e = document.activeElement;
   while (e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
     let inner = null; try { inner = e.contentDocument; } catch (x) { inner = null; }
     if (!inner || !inner.activeElement) return e; e = inner.activeElement;
   }
   return e || document.body; })()`;
 /** An element's text, or the page's main content (its one article, else its one main) unless `whole`. */
-const TEXT = `function(offset, size, whole) {
+export const TEXT = `function(offset, size, whole) {
   let root = this && this.nodeType === 1 ? this : null; let from = '';
   if (!root && !whole) {
     const articles = document.querySelectorAll('article');
@@ -438,7 +452,7 @@ const KIND = `function() { const role = this.getAttribute('role') || '';
   return 'text'; }`;
 const CHECKED = 'function() { return "checked" in this && this.type !== undefined && (this.type === "checkbox" || this.type === "radio") ? this.checked : this.getAttribute("aria-checked") === "true"; }';
 /** Picks an option by value or label through the prototype's setter, so a framework's own value tracking sees it. */
-const SELECT = `function(v) {
+export const SELECT = `function(v) {
   const options = Array.from(this.options);
   const o = options.find((x) => x.value === v) || options.find((x) => x.label === v || x.text.trim() === v);
   if (!o) return false;
@@ -449,11 +463,11 @@ const SELECT = `function(v) {
 
 export class CdpTab {
   readonly contents: WebContents;
-  private readonly options: CdpTabOptions;
-  private refs = new Map<string, Ref>();
-  private refOf = new Map<number, string>();
+  protected readonly options: CdpTabOptions;
+  protected refs = new Map<string, Ref>();
+  protected refOf = new Map<number, string>();
   private nextRef = 1;
-  private mainFrame = '';
+  protected mainFrame = '';
   private readonly logs: LogLine[] = [];
   private readonly requests = new Map<string, Request>();
   /** Commands in flight, told when a dialog opens. */
@@ -481,7 +495,7 @@ export class CdpTab {
   /** The origin of the page now: console lines and requests keep the one they came from. */
   private origin = '';
   /** Frames of other processes (other sites) by frame id: the debugger session that reads each one's address. */
-  private readonly frames = new Map<string, string>();
+  protected readonly frames = new Map<string, string>();
 
   constructor(contents: WebContents, options: CdpTabOptions) {
     this.contents = contents;
@@ -524,7 +538,7 @@ export class CdpTab {
    * One command, to the page or to the session of one of its frames. A dialog that opens meanwhile holds the page until
    * it is answered: input counts as done then (the dialog is what it did), anything else answers `dialog_open`.
    */
-  private send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS,
+  protected send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS,
       sessionId?: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let done = false;
@@ -549,7 +563,7 @@ export class CdpTab {
     });
   }
 
-  private event(method: string, p: Record<string, unknown>, sessionId?: string): void {
+  protected event(method: string, p: Record<string, unknown>, sessionId?: string): void {
     if (sessionId) {
       // A frame of another site: only where its responses come from, for the same check as the page's own.
       const response = method === 'Network.responseReceived' ? p['response'] as { url?: string; remoteIPAddress?: string } | undefined : undefined;
@@ -687,13 +701,13 @@ export class CdpTab {
     }
   }
 
-  private refNode(ref: unknown): Ref {
+  protected refNode(ref: unknown): Ref {
     const r = typeof ref === 'string' ? this.refs.get(ref) : undefined;
     if (!r) throw new ToolError('stale_ref', `There is no element ${quoted(text(ref))} on this page now. Take a new snapshot.`);
     return r;
   }
 
-  private remember(node: number, label: string): string {
+  protected remember(node: number, label: string): string {
     let ref = this.refOf.get(node);
     if (!ref) {
       ref = `e${this.nextRef++}`;
@@ -704,7 +718,7 @@ export class CdpTab {
   }
 
   /** The page's accessibility tree, with the trees of the frames that run in its process. */
-  private async trees(): Promise<{ nodes: AXNode[]; frames: Map<number, AXNode[] | null> }> {
+  protected async trees(): Promise<{ nodes: AXNode[]; frames: Map<number, AXNode[] | null> }> {
     const { nodes } = await this.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
     const frames = new Map<number, AXNode[] | null>();
     for (const n of nodes) {
@@ -740,7 +754,8 @@ export class CdpTab {
     const root = a['ref'] === undefined ? undefined : this.refNode(a['ref']).node;
     const head = `${this.url()}\nTitle: ${this.title()}\n`;
     return head + formatSnapshot(nodes, frames, (node, label) => this.remember(node, label),
-      { interactive: a['interactive'] === true, secret: await this.secrets(nodes, frames), ...(root === undefined ? {} : { root }) }).text;
+      { interactive: a['interactive'] === true, secret: await this.secrets(nodes, frames),
+        ...(this.options.words ? { words: this.options.words } : {}), ...(root === undefined ? {} : { root }) }).text;
   }
 
   async find(a: Record<string, unknown>): Promise<string> {
@@ -824,7 +839,7 @@ export class CdpTab {
 
   // ── Input ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private async box(node: number): Promise<{ x: number; y: number; width: number; height: number }> {
+  protected async box(node: number): Promise<{ x: number; y: number; width: number; height: number }> {
     const { quads } = await this.send<{ quads: number[][] }>('DOM.getContentQuads', { backendNodeId: node });
     const q = quads[0];
     if (!q || q.length < 8) throw new ToolError('not_found', 'The element has no box on the page: it may be hidden.');
@@ -836,7 +851,7 @@ export class CdpTab {
   }
 
   /** The point to act on, in CSS pixels: the middle of an element that nothing covers, or the agent's x and y. */
-  private async point(a: Record<string, unknown>, refKey = 'ref', xKey = 'x', yKey = 'y'): Promise<{ x: number; y: number; label: string }> {
+  protected async point(a: Record<string, unknown>, refKey = 'ref', xKey = 'x', yKey = 'y'): Promise<{ x: number; y: number; label: string }> {
     if (a[refKey] !== undefined) {
       const r = this.refNode(a[refKey]);
       await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: r.node });
@@ -862,7 +877,7 @@ export class CdpTab {
     return { x, y, label: `the point (${Math.round(px)}, ${Math.round(py)})` };
   }
 
-  private async mouse(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<void> {
+  protected async mouse(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<void> {
     this.injecting++;
     try {
       await this.send('Input.dispatchMouseEvent', { type, x: x * this.scale, y: y * this.scale, ...extra });
@@ -872,7 +887,7 @@ export class CdpTab {
   }
 
   /** The address of what is at a point of the viewport (CSS pixels): a frame of another site there included. */
-  private async contentAt(x: number, y: number): Promise<string> {
+  protected async contentAt(x: number, y: number): Promise<string> {
     const m = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>('Page.getLayoutMetrics');
     // The point in the document's coordinates, as the hit test takes it.
     const hit = await this.send<{ backendNodeId: number }>('DOM.getNodeForLocation', { x: Math.round(x + m.cssVisualViewport.pageX),
@@ -897,7 +912,7 @@ export class CdpTab {
   }
 
   /** A frame's address: one of the page's own process from the page's frame tree, another from its own session. */
-  private async frameUrl(frameId: string): Promise<string | null> {
+  protected async frameUrl(frameId: string): Promise<string | null> {
     const child = this.frames.get(frameId);
     const { frameTree } = await this.send<{ frameTree: FrameTree }>('Page.getFrameTree', {}, COMMAND_MS, child);
     if (child) return frameTree.frame.url;
@@ -919,7 +934,7 @@ export class CdpTab {
   }
 
   /** Refuses to act on content of a site the run may not use: a frame of another site, as a page there would be. */
-  private async usable(url: string, what: string): Promise<void> {
+  protected async usable(url: string, what: string): Promise<void> {
     const mayUse = this.options.mayUse;
     if (!mayUse || mayUse(url)) return;
     let host = url.slice(0, 200);
@@ -1272,7 +1287,7 @@ export class CdpTab {
 
   // ── Helpers ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private async evaluate<T>(expression: string): Promise<T> {
+  protected async evaluate<T>(expression: string): Promise<T> {
     const answer = await this.send<{ result: { value?: T }; exceptionDetails?: { text?: string } }>('Runtime.evaluate',
       { expression, returnByValue: true });
     if (answer.exceptionDetails) throw new ToolError('not_found', clean(answer.exceptionDetails.text ?? 'The page refused.', 300));
@@ -1285,7 +1300,7 @@ export class CdpTab {
     return object.objectId;
   }
 
-  private async callOn<T>(node: number, fn: string, args: unknown[] = []): Promise<T> {
+  protected async callOn<T>(node: number, fn: string, args: unknown[] = []): Promise<T> {
     const objectId = await this.resolve(node);
     const answer = await this.send<{ result: { value?: T }; exceptionDetails?: { text?: string } }>('Runtime.callFunctionOn',
       { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true });

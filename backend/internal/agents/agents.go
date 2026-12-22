@@ -115,8 +115,9 @@ type Services interface {
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
 
-// BrowserResult carries a single approved result. Only the managed Codex
-// session can turn a JPEG into an image, never a text tool or workspace event.
+// BrowserResult carries a single approved result. A picture of a personal
+// window reaches only the managed Codex session. A picture of an allowed site
+// reaches the app that the developer allowed. Neither becomes a workspace event.
 type BrowserResult struct {
 	Text string
 	JPEG string
@@ -124,6 +125,7 @@ type BrowserResult struct {
 type Request struct {
 	Binding                                                         string
 	Browser                                                         func(context.Context, string, []byte) (BrowserResult, error)
+	Sites                                                           func(context.Context, SiteAction) (BrowserResult, error)
 	current                                                         func() bool
 	did                                                             func(Step)
 	Agent, Model, Effort, Mode, Directory, Session, Prompt, Profile string
@@ -141,7 +143,7 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil)
+	return tools(folders, r.Browser != nil, r.Sites != nil)
 }
 
 var (
@@ -490,7 +492,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil) {
 		return invalid
 	}
 	switch strings.ToLower(req.Mode) {

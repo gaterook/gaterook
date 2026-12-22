@@ -60,6 +60,23 @@ The app receives only the words of your request and your answer. It gets no proj
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
+## Let an agent use a site
+
+The agent of a run can test a page in the browser of that run, for example your development preview. It starts without access to any page.
+
+1. Choose **Browser** in the conversation and open the page. If the agent asks for a site, open that site.
+2. Choose **Allow agent** at the bottom of the browser. Check the site, the app and the account, then choose **Allow for run**.
+3. Ask the agent to test the page. It can read it, take pictures of it, click, type, choose from lists, scroll and open other addresses of the site. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
+4. Choose **Revoke access** to end the access at once. **Browser options** lists the allowed sites of the run, also those of other pages. Your tabs, their history and what you typed stay.
+
+- An approval covers one origin in one run: the scheme, the host name and the port. A page on another port needs its own approval. When a link or a redirect leads the agent to another site, the page stays where it is.
+- An agent that may use a site can also use your sign-in there, including an imported one. Allow a site only if the agent and its model provider may see what you see on it.
+- You always come first. A click, a key or a new address from you ends the action of the agent on that page.
+- The agent does not see frames of other sites, card details, one-time codes and long values in an address. They are gray in its pictures. It cannot enter a password on a site of another computer, choose a file or answer a dialog, and it has no tool that runs scripts.
+- Access also ends when you close the browser of the run, disconnect the app, switch its account or restart GateRook. A page on which you approve requests in GRAI cannot be allowed.
+- GateRook records that the agent used the browser and which action it took. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
+- Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
+
 ## Share a Mac window with Codex
 
 Open the app and leave the window visible. In a new Codex chat or task, ask the agent to inspect that window or use a specific button. For example, “Look at my document in Preview and tell me whether the title fits on one line.” Older conversations can retain an earlier tool list.

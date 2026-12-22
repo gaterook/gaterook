@@ -73,6 +73,13 @@ const views = {
     opens: "dialog[open] #files",
   },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
+  "allow-site-populated": {
+    task: "PAY-318",
+    query: "browser=open",
+    ready: ".studio-answer",
+    press: "Allow agent access to https://dev.acme.example",
+    opens: "dialog[open] .gw-btn--primary",
+  },
   // The desktop draws the page itself, so the app leaves its place empty here.
   "browser-populated": {
     task: "PAY-318",
@@ -713,6 +720,7 @@ function install({
     back: false,
     forward: false,
     selecting: false,
+    sites: [],
   });
   const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
   const pages = new Map([
@@ -754,7 +762,14 @@ function install({
     if (action === "show" && !pages.has(input.runId))
       pages.set(input.runId, page("New tab", ""));
     if (action === "end") pages.delete(input.runId);
-    return { value: pages.get(input.runId) ?? { closed: true } };
+    const open = pages.get(input.runId);
+    if (!open) return { value: { closed: true } };
+    if (action === "site") return { value: { connected: true } };
+    const others = open.sites.filter((site) => site !== input.origin);
+    if (action === "siteAllow")
+      return { value: (open.sites = [...others, input.origin]) };
+    if (action === "siteRevoke") return { value: (open.sites = others) };
+    return { value: open };
   };
 }
 
