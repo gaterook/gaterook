@@ -23,7 +23,7 @@ import { addDropped, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
-import { confirmMerge, confirmPull, type KnownRun } from './review-actions.ts';
+import { confirmMerge, confirmNewPull, confirmPull, type KnownRun, type NewPull } from './review-actions.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { isRunnerButton } from './runner-click.ts';
@@ -194,22 +194,7 @@ async function launch() {
   wc.on('render-process-gone', cancelLogins);
   wc.once('destroyed', cancelLogins);
   let known = new Map<string, KnownRun>();
-  let publication:
-    | {
-        preview: string;
-        pull: {
-          scope: string;
-          account: string;
-          title: string;
-          body: string;
-          draft: boolean;
-          head: string;
-          headSHA: string;
-          base: string;
-          baseSHA: string;
-        };
-      }
-    | undefined;
+  let publication: { preview: string; pull: NewPull } | undefined;
   const controls = installBrowser(win, home, (id) => known.has(id), core);
   installGrai(win, core);
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -338,24 +323,6 @@ async function launch() {
               : { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
         }
         if (method === 'integration.begin') data = await trackerToken(input);
-        if (method === 'pull.create') {
-          if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
-          const { pull: p } = publication;
-          publication = undefined;
-          const answer = await dialog.showMessageBox(win, {
-            message: 'Open a ' + (p.draft ? 'draft ' : '') + 'pull request as ' + p.account + '?',
-            detail: [
-              p.scope,
-              p.head + ' (' + p.headSHA + ') → ' + p.base + ' (' + p.baseSHA + ')',
-              p.title,
-              p.body,
-            ].join('\n'),
-            buttons: ['Cancel', 'Create pull request'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          if (answer.response !== 1) throw new Error('CANCELLED');
-        }
         if (method === 'repository.index') {
           const { id, enabled } = input;
           if (typeof id !== 'string' || typeof enabled !== 'boolean') throw new Error('INVALID_INPUT');
@@ -481,6 +448,12 @@ async function launch() {
         }
         const confirm = (options: MessageBoxOptions) => dialog.showMessageBox(win, options);
         if (method === 'review.execute') await confirmMerge(confirm, input, known);
+        if (method === 'pull.create') {
+          if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
+          const { pull } = publication;
+          publication = undefined;
+          await confirmNewPull(confirm, pull);
+        }
         if (method === 'pull.merge' || method === 'pull.draft')
           data = await confirmPull(confirm, method, input, core);
         if (!valid()) throw new Error('DENIED');

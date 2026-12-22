@@ -36,6 +36,10 @@ type PullPreview struct {
 	State string `json:"state,omitempty"`
 	// Method is how this repository merges: "merge", "squash" or "rebase".
 	Method string `json:"method,omitempty"`
+	// Shared is the newest commit that a new pull request has in common with its base.
+	Shared string `json:"-"`
+	// Earlier counts the commits before the reviewed ones that its base does not have.
+	Earlier int `json:"earlier,omitempty"`
 }
 
 // PullRef names a pull request that the workspace opened. The number comes from
@@ -145,6 +149,21 @@ func (c *client) refs(t *PullTarget) error {
 	return nil
 }
 
+// shared returns the newest commit that both sides of a pull request have.
+func (c *client) shared(t PullTarget) (string, error) {
+	var v struct {
+		MergeBase struct{ SHA string } `json:"merge_base_commit"`
+	}
+	// Only the first page lists the files, and it can be large.
+	if err := c.call("GET", "/repos/"+c.scope+"/compare/"+t.BaseSHA+"..."+t.HeadSHA+"?per_page=1&page=2", nil, &v); err != nil {
+		return "", err
+	}
+	if !oid.MatchString(v.MergeBase.SHA) {
+		return "", unavailable
+	}
+	return v.MergeBase.SHA, nil
+}
+
 func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPreview, error) {
 	if !validScope("github", t.Scope) || !safeBranch(t.Head) || !safeBranch(t.Base) || t.Head == t.Base ||
 		!oid.MatchString(t.HeadSHA) || (create || t.BaseSHA != "") && !oid.MatchString(t.BaseSHA) ||
@@ -180,7 +199,9 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 			return PullPreview{}, conflict
 		}
 	} else if !create {
-		return result, nil
+		var err error
+		result.Shared, err = c.shared(t)
+		return result, err
 	} else {
 		payload := map[string]any{"head": t.Head, "base": t.Base, "title": t.Title, "body": t.Body, "draft": t.Draft}
 		if err := c.call("POST", path, payload, &p); err != nil {

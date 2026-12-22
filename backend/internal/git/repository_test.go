@@ -113,6 +113,41 @@ func TestASettledWorktreeIsOlderThanItsIndex(t *testing.T) {
 	}
 }
 
+func TestWhatTwoHistoriesShare(t *testing.T) {
+	root, base, run := sample(t)
+	ctx := t.Context()
+	commit := func(message string) string {
+		run("commit", "--allow-empty", "-m", message)
+		return run("rev-parse", "HEAD")
+	}
+	commit("one")
+	two := commit("two")
+	run("switch", "-c", "other", base)
+	other := commit("other")
+	if fork, err := Fork(ctx, root, two, other); err != nil || fork != base {
+		t.Fatal(fork, err)
+	}
+	for _, tc := range []struct {
+		tip, other string
+		missing    int
+	}{{two, base, 2}, {two, other, 2}, {other, two, 1}, {base, two, 0}, {two, two, 0}} {
+		if n, err := Missing(ctx, root, tc.tip, tc.other); err != nil || n != tc.missing {
+			t.Fatal(tc, n, err)
+		}
+		if Holds(ctx, root, tc.other, tc.tip) != (tc.missing == 0) {
+			t.Fatal(tc)
+		}
+	}
+	for _, name := range []string{"", "main", "--all", strings.Repeat("a", 40)} {
+		if _, err := Missing(ctx, root, two, name); err == nil || Holds(ctx, root, two, name) || Holds(ctx, root, name, two) {
+			t.Fatal("accepted", name)
+		}
+		if _, err := Fork(ctx, root, two, name); err == nil {
+			t.Fatal("accepted", name)
+		}
+	}
+}
+
 func TestNoImplicitRepositoryOrExecutable(t *testing.T) {
 	root, head, run := sample(t)
 	ctx := t.Context()

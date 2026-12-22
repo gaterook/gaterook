@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -304,6 +305,19 @@ func Fork(ctx context.Context, root, one, two string) (string, error) {
 	}
 	commit, err := command(ctx, root, "merge-base", one, two)
 	return strings.TrimSpace(commit), err
+}
+
+// Missing counts the commits up to tip that the history of another commit does
+// not have.
+func Missing(ctx context.Context, root, tip, other string) (int, error) {
+	if !object.MatchString(tip) || !object.MatchString(other) {
+		return 0, invalid
+	}
+	count, err := command(ctx, root, "rev-list", "--count", tip, "^"+other)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(count))
 }
 
 // Changes is the review of a repository whose state is known already.

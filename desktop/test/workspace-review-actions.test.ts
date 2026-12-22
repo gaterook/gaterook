@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
 import { rendererMethods } from '../src/workspace/renderer-methods.ts';
-import { confirmMerge, confirmPull, type KnownRun } from '../src/workspace/review-actions.ts';
+import { confirmMerge, confirmNewPull, confirmPull, type KnownRun } from '../src/workspace/review-actions.ts';
 
 const run: KnownRun = {
   id: 'run-1',
@@ -98,6 +98,38 @@ test('merging a pull request asks about what GitHub has and acts on exactly that
       method,
     });
   }
+});
+
+test('a new pull request shows its commits, its text and the earlier commits that go along', async () => {
+  const change = { ...pull, baseSHA: 'b'.repeat(40), body: 'Retry once.\n- [ ] Check the logs' };
+  for (const [more, message, note] of [
+    [{}, 'Open a pull request as developer?', []],
+    [
+      { draft: true, earlier: 1 },
+      'Open a draft pull request as developer?',
+      ['It also has 1 earlier commit that "main" on GitHub does not have.'],
+    ],
+    [
+      { earlier: 3 },
+      'Open a pull request as developer?',
+      ['It also has 3 earlier commits that "main" on GitHub does not have.'],
+    ],
+  ] as const) {
+    const { dialogs, confirm } = setup();
+    await confirmNewPull(confirm, { ...change, ...more });
+    const [question] = dialogs;
+    assert.equal(question!.message, message);
+    assert.deepEqual(question!.detail!.split('\n'), [
+      'example/orders',
+      `update/run-1 (${pull.headSHA}) → main (${change.baseSHA})`,
+      ...note,
+      'Fix failing order sync',
+      'Retry once.',
+      '- [ ] Check the logs',
+    ]);
+    assert.deepEqual([question!.buttons, question!.defaultId], [['Cancel', 'Create pull request'], 0]);
+  }
+  await assert.rejects(confirmNewPull(setup(0).confirm, change), /CANCELLED/);
 });
 
 test('converting to a draft has its own question and sends no merge method', async () => {

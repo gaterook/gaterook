@@ -13,7 +13,7 @@ type pullFixture struct {
 	t                                                  *testing.T
 	bindings                                           []Binding
 	target                                             PullTarget
-	remoteBase, remoteHead                             string
+	remoteBase, remoteHead, shared                     string
 	posted, requests                                   int
 	existing, wrongMode, wrongRepo, moveAfter, timeout bool
 }
@@ -23,7 +23,7 @@ func testPull(t *testing.T) *pullFixture {
 	host := "example/app"
 	target := PullTarget{Scope: host, Head: "work/issue", Base: "main", HeadSHA: strings.Repeat("a", 40), Title: "Improve lookup", Body: "Reviewed details", Draft: true}
 	binding := Binding{Account: Account{ID: "verified", Host: "github.com", Provider: "github", Scopes: []string{host}}, Containers: map[string]string{host: "3"}, Principal: "5", Token: "dummy"}
-	return &pullFixture{t: t, bindings: []Binding{binding}, target: target, remoteBase: strings.Repeat("b", 40), remoteHead: target.HeadSHA}
+	return &pullFixture{t: t, bindings: []Binding{binding}, target: target, remoteBase: strings.Repeat("b", 40), remoteHead: target.HeadSHA, shared: strings.Repeat("d", 40)}
 }
 
 func (f *pullFixture) run(target PullTarget, create bool) (PullPreview, error) {
@@ -55,6 +55,11 @@ func (f *pullFixture) serve(r *http.Request) (*http.Response, error) {
 			sha = strings.Repeat("c", 40)
 		}
 		return ok(`{"ref":"refs/heads/work/issue","object":{"type":"commit","sha":"` + sha + `"}}`)
+	case "GET /repos/example/app/compare/" + f.remoteBase + "..." + f.target.HeadSHA:
+		if f.shared == "" {
+			return ok(`{"files":[]}`)
+		}
+		return ok(`{"merge_base_commit":{"sha":"` + f.shared + `"}}`)
 	case "GET /repos/example/app/pulls":
 		q := r.URL.Query()
 		if q.Get("head") != "example:work/issue" || q.Get("state") != "open" || q.Get("base") != "main" {
@@ -85,8 +90,12 @@ func (f *pullFixture) serve(r *http.Request) (*http.Response, error) {
 func TestPreviewCreateAndReuseSameRepositoryPull(t *testing.T) {
 	f := testPull(t)
 	preview, e := f.run(f.target, false)
-	if e != nil || preview.BaseSHA != f.remoteBase || preview.Account != "developer" || preview.Number != 0 || preview.BindingID != "verified" || f.posted != 0 {
+	if e != nil || preview.BaseSHA != f.remoteBase || preview.Shared != f.shared || preview.Account != "developer" || preview.Number != 0 || preview.BindingID != "verified" || f.posted != 0 {
 		t.Fatalf("preview failed %v %v", preview, e)
+	}
+	f.shared = ""
+	if _, e := f.run(f.target, false); e != unavailable {
+		t.Fatal("a preview that does not know what goes along", e)
 	}
 	created, e := f.run(preview.PullTarget, true)
 	if e != nil || created.Number != 15 || created.URL != "https://github.com/example/app/pull/15" || !created.Draft || f.posted != 1 {
