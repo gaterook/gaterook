@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 // changedFolders prepares a run with a worktree in each of two repositories.
@@ -40,6 +41,7 @@ func changedFolders(t *testing.T, s *Service) *run {
 }
 
 func TestOneAnswerHasEveryRepositoryThatFits(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	r := changedFolders(t, s)
 	read := func(folder string) (git.Diff, map[string]git.Diff) {
@@ -90,6 +92,7 @@ func TestOneAnswerHasEveryRepositoryThatFits(t *testing.T) {
 
 // A merge ends the work so far. The same conversation goes on from there.
 func TestAMergedRunGoesOn(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	r, root, head := changedRun(t, s)
 	folder := r.directories()[0]
@@ -214,6 +217,7 @@ func TestAMergedRunGoesOn(t *testing.T) {
 // A merge into a local branch is not the end: the work can still be tested,
 // published and changed by hand.
 func TestMergedWorkStaysInReach(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	r, _, _ := changedRun(t, s)
 	act := func(method string, input map[string]any) (any, error) {
@@ -298,6 +302,7 @@ func TestAnOldMergedRunShowsAllOfItsWorkAgain(t *testing.T) {
 }
 
 func TestNothingWaitsForTheChangesOfARun(t *testing.T) {
+	gittest.Full(t)
 	s := runWorkspace(t)
 	r, _, _ := changedRun(t, s)
 	during := func(act func()) error {

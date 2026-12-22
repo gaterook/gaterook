@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 func sample(t *testing.T) (string, string, func(...string) string) {
@@ -78,6 +80,7 @@ func TestIsolationAndReview(t *testing.T) {
 
 // Git trusts the recorded state of a file only when its index is newer.
 func TestASettledWorktreeIsOlderThanItsIndex(t *testing.T) {
+	gittest.Full(t)
 	root, _, run := sample(t)
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("text"), 0600); err != nil {
 		t.Fatal(err)
@@ -114,6 +117,7 @@ func TestASettledWorktreeIsOlderThanItsIndex(t *testing.T) {
 }
 
 func TestWhatTwoHistoriesShare(t *testing.T) {
+	gittest.Full(t)
 	root, base, run := sample(t)
 	ctx := t.Context()
 	commit := func(message string) string {
@@ -218,6 +222,7 @@ func TestReviewedCommit(t *testing.T) {
 
 // The preview must read like the patch Git writes once the same files are staged.
 func TestUntrackedFilesReadLikeAPatch(t *testing.T) {
+	gittest.Full(t)
 	root, head, run := sample(t)
 	ctx := t.Context()
 	dest := filepath.Join(filepath.Dir(root), "run")
@@ -253,6 +258,7 @@ func TestUntrackedFilesReadLikeAPatch(t *testing.T) {
 }
 
 func TestTruncatedContentIsNotReviewed(t *testing.T) {
+	gittest.Full(t)
 	root, head, _ := sample(t)
 	ctx := t.Context()
 	dest := filepath.Join(filepath.Dir(root), "review")
@@ -280,6 +286,7 @@ func TestTruncatedContentIsNotReviewed(t *testing.T) {
 }
 
 func TestGitHubScope(t *testing.T) {
+	gittest.Full(t)
 	for _, v := range []string{"https://secret@github.com/a/b", "https://github.com.evil/a/b", "git@github.com:a/b?c=d", "ssh://git@github.com:22/a/b", "https://github.com/a/..", "https://github.com/a/%2fb", "https://github.com/org/a.git.git", "git@github.com:org/repo\n"} {
 		if githubIdentity(v) != "" {
 			t.Fatal("unexpected origin", v)
@@ -305,6 +312,7 @@ func TestGitHubScope(t *testing.T) {
 
 // Each case merges one reviewed commit, which adds the file "work" on top of base.
 func TestMergeIntoLocalBranches(t *testing.T) {
+	gittest.Full(t)
 	type fixture struct {
 		root, base, work, digest string
 		run                      func(...string) string

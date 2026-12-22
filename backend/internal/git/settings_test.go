@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 // The tests do not depend on the Git settings of the person who runs them.
@@ -21,6 +23,7 @@ func TestMain(m *testing.M) {
 
 // Tools that add worktrees and partial checkouts turn this extension on.
 func TestSettingsOfOneWorktree(t *testing.T) {
+	gittest.Full(t)
 	root, head, run := sample(t)
 	ctx := t.Context()
 	run("config", "extensions.worktreeConfig", "true")
@@ -84,6 +87,7 @@ func write(t *testing.T, path, text string) {
 
 // The person's own Git reads the same files the same way in a terminal.
 func TestThePersonsSettingsForFiles(t *testing.T) {
+	gittest.Full(t)
 	root, _, run := sample(t)
 	ctx := t.Context()
 	run("config", "--unset", "user.name")
@@ -148,6 +152,7 @@ func TestThePersonsSettingsForFiles(t *testing.T) {
 // Neither the person's settings nor harmless ones of the repository start a
 // program or change what GateRook reads.
 func TestNothingElseOfTheSettingsTakesPart(t *testing.T) {
+	gittest.Full(t)
 	root, _, run := sample(t)
 	ctx := t.Context()
 	mark := filepath.Join(filepath.Dir(root), "ran")
@@ -203,6 +208,7 @@ func TestNothingElseOfTheSettingsTakesPart(t *testing.T) {
 }
 
 func TestTheRepositoryOverridesThePerson(t *testing.T) {
+	gittest.Full(t)
 	root, _, run := sample(t)
 	person(t, "[core]\n\tautocrlf = input\n[user]\n\tname = Somebody\n\temail = somebody@example.org\n")
 	run("config", "core.autocrlf", "false")
@@ -218,6 +224,7 @@ func TestTheRepositoryOverridesThePerson(t *testing.T) {
 }
 
 func TestLayoutsOfARepository(t *testing.T) {
+	gittest.Full(t)
 	root, head, run := sample(t)
 	ctx := t.Context()
 	moved := filepath.Join(filepath.Dir(root), "moved")

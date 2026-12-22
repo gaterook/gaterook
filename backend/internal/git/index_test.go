@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 func TestCommittedPathsSelectsPinnedRegularFilesOnly(t *testing.T) {
+	gittest.Full(t)
 	root, _, run := sample(t)
 	for _, name := range []string{"first.go", "second.md", "unsafe\nname"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
