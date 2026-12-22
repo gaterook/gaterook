@@ -1,12 +1,11 @@
-// Sign-ins from the person's browsers for the browsers of task runs (docs/coding-agents.md §6.8, "Sign-ins from your
-// browser"). The person imports a profile's cookies and Local Storage site by site; every run's browser then starts
-// with them.
+// Sign-ins from the person's browsers for the browsers of task runs. The person imports a profile's cookies and Local
+// Storage site by site; every run's browser then starts with them.
 //
 // - Only the person imports, removes or excludes, from the app's window; no command of the core or an agent can.
 // - Values stay in main: encrypted at rest with Electron's safeStorage (cookies in `browser-sign-ins.bin`, Local
 //   Storage in `browser-sign-ins-storage.bin`), never sent to the renderer, the core or a log. The page sees sites and
 //   counts only. Cookies go into a run's session when it starts; an origin's Local Storage goes to the run's first
-//   page of that origin (`storageFor`, through the preload of run-browser.ts), and to no other origin.
+//   page of that origin (`storageFor`, through preload/run-storage.ts), and to no other origin.
 // - The list of sites and the domains never imported are not secret (`browser-sign-ins.json`).
 // - Excluded domains are enforced here: an import skips them, excluding one removes what was imported of it, and a
 //   run's changes under it are never kept.
@@ -14,7 +13,7 @@
 //   are kept (a sign-in that renews itself, or a sign-out), so the sign-in lasts from run to run. An origin's Local
 //   Storage changes are kept only after the run had its stored entries, so a change never lands on an import it
 //   didn't start from.
-// - run-browser.ts sends a run's cookies and Local Storage of an imported site only to the sites the run may use
+// - workspace/browser.ts sends a run's cookies and Local Storage of an imported site only to the sites the run may use
 //   (`covers`).
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,7 +25,7 @@ import {
 import {
   hostOfOrigin, listStorageSites, ORIGIN_UNITS, readLocalStorage, storageUnits, webOrigin, type StorageChange, type StorageOrigin,
 } from './browser-storage.ts';
-import type { SafeStorageLike } from './file-key.ts';
+import type { SafeStorageLike } from './safe-storage.ts';
 import type { BrowserReadRefused, BrowserSignIns as State, CookieImportResult, ImportedSite, ProfileSite } from '../shared/contract.ts';
 
 const META = 'browser-sign-ins.json';
@@ -491,7 +490,7 @@ export class BrowserSignIns {
   /**
    * The Local Storage a run's page of `origin` starts with: the entries imported or kept of it, once per session (an
    * empty list for an origin with none, whose changes are kept from then on). Null for an origin of no imported site,
-   * one excluded, one the session already had, or before the store opened. run-browser.ts asks only for a tab's own
+   * one excluded, one the session already had, or before the store opened. workspace/browser.ts asks only for a tab's own
    * main frame on a site the run may use, and gives the entries to that frame alone.
    */
   storageFor(jar: CookieJar, origin: string): [string, string][] | null {

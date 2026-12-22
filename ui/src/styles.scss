@@ -150,20 +150,9 @@ gw-root.workspace-desktop {
   }
 }
 
-// Hosts that wrap several sibling blocks of the kit's markup (a page stub's header and empty state; a setup map's
-// description, chain and caption; a dialog component, whose closed <dialog> must not become a flex item with a
-// gap; the schema renderer's section, rows and fields, which sit in gw-form__rows): their children belong to the parent's flex column, with its gap, as in the kit.
-gw-page-stub,
+// Hosts that wrap several sibling blocks of the kit's markup, or a dialog, whose closed <dialog> must not become a flex
+// item with a gap: their children belong to the parent's flex column, with its gap, as in the kit.
 gw-ticket-settings,
-gw-setup-map,
-gw-setup-wiring,
-gw-split-dialog,
-gw-token-issue-dialog,
-gw-command-palette,
-gw-schema-form,
-gw-schema-section,
-gw-schema-fields,
-gw-schema-field,
 gw-transcript,
 gw-message-text,
 gw-formatted,
@@ -177,12 +166,4 @@ gw-task-picker {
 // A description keeps its spaces. Those between the parts of a code block are not its text.
 gw-message-text gw-code-block {
   white-space: normal;
-}
-
-// The kit draws a rule between consecutive form sections (`.gw-form__section + .gw-form__section`); a section the
-// schema renderer draws sits inside its gw-schema-section host, so the sibling rule names the host too.
-:is(gw-schema-section, .gw-form__section) + gw-schema-section > .gw-form__section,
-gw-schema-section + .gw-form__section {
-  padding-block-start: var(--gw-space-8);
-  border-block-start: var(--gw-border-width-default) solid var(--gw-color-border-subtle);
 }

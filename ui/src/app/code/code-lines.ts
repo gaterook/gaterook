@@ -1,5 +1,4 @@
-import { ActionSegment } from '../core/api/approvals.api';
-import { confusableTitle, invisibleTitle, writtenEscape } from './unicode';
+import { ActionSegment, confusableTitle, invisibleTitle, writtenEscape } from './unicode';
 import { HighlightState, TokenClass, highlightLine, highlightState } from './highlight';
 import { SqlDialect } from './sql-lexer';
 
@@ -89,7 +88,7 @@ function tokClass(cls: TokenClass | null): string | null {
 }
 
 /**
- * `‹U+202E›` → the character it escapes (as ActionInspector writes it); an escape the action wrote itself (`\u202e`)
+ * `‹U+202E›` → the character it escapes (as `escapeOf` writes it); an escape the action wrote itself (`\u202e`)
  * is the action's own text and stays; U+FFFD when it is neither.
  */
 function decodeEscape(escape: string): string {

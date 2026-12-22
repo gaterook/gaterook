@@ -1,6 +1,6 @@
 # 02 · OAuth for claude.ai and the public tunnel
 
-> Research snapshot: 2026-10-23. Scope: the single-user desktop application and SQLite. This is an English adaptation of the recorded research, not a fresh audit of external services. Versions, limits, provider addresses, and client behavior below are dated findings. **UNVERIFIED** identifies unresolved observations. See [01](01-mcp-protocol.md) for MCP behavior and the [architecture](../ARCHITECTURE.md) for the application contract.
+> Research snapshot: 2026-10-23. Scope: the single-user desktop application and SQLite. This is an English adaptation of the recorded research, not a fresh audit of external services. Versions, limits, provider addresses, and client behavior below are dated findings. **UNVERIFIED** identifies unresolved observations. See [01](01-mcp-protocol.md) for MCP behavior and the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) for the application contract.
 
 ## 1. Decision and alternatives
 
@@ -10,7 +10,7 @@ Use the same origin for the authorization server and resource server, with an is
 
 Client registration defaults to Client ID Metadata Documents (CIMD). The reviewed claude.ai client ID was `https://claude.ai/oauth/mcp-oauth-client-metadata`. Advertise both `client_id_metadata_document_supported: true` and `none` in token endpoint authentication methods; the reviewed Claude documentation required both to select CIMD. Dynamic registration (DCR), deprecated in the reviewed modern MCP revision, is an optional explicit setting.
 
-The original research proposed one-hour access tokens and seven-day grants. The current application contract issues access tokens (`gwo_`), refresh tokens (`gwr_`), and grants for up to 184 days from consent, covering at least six calendar months. Refresh tokens rotate on every exchange; reuse revokes the entire grant, and refresh does not extend its absolute expiry. Store token hashes, bind every token to a canonical endpoint audience, and check the grant on every request for immediate revocation. Existing issued expiry dates remain unchanged. See [the architecture](../ARCHITECTURE.md#73-tunnel-and-oauth) for the current contract.
+The original research proposed one-hour access tokens and seven-day grants. The current application contract issues access tokens (`gwo_`), refresh tokens (`gwr_`), and grants for up to 184 days from consent, covering at least six calendar months. Refresh tokens rotate on every exchange; reuse revokes the entire grant, and refresh does not extend its absolute expiry. Store token hashes, bind every token to a canonical endpoint audience, and check the grant on every request for immediate revocation. Existing issued expiry dates remain unchanged. See [the architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md#73-tunnel-and-oauth) for the current contract.
 
 Consent happens on the user's computer. The browser displays a comparison code and waits; an application dialog displays the same code, client host, redirect host, endpoint, permissions, and expiry. Deny receives initial focus. Closing, Escape, or five minutes without a decision denies access.
 

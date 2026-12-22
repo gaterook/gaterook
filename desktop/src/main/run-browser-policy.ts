@@ -1,4 +1,4 @@
-// What a task run's pages may reach (docs/coding-agents.md §6.8): the rules main applies to every request of a run's
+// What a task run's pages may reach: the rules main applies to every request of a run's
 // browser, as pure functions. The core sends the run's sites with every command and checks the addresses it passes on
 // itself; these rules hold for what the pages ask for on their own.
 //
@@ -122,20 +122,6 @@ export function needsAddress(policy: BrowserPolicy, url: string, tab: boolean): 
   if (site === null || policy.sites.includes(site)) return false;
   const host = new URL(url).hostname;
   return isIP(host.replace(/^\[|\]$/g, '')) === 0 && !localName(host);
-}
-
-/**
- * The policy in a command from the core, or null when it isn't one. A site in another spelling than `siteOf`'s never
- * matches a request, so it is left out. Without `any` (a revoked site), `current` keeps its own.
- */
-export function policyOf(raw: unknown, current: BrowserPolicy): BrowserPolicy | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const p = raw as Record<string, unknown>;
-  const sites = Array.isArray(p['sites']) ? p['sites'].filter((s): s is string => typeof s === 'string' && siteOf(s) === s) : null;
-  const blocked = Array.isArray(p['blocked'])
-    ? p['blocked'].filter((n): n is number => Number.isInteger(n) && (n as number) > 0 && (n as number) < 65536) : null;
-  if (!sites || !blocked) return null;
-  return { sites: sites.slice(0, 64), any: typeof p['any'] === 'boolean' ? p['any'] : current.any, blocked };
 }
 
 /**

@@ -84,10 +84,6 @@ const SQL_KEYWORDS = new Set(
 /** `‹masked›` (a value the core removed) and `‹token›` (where a snippet wants the person's token). */
 const SECRET = /‹(?:masked[^›]*|token)›/;
 
-export function isSqlLanguage(language: string | null): boolean {
-  return (language ?? '').toLowerCase() === 'sql';
-}
-
 /**
  * One line of a text and the state the next line starts in. A line is a whole source line: what a rule sees past its
  * end is the line break.
@@ -112,10 +108,10 @@ export function highlightLine(text: string, language: string | null, state: High
 }
 
 /**
- * The tokens of a SQL text whose characters' roles are known (`sqlRoles` over the whole action): strings and comments
- * exactly where the roles say, keywords, numbers and functions only in code.
+ * The tokens of a SQL text whose characters' roles are known: strings and comments exactly where the roles say,
+ * keywords, numbers and functions only in code.
  */
-export function sqlTokens(text: string, roles: ArrayLike<number>): Token[] {
+function sqlTokens(text: string, roles: ArrayLike<number>): Token[] {
   const out: Token[] = [];
   let i = 0;
   while (i < text.length) {

@@ -1,6 +1,6 @@
 # 14 · Desktop stack: Spring Boot, SQLite, Angular, and Electron
 
-Research date: **2026-10-23**. Scope: one local user, SQLite, and loopback-only application listeners. This records the platform choice and original prototype evidence. **The JVM-only shipping-core proposal is superseded by [native-image research](15-graalvm-native.md) and [plugin-host research](16-plugin-host.md).** The JVM remains supported for local development. The [architecture](../ARCHITECTURE.md) and current manifests describe the integrated application.
+Research date: **2026-10-23**. Scope: one local user, SQLite, and loopback-only application listeners. This records the platform choice and original prototype evidence. **The JVM-only shipping-core proposal is superseded by [native-image research](15-graalvm-native.md) and [plugin-host research](16-plugin-host.md).** The JVM remains supported for local development. The [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) and current manifests describe the integrated application.
 
 ## 1. Selected stack
 

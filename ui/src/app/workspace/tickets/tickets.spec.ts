@@ -1,7 +1,7 @@
 import { formatted } from './ticket-editor';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
 import { NewTicket, type TicketOrigin } from './new-ticket';
 import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
@@ -189,7 +189,7 @@ describe('Workspace task filters', () => {
 
 describe('Direct tracker workflows', () => {
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     window.workspace = {
       'preferences.get': async () => ({ value: null }),
       'integration.status': async () => ({ value: [binding] }),
@@ -484,7 +484,7 @@ describe('Ticket writer', () => {
     }
   });
   it('uses single and multiple selection controls with provider choices', async () => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     window.workspace = {
       'integration.status': async () => ({ value: [binding] }),
       'issue.list': async () => ({ value: { issues: [], partial: false } }),

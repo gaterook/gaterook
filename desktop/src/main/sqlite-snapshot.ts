@@ -1,7 +1,7 @@
-// Reading another program's SQLite database (docs/coding-agents.md §6.8, "Sign-ins from your browser") without opening
-// its file with SQLite and without copying it: main reads the bytes through one handle and opens them as a database in
-// memory. A browser keeps its databases open, Chromium in exclusive locking mode, and a copy made with macOS's
-// copyfile(3) takes the file's attributes along; a read needs none of that, and no byte of the database reaches the disk.
+// Reading another program's SQLite database without opening its file with SQLite and without copying it: main reads the
+// bytes through one handle and opens them as a database in memory. A browser keeps its databases open, Chromium in
+// exclusive locking mode, and a copy made with macOS's copyfile(3) takes the file's attributes along; a read needs none
+// of that, and no byte of the database reaches the disk.
 //
 // - A rollback-journal database is taken only when no write was under way: before and after the read its journal holds
 //   no transaction (no file, an empty one, or one with a zeroed header) and the file itself didn't change. Otherwise it

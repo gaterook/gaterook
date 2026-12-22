@@ -1,4 +1,4 @@
-import type { AgentModelOption } from '../../core/api/development.api';
+import type { AgentModelOption } from './task.data';
 
 interface ModelFamily {
   readonly family: string;

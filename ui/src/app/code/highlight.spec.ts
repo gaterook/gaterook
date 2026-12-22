@@ -1,9 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { ActionSegment } from '../core/api/approvals.api';
-import { provideKitIcons } from '../kit/icons';
+import { workspaceIcons } from '../workspace/icons';
 import { GwCodeBlock } from './code-block';
 import { CodeLine, textSegments, toLines } from './code-lines';
-import { SqlDialect, sqlDialectOf } from './sql-lexer';
+import { SqlDialect } from './sql-lexer';
+import { ActionSegment } from './unicode';
 
 /**
  * The colours of an exact action never make text that runs look like text that doesn't (audit M-R2): a character is a
@@ -118,11 +118,6 @@ describe('SQL comment and literal rules are the dialect’s', () => {
   it('a dialect it has no model of takes nothing for a literal or a comment', () => {
     const line = sqlOn("SELECT 'a' -- b", 'snowflake' as SqlDialect)[0];
     expect(inert(painted(line, "'a' -- b"))).toBe(false);
-  });
-
-  it('maps connection types to dialects (MariaDB uses the MySQL type)', () => {
-    expect(['postgres', 'mysql', 'mariadb', 'oracle', 'sqlserver', 'sqlite', 'clickhouse', 'redis', null].map(sqlDialectOf))
-      .toEqual(['postgres', 'mysql', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'clickhouse', null, null]);
   });
 
   it('SQLite: flat block comments, backtick names and brackets that end at the first ]', () => {
@@ -293,7 +288,7 @@ describe('YAML: # is a comment only outside the value’s text', () => {
 });
 
 describe('<gw-code-block [dialect]>', () => {
-  beforeEach(() => TestBed.configureTestingModule({ providers: [provideKitIcons()] }));
+  beforeEach(() => TestBed.configureTestingModule({ providers: [workspaceIcons()] }));
   afterEach(() => (document.body.innerHTML = ''));
 
   it('colours the action as the connection’s dialect reads it', async () => {

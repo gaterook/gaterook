@@ -1,6 +1,6 @@
 # 09 · Cloud connectors: GCP and AWS
 
-Research date: **2026-10-23**. This is a design and evidence record for the single-user desktop gateway. Historical prototype measurements below are not fresh migration test results. The current implementation and build manifests take precedence where they have evolved. See the [architecture](../ARCHITECTURE.md), [logging research](07-logs.md), and [secrets research](12-secrets.md).
+Research date: **2026-10-23**. This is a design and evidence record for the single-user desktop gateway. Historical prototype measurements below are not fresh migration test results. The current implementation and build manifests take precedence where they have evolved. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [logging research](07-logs.md), and [secrets research](12-secrets.md).
 
 ## 1. Selected approach
 

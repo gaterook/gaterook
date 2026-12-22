@@ -1,4 +1,0 @@
-model = "o4"
-
-[mcp_servers.github]
-url = "https://example.com/mcp"

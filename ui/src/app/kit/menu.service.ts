@@ -17,7 +17,7 @@ interface OpenMenu {
  * (`gw-menu--up` / `gw-popover--up`) when there is more room there, and following scroll and resize. Esc closes and
  * refocuses the trigger, Tab or an outside click closes it. Inside, ↑/↓ wrap, Home / End jump.
  *
- * Why not CDK Overlay (ARCHITECTURE.md A18): its pane lives in `<body>`, which is inert under a modal `<dialog>`; the
+ * Why not CDK Overlay: its pane lives in `<body>`, which is inert under a modal `<dialog>`; the
  * kit keeps the panel inside its host and lifts it with the Popover API instead.
  */
 @Injectable({ providedIn: 'root' })

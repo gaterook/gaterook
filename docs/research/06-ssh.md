@@ -1,6 +1,6 @@
 # 06 · SSH and runbooks
 
-> Research snapshot: 2026-10-23. Recorded experiments used Java 25, Apache MINA SSHD 2.20.0, Bouncy Castle 1.86, in-process SSH servers, OpenSSH 9.6p1, and Vault 2.2.1. The independent review repeated key SSH behavior but not every Vault chain or timing measurement. **UNVERIFIED** retains those limits. Related: [secrets](12-secrets.md), [MCP approvals](01-mcp-protocol.md), and the [architecture](../ARCHITECTURE.md).
+> Research snapshot: 2026-10-23. Recorded experiments used Java 25, Apache MINA SSHD 2.20.0, Bouncy Castle 1.86, in-process SSH servers, OpenSSH 9.6p1, and Vault 2.2.1. The independent review repeated key SSH behavior but not every Vault chain or timing measurement. **UNVERIFIED** retains those limits. Related: [secrets](12-secrets.md), [MCP approvals](01-mcp-protocol.md), and the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md).
 
 ## 1. Decision
 

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 /**
  * Squirrel removes quarantine attributes after the app quits. Every real file and directory must have the
- * owner-write bit, including JRE notices. Access checks are insufficient: root can write to mode 0444 files.
+ * owner-write bit, including license notices. Access checks are insufficient: root can write to mode 0444 files.
  * Child symlinks are retained without following their targets. This check does not verify code signatures.
  */
 export async function assertMacUpdatePermissions(appBundle) {

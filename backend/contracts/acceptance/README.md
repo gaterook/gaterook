@@ -1,6 +1,6 @@
 # Workspace acceptance inputs
 
-[The manifest](baseline.json) pins the source application, the transition specification, the decision file, the original and revised handoffs, Studio source files and the 127 exported runtime files. The two handoffs are independent snapshots. The current handoff adds browser, sign-in, Mac permission and usage checks. Neither a reference scenario nor a matching digest proves the desktop behavior.
+[The manifest](baseline.json) pins the source application, the transition specification, the decision file, the original and revised handoffs, Studio source files and the 125 exported runtime files. The two handoffs are independent snapshots. The current handoff adds browser, sign-in, Mac permission and usage checks. Neither a reference scenario nor a matching digest proves the desktop behavior.
 
 ## Scope
 

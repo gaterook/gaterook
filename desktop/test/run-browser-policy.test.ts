@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  judge, localAddress, localName, needsAddress, NO_SITES, policyOf, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
+  judge, localAddress, localName, needsAddress, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
   type BrowserPolicy,
 } from '../src/main/run-browser-policy.ts';
 
@@ -82,19 +82,6 @@ test('only a public name that isn\'t allowed is resolved before judging', () => 
   assert.equal(needsAddress(POLICY, 'http://[::1]/', false), false);
   assert.equal(needsAddress(POLICY, 'http://app.localhost/', false), false);
   assert.equal(needsAddress(POLICY, 'data:text/plain,x', false), false);
-});
-
-test('a policy from the core keeps only sites in their canonical form, and bypass unless it says', () => {
-  assert.equal(policyOf(null, NO_SITES), null);
-  assert.equal(policyOf('sites', NO_SITES), null);
-  assert.equal(policyOf({ blocked: [] }, NO_SITES), null);
-  assert.equal(policyOf({ sites: [] }, NO_SITES), null);
-  const p = policyOf({ sites: ['https://example.com', 'https://Example.org', 'https://example.net/', 'https://example.com:443',
-    'http://localhost:5173', 7], blocked: [4391, 0, 70000, 1.5, '4392'] }, { ...NO_SITES, any: true });
-  assert.deepEqual(p, { sites: ['https://example.com', 'http://localhost:5173'], any: true, blocked: [4391] });
-  assert.equal(policyOf({ sites: [], blocked: [], any: false }, { ...NO_SITES, any: true })?.any, false);
-  const many = Array.from({ length: 80 }, (_, i) => `https://s${i}.example`);
-  assert.equal(policyOf({ sites: many, blocked: [] }, NO_SITES)?.sites.length, 64);
 });
 
 test('the agent acts only on content of a site it may open, or content the page made itself', () => {

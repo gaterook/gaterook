@@ -1,6 +1,6 @@
 # 04 · PostgreSQL, MySQL, and MariaDB connectors
 
-> Research snapshot: 2026-10-23. Recorded experiments used PostgreSQL 16.15, MySQL 8.4.10, MariaDB 11.4.5, Temurin 25.0.5, pgjdbc 42.7.14, Connector/J 9.7.0, JSqlParser 5.4, and HikariCP 7.0.2. This document preserves their findings and limitations; it does not assert a new test run. **UNVERIFIED** identifies unresolved behavior. See the [architecture](../ARCHITECTURE.md) and [MCP report](01-mcp-protocol.md).
+> Research snapshot: 2026-10-23. Recorded experiments used PostgreSQL 16.15, MySQL 8.4.10, MariaDB 11.4.5, Temurin 25.0.5, pgjdbc 42.7.14, Connector/J 9.7.0, JSqlParser 5.4, and HikariCP 7.0.2. This document preserves their findings and limitations; it does not assert a new test run. **UNVERIFIED** identifies unresolved behavior. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) and [MCP report](01-mcp-protocol.md).
 
 ## 1. Decision and guarantees
 

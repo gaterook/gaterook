@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../../kit/announcer';
-import { provideKitIcons } from '../../kit/icons';
+import { workspaceIcons } from '../icons';
 import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
 
 const state = {
@@ -22,7 +22,7 @@ const sites = ['first.example', 'second.example', 'hidden.example'].map((site, i
 
 describe('Workspace browser', () => {
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
   });
   afterEach(() => {
     TestBed.resetTestingModule();

@@ -2,41 +2,31 @@
   "name": "gaterook",
   "version": "3.0.0",
   "private": true,
-  "description": "GateRook: a desktop MCP Firewall for AI access to production, with encrypted credentials, action approvals, and tamper-evident audit logs.",
+  "description": "GateRook: an agentic workspace for developers.",
   "packageManager": "npm@11.19.1",
   "engines": {
     "node": ">=24.15.0"
   },
   "workspaces": [
     "ui",
-    "desktop",
-    "bridge"
+    "desktop"
   ],
   "scripts": {
     "version:sync": "node scripts/sync-version.mjs",
-    "pretest": "npm run version:sync",
-    "test": "node --test \"scripts/*.test.mjs\"",
-    "prebuild:java": "npm run version:sync",
-    "build:java": "mvn -B -ntp -DskipTests -Pall-bundled package",
     "prebuild": "npm run version:sync",
-    "build": "npm run build:java && npm run build -w ui && npm run build -w desktop",
-    "start": "node desktop/scripts/dev.mjs",
-    "dev:ui": "npm run dev -w ui --",
-    "prebuild:v3": "npm run version:sync",
-    "build:v3": "npm run sync-assets -w ui && npm run build:v3 -w ui && node scripts/workspace.mjs",
-    "run:v3": "npm run build:v3 && npm run start:v3",
-    "start:v3": "node scripts/start-workspace.mjs",
+    "build": "npm run build -w ui && node scripts/workspace.mjs",
+    "start": "node scripts/start-workspace.mjs",
+    "pretest": "npm run version:sync",
+    "test": "node --test \"scripts/*.test.mjs\" && npm run test:v3 && npm test -w desktop && npm test -w ui",
+    "build:v3": "npm run build",
+    "run:v3": "npm run build && npm start",
+    "start:v3": "npm start",
     "test:v3": "cd backend && go test ./...",
     "inspect:v3": "cd backend && go run ./cmd/gaterook-inspect"
   },
   "overrides": {
     "vite": "^8.3.5",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.5",
-    "@atlaskit/editor-plugins": {
-      ".": "17.0.80",
-      "@atlaskit/editor-common": "137.10.3"
-    },
-    "@types/react": "18.3.32"
+    "minimatch@>=7.0.0 <11.0.1": "11.0.5"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

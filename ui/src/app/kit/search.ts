@@ -1,4 +1,4 @@
-import { DOCUMENT, Directive, ElementRef, inject, input } from '@angular/core';
+import { Directive, ElementRef, inject } from '@angular/core';
 
 /**
  * The kit's `.gw-search__clear` button: empties its `.gw-search__input`, fires `input` (so a
@@ -11,25 +11,8 @@ export class GwSearchClearButton {
   clear(): void {
     const input = this.el.closest('.gw-search')?.querySelector<HTMLInputElement>('.gw-search__input');
     if (!input) return;
-    clearField(input);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
   }
-}
-
-/** `<button gwSearchClear="#q">` from elsewhere (an empty state's "Clear search"). */
-@Directive({ selector: '[gwSearchClear]', host: { '(click)': 'clear()' } })
-export class GwSearchClear {
-  private readonly doc = inject(DOCUMENT);
-  readonly gwSearchClear = input.required<string | HTMLInputElement>();
-
-  clear(): void {
-    const target = this.gwSearchClear();
-    const field = typeof target === 'string' ? this.doc.querySelector<HTMLInputElement>(target) : target;
-    if (field) clearField(field);
-  }
-}
-
-function clearField(input: HTMLInputElement): void {
-  input.value = '';
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  input.focus();
 }

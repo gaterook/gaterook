@@ -14,7 +14,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import type { AgentModelOption } from '../core/api/development.api';
+import type { AgentModelOption } from '../pages/task/task.data';
 import { GwSidebarToggle } from '../kit/sidebar';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { MenuService } from '../kit/menu.service';

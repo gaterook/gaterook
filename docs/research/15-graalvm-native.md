@@ -1,6 +1,6 @@
 # 15 · GraalVM native core: startup, compatibility, and build cost
 
-Research date: **2026-10-23**. Measurements were taken on Linux x64 with four vCPUs and approximately 15.7 GiB RAM. Some comparisons ran under substantial concurrent load; the JPA comparison was repeated on an otherwise idle machine. This is historical research, not a claim that the migrated application has just passed all native release tests. See the [architecture](../ARCHITECTURE.md), [desktop stack](14-platform-stack.md), and [plugin host](16-plugin-host.md).
+Research date: **2026-10-23**. Measurements were taken on Linux x64 with four vCPUs and approximately 15.7 GiB RAM. Some comparisons ran under substantial concurrent load; the JPA comparison was repeated on an otherwise idle machine. This is historical research, not a claim that the migrated application has just passed all native release tests. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [desktop stack](14-platform-stack.md), and [plugin host](16-plugin-host.md).
 
 ## 1. Decision and measurement method
 

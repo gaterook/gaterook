@@ -1,5 +1,4 @@
 import { DOCUMENT, Directive, ElementRef, Injectable, inject, signal } from '@angular/core';
-import { DesktopBridge } from '../core/desktop/desktop-bridge';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type ContrastChoice = 'system' | 'normal' | 'more';
@@ -26,29 +25,26 @@ const FALLBACK: Appearance = { theme: 'system', contrast: 'system', resolved: { 
 /**
  * The appearance: theme-boot resolves System / Light / Dark and
  * System / Normal / High into `data-theme` / `data-contrast` on `<html>` before the first paint and follows the OS
- * live; this service mirrors it as a signal and tells Electron (`nativeTheme.themeSource`, the titlebar overlay).
+ * live; this service mirrors it as a signal.
  */
 @Injectable({ providedIn: 'root' })
 export class ThemeService {
   private readonly doc = inject(DOCUMENT);
-  private readonly desktop = inject(DesktopBridge);
   private readonly state = signal<Appearance>(this.read());
 
   readonly appearance = this.state.asReadonly();
 
   constructor() {
     this.doc.defaultView?.addEventListener('gw-theme-change', () => this.state.set(this.read()));
-    this.desktop.setNativeTheme(this.state().theme);
   }
 
   set(next: { theme?: ThemeChoice; contrast?: ContrastChoice }): void {
     const api = this.doc.defaultView?.gwTheme;
     if (api) api.set(next);
     this.state.set(this.read());
-    if (next.theme) this.desktop.setNativeTheme(next.theme);
   }
 
-  /** The palette's "Toggle theme": light ↔ dark from what is shown now. */
+  /** Light ↔ dark from what is shown now. */
   toggle(): void {
     this.set({ theme: this.state().resolved.theme === 'dark' ? 'light' : 'dark' });
   }

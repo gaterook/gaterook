@@ -1,6 +1,6 @@
 # 11 · Extensibility: Java plugins and external MCP servers
 
-Research date: **2026-10-23**. This report records the initial extensibility design and its evidence. **The in-core PF4J proposal is superseded by [research 16](16-plugin-host.md): Java plugins run in separate JVM hosts so the core can be a native executable.** Catalog verification, tool provenance, approval, snapshots, and lifecycle requirements remain relevant. Use the [architecture](../ARCHITECTURE.md) for the integrated design.
+Research date: **2026-10-23**. This report records the initial extensibility design and its evidence. **The in-core PF4J proposal is superseded by [research 16](16-plugin-host.md): Java plugins run in separate JVM hosts so the core can be a native executable.** Catalog verification, tool provenance, approval, snapshots, and lifecycle requirements remain relevant. Use the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) for the integrated design.
 
 ## 1. Decisions and alternatives
 

@@ -1,29 +1,25 @@
 # Repository layout
 
-GateRook's desktop MCP Firewall lives in a single application source tree with Maven modules and npm workspaces. A local build does not require another repository.
+GateRook lives in a single application source tree: a Go core, an Electron app and an Angular interface. A local build does not require another repository.
 
 | Path | Responsibility |
 | --- | --- |
-| `pom.xml` | Application version, Java dependency management, reactor modules, build profiles, and test configuration |
-| `package.json`, `package-lock.json`, `.nvmrc` | Node toolchain, workspace dependencies, and local commands |
-| `.gitattributes` | Portable source line endings and exact-byte preservation for golden fixtures, vendored schemas, and migrations |
-| `app/` | Executable Spring Boot application, native image configuration, process and end-to-end tests |
-| `core/` | MCP Firewall modules: policy, approvals, audit, secrets, endpoints, MCP, OAuth, clients, notifications, and admin API |
-| `connector-api/` | Connector SPI and shared types |
-| `connectors/` | `delivery.json` (which connectors are compiled into the core and which are modules, see [connector delivery](connector-delivery.md)); SQL (including SQLite; Oracle Database and SQL Server are registered with their drivers by `sql-oracle` and `sql-sqlserver`), MongoDB, Redis, DynamoDB, BigQuery, Snowflake, Redshift, Databricks, Trino, Athena, Firestore and Realtime Database, Cosmos DB, Cassandra, Neo4j, Prometheus and Alertmanager, InfluxDB, vector databases and search engines (`connectors/search`), OpenSearch, Elasticsearch, SSH, logs, Kubernetes, GCP, AWS, Azure, Cloudflare, S3-compatible object storage, HTTP, external MCP, and shared support |
-| `modules/` | Connector modules built from this repository's connectors: the packages of connectors under `connectors/` that are not part of the installer, each with its descriptor, and `modules.lock.json` with their released versions (see [connector delivery](connector-delivery.md#connector-modules)). The modules built against the connector API alone (ClickHouse, DuckDB, H2, Microsoft Access) have their source in the [modules repository](https://github.com/gaterook/gaterook-plugins) |
-| `plugin-protocol/` | GPP/1 messages, framing, and protocol tests |
-| `plugin-host/`, `plugin-it/` | Isolated JVM plugin runtime and integration tests |
-| `plugins/` | First-party plugins and test fixtures |
-| `bridge/`, `bridge-cli/` | Electron token broker, Node stdio bridge, and Java/native helper |
-| `desktop/` | Electron main/preload, lifecycle, security, development runner, and packaging configuration |
-| `ui/` | Angular renderer, component tests, development proxy, and development gallery |
+| `package.json`, `package-lock.json`, `.nvmrc` | Application version, Node toolchain, workspace dependencies, and local commands |
+| `.gitattributes` | Portable source line endings and exact-byte preservation of the GateRook 2 database schema |
+| `backend/cmd/` | The core that the app starts, and the tools that inspect, export, import and rehearse a migration |
+| `backend/internal/` | Agents and their protocols, Git checkouts, the GRAI client, trackers, the encrypted store, the private desktop transport, migration, and the workspace that orchestrates them |
+| `backend/contracts/` | Acceptance inputs and the migration contracts, checked by tests |
+| `desktop/src/workspace/` | Electron main and preload: windows, reviews, the run browser, sign-in and the core's process |
+| `desktop/src/main/`, `desktop/src/preload/`, `desktop/src/shared/` | Modules that they use: the app protocol, browser profiles and cookies, run windows and computer use |
+| `desktop/native/`, `desktop/browser-extension/` | macOS helpers and the extension that shares a browser tab |
+| `desktop/scripts/`, `desktop/build/`, `desktop/electron-builder.yml` | Development runner and local macOS packaging |
+| `ui/src/app/workspace/` | The Angular interface |
+| `ui/src/app/kit/`, `ui/src/app/code/`, `ui/src/app/pages/task/` | Shared components: the design kit's behavior, code and text display, and the model picker |
 | `assets/` | Compiled interface styles, fonts, icons, installer artwork, theme bootstrap, and third-party notices used by local builds |
-| `catalog/` | Extension catalog format, signing tools, and pinned metadata |
-| `third-party/` | Build-time adaptation of third-party dependencies |
-| `scripts/` | Asset synchronization, staging, native/AOT checks, and test helpers |
-| `test-services/` | Disposable Docker Compose integration-test services and public test credentials |
-| `docs/` | Security model, product messaging, architecture, product decisions, connector and development guides, and curated research |
+| `scripts/` | Build and start commands, version and asset synchronization, and the visual comparison |
+| `docs/` | Workspace guides, roadmap and curated research |
 | `ai/` (ignored) | Internal scratch files, temporary research, experiments, and logs; never commit |
 
-Installed dependencies, runtime homes, build outputs, generated test keys, and editor state are ignored. Generated design assets needed by consumers remain versioned and are regenerated from canonical sources. The `/ai/` ignore rule is anchored at the root so Java packages under `src/main/java/ai/` and `src/test/java/ai/` remain application source.
+Installed dependencies, runtime homes, build outputs, generated test keys, and editor state are ignored. Generated design assets needed by consumers remain versioned and are regenerated from canonical sources. The `/ai/` ignore rule is anchored at the root.
+
+The source of GateRook 2, a Java core with its connectors, plugins and interface, is on the `develop` branch and at the release tag [`v2.1.1`](https://github.com/gaterook/gaterook/tree/v2.1.1).

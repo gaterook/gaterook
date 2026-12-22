@@ -55,7 +55,7 @@ func fixture(t *testing.T, version string) (string, *sql.DB) {
 );
 CREATE INDEX "flyway_schema_history_s_idx" ON "flyway_schema_history" ("success");`)
 	for rank, s := range baseline.Scripts {
-		source, err := os.ReadFile(filepath.Join("../../../core/src/main/resources/db/migration", s.Script))
+		source, err := os.ReadFile(filepath.Join("testdata/schema", s.Script))
 		must(t, err)
 		digest := sha256.Sum256(source)
 		checksum := int32(crc32.ChecksumIEEE(bytes.ReplaceAll(bytes.ReplaceAll(source, []byte("\r"), nil), []byte("\n"), nil)))

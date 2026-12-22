@@ -1,14 +1,11 @@
-import { TestBed } from '@angular/core/testing';
-import { ActionSegment } from '../core/api/approvals.api';
 import { textSegments, toLines } from './code-lines';
-import { GwDiff, diffRows } from './diff';
 import { highlightLine } from './highlight';
-import { confusableTitle, escapeHidden, inspectPlain, invisibleTitle, isHidden, isInvisible, writtenEscape } from './unicode';
+import { ActionSegment, confusableTitle, escapeHidden, inspectPlain, invisibleTitle, isHidden, isInvisible, writtenEscape } from './unicode';
 
 const text = (lines: ReturnType<typeof toLines>) => lines.map((l) => l.map((p) => p.text).join('')).join('\n');
 const classes = (s: string, lang: string) => highlightLine(s, lang).tokens.map((t) => [t.cls, t.text]);
 
-describe('code: exact action segments (ARCHITECTURE.md §8.3)', () => {
+describe('code: exact action segments', () => {
   const segments: ActionSegment[] = [
     { t: 'text', v: "UPDATE orders SET status = 'cancelled'\nWHERE id = 48213" },
     { t: 'invisible', v: '‹U+202E›' },
@@ -234,125 +231,5 @@ describe('code: unicode names and escapes', () => {
     expect(confusableTitle('\u0430')).toBe('U+0430 Cyrillic small letter a');
     // A line break is never escaped, \r\n included; a lone \r is.
     expect(inspectPlain('a\r\nb\rc').map((p) => p.v)).toEqual(['a\r\nb', '‹U+000D›', 'c']);
-  });
-});
-
-describe('code: diff rows from server hunks', () => {
-  it('numbers both sides from the hunk header', () => {
-    const rows = diffRows([
-      {
-        header: '@@ -4,3 +4,4 @@',
-        lines: [
-          { t: 'context', v: 'a' },
-          { t: 'del', v: 'b' },
-          { t: 'add', v: 'B' },
-          { t: 'add', v: 'C' },
-          { t: 'context', v: 'd' },
-        ],
-      },
-    ]);
-    expect(rows.map((r) => [r.kind, r.oldNo, r.newNo])).toEqual([
-      ['hunk', null, null],
-      ['context', 4, 4],
-      ['del', 5, null],
-      ['add', null, 5],
-      ['add', null, 6],
-      ['context', 6, 7],
-    ]);
-  });
-
-  it('escapes invisible characters in diff lines', () => {
-    const rows = diffRows([{ header: '@@ spec @@', lines: [{ t: 'add', v: 'replicas: 5\u200B' }] }]);
-    expect(rows[1].parts.some((p) => p.cls === 'gw-tok-invisible' && p.v === '‹U+200B›')).toBe(true);
-    expect(rows[1].oldNo).toBeNull();
-    expect(rows[1].newNo).toBe(1);
-  });
-
-  it('boxes a look-alike letter and a tag character in a + line without server segments', () => {
-    const rows = diffRows([
-      { header: '@@ -1 +1 @@', lines: [{ t: 'add', v: 'image: registry.acme.dev/\u0430pi:1.43.0\u{E0041}' }] },
-    ]);
-    expect(rows[1].parts.filter((p) => p.cls).map((p) => [p.cls, p.v, p.title])).toEqual([
-      ['gw-tok-confusable', '\u0430', 'U+0430 Cyrillic small letter a'],
-      ['gw-tok-invisible', '‹U+E0041›', 'U+E0041 tag character A'],
-    ]);
-  });
-
-  // The server's ApprovalDtos.diff cut of a k8s_apply action, and ActionInspector's segments of the same text.
-  const hunks = [
-    {
-      header: '@@ -21,2 +21,2 @@ spec:',
-      lines: [
-        { t: 'context' as const, v: '        - name: api' },
-        { t: 'del' as const, v: '          image: registry.acme.dev/api:1.42.0' },
-        { t: 'add' as const, v: '          image: registry.acme.dev/\u0430pi:1.43.0' },
-        { t: 'add' as const, v: '          note: "привет"' },
-      ],
-    },
-  ];
-  const serverSegments: ActionSegment[] = [
-    { t: 'text', v: '--- a/deploy.yaml\n+++ b/deploy.yaml\n@@ -21,2 +21,2 @@ spec:\n         - name: api\n-          image: registry.acme.dev/api:1.42.0\n+          image: registry.acme.dev/' },
-    { t: 'confusable', v: '\u0430' },
-    { t: 'text', v: 'pi:1.43.0\n+          note: "привет"\n' },
-  ];
-
-  it('lays the server segments onto the lines: its marks, no more and no fewer', () => {
-    const rows = diffRows(hunks, serverSegments);
-    expect(rows.map((r) => [r.kind, r.oldNo, r.newNo])).toEqual([
-      ['hunk', null, null],
-      ['context', 21, 21],
-      ['del', 22, null],
-      ['add', null, 22],
-      ['add', null, 23],
-    ]);
-    const marks = rows.flatMap((r) => r.parts.filter((p) => p.cls));
-    expect(marks).toEqual([{ cls: 'gw-tok-confusable', v: '\u0430', title: 'U+0430 Cyrillic small letter a' }]);
-    // The letters inside the quoted Unicode example are a string literal for the server: not boxed, as the warning doesn't count them.
-    expect(rows[4].parts).toEqual([{ cls: null, v: '          note: "привет"', title: null }]);
-    expect(serverSegments.filter((s) => s.t !== 'text')).toHaveLength(marks.length);
-  });
-
-  it('shows a file header only when the server flagged a character in it', () => {
-    const flagged: ActionSegment[] = [
-      { t: 'text', v: '--- a/deploy.yaml' },
-      { t: 'invisible', v: '‹U+202E›' },
-      { t: 'text', v: '\n' },
-      ...serverSegments.map((s, i) => (i === 0 ? { t: 'text' as const, v: s.v.slice(s.v.indexOf('+++')) } : s)),
-    ];
-    const rows = diffRows(hunks, flagged);
-    expect(rows[0].kind).toBe('meta');
-    expect(rows[0].parts.map((p) => p.v)).toEqual(['--- a/deploy.yaml', '‹U+202E›']);
-    expect(rows.filter((r) => r.kind === 'meta')).toHaveLength(1);
-  });
-
-  it('inspects each line itself when the segments do not spell the hunks', () => {
-    const rows = diffRows(hunks, [{ t: 'text', v: 'something else' }]);
-    expect(rows).toEqual(diffRows(hunks));
-    // Without the whole text there's no literal: every non-ASCII letter is boxed.
-    expect(rows[4].parts.filter((p) => p.cls === 'gw-tok-confusable')).toHaveLength(6);
-  });
-});
-
-describe('code: <gw-diff> paints the marks', () => {
-  afterEach(() => (document.body.innerHTML = ''));
-
-  it('boxes a look-alike letter of a + line with its name, next to escaped invisible characters', async () => {
-    const fixture = TestBed.createComponent(GwDiff);
-    fixture.componentRef.setInput('diff', {
-      added: 1,
-      removed: 0,
-      hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: 'add', v: 'image: registry.acme.dev/\u0430pi:1.43.0\u3164' }] }],
-    });
-    fixture.componentRef.setInput('describedBy', 'w1');
-    document.body.appendChild(fixture.nativeElement);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    const el = fixture.nativeElement as HTMLElement;
-    const conf = el.querySelector('.gw-diff__line--add .gw-tok-confusable')!;
-    expect(conf.textContent).toBe('\u0430');
-    expect(conf.getAttribute('title')).toBe('U+0430 Cyrillic small letter a');
-    expect(el.querySelector('.gw-diff__line--add .gw-tok-invisible')!.textContent).toBe('‹U+3164›');
-    expect(el.querySelector('.gw-diff__line--add')!.textContent).not.toMatch(/\u3164/);
-    expect(el.querySelector('.gw-diff__body')!.getAttribute('aria-describedby')).toBe('w1');
   });
 });

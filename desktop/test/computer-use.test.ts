@@ -4,18 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { ComputerUse } from '../src/main/computer-use.ts';
-import { readDesktopConfig, writeDesktopConfig, DEFAULTS } from '../src/main/desktop-config.ts';
 import { tempDir } from './helpers.ts';
 
 const tmp = tempDir('computer-use');
 after(tmp.remove);
-
-it('persists an explicit opt-in only, separately from the macOS grant', () => {
-  writeDesktopConfig(tmp.dir, { ...DEFAULTS, computerUse: true });
-  assert.equal(readDesktopConfig(tmp.dir).config.computerUse, true);
-  writeFileSync(join(tmp.dir, 'desktop.json'), '{"computerUse":"true"}');
-  assert.equal(readDesktopConfig(tmp.dir).config.computerUse, undefined);
-});
 
 describe('Computer Use on macOS', { skip: process.platform !== 'darwin' }, () => {
   const run = 'dr_123456789abc';
