@@ -32,10 +32,17 @@ The development build keeps its profile in `desktop/.dev/workspace-dev`, apart f
 Run the relevant checks:
 
 ```bash
-npm test                          # Everything below, and the build scripts
+npm test                          # Everything below at the same time, and the build scripts
 npm run test:v3                   # Go core
 npm test -w desktop               # Electron type checking and unit tests
 npm test -w ui                    # Angular component and behavior tests
+```
+
+Two slow groups stay out of `npm test`. Run them after a change in their area and before a release:
+
+```bash
+npm run test:git                  # All tests that start Git
+npm run test:native               # The macOS window helper, compiled from Swift
 ```
 
 A local build does not verify a signed installer or published release.
