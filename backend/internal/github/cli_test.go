@@ -1,0 +1,226 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/programs"
+)
+
+// stand replaces the GitHub CLI with a script. It keeps what each call was given.
+func stand(t *testing.T, script string) (dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("The stand-in is a shell script.")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	places, own := programs.Places, programs.Dir
+	programs.Places, programs.Dir = func() []string { return []string{dir} }, ""
+	t.Cleanup(func() { programs.Places, programs.Dir = places, own })
+	text := "#!/bin/sh\ncd '" + dir + "'\nif [ \"$1\" = --version ]; then echo 'gh version 2.95.0 (2026-06-17)'; exit; fi\n" +
+		"echo \"$@\" >> calls\n/usr/bin/env > env\n" + script
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(text), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func read(t *testing.T, path ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(path...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func one(t *testing.T) *CLI {
+	t.Helper()
+	for c := range Copies(t.Context()) {
+		return c
+	}
+	t.Fatal("no copy")
+	return nil
+}
+
+func ask(t *testing.T, c *CLI, ctx context.Context, method, address, body string) (*http.Response, string, error) {
+	t.Helper()
+	var in io.Reader
+	if body != "" {
+		in = strings.NewReader(body)
+	}
+	r, err := http.NewRequestWithContext(ctx, method, address, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer private")
+	r.Header.Set("Accept", "application/json")
+	res, err := (&http.Client{Transport: c}).Do(r)
+	if err != nil {
+		return nil, "", err
+	}
+	text, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, string(text), nil
+}
+
+func TestARequestGoesThroughTheProgram(t *testing.T) {
+	t.Setenv("GH_TOKEN", "secret")
+	dir := stand(t, `cat > body
+printf 'HTTP/2.0 201 Created\nContent-Type: application/json\r\nX-Two: a, b\r\n\r\n{"number":15}'
+`)
+	res, text, err := ask(t, one(t), t.Context(), "POST", "https://api.github.com/repos/example/app/pulls?head=example%3Awork%2Fissue", `{"title":"A"}`)
+	if err != nil || res.StatusCode != 201 || res.Header.Get("X-Two") != "a, b" || text != `{"number":15}` {
+		t.Fatal(res, text, err)
+	}
+	if got := read(t, dir, "body"); got != `{"title":"A"}` {
+		t.Fatal(got)
+	}
+	call := read(t, dir, "calls")
+	for _, part := range []string{"api --hostname github.com --include --method POST ", " --header Accept: application/json ", " --input - /repos/example/app/pulls?head=example%3Awork%2Fissue\n"} {
+		if !strings.Contains(call, part) {
+			t.Fatal(part, call)
+		}
+	}
+	env := read(t, dir, "env")
+	if strings.Contains(call, "private") || strings.Contains(env, "secret") || !strings.Contains(env, "GH_PROMPT_DISABLED=1\n") || !strings.Contains(env, "GH_TELEMETRY=false\n") {
+		t.Fatal("a sign-in of somebody else, or a question", call, env)
+	}
+}
+
+func TestAnswersThatAreErrors(t *testing.T) {
+	stand(t, `case "$*" in
+*/missing) printf 'HTTP/2.0 404 Not Found\nContent-Type: application/json\r\n\r\n{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;
+*/offline) echo 'error connecting to api.github.com' >&2; exit 1;;
+*/nobody) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4;;
+*/broken) printf 'HTTP/2.0 200 OK\n'; exit 2;;
+*/strange) echo '{"message":"no status"}';;
+*/large) printf 'HTTP/2.0 200 OK\r\n\r\n'; /usr/bin/yes | /usr/bin/head -c 10000000;;
+*/slow) exec /bin/sleep 20;;
+esac
+`)
+	c := one(t)
+	if res, text, err := ask(t, c, t.Context(), "GET", "https://api.github.com/missing", ""); err != nil || res.StatusCode != 404 || text != `{"message":"Not Found"}` {
+		t.Fatal(res, text, err)
+	}
+	for path, want := range map[string]error{"offline": unavailable, "nobody": SignedOut, "broken": unavailable, "strange": unavailable, "large": unavailable} {
+		if _, _, err := ask(t, c, t.Context(), "GET", "https://api.github.com/"+path, ""); !errors.Is(err, want) {
+			t.Fatal(path, err)
+		}
+	}
+	for _, address := range []string{"https://example.org/user", "http://api.github.com/user"} {
+		if _, _, err := ask(t, c, t.Context(), "GET", address, ""); !errors.Is(err, unavailable) {
+			t.Fatal(address, err)
+		}
+	}
+	short, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, _, err := ask(t, c, short, "GET", "https://api.github.com/slow", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestReadsAheadRunSideBySide(t *testing.T) {
+	dir := stand(t, `for path in "$@"; do :; done
+/bin/sleep 0.4
+printf 'HTTP/2.0 200 OK\r\n\r\n%s' "$path"
+`)
+	c := one(t)
+	began := time.Now()
+	paths := []string{"/a", "/b", "/c", "/d", "/e"}
+	c.Ahead(t.Context(), paths...)
+	for _, path := range paths {
+		if _, text, err := ask(t, c, t.Context(), "GET", "https://api.github.com"+path, ""); err != nil || text != path {
+			t.Fatal(path, text, err)
+		}
+	}
+	if took := time.Since(began); took > 1500*time.Millisecond {
+		t.Fatal("one after another", took)
+	}
+	// What was read before counts once. A later check asks GitHub again.
+	if _, _, err := ask(t, c, t.Context(), "GET", "https://api.github.com/a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(read(t, dir, "calls"), "/a\n"); n != 2 {
+		t.Fatal(n)
+	}
+	// Only a read takes an answer that is there already.
+	c.Ahead(t.Context(), "/a")
+	if _, _, err := ask(t, c, t.Context(), "DELETE", "https://api.github.com/a", ""); err != nil || !strings.Contains(read(t, dir, "calls"), "--method DELETE") {
+		t.Fatal(err)
+	}
+}
+
+const login = `echo >&2
+echo '! First copy your one-time code: AB12-CD34' >&2
+echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2
+`
+
+func TestSignIn(t *testing.T) {
+	dir := stand(t, login+`until [ -e approved ]; do /bin/sleep 0.05; done
+`)
+	s, err := Begin(t.Context())
+	if err != nil || s.Code != "AB12-CD34" {
+		t.Fatal(s, err)
+	}
+	call := strings.Fields(read(t, dir, "calls"))
+	if !slices.Equal(call, []string{"auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key"}) {
+		t.Fatal(call)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if done, err := s.Wait(short); done || err != nil {
+		t.Fatal("GitHub still waits", done, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "approved"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := s.Wait(t.Context()); !done || err != nil {
+		t.Fatal(done, err)
+	}
+}
+
+func TestSignInThatDoesNotFinish(t *testing.T) {
+	stand(t, login+"exec /bin/sleep 20\n")
+	s, err := Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if done, err := s.Wait(ctx); done || !errors.Is(err, context.Canceled) {
+		t.Fatal(done, err)
+	}
+	if done, err := s.Wait(t.Context()); done || !errors.Is(err, context.Canceled) {
+		t.Fatal("it goes on without the person", done, err)
+	}
+	stand(t, login+"exit 1\n")
+	if s, err = Begin(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := s.Wait(t.Context()); done || !errors.Is(err, unavailable) {
+		t.Fatal(done, err)
+	}
+	stand(t, "echo 'error connecting to github.com' >&2; exit 1\n")
+	if _, err = Begin(t.Context()); !errors.Is(err, unavailable) {
+		t.Fatal(err)
+	}
+	programs.Places = func() []string { return nil }
+	if _, err = Begin(t.Context()); err == nil || err.Error() != "GITHUB_CLI_REQUIRED" {
+		t.Fatal(err)
+	}
+}

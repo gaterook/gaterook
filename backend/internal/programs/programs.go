@@ -109,6 +109,9 @@ func First(ctx context.Context, name string) (Program, error) {
 	return Program{}, missing[name]
 }
 
+// Missing is the error of First for a program that is not there.
+func Missing(name string) error { return missing[name] }
+
 // installed lists the folders of GateRook's own copies, the newest first.
 func installed(name string) []string {
 	if Dir == "" {
@@ -136,12 +139,14 @@ func of(name, folder string) (v version) {
 	return v
 }
 
+// Account is where GateRook's own copy of the GitHub CLI keeps who signed in. It
+// never reads or changes the settings of another copy.
+func Account() string { return filepath.Join(Dir, "gh-account") }
+
 func own(name, dir string) Program {
 	p := Program{Path: filepath.Join(dir, "bin", file(name)), Own: true}
 	if name == "gh" {
-		// Its account belongs to GateRook. It never reads or changes the
-		// settings of another copy.
-		p.Env = []string{"GH_CONFIG_DIR=" + filepath.Join(Dir, "gh-account")}
+		p.Env = []string{"GH_CONFIG_DIR=" + Account()}
 		return p
 	}
 	p.Env = []string{

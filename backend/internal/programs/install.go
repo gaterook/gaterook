@@ -58,6 +58,10 @@ var (
 	transport  http.RoundTripper = &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 65536}
 )
 
+// An installation prepares a copy in a folder with this name. Other tools have
+// their own installers next to it.
+const stages = "preparing-"
+
 // Offer names the build that Install would download.
 func Offer(name string) (Download, error) {
 	d, ok := downloads[name+"/"+runtime.GOOS+"/"+runtime.GOARCH]
@@ -90,7 +94,7 @@ func Install(ctx context.Context, name string) error {
 	if st, err := os.Lstat(Dir); err != nil || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
 		return unavailable
 	}
-	stage, err := os.MkdirTemp(Dir, "install-")
+	stage, err := os.MkdirTemp(Dir, stages)
 	if err != nil {
 		return unavailable
 	}
@@ -129,6 +133,7 @@ func Install(ctx context.Context, name string) error {
 // person agreed to them when the first one was installed. An old copy stays
 // until the next start, because a command can still use it.
 func Refresh(ctx context.Context) {
+	clean()
 	for _, name := range []string{"git", "gh"} {
 		d, err := Offer(name)
 		copies := installed(name)
@@ -145,6 +150,19 @@ func Refresh(ctx context.Context) {
 				os.RemoveAll(dir)
 			}
 		}
+	}
+}
+
+// clean removes what an installation left when GateRook ended during it.
+func clean() {
+	installing.Lock()
+	defer installing.Unlock()
+	if Dir == "" {
+		return
+	}
+	left, _ := filepath.Glob(filepath.Join(Dir, stages+"*"))
+	for _, dir := range left {
+		os.RemoveAll(dir)
 	}
 }
 
