@@ -31,7 +31,7 @@ async function exercise() {
     return { value: true };
   });
   const trackerCalls = [];
-  for (const method of ['integration.begin', 'integration.result']) {
+  for (const method of ['integration.begin', 'integration.result', 'repository.trust']) {
     ipcMain.handle('workspace:' + method, (event, input) => {
       assert.equal(event.senderFrame, wc.mainFrame);
       trackerCalls.push([method, input]);
@@ -65,6 +65,7 @@ async function exercise() {
     <button data-web="import">Import cookies</button>
     <dialog><ul id="signin-review"></ul><button data-import-profile="example">Import 2 sites</button></dialog>
     <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
+    <dialog><p id="trust-place">~/work/orders</p><button data-trust-folder="orders">Trust folder</button></dialog>
     <script nonce="fixture">
       const button=document.querySelector('button');
       const review=document.querySelector('dialog');
@@ -98,6 +99,13 @@ async function exercise() {
       const site={origin:'https://shop.example',runId:'run'};
       allow.onclick=()=>{
         const submit=()=>window.workspaceBrowser('siteAllow',site).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
+      const trust=document.querySelector('[data-trust-folder]');
+      let answer={id:'orders',trusted:true};
+      trust.onclick=()=>{
+        const submit=()=>window.workspace['repository.trust'](answer).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -227,6 +235,46 @@ async function exercise() {
   space();
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'outside of its question');
+  // Trust in a folder needs a real click on the button under its place, and only once. Ending it needs none.
+  trackerCalls.length = 0;
+  await evaluate("trust.closest('dialog').showModal(); trust.focus()");
+  for (const trusted of ['true', 'undefined', 'null', '0', "'false'"]) {
+    await evaluate("replies=[]; answer={id:'orders',trusted:" + trusted + '}; trust.click()');
+    await waitFor('replies.length===2');
+    assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], trusted);
+  }
+  for (const [setup, expected] of [
+    ["answer={id:'web',trusted:true}", ['DENIED', 'DENIED']],
+    ["answer={id:'orders',trusted:true}; trust.previousElementSibling.id='elsewhere'", ['DENIED', 'DENIED']],
+    ["trust.previousElementSibling.id='trust-place'; mode='delayed'", ['DENIED']],
+    ["mode='direct'", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected, setup);
+  }
+  // The second click of a double click belongs to what opened the window.
+  await evaluate('replies=[]');
+  const box = await evaluate('(({x,y})=>({x:Math.round(x)+9,y:Math.round(y)+9}))(trust.getBoundingClientRect())');
+  for (const [clickCount, expected] of [
+    [2, ['DENIED', 'DENIED']],
+    [1, ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[]');
+    for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...box, button: 'left', clickCount });
+    await waitFor('replies.length===2');
+    assert.deepEqual(await evaluate('replies.sort()'), expected, 'click ' + clickCount);
+  }
+  await evaluate("replies=[]; answer={id:'orders',trusted:false}; trust.click()");
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), [true, true]);
+  const given = { id: 'orders', trusted: true };
+  const taken = { id: 'orders', trusted: false };
+  assert.deepEqual(
+    trackerCalls,
+    [given, given, taken, taken].map((input) => ['repository.trust', input]),
+  );
   assert.deepEqual(browserCalls, [
     ['excludeSite', { profile: 'example', domain: 'mail.example' }],
     ['profiles', {}],

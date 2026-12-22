@@ -71,7 +71,7 @@ func trustedTool(add func(name, desc string, props fields, required ...string)) 
 	text := fields{"type": "string"}
 	add(TrustedTool, "Reach a folder that the developer trusts and that is not part of this run. Start with action folders, which returns each folder value with its name. "+
 		"list and read take folder and a path inside it, . for the top. "+
-		"write also takes text and the exact revision just read, or new for a new file. It always waits for the developer's decision.",
+		"write also takes text and the exact revision just read, or new for a new file. It changes the original folder and always waits for the developer's decision.",
 		fields{"action": fields{"type": "string", "enum": []string{"folders", "list", "read", "write"}}, "folder": text, "path": text, "text": text, "revision": text}, "action")
 }
 

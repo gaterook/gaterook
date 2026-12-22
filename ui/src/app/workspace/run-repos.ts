@@ -2,6 +2,7 @@ import {
   Component,
   booleanAttribute,
   computed,
+  inject,
   input,
   output,
   signal,
@@ -11,11 +12,13 @@ import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { BranchMenu } from './branch-menu';
 import { request } from './client';
+import { FolderTrust } from './folder-trust';
 import {
   FOLDERS_ONLY,
   MOST_FOLDERS,
   droppedFolders,
   folderProblem,
+  onlyFolders,
   pickFolder,
   type Folder,
 } from './folders';
@@ -79,6 +82,7 @@ export class RunRepos {
   readonly bare = input(false, { transform: booleanAttribute });
   readonly applied = output<Selection[]>();
 
+  private readonly trust = inject(FolderTrust);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly plural = plural;
   protected readonly shown = signal(false);
@@ -187,7 +191,7 @@ export class RunRepos {
     this.focus('#repo-choose');
   }
   protected choose() {
-    void this.adopt([pickFolder]);
+    void this.adopt(pickFolder);
   }
   protected drag(e: DragEvent) {
     e.preventDefault();
@@ -196,23 +200,21 @@ export class RunRepos {
   protected drop(e: DragEvent) {
     e.preventDefault();
     if (!e.isTrusted || !e.dataTransfer) return;
-    const folders = droppedFolders(e);
-    if (folders) void this.adopt(folders);
+    if (onlyFolders(e)) void this.adopt(droppedFolders);
     else this.refuse(FOLDERS_ONLY);
   }
   protected add(folder: Folder) {
-    void this.adopt([async () => folder]);
+    void this.adopt(async () => [folder]);
   }
   /** Takes new folders one by one. A window that was closed meanwhile takes none of them. */
-  private async adopt(folders: readonly (() => Promise<Folder>)[]) {
+  private async adopt(find: () => Promise<readonly Folder[]>) {
     if (this.adding()) return;
     const opening = this.opening;
     const before = this.chosen().length;
     this.error.set('');
     this.adding.set(true);
     try {
-      for (const find of folders) {
-        const folder = await find();
+      for (const folder of await find()) {
         if (opening === this.opening) await this.include(folder, opening);
         if (opening !== this.opening) return;
       }
@@ -232,6 +234,8 @@ export class RunRepos {
     if (row?.included) return;
     if (this.chosen().length >= MOST_FOLDERS)
       throw Error(`A run can use up to ${MOST_FOLDERS} repositories.`);
+    await this.trust.settle(id, () => opening === this.opening);
+    if (opening !== this.opening) return;
     if (row) {
       this.update((r) => (r.id === id ? { included: true } : {}));
       return;

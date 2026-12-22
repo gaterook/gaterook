@@ -208,7 +208,7 @@ describe('The window around the pages', () => {
       type('cookies');
       expect(root.results.map((row) => row[1])).toEqual(['Browser']);
       // An address or the name of an icon is not on screen.
-      for (const hidden of ['settings/', 'folder', 'r1']) {
+      for (const hidden of ['settings/', 'folder-git-2', 'r1']) {
         type(hidden);
         expect(root.results).toEqual([]);
       }

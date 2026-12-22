@@ -30,12 +30,18 @@ async function exercise() {
     calls.push(paths);
     return { value: true };
   });
+  let folders = [];
+  ipcMain.handle('workspace:drop', (event, paths) => {
+    assert.equal(event.senderFrame, wc.mainFrame);
+    folders.push(paths);
+    return { value: [] };
+  });
   const page = `<!doctype html>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'">
     <p>Drop files here</p>
     <script nonce="fixture">
-      let delayed=false;
-      const attach=()=>window.workspace['context.drop']({files:['earlier']});
+      let delayed=false,method='context.drop';
+      const attach=()=>window.workspace[method]({files:['earlier'],file:new File([],'named by the page')});
       document.ondragover=(e)=>e.preventDefault();
       document.ondrop=(e)=>{
         e.preventDefault();
@@ -71,6 +77,11 @@ async function exercise() {
   await wc.executeJavaScript('delayed=true');
   await drop();
   assert.deepEqual(await received(1), [[]]);
+  // Folders arrive the same way, and never by the choice of the page.
+  await wc.executeJavaScript("delayed=false;method='repository.drop';forge()");
+  await drop();
+  for (let n = 0; n < 100 && folders.length < 4; n++) await delay(20);
+  assert.deepEqual(folders, [[], [], files, []]);
 }
 
 app
