@@ -68,7 +68,7 @@
   <button type="button" data-web="import" class="gw-btn gw-btn--sm gw-btn--ghost" title="Import cookies" aria-label="Import cookies" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg><span>Import cookies</span></button>
   <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share() || requested()" (click)="park();banner().open()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
 </div>
-<dialog gwDialog #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
+<dialog gwDialog gwDialogInShell #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="globe" class="gw-icon"></svg></span>
     <h2 class="gw-dialog__title" id="browser-options-title">Browser options</h2>

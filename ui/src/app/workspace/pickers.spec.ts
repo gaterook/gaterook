@@ -60,9 +60,23 @@ describe('RunRepos', () => {
     };
     const names = () =>
       Array.from(host.querySelectorAll('.studio-repo-name .gw-text-h3'), (n) => n.textContent);
-    return { host, get, act, open, applied, names };
+    const offered = () =>
+      Array.from(host.querySelectorAll('[data-add-repo]'), (n) => n.textContent!.trim());
+    /** Until the window has taken the folder, or said why not. */
+    const settled = () =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(get('#repo-choose').getAttribute('aria-disabled')).toBeNull();
+      });
+    const add = async (id: string) => {
+      get(`[data-add-repo="${id}"]`).click();
+      await settled();
+    };
+    const component = fixture.componentInstance;
+    return { host, get, act, open, applied, names, offered, settled, add, component };
   }
   const apply = '.gw-dialog__footer .gw-btn--primary';
+  const refused = (code: string) => async () => ({ error: code });
 
   it('sums up where a run works', () => {
     const { get } = show([
@@ -80,19 +94,19 @@ describe('RunRepos', () => {
 
   it('changes the run only on Apply', async () => {
     const rows = [row('api'), row('web'), row('old', { included: false })];
-    const { get, act, open, applied, names } = show(rows);
+    const { get, act, open, applied, names, add } = show(rows);
     await open();
     expect(names()).toEqual(['api', 'web']);
     // The primary repository always takes part.
     expect(get('[data-remove-repo="api"]')).toBeNull();
     act(() => get('[data-remove-repo="web"]').click());
-    act(() => get('[data-add-repo="old"]').click());
+    await add('old');
     expect(names()).toEqual(['api', 'old']);
-    act(() => get('[autofocus]').click());
+    act(() => get('.gw-dialog__footer > .gw-btn:not(.gw-btn--primary)').click());
     expect(applied).not.toHaveBeenCalled();
     await open();
     expect(names()).toEqual(['api', 'web']);
-    act(() => get('[data-add-repo="old"]').click());
+    await add('old');
     const direct = get<HTMLInputElement>('[aria-label="Use a worktree for web"]');
     act(() => direct.click());
     expect(get('#repo-policy').textContent).toContain('Direct edits in web.');
@@ -146,6 +160,115 @@ describe('RunRepos', () => {
     expect(other.get('#repo-same-branch')).toBeNull();
   });
 
+  it('takes other repositories for this run and drops them with Restore defaults', async () => {
+    const branches = vi.fn(async (input: object) => ({
+      value: {
+        ...row('x').repo,
+        branch: 'id' in input && input.id === 'tools' ? 'develop' : 'main',
+      },
+    }));
+    window.workspace = {
+      'repository.branches': branches,
+      'repository.pick': async () => ({ value: { id: 'picked', name: 'infra' } }),
+    };
+    const rows = [row('api'), row('web', { included: false })];
+    const folders = { api: 'api', web: 'web', tools: 'tools', docs: 'docs' };
+    const { get, act, open, applied, names, offered, settled, add } = show(rows, { folders });
+    await open();
+    // The project's own folders come before the ones of other projects.
+    expect(offered()).toEqual(['web', 'tools', 'docs']);
+    await add('tools');
+    get('#repo-choose').click();
+    await settled();
+    expect(names()).toEqual(['api', 'tools', 'infra']);
+    expect(get('#repo-count').textContent).toBe('3');
+    expect(branches.mock.calls).toEqual([[{ id: 'tools' }], [{ id: 'picked' }]]);
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('repo-choose'));
+    act(() => get('[data-remove-repo="picked"]').click());
+    // It stays within reach as long as the window is open.
+    expect(offered()).toEqual(['web', 'docs', 'infra']);
+    act(() => get(apply).click());
+    expect(applied.mock.calls[0][0].map((r) => [r.id, r.base, r.included, !!r.extra])).toEqual([
+      ['api', 'main', true, false],
+      ['web', 'main', false, false],
+      ['tools', 'develop', true, true],
+    ]);
+    const again = show(applied.mock.calls[0][0], { folders });
+    await again.open();
+    expect(again.names()).toEqual(['api', 'tools']);
+    again.act(() => again.get('#repo-restore').click());
+    expect(again.names()).toEqual(['api', 'web']);
+    expect(again.offered()).toEqual(['tools', 'docs']);
+  });
+
+  it('says why a folder was not added and lets the person close the folder window', async () => {
+    const { get, open, names, settled, add } = show([row('api')], { folders: { gone: 'gone' } });
+    window.workspace = {
+      'repository.pick': async () => ({ value: { id: 'api', name: 'api' } }),
+      'repository.branches': refused('DENIED'),
+    };
+    await open();
+    const problem = () => get('#repo-error').textContent!.trim();
+    get('#repo-choose').click();
+    await settled();
+    expect(problem()).toBe('This folder is already included.');
+    expect(get('#repo-choose').getAttribute('aria-invalid')).toBe('true');
+    await add('gone');
+    expect(problem()).toContain('Could not open this folder as a Git repository.');
+    window.workspace['repository.pick'] = refused('CANCELLED');
+    get('#repo-choose').click();
+    await settled();
+    expect(get('#repo-error').hidden).toBe(true);
+    expect(names()).toEqual(['api']);
+  });
+
+  it('adds dropped folders and nothing that arrives after the window closed', async () => {
+    const files = [new File([], 'one'), new File([], 'two')];
+    const event = (folder: boolean, isTrusted = true) => {
+      const items = files.map(() => ({ webkitGetAsEntry: () => ({ isDirectory: folder }) }));
+      const drop = { isTrusted, preventDefault: vi.fn(), dataTransfer: { items, files } };
+      return drop as unknown as DragEvent;
+    };
+    let answer = (_: unknown) => {};
+    const dropped = vi.fn(async (input: object) => {
+      const { name } = (input as { file: File }).file;
+      return { value: { id: name, name } };
+    });
+    window.workspace = {
+      'repository.drop': dropped,
+      'repository.branches': async () => ({ value: row('x').repo }),
+    };
+    const { get, act, open, names, settled, component } = show([row('api')]);
+    await open();
+    act(() => component['drop'](event(true, false)));
+    expect(dropped).not.toHaveBeenCalled();
+    act(() => component['drop'](event(false)));
+    expect(get('#repo-error').textContent).toContain('Drop folders only.');
+    component['drop'](event(true));
+    await settled();
+    expect(names()).toEqual(['api', 'one', 'two']);
+    window.workspace['repository.branches'] = () =>
+      new Promise((resolve) => (answer = () => resolve({ value: row('x').repo })));
+    act(() => get('[data-remove-repo="two"]').click());
+    act(() => get('[data-add-repo="two"]').click());
+    expect(get<HTMLButtonElement>(apply).disabled).toBe(true);
+    act(() => get('.gw-dialog__close').click());
+    await open();
+    answer(undefined);
+    await new Promise((resolve) => setTimeout(resolve));
+    act(() => {});
+    expect(names()).toEqual(['api']);
+  });
+
+  it('stops at the number of repositories that a run can hold', async () => {
+    const rows = Array.from({ length: 16 }, (_, i) => row('r' + i));
+    const { get, open, names, add } = show(rows, { folders: { more: 'more' } });
+    await open();
+    await add('more');
+    expect(get('#repo-error').textContent).toContain('up to 16 repositories');
+    expect(names()).toHaveLength(16);
+  });
+
   it('shows the repositories of a started run without a way to change them', async () => {
     const checkout = { id: 'api', name: 'api', base: 'main', branch: 'update/r1' };
     const { host, get, open } = show([], {
@@ -154,7 +277,9 @@ describe('RunRepos', () => {
     expect(get('.studio-run-picker').textContent).toContain('update/r1');
     await open();
     expect(get('.gw-dialog__description').textContent).toContain('are fixed for this run');
-    expect(host.querySelector('[data-branch-control], #repo-restore')).toBeNull();
+    expect(
+      host.querySelector('[data-branch-control], #repo-restore, #repo-choose, [data-add-repo]'),
+    ).toBeNull();
     expect(get(apply)).toBeNull();
     expect(get<HTMLInputElement>('.gw-switch__input').disabled).toBe(true);
   });

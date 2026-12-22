@@ -32,6 +32,8 @@ export interface Selection {
   base: string;
   direct: boolean;
   included: boolean;
+  /** Added for this run. The project does not have it. */
+  extra?: boolean;
 }
 export interface Run {
   appAccessRequested?: boolean;

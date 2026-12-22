@@ -29,6 +29,8 @@ export class BranchMenu {
   readonly branches = input.required<readonly string[]>();
   readonly value = input.required<string>();
   readonly disabled = input(false);
+  /** Takes the focus when its dialog opens. */
+  readonly initial = input(false);
   readonly picked = output<string>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;

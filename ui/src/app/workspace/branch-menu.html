@@ -2,6 +2,7 @@
   type="button"
   class="gw-btn"
   data-branch-control
+  [attr.autofocus]="initial() ? '' : null"
   [gwMenuTrigger]="menu"
   aria-haspopup="dialog"
   [attr.aria-label]="label() + ': ' + value()"

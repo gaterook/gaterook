@@ -34,7 +34,7 @@ import { RunRepos } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import { RunUsage } from './run-usage';
-import { briefOf, plural, resolveProject, runPath, wide, type ChangedFile } from './run-view';
+import { briefOf, plural, resolveProject, runPath, wide, workBranch, type ChangedFile } from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
 import {
@@ -202,6 +202,8 @@ export class Workspace {
   editing?: Project;
   names: Record<string, string> = {};
   selections: Selection[] = [];
+  /** The repositories that the person set for an unsent run, until it starts. */
+  private readonly setups = new Map<string, { readonly project: string; readonly rows: readonly Selection[] }>();
   /** Reading the branches of the selected project. */
   branches?: Promise<void>;
   /** Draws the settings of a run again after a refused change. */
@@ -218,6 +220,7 @@ export class Workspace {
   private readonly ticketRunsOnce = remembered<Run[]>();
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
+  private readonly workBranchOnce = remembered<string>();
   private readonly changedFilesOnce = remembered<ChangedFile[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
@@ -1428,6 +1431,7 @@ export class Workspace {
   /** The person picked a project for the unsent message. An empty value works without folders. */
   selectProject(id: string) {
     this.draft.project = id;
+    this.setups.delete(this.draftID);
     this.chosen.add(this.draftID);
     this.edited();
     void this.loadBranches();
@@ -1438,21 +1442,33 @@ export class Workspace {
     this.branches = undefined;
     const project = this.selected;
     if (!project || this.run) return Promise.resolve();
+    const setup = this.setups.get(this.draftID);
+    const kept = setup?.project === project.id ? setup.rows : [];
+    const own = project.folders.map((id) => ({ id, name: this.state?.folders[id] ?? '' }));
+    const extra = kept.filter((row) => row.extra && !project.folders.includes(row.id));
     const reading = this.attempt(async () => {
-      const rows = await Promise.all(
-        project.folders.map(async (id) => {
-          const repo = await request<Branches>('repository.branches', { id });
-          return {
-            id,
-            name: this.state?.folders[id] ?? '',
-            repo,
-            base: repo.branch,
-            direct: false,
-            included: true,
-          };
-        }),
-      );
-      if (this.branchEpoch === epoch && this.selected?.id === project.id) this.selections = rows;
+      const lost: string[] = [];
+      const read = async ({ id, name }: { id: string; name: string }, added: boolean) => {
+        const row = kept.find((k) => k.id === id);
+        let repo: Branches;
+        try {
+          repo = await request<Branches>('repository.branches', { id });
+        } catch (e) {
+          if (!added) throw e;
+          lost.push(name);
+          return [];
+        }
+        // What the person chose stays while the folder still allows it.
+        const direct = !!row?.direct && !repo.dirty && row.base === repo.branch;
+        const base = row && repo.branches.includes(row.base) ? row.base : repo.branch;
+        return [{ id, name, repo, base, direct, included: row?.included ?? true, ...(added ? { extra: true } : {}) }];
+      };
+      const rows = (
+        await Promise.all([...own.map((f) => read(f, false)), ...extra.map((f) => read(f, true))])
+      ).flat();
+      if (this.branchEpoch !== epoch || this.selected?.id !== project.id) return;
+      this.selections = rows;
+      if (lost.length) throw Error(`${lost.join(', ')} could not be opened. This run goes on without it.`);
     }).finally(() => {
       if (this.branchEpoch === epoch) this.branches = undefined;
       this.change.markForCheck();
@@ -1463,9 +1479,21 @@ export class Workspace {
   get selectedRows() {
     return this.selections.filter((row) => row.included);
   }
+  setRepos(rows: Selection[]) {
+    this.selections = rows;
+    this.setups.set(this.draftID, { project: this.draft.project, rows });
+  }
   /** The run being prepared works in at least one worktree of its own. */
   get isolated() {
     return this.selectedRows.some((row) => !row.direct);
+  }
+  /** The branch that the start creates in every worktree. Without a known ticket the core names it. */
+  get workBranch() {
+    const issue = this.issue;
+    return this.workBranchOnce([issue?.key, issue?.title, this.selections], () => {
+      const repos = this.selectedRows.filter((row) => !row.direct).map((row) => row.repo);
+      return issue && repos.length ? workBranch(issue, repos) : '';
+    });
   }
   manageRepos() {
     this.repos()?.open();
@@ -1713,14 +1741,23 @@ export class Workspace {
             direct,
             head: repo.heads[base],
           })),
+      ...(r ? {} : { branch: this.workBranch }),
     };
     await this.attempt(async () => {
       await this.writes;
       if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
-      const run = await request<Run>(r ? 'run.send' : 'run.start', { ...command, draftRevision: d.revision });
+      const input = { ...command, draftRevision: d.revision };
+      const run = await request<Run>(r ? 'run.send' : 'run.start', input).catch(async (e) => {
+        if (r || e.code !== 'STALE') throw e;
+        // Someone committed to a base branch or took the name of the new one. The next press uses what is there now.
+        await this.reload();
+        await this.loadBranches();
+        throw Error('The project or its repositories changed. Check where this run works, then send it again.');
+      });
       this.drafts.delete(id);
       this.attachments.delete(id);
       this.chosen.delete(id);
+      this.setups.delete(id);
       this.choosing = false;
       await this.reload();
       if (id === this.draftID) {

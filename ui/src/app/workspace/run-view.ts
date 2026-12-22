@@ -1,4 +1,12 @@
-import { relevant, type Message, type Project, type Review, type Run, type Step } from './model';
+import {
+  relevant,
+  type Branches,
+  type Message,
+  type Project,
+  type Review,
+  type Run,
+  type Step,
+} from './model';
 import { UNDECIDED } from './project-picker';
 import type { Issue } from './tickets/tickets-store';
 
@@ -48,6 +56,33 @@ export function briefOf(text: string) {
 /** Where a run opens: a tab of its task, or a chat of its own. */
 export const runPath = (run: Pick<Run, 'id' | 'ticket'>) =>
   run.ticket ? 'task/' + encodeURIComponent(run.ticket) + '/' + run.id : 'chat/' + run.id;
+
+/** The core creates branches only under this name, and commits only on them. */
+const WORK = 'update/';
+
+/**
+ * The branch of a new run, such as `update/pay-318-export-refunds`. It is the same in every
+ * repository and gets a number once one of them has it. The core accepts plain words only.
+ */
+export function workBranch(issue: Pick<Issue, 'key' | 'title'>, repos: readonly Branches[]) {
+  const words = (issue.key.split('/').at(-1) + ' ' + issue.title)
+    .normalize('NFKD')
+    .replace(/[\p{M}'’]/gu, '')
+    .toLowerCase()
+    .match(/[a-z0-9]+/g);
+  let name = '';
+  for (const word of words ?? []) {
+    if (name.length + word.length > 56) break;
+    name += (name && '-') + word;
+  }
+  if (!name) return '';
+  const used = repos.flatMap((repo) => repo.branches.map((branch) => branch.toLowerCase()));
+  const taken = (branch: string) =>
+    used.some((other) => other === branch || other.startsWith(branch + '/'));
+  let branch = WORK + name;
+  for (let n = 2; taken(branch); n++) branch = `${WORK}${name}-${n}`;
+  return branch;
+}
 
 const escapes: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 

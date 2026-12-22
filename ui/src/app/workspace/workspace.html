@@ -1335,7 +1335,8 @@
         }
         @if (isolated) {
           <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere"
-            ><svg lucideIcon="git-branch" class="gw-icon gw-icon--sm"></svg>Every worktree gets a new branch.</p
+            ><svg lucideIcon="git-branch" class="gw-icon gw-icon--sm"></svg
+            >{{ workBranch ? 'New branch · ' + workBranch : 'Every worktree gets a new branch.' }}</p
           >
         }
       }
@@ -1796,8 +1797,9 @@
               <gw-run-repos
                 [project]="projectName"
                 [rows]="selections"
+                [folders]="state?.folders ?? {}"
                 [disabled]="busy"
-                (applied)="selections = $event"
+                (applied)="setRepos($event)"
               />
             } @else if (selected) {
               <button type="button" class="gw-btn gw-btn--sm" (click)="loadBranches()">Check repositories</button>

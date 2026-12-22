@@ -10,6 +10,7 @@ import {
   resolveProject,
   runPath,
   totals,
+  workBranch,
 } from './run-view';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
@@ -280,5 +281,48 @@ describe('comparison', () => {
       text: trick.slice(trick.indexOf('\n') + 1),
     });
     expect(comparison('Something else\nBody').lines).toBeUndefined();
+  });
+});
+
+describe('workBranch', () => {
+  const repo = (...branches: string[]) => ({
+    branch: 'main',
+    head: 'aaa',
+    heads: {},
+    dirty: false,
+    branches,
+  });
+  const name = (key: string, title: string) => workBranch({ key, title }, []);
+
+  it('reads like the ticket and keeps only plain words', () => {
+    expect(name('PAY-318', 'Export refunds')).toBe('update/pay-318-export-refunds');
+    expect(name('web#412', "Don't lose the café's order")).toBe(
+      'update/web-412-dont-lose-the-cafes-order',
+    );
+    expect(name('acme/web#7', '--force ../x; $(id)')).toBe('update/web-7-force-x-id');
+    expect(name('PBASE-2937', 'Исправить оплату')).toBe('update/pbase-2937');
+    // Without one usable word the core names the branch.
+    expect(name('ОПЛ-', '')).toBe('');
+  });
+
+  it('ends a long title at a whole word', () => {
+    const branch = name('PAY-1', 'word '.repeat(40));
+    expect(branch).toMatch(/^update\/pay-1(-word)+$/);
+    expect(branch.length).toBeLessThan(66);
+    expect(name('PAY-1', 'x'.repeat(80))).toBe('update/pay-1');
+  });
+
+  it('counts on while a repository has the name, whatever its capitals or its subfolders', () => {
+    const issue = { key: 'PAY-1', title: 'Refunds' };
+    expect(workBranch(issue, [repo('main'), repo('update/pay-1-refunds')])).toBe(
+      'update/pay-1-refunds-2',
+    );
+    expect(
+      workBranch(issue, [
+        repo('Update/PAY-1-refunds', 'update/pay-1-refunds-3'),
+        repo('update/pay-1-refunds-2/part'),
+      ]),
+    ).toBe('update/pay-1-refunds-4');
+    expect(workBranch(issue, [repo('update/pay-1-refunds-again')])).toBe('update/pay-1-refunds');
   });
 });

@@ -331,6 +331,83 @@ describe('Task page', () => {
     expect(snapshot.drafts['launch'].text).toBe('Something else');
   });
 
+  it('names the branch before the start and keeps the repositories of an unsent run', async () => {
+    snapshot.projects = [
+      snapshot.projects[0],
+      { ...snapshot.projects[0], id: 'q', name: 'Tools', folders: ['tools'], sources: [] },
+    ];
+    snapshot.folders = { api: 'API', tools: 'Tools' };
+    const heads: Record<string, string> = { main: 'aaa', develop: 'ddd' };
+    let gone = false;
+    window.workspace!['repository.branches'] = async (input) =>
+      gone && 'id' in input && input.id === 'tools'
+        ? { error: 'DENIED' }
+        : {
+            value: {
+              branch: 'main',
+              head: 'aaa',
+              branches: Object.keys(heads),
+              heads: { ...heads },
+              dirty: false,
+            },
+          };
+    let moved = true;
+    const start = vi.fn(async (_input: object) => {
+      if (moved) return { error: 'STALE' };
+      snapshot.runs = [started('r1', { status: 'Running' })];
+      return { value: snapshot.runs[0] };
+    });
+    window.workspace!['run.start'] = start;
+    const { root, get, settled } = await open('#task/b.10001/new');
+    const card = () => get('.studio-messages, #thread').textContent!.replace(/\s+/g, ' ');
+    await settled(() =>
+      expect(card()).toContain('New branch · update/pay-318-show-the-refund-reason'),
+    );
+    get('.studio-run-picker').click();
+    await settled(() => expect(get('[data-add-repo="tools"]')).toBeTruthy());
+    get('[data-add-repo="tools"]').click();
+    await settled(() => expect(get('[data-remove-repo="tools"]')).toBeTruthy());
+    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(card()).toContain('Tools · main · Worktree'));
+    get('#issue-tab').click();
+    await settled(() => expect(get('#issue-tab').getAttribute('aria-selected')).toBe('true'));
+    get('#run-tab-new').click();
+    await settled(() => expect(card()).toContain('Tools · main · Worktree'));
+    // Another program committed to main and took the name while the form was open.
+    Object.assign(heads, { main: 'bbb', 'update/pay-318-show-the-refund-reason': 'ccc' });
+    await root.send();
+    expect(root.error).toContain('The project or its repositories changed.');
+    await settled(() => expect(card()).toContain('update/pay-318-show-the-refund-reason-2'));
+    expect(card()).toContain('Tools · main · Worktree');
+    moved = false;
+    await root.send();
+    const checkouts = ['api', 'tools'].map((id) => ({ id, base: 'main', direct: false }));
+    expect(start.mock.calls.map(([input]) => input)).toMatchObject([
+      {
+        branch: 'update/pay-318-show-the-refund-reason',
+        checkouts: checkouts.map((c) => ({ ...c, head: 'aaa' })),
+      },
+      {
+        branch: 'update/pay-318-show-the-refund-reason-2',
+        checkouts: checkouts.map((c) => ({ ...c, head: 'bbb' })),
+      },
+    ]);
+    // The next run starts from the project again.
+    await settled(() => expect(get('[aria-label="New run"]')).toBeTruthy());
+    get('[aria-label="New run"]').click();
+    await settled(() => expect(card()).toContain('API · main · Worktree'));
+    expect(card()).not.toContain('Tools');
+    // A folder that cannot be read any more leaves the run instead of blocking it.
+    root.setRepos([
+      ...root.selections,
+      { ...root.selections[0], id: 'tools', name: 'Tools', extra: true },
+    ]);
+    gone = true;
+    await root.loadBranches();
+    expect(root.error).toBe('Tools could not be opened. This run goes on without it.');
+    expect(root.selectedRows.map((r) => r.id)).toEqual(['api']);
+  });
+
   it('keeps a browser open for each run and gives way to Details', async () => {
     snapshot.runs = [started('r1'), started('r2')];
     const page = {

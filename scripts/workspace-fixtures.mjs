@@ -99,12 +99,7 @@ function snapshot({ usage: reports, answers }) {
         : {},
     };
   });
-  const folders = {};
-  const folder = (name) => {
-    const id = "folder-" + name;
-    folders[id] = name;
-    return id;
-  };
+  const folder = (name) => "folder-" + name;
   const projects = window.gwStudioProjects.list.map(
     ({ id, name, repos, jira, github }) => ({
       id,
@@ -118,6 +113,12 @@ function snapshot({ usage: reports, answers }) {
       memory: "",
       revision: 1,
     }),
+  );
+  // The core lists only the folders of projects.
+  const folders = Object.fromEntries(
+    window.gwStudioProjects.list
+      .flatMap(({ repos }) => repos)
+      .map((name) => [folder(name), name]),
   );
   const assignments = {};
   const rows = issues.map((i) => {
