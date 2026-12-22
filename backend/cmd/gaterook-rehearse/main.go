@@ -32,7 +32,8 @@ func build(ctx context.Context, dir, out, module, cmd, pk string, synthetic bool
 	a := []string{"build", "-trimpath", "-ldflags", flags, "-o", out}
 	if cmd == "gaterook-export" {
 		if synthetic {
-			a = []string{"test", "-c", "-ldflags", flags, "-o", out, "./internal/migration"}
+			// This test finds the ai/ directory by the path of its own source.
+			a = []string{"test", "-c", "-trimpath=false", "-ldflags", flags, "-o", out, "./internal/migration"}
 			args = []string{"-test.run=^TestSyntheticTransfer$", "-test.v"}
 		} else {
 			a = append(a, "-tags", "legacyexport", "./cmd/"+cmd)
