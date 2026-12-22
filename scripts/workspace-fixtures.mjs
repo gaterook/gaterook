@@ -178,6 +178,20 @@ const views = {
     ready: "[data-ai-app]",
     sample: true,
   },
+  "folders-populated": {
+    route: "settings/folders",
+    query: "",
+    ready: "#folder-list .gw-switch",
+  },
+  // A folder that the person chooses for the first time.
+  "trust-folder-populated": {
+    route: "home",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "New project",
+    opens: "dialog[open] #repo-choose",
+    folder: "catalog",
+  },
   "browser-settings-populated": {
     route: "settings/browser",
     query: "",
@@ -282,6 +296,9 @@ const answers = {
     },
   },
 };
+
+// The answers about the kit's folders. The kit keeps them apart from its records.
+const trusted = { "orders-service": true, payments: false, web: true };
 
 // The order of the kit's recent work. The kit keeps this apart from its records.
 const recent = [
@@ -658,6 +675,8 @@ function install({
   waiting,
   launch,
   profile,
+  picked,
+  trusted,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -872,6 +891,24 @@ function install({
         ids.map((id) => [id, "acme/" + state.folders[id]]),
       ),
     }),
+    "repository.pick": ok({ id: "folder-" + picked, name: picked }),
+    // A browser does not tell the kit where a chosen folder is.
+    "repository.folders": async ({ ids = Object.keys(state.folders) }) => ({
+      value: ids
+        .map((id) => {
+          const name = state.folders[id] ?? picked;
+          return {
+            id,
+            name,
+            place: name in trusted ? "~/Projects/" + name : name,
+            trusted: trusted[name],
+            projects: state.projects
+              .filter((p) => p.folders.includes(id))
+              .map((p) => p.name),
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    }),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
       if (project) state.assignments[ticket] = project;
@@ -1057,6 +1094,11 @@ export async function openPopulated(
       [reference, app].map((page) => page.clock.setFixedTime(view.now)),
     );
   }
+  if (view.folder) {
+    await reference.addInitScript((name) => {
+      window.showDirectoryPicker = async () => ({ name });
+    }, view.folder);
+  }
   await reference.goto(
     referenceURL +
       "/pages/workspace.html?" +
@@ -1093,6 +1135,8 @@ export async function openPopulated(
     waiting,
     launch,
     profile: view.profile,
+    picked: view.folder,
+    trusted,
   });
   // The kit opens the first run of a task and the app the latest one.
   const ticket = "jira." + view.task;
@@ -1121,6 +1165,16 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
+      }),
+    );
+  }
+  if (view.folder) {
+    await Promise.all(
+      [reference, app].map(async (page) => {
+        await page
+          .getByRole("button", { name: "Choose folder", exact: true })
+          .click({ timeout: 5000 });
+        await page.waitForSelector("#trust-place", { timeout: 5000 });
       }),
     );
   }
