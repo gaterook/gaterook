@@ -14,6 +14,7 @@ import { FormsModule } from '@angular/forms';
 import { Announcer } from '../../kit/announcer';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
+import { ProjectChoice } from './project-choice';
 import {
   Binding,
   Provider,
@@ -45,7 +46,7 @@ function siteOf(text: string) {
 
 @Component({
   selector: 'gw-ticket-settings',
-  imports: [DatePipe, FormsModule, GwDialog, GwIcon],
+  imports: [DatePipe, FormsModule, GwDialog, GwIcon, ProjectChoice],
   templateUrl: './ticket-settings.html',
   host: { '[style.display]': "bare() ? 'contents' : null" },
 })
@@ -131,6 +132,7 @@ export class TicketSettings {
   mode: 'choose' | 'connect' | 'review' | 'disconnect' = 'connect';
   host = '';
   email = '';
+  /** The GitHub repositories as the person enters them. */
   scope = '';
   current?: Binding;
   selectedScopes: string[] = [];
@@ -178,13 +180,24 @@ export class TicketSettings {
     this.scope = binding?.scopes.join(', ') ?? '';
     this.email = '';
     this.current = binding;
-    this.selectedScopes =
-      binding?.pending && binding.method === 'signin' && !this.simulated()
-        ? []
-        : (binding?.scopes.slice() ?? []);
+    this.selectedScopes = this.preselected(binding);
     // The page around it can open the window too.
     this.change.markForCheck();
     this.dialog().open();
+  }
+
+  /** A Jira token lists its projects, so the person chooses from them instead of entering keys. */
+  choosesProjects({ provider, method }: Binding) {
+    return provider === 'jira' && method === 'token';
+  }
+  /** What is ticked at first. A new token keeps the connected projects, and a single one needs no choice. */
+  private preselected(account?: Binding): string[] {
+    if (!account) return [];
+    const { provider, scopes, pending, truncated, method } = account;
+    if (!pending) return scopes.slice();
+    if (this.choosesProjects(account) && scopes.length > 1)
+      return this.find(provider)?.scopes.filter((s) => truncated || scopes.includes(s)) ?? [];
+    return method === 'signin' && !this.simulated() ? [] : scopes.slice();
   }
 
   toggle(scope: string) {
@@ -208,14 +221,14 @@ export class TicketSettings {
         await this.store.configure('integration.begin', {
           provider,
           host: jira ? siteOf(this.host) : this.host.trim().toLowerCase(),
-          scope: jira ? this.scope.trim().toUpperCase() : this.scope.trim(),
+          scope: jira ? '' : this.scope.trim(),
           email: this.email.trim(),
         });
         this.current = this.store
           .pending()
           .find((b) => b.provider === provider && b.method !== 'signin');
         if (!this.current) throw new Error('Sign-in expired. Enter your token again.');
-        this.selectedScopes = this.current.scopes.slice();
+        this.selectedScopes = this.preselected(this.current);
         this.mode = 'review';
       } else if (this.current) {
         const news = this.news(this.current);
@@ -224,7 +237,9 @@ export class TicketSettings {
         else
           await this.store.configure('integration.result', {
             id: this.current.id,
-            scopes: this.current.scopes.filter((scope) => this.selectedScopes.includes(scope)),
+            scopes: this.choosesProjects(this.current)
+              ? this.selectedScopes
+              : this.current.scopes.filter((scope) => this.selectedScopes.includes(scope)),
           });
         this.current = undefined;
         if (this.lifetime.destroyed) return;
@@ -233,13 +248,24 @@ export class TicketSettings {
       }
     } catch (e) {
       this.error.set(this.problem(e));
+      if (this.dropped(e)) this.mode = 'connect';
     } finally {
       this.busy.set(false);
     }
   }
 
+  /** The person took so long to confirm that the core does not use the new token any more. */
+  private dropped(e: unknown) {
+    const { pending, method } = this.current ?? {};
+    return this.mode === 'review' && pending && method !== 'signin' && hasError(e, 'EXPIRED');
+  }
+
   /** The general messages send a person with a refused token to this very window. */
   private problem(e: unknown) {
+    if (this.dropped(e))
+      return 'GateRook keeps an unconfirmed token for only five minutes. Enter it again.';
+    if (this.mode === 'review' && this.choosesProjects(this.current!) && hasError(e, 'DENIED'))
+      return 'Access denied. Check that your account can open every selected project.';
     if (this.mode !== 'connect') return failure(e);
     const jira = this.selected.id === 'jira';
     if (hasError(e, 'AUTH_REQUIRED'))
@@ -248,8 +274,8 @@ export class TicketSettings {
         : 'GitHub did not accept this token. Check that it is complete and has not expired.';
     if (jira && hasError(e, 'DENIED'))
       return this.find('jira')
-        ? 'Access denied. Check the site and the project keys. To use another account, disconnect this one first.'
-        : 'Access denied. Check the site and the project keys.';
+        ? 'Access denied. Check the site and your projects there. To use another account, disconnect this one first.'
+        : 'Access denied. Check the site, and that your account can open a project there.';
     return failure(e);
   }
 

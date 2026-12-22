@@ -1,0 +1,90 @@
+<p>Choose up to {{ limit }} projects to show in GateRook.</p>
+<div class="gw-search">
+  <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+  ><input
+    #field
+    class="gw-search__input"
+    type="search"
+    autocomplete="off"
+    spellcheck="false"
+    aria-label="Search projects"
+    placeholder="Search by name or key…"
+    [value]="query()"
+    (input)="find(field.value)"
+  /><button type="button" class="gw-search__clear" aria-label="Clear search">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+  </button>
+</div>
+<p class="gw-field__hint" role="status">
+  {{ query().trim() ? matches().length + ' found · ' : '' }}{{ selected().length }} of
+  {{ limit }} selected
+</p>
+<ng-template #project let-row>
+  @let ticked = selected().includes(row.key);
+  <label class="gw-checkbox"
+    ><input
+      type="checkbox"
+      class="gw-checkbox__input"
+      [attr.data-tracker-scope]="row.key"
+      [disabled]="disabled() || row.gone || (!ticked && selected().length >= limit)"
+      [checked]="ticked"
+      (change)="toggle(row.key)"
+    /><span class="gw-checkbox__control"></span
+    ><span class="gw-checkbox__label"
+      >{{ row.key }}{{ row.name && row.name !== row.key ? ' · ' + row.name : '' }}</span
+    >
+    @if (row.note) {
+      <span class="gw-checkbox__hint">{{ row.note }}</span>
+    }
+  </label>
+</ng-template>
+<!-- The room around the rows keeps the focus ring of a box from being cut off. -->
+<div
+  class="studio-matches"
+  [style.margin]="'calc(-1 * var(--gw-space-1))'"
+  [style.padding]="'var(--gw-space-1)'"
+>
+  <div class="gw-stack">
+    <div class="gw-stack gw-stack--sm" role="group" aria-label="Projects">
+      @for (row of matches(); track row.key) {
+        <ng-container [ngTemplateOutlet]="project" [ngTemplateOutletContext]="{ $implicit: row }" />
+      } @empty {
+        @if (!loading()) {
+          <p class="gw-text-small gw-fg-muted">No project matches “{{ query().trim() }}”.</p>
+        }
+      }
+    </div>
+    @if (others().length) {
+      <div class="gw-stack gw-stack--sm" role="group" aria-labelledby="also-selected">
+        <p class="gw-text-caption gw-fg-muted" id="also-selected">Also selected</p>
+        @for (row of others(); track row.key) {
+          <ng-container
+            [ngTemplateOutlet]="project"
+            [ngTemplateOutletContext]="{ $implicit: row }"
+          />
+        }
+      </div>
+    }
+  </div>
+</div>
+@if (loading()) {
+  <p class="studio-meta gw-text-small gw-fg-muted" role="status">
+    <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading your other projects…
+  </p>
+} @else if (problem()) {
+  <div class="gw-toolbar">
+    <p class="gw-field__error" role="alert">Your other projects did not load. {{ problem() }}</p>
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      [disabled]="disabled()"
+      (click)="load(); field.focus()"
+    >
+      Retry
+    </button>
+  </div>
+} @else if (found()?.truncated) {
+  <p class="gw-field__hint">
+    Only part of the list is shown. To choose another project, enter its key in the search field.
+  </p>
+}

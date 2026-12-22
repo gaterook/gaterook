@@ -37,6 +37,7 @@ import {
 import { openLink } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
+import { tokenRequest } from './tracker-token.ts';
 import { isRunnerButton } from './runner-click.ts';
 import { requestTransfer, verifyImportedTracker } from './transfer.ts';
 
@@ -112,31 +113,16 @@ async function key() {
   };
 }
 async function trackerToken(args: Record<string, unknown>) {
-  const { provider, host, scope, email } = args;
   if (process.platform !== 'darwin') throw new Error('INCOMPATIBLE');
-  if (
-    typeof host !== 'string' ||
-    typeof scope !== 'string' ||
-    typeof email !== 'string' ||
-    !/^[\w., /-]{1,512}$/.test(scope) ||
-    !/^[a-zA-Z0-9._+@-]{0,254}$/.test(email) ||
-    !(
-      (provider === 'github' && host === 'github.com') ||
-      (provider === 'jira' && /^[a-z0-9-]+\.atlassian\.net$/.test(host))
-    )
-  )
-    throw new Error('DENIED');
+  const { input, question } = tokenRequest(args);
   const script =
     'on run argv\nreturn text returned of (display dialog (item 1 of argv) with title "GateRook" default answer "" with hidden answer buttons {"Cancel", "Verify"} default button "Verify" cancel button "Cancel")\nend run';
-  // Tokens have scopes of their own.
-  const selection = provider === 'jira' ? 'Projects' : 'Repositories';
   try {
-    const { stdout } = await promisify(execFile)(
-      '/usr/bin/osascript',
-      ['-e', script, '--', `Enter a token to verify ${host} ${email}\n${selection}: ${scope}`],
-      { timeout: 120000, maxBuffer: 8192 },
-    );
-    return { provider, host, scope, email, token: stdout.trim() };
+    const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-e', script, '--', question], {
+      timeout: 120000,
+      maxBuffer: 8192,
+    });
+    return { ...input, token: stdout.trim() };
   } catch {
     throw new Error('CANCELLED');
   }
