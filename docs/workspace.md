@@ -17,7 +17,13 @@ The first window opens maximized within the available work area. This developmen
 
 1. Open **Choose app** to use a verified default account. To add or switch accounts, open **Settings → AI apps**. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. GateRook connects to GRAI automatically after unlocking the workspace. On macOS, if the user CLI is missing, a transition build installs its pinned GRAI CLI under the private workspace directory. A standard build downloads the pinned release and verifies the archive. Both paths require the executable digest, signature and notarization. It starts the compatible daemon and registers one client on the default endpoint. It leaves an existing installation and other IDE configurations intact. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
-3. Open **Settings → Ticket systems** on macOS. Choose **Sign in with Atlassian** or **Sign in with GitHub** and authorize GateRook in your system browser. Return to GateRook, review the account and Jira site if applicable, then choose up to 20 projects or repositories. The selection limits what GateRook uses. It does not narrow the permissions granted at the provider. For narrower access, choose **Use token** and enter a scoped token in the native prompt.
+3. Open **Settings → Ticket systems** on macOS.
+   - Jira takes an API token. Choose **Use API token**, then **Create an API token**, which opens the token page of your Atlassian account in your system browser. Choose **Create API token** there and copy the token. GateRook connects to your own site, and a site accepts only tokens without scopes. Enter the site, the email of your account and the project keys, then paste the token into the native prompt.
+   - For GitHub, choose **Sign in with GitHub** and authorize GateRook in your system browser. For narrower access, choose **Use token** and enter a fine-grained token in the native prompt.
+
+   Review the account, then choose up to 20 projects or repositories. The selection limits what GateRook uses. It does not narrow the permissions granted at the provider.
+
+   A Jira account that you connected with **Sign in with Atlassian** keeps working. Atlassian counts its requests together with those of everybody who signs in to GateRook this way, so Jira can refuse them although you have made only a few. An API token has no such limit. **Use API token** replaces the sign-in, and your tasks and chats stay linked.
 
    If you close the browser tab, choose **Cancel sign-in** and start again. Browser sign-in times out after three minutes. An existing connection stays active until you confirm its replacement. The core validates the callback and exchanges the authorization code. The workspace UI receives account and project information without access or refresh tokens.
 
@@ -29,6 +35,8 @@ The first window opens maximized within the available work area. This developmen
 ## Work on a task
 
 The task list starts with your own tasks. **Filters** selects values in each field, and **Saved filters** keeps a combination on this computer. A task with several runs shows the one that you opened last, or its latest run. A status tab also finds the other runs of a task.
+
+The list follows the provider while the window is visible. Every two minutes, and when you come back to the window, GateRook asks only for the tasks that changed. It reads the whole list when it starts and again after some hours, because nothing tells it about a deleted task. When a provider limits requests, GateRook says until when, sends nothing in the meantime and then goes on by itself. The tasks that it has read stay in the list.
 
 A task opens at once with what the task list already knows. The description, comments and fields follow when the provider answers. The ticket and each of its runs are tabs of one page. **New run** prepares another run on the same page and keeps its message, app, model and approval mode until you send it. Every ticket and every conversation holds its own unsent text.
 
