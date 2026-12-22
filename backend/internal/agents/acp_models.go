@@ -200,14 +200,15 @@ func RefreshModels(ctx context.Context, id, binding string, selected ...string) 
 			return
 		}
 		app.Version = p.version
+		login := p.loginState(dir, time.Now())
 		app = p.inspectAccount(ctx, exe, dir, app)
 		if !app.Ready || app.Binding != binding {
 			return
 		}
-		agent.req.current = func() bool {
+		agent.req.current = p.current(ctx, dir, login, func() bool {
 			account, err := p.account(ctx, exe, dir)
 			return err == nil && sessionKey(Request{Agent: id, Profile: dir}, account) == binding
-		}
+		})
 		agent.refreshModels(ctx, scratch, &app)
 	})
 	if err != nil {

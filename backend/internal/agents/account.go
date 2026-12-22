@@ -261,6 +261,48 @@ func (p providerSpec) account(ctx context.Context, exe, dir string) (string, err
 	return p.profileStatus(ctx, exe, dir)
 }
 
+// loginState covers what a runner answers from about its account: its login and,
+// for Cursor, the chosen team. The service has the last word, so each state ends
+// after five minutes at the latest. A profile without a login has none.
+func (p providerSpec) loginState(dir string, now time.Time) string {
+	if safeACPProfile(dir) != nil {
+		return ""
+	}
+	login := ""
+	switch p.id {
+	case "cursor":
+		auth := filepath.Join(dir, ".cursor/auth.json")
+		if usesCLIAccount(dir) {
+			auth, _, _ = cursorKeychain(dir)
+		}
+		login = fileStates(auth, filepath.Join(dir, ".cursor/cli-config.json"))
+	case "copilot":
+		login = fileStates(filepath.Join(dir, ".copilot/config.json"))
+	case "antigravity":
+		login, _ = agyGeneration(dir)
+	}
+	if login == "" {
+		return ""
+	}
+	return fmt.Sprint(login, now.Unix()/300)
+}
+
+// current returns a check for an account that was confirmed at the state known.
+// Asking starts the runner, so that happens only once the state is another one.
+// Callers at the same time share a question.
+func (p providerSpec) current(ctx context.Context, dir, known string, ask func() bool) func() bool {
+	return shared(func() bool {
+		login := p.loginState(dir, time.Now())
+		if login == "" || login != known {
+			if !ask() {
+				return false
+			}
+			known = login
+		}
+		return ctx.Err() == nil
+	})
+}
+
 func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (string, error) {
 	if safeACPProfile(dir) != nil {
 		return "", identityUnavailable
