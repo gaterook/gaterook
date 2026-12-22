@@ -6,6 +6,7 @@
 </div>
 @for (repo of repos(); track repo.id) {
   @let id = 'studio-pr-' + $index;
+  @let key = this.key(repo);
   @let pull = reviews.pull(run(), repo.id);
   @let number = reviews.pullNumber(run(), repo.id);
   @let published = reviews.published(run(), repo);
@@ -22,13 +23,8 @@
         ><span class="gw-truncate">{{ repo.name }}</span>
       </button>
       <div class="gw-toolbar__end">
-        @if (number && hidden().has(repo.id)) {
-          <button
-            type="button"
-            class="gw-btn gw-btn--sm"
-            data-pr="restore"
-            (click)="toggle(repo.id)"
-          >
+        @if (number && hidden().has(key)) {
+          <button type="button" class="gw-btn gw-btn--sm" data-pr="restore" (click)="toggle(key)">
             Show PR
           </button>
         } @else if (published || repo.merged) {
@@ -48,7 +44,7 @@
                 [attr.aria-describedby]="why ? id + '-reason' : null"
                 (click)="create(repo)"
               >
-                {{ busy() === repo.id ? 'Creating…' : label(repo.id) }}</button
+                {{ busy() === key ? 'Creating…' : label(key) }}</button
               ><button
                 type="button"
                 class="gw-btn gw-btn--sm gw-btn--icon"
@@ -67,7 +63,7 @@
               [id]="id"
               gwMenu
               #menu="gwMenu"
-              (picked)="choose(repo.id, $event.value)"
+              (picked)="choose(key, $event.value)"
             >
               @for (option of modes; track option[0]) {
                 @if ($last) {
@@ -79,7 +75,7 @@
                   role="menuitemradio"
                   tabindex="-1"
                   [attr.data-value]="option[0]"
-                  [attr.aria-checked]="(mode()[repo.id] ?? 'regular') === option[0]"
+                  [attr.aria-checked]="(mode()[key] ?? 'regular') === option[0]"
                 >
                   <span class="gw-menu__label">{{ option[1] }}</span
                   ><svg class="gw-icon gw-menu__check" lucideIcon="check"></svg>
@@ -109,10 +105,10 @@
         }
       </p>
     }
-    @if (errors()[repo.id]; as text) {
+    @if (errors()[key]; as text) {
       <p class="gw-field__error" role="alert">{{ text }}</p>
     }
-    @if (number && !pull && !hidden().has(repo.id)) {
+    @if (number && !pull && !hidden().has(key)) {
       @let failed = reviews.pullFailed(run(), repo.id);
       <div class="studio-pr gw-toolbar" [attr.aria-busy]="!failed">
         <span class="studio-meta gw-text-small"
@@ -133,9 +129,9 @@
         }
       </div>
     }
-    @if (pull && !hidden().has(repo.id)) {
+    @if (pull && !hidden().has(key)) {
       @let state = look(pull);
-      @let acting = busy() === repo.id && doing();
+      @let acting = busy() === key && doing();
       <div class="studio-pr gw-stack gw-stack--xs">
         <div class="gw-toolbar">
           <button
@@ -226,7 +222,7 @@
                 class="gw-menu__item"
                 role="menuitem"
                 tabindex="-1"
-                (click)="toggle(repo.id)"
+                (click)="toggle(key)"
               >
                 <svg class="gw-icon gw-icon--sm" lucideIcon="eye-off"></svg
                 ><span class="gw-menu__label">Dismiss</span>

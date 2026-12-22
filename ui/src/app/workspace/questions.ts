@@ -47,9 +47,11 @@ export class Questions {
       return { ...q, title, text: rest.join('\n').trim(), options };
     }),
   );
+  /** The same questions arrive again whenever something else about the run changes. */
   protected readonly answers = linkedSignal<readonly Question[], Record<string, string>>({
     source: this.questions,
-    computation: () => ({}),
+    computation: (now, last) =>
+      last && JSON.stringify(last.source) === JSON.stringify(now) ? last.value : {},
   });
   protected readonly complete = computed(() =>
     this.questions().every((q) => this.answers()[q.id]?.trim()),

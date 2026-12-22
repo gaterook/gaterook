@@ -1,6 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -27,7 +28,7 @@ import { plural, splitTitle, totals, type ChangedFile, type RepoChanges } from '
 export type ReviewStep =
   | { readonly kind: 'changes'; readonly folder?: string; readonly path?: string }
   | { readonly kind: 'merge' }
-  | { readonly kind: 'pull'; readonly folder?: string }
+  | { readonly kind: 'pull'; readonly folder?: string; readonly mode?: PullMode }
   | { readonly kind: 'manual' | 'view'; readonly folder: string }
   | { readonly kind: 'check'; readonly env: Environment };
 
@@ -223,6 +224,7 @@ export class RunChanges {
   private readonly injector = inject(Injector);
   protected readonly reviews = inject(RunReviews);
   protected readonly modes = pullModes;
+  // Everything below is kept by run and repository, because this list stays while the person changes runs.
   protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
   protected readonly hidden = signal<ReadonlySet<string>>(new Set());
   protected readonly busy = signal('');
@@ -233,9 +235,12 @@ export class RunChanges {
   protected readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
 
-  protected label(id: string) {
-    const mode = this.mode()[id] ?? 'regular';
-    return pullModes.find(([key]) => key === mode)?.[1] ?? '';
+  protected key(repo: RepoChanges) {
+    return this.run().id + '/' + repo.id;
+  }
+  protected label(key: string) {
+    const mode = this.mode()[key] ?? 'regular';
+    return pullModes.find(([id]) => id === mode)?.[1] ?? '';
   }
   protected base(path: string) {
     return path.split('/').at(-1);
@@ -261,25 +266,25 @@ export class RunChanges {
       return 'The branch or commit has changed since this PR was prepared.';
     return '';
   }
-  protected choose(id: string, value: string) {
-    const mode = pullModes.find(([key]) => key === value)?.[0];
+  protected choose(key: string, value: string) {
+    const mode = pullModes.find(([id]) => id === value)?.[0];
     if (!mode) return;
-    this.mode.update((all) => ({ ...all, [id]: mode }));
-    this.focus(id, 'create');
+    this.mode.update((all) => ({ ...all, [key]: mode }));
+    this.focus(key, 'create');
   }
-  protected toggle(id: string) {
+  protected toggle(key: string) {
     this.hidden.update((all) => {
       const next = new Set(all);
-      if (!next.delete(id)) next.add(id);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
-    this.focus(id, this.hidden().has(id) ? 'restore' : 'more');
+    this.focus(key, this.hidden().has(key) ? 'restore' : 'more');
   }
   /** Gives the focus to the control that takes the place of the one that was used. */
-  private focus(id: string, control: 'create' | 'restore' | 'more') {
+  private focus(key: string, control: 'create' | 'restore' | 'more') {
     afterNextRender(
       () => {
-        const at = this.repos().findIndex((r) => r.id === id);
+        const at = this.repos().findIndex((r) => this.key(r) === key);
         const repo = this.host.nativeElement.querySelectorAll('.studio-repo-changes')[at];
         const { activeElement: active, body } = document;
         // The person may have gone on to something else while GitHub answered.
@@ -292,11 +297,12 @@ export class RunChanges {
   }
   protected async create(repo: RepoChanges) {
     if (this.reason(repo) || this.busy()) return;
-    const mode = this.mode()[repo.id] ?? 'regular';
+    const key = this.key(repo);
+    const mode = this.mode()[key] ?? 'regular';
     // An uncommitted change has nothing to publish yet, so that window commits it first.
-    if (repo.dirty) return this.show.emit({ kind: 'pull', folder: repo.id });
+    if (repo.dirty) return this.show.emit({ kind: 'pull', folder: repo.id, mode });
     if (mode === 'manual') return this.show.emit({ kind: 'manual', folder: repo.id });
-    await this.act(repo.id, async () => {
+    await this.act(key, async () => {
       const text = {
         title: pullTitle(this.run()),
         body: this.body()(),
@@ -304,27 +310,28 @@ export class RunChanges {
       };
       await this.reviews.publish(this.run(), repo, text);
       this.changed.emit();
-      this.focus(repo.id, 'more');
+      this.focus(key, 'more');
     });
   }
   protected async change(repo: RepoChanges, method: 'pull.merge' | 'pull.draft') {
     if (this.busy()) return;
+    const key = this.key(repo);
     this.doing.set(method === 'pull.merge' ? 'Merging…' : 'Converting…');
-    await this.act(repo.id, () => this.reviews.changePull(this.run(), repo.id, method));
+    await this.act(key, () => this.reviews.changePull(this.run(), repo.id, method));
     this.doing.set('');
-    this.focus(repo.id, 'more');
+    this.focus(key, 'more');
   }
   protected reread() {
     void this.reviews.readPulls(this.run(), 0);
   }
-  private async act(id: string, action: () => Promise<void>) {
-    this.busy.set(id);
-    this.errors.update((all) => ({ ...all, [id]: '' }));
+  private async act(key: string, action: () => Promise<void>) {
+    this.busy.set(key);
+    this.errors.update((all) => ({ ...all, [key]: '' }));
     try {
       await action();
     } catch (e) {
       const message = problem(e);
-      this.errors.update((all) => ({ ...all, [id]: message }));
+      this.errors.update((all) => ({ ...all, [key]: message }));
     } finally {
       this.busy.set('');
     }
@@ -354,10 +361,15 @@ export class RunDialogs {
   /** Draft a testing guide. */
   readonly guide = output<Environment>();
   readonly browse = output<void>();
+  /** An action failed after the person had closed its window. */
+  readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
   private readonly dialog = viewChild.required(GwDialog);
+  private readonly destroyRef = inject(DestroyRef);
   protected readonly step = signal<ReviewStep>({ kind: 'changes' });
-  protected readonly busy = signal(false);
+  /** The runs that an action works on. It goes on when the person opens another run. */
+  private readonly working = signal<ReadonlySet<string>>(new Set());
+  protected readonly busy = computed(() => this.working().has(this.run().id));
   protected readonly error = signal('');
   protected readonly message = signal('');
   protected readonly text = signal('');
@@ -479,7 +491,7 @@ export class RunDialogs {
   open(step: ReviewStep, opener?: HTMLElement | null) {
     this.step.set(step);
     this.error.set('');
-    this.draft.set(false);
+    this.draft.set(step.kind === 'pull' && step.mode === 'draft');
     this.excluded.set(new Set());
     this.into.set({});
     this.limit.set(FILES);
@@ -524,7 +536,8 @@ export class RunDialogs {
     if (this.blocked()) return;
     const run = this.run();
     const step = this.step();
-    this.busy.set(true);
+    const shown = () => this.step() === step && this.dialog().isOpen();
+    this.work(run.id, true);
     this.error.set('');
     try {
       let finished = true;
@@ -535,22 +548,38 @@ export class RunDialogs {
         // The branch has to reach GitHub before a pull request can point at it.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;
+        const { folder, mode } = step;
+        if (folder && mode === 'manual' && shown()) this.open({ kind: 'manual', folder });
       } else await this.publish(run, step.kind === 'manual');
-      if (finished && this.step() === step) this.close();
+      if (finished && shown()) this.close();
     } catch (e) {
-      this.error.set(problem(e));
+      const message = problem(e);
+      if (shown()) this.error.set(message);
+      else if (message && !this.destroyRef.destroyed) this.failed.emit(`${run.title}: ${message}`);
     } finally {
-      this.busy.set(false);
-      this.changed.emit();
+      this.work(run.id, false);
+      if (!this.destroyRef.destroyed) this.changed.emit();
     }
   }
+  private work(id: string, on: boolean) {
+    this.working.update((all) => {
+      const next = new Set(all);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
   private async publish(run: Run, manual: boolean) {
-    const title = manual ? this.message().trim() : pullTitle(run);
-    const body = manual ? this.text() : this.body()();
+    // The person can open another window before the last pull request is there.
+    const text = {
+      title: manual ? this.message().trim() : pullTitle(run),
+      body: manual ? this.text() : this.body()(),
+      draft: this.draft(),
+    };
     // The backend keeps one confirmed preview at a time.
     for (const repo of this.chosen()) {
       if (this.reviews.published(run, repo)) continue;
-      await this.reviews.publish(run, repo, { title, body, draft: this.draft() });
+      await this.reviews.publish(run, repo, text);
     }
   }
   /** Quotes the selected code, or the start of the new text when nothing in this file is selected. */

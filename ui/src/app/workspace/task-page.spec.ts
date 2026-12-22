@@ -254,6 +254,66 @@ describe('Task page', () => {
     expect(root.projectHint).toContain('No matching project');
   });
 
+  it('picks the only matching project of a ticket that is not in the list', async () => {
+    let answer!: (reply: Reply) => void;
+    issue.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    window.workspace!['issue.list'] = async () => ({ value: { issues: [], partial: false } });
+    const { root, get, settled } = await open('#task/b.10001/new', 0);
+    expect(root.draft.project).not.toBe('p');
+    answer({ value: full });
+    await settled(() => expect(root.draft.project).toBe('p'));
+    await settled(() => expect(get('#thread').textContent).toContain('API · main'));
+  });
+
+  it('shows the settings that a run has, also when it was being read during the change', async () => {
+    snapshot.runs = [started('r1')];
+    const { root, settled } = await open('#task/b.10001/r1');
+    await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
+    const configure = vi.fn(async (input: object) => {
+      const [run] = snapshot.runs;
+      const { mode } = input as Run;
+      snapshot = { ...snapshot, runs: [{ ...run, mode, revision: run.revision + 1 }] };
+      return { value: snapshot.runs[0] };
+    });
+    // The answer from before the change arrives after it.
+    const old = snapshot;
+    const held: ((reply: Reply) => void)[] = [];
+    let hold = true;
+    Object.assign(window.workspace!, {
+      'run.configure': configure,
+      'workspace.snapshot': () =>
+        hold
+          ? new Promise<Reply>((resolve) => held.push(resolve))
+          : Promise.resolve({ value: snapshot }),
+    });
+    const reading = root.poll();
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    root.chooseMode('auto');
+    await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+    hold = false;
+    held[0]({ value: old });
+    await reading;
+    await settled(() => expect(root.busy).toBe(false));
+    expect(root.draft.mode).toBe('auto');
+    root.chooseMode('manual');
+    await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+    expect(configure).toHaveBeenLastCalledWith({ id: 'r1', revision: 2, mode: 'manual' });
+    await settled(() => expect(root.draft.mode).toBe('manual'));
+    // A change from elsewhere shows up as well, and an answer that was overtaken does not undo it.
+    hold = true;
+    const late = root.reload();
+    hold = false;
+    const [run] = snapshot.runs;
+    const before = snapshot;
+    snapshot = { ...snapshot, runs: [{ ...run, mode: 'auto', revision: 4 }] };
+    await root.poll();
+    expect(root.draft.mode).toBe('auto');
+    held[1]({ value: before });
+    await late;
+    expect(root.draft.mode).toBe('auto');
+    expect(root.run?.revision).toBe(4);
+  });
+
   it('shows the last text at once on a return visit and replaces it in place', async () => {
     const { get, go, settled } = await open('#task/b.10001/issue');
     await settled(() => expect(get('#issue-panel').textContent).toContain('Seen again.'));

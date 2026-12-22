@@ -1321,12 +1321,21 @@ describe('Workspace', () => {
       root.created({ issue: reply as Issue, another: false });
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ id: 'r1', revision: 7, ticket: issue.id }));
       expect(root.draft.text).toBe('Later');
-      // The words of a command do not stay behind in the message box.
+      // The words of a command do not stay behind in the message box, also not after a restart.
+      const saved = vi.fn(async (_input: object) => ({ value: 1 }));
+      window.workspace!['draft.save'] = saved;
       root.draft.text = 'Create a ticket: retry the webhooks';
+      root.edited();
+      await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
       await root.send();
       expect(root.creating).toMatchObject({ purpose: 'link', text: 'retry the webhooks' });
       root.created({ issue: reply as Issue, another: false });
       expect(root.draft.text).toBe('');
+      await vi.waitFor(() =>
+        expect(saved).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'r1', draft: expect.objectContaining({ text: '' }) }),
+        ),
+      );
       expect(send).not.toHaveBeenCalled();
     });
     it('keeps the message that a new ticket goes to', async () => {

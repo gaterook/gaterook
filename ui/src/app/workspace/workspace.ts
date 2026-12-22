@@ -254,8 +254,11 @@ export class Workspace {
   private attachments = new Map<string, Attachment[]>();
   private writes = Promise.resolve();
   private timer?: number;
-  private reading = false;
-  private again = false;
+  private polling?: Promise<void>;
+  private queued?: Promise<void>;
+  /** How many snapshots were asked for, and which of them is on screen. */
+  private loads = 0;
+  private loaded = 0;
   private checkingHub = false;
   constructor() {
     // Keep an open picker on screen as more providers arrive.
@@ -269,6 +272,7 @@ export class Workspace {
     });
     effect(() => {
       this.tickets.issues();
+      this.tickets.detail(this.id);
       untracked(() => {
         this.followTicket();
         if (this.page === 'task') document.title = this.title() + ' · GateRook';
@@ -319,7 +323,12 @@ export class Workspace {
     }
   }
   async reload(includeModels = false) {
-    this.state = await request<Snapshot>('workspace.snapshot', includeModels ? { includeModels: true } : {});
+    const load = ++this.loads;
+    const state = await request<Snapshot>('workspace.snapshot', includeModels ? { includeModels: true } : {});
+    // An older answer that comes late would bring back what has changed since.
+    if (load < this.loaded) return;
+    this.loaded = load;
+    this.state = state;
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
       this.state = workspace;
@@ -336,6 +345,7 @@ export class Workspace {
     for (const id of this.startupModels.keys()) {
       if (!this.state.connected[id]) this.startupModels.delete(id);
     }
+    this.matchRun();
     this.change.markForCheck();
   }
   private scanAgain = false;
@@ -808,7 +818,6 @@ export class Workspace {
       } finally {
         this.settingsEpoch++;
         await this.poll();
-        if (this.run?.id === run.id) this.useDraft(run.id);
       }
     }).finally(() => {
       this.busy = false;
@@ -1151,15 +1160,7 @@ export class Workspace {
     const saved = this.drafts.get(id) ?? this.state?.drafts[id];
     if (task && saved && !this.drafts.has(id) && saved.project !== UNDECIDED) this.chosen.add(id);
     this.draft = saved ?? (task ? this.prepared(task) : blank());
-    if (this.run) {
-      Object.assign(this.draft, {
-        agent: this.run.agent,
-        project: this.run.project,
-        mode: this.run.mode,
-        model: this.run.model,
-        effort: this.run.effort,
-      });
-    }
+    this.matchRun();
     this.drafts.set(id, this.draft);
     this.files = this.attachments.get(id) ?? [];
     this.attachments.set(id, this.files);
@@ -1167,6 +1168,13 @@ export class Workspace {
     this.selections = [];
     this.branches = undefined;
     if (this.selected && !this.run && this.tab !== 'issue') void this.loadBranches();
+  }
+  /** The next message of a run goes out with the settings that the run has now. */
+  private matchRun() {
+    const { run } = this;
+    if (!run || run.id !== this.draftID) return;
+    const { agent, project, mode, model, effort } = run;
+    Object.assign(this.draft, { agent, project, mode, model, effort });
   }
   edited() {
     if (!this.draft.text.trim()) this.choosing = false;
@@ -1201,12 +1209,19 @@ export class Workspace {
     this.edited();
     this.focus();
   }
-  async poll() {
-    if (this.reading) {
-      this.again = true;
-      return;
+  /** Reads the workspace and the conversation again. It ends with answers from after the call. */
+  poll(): Promise<void> {
+    if (!this.polling) {
+      this.polling = this.read().finally(() => (this.polling = undefined));
+      return this.polling;
     }
-    this.reading = true;
+    this.queued ??= this.polling.then(() => {
+      this.queued = undefined;
+      return this.poll();
+    });
+    return this.queued;
+  }
+  private async read() {
     const id = this.run?.id;
     try {
       await this.reload();
@@ -1234,12 +1249,7 @@ export class Workspace {
       if (id && id === this.run?.id && !this.thread) this.threadFailed = message;
       else this.error = message;
     } finally {
-      this.reading = false;
       this.change.markForCheck();
-      if (this.again) {
-        this.again = false;
-        void this.poll();
-      }
     }
   }
   private keepThread(t: Thread) {
@@ -1663,7 +1673,10 @@ export class Workspace {
     if (start) void this.startOn(issue.id, start);
     else if (purpose === 'attach' || purpose === 'link') {
       // The words of a command are in the ticket now.
-      if (this.commanded) this.draft.text = '';
+      if (this.commanded) {
+        this.draft.text = '';
+        this.edited();
+      }
       this.selectIssue(issue);
     } else this.ticket(issue.id);
   }

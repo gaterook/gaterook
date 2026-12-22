@@ -229,7 +229,7 @@ describe('Finished run', () => {
       reviews.open.set({ web: pull });
       const { fixture, host, steps } = show();
       create(host).click();
-      expect(steps).toEqual([{ kind: 'pull', folder: 'api' }]);
+      expect(steps).toEqual([{ kind: 'pull', folder: 'api', mode: 'regular' }]);
       expect(reviews.publish).not.toHaveBeenCalled();
       const web = host.querySelectorAll('.studio-repo-changes')[1];
       expect(web.querySelector('.studio-pr')?.textContent).toContain('#7');
@@ -244,6 +244,9 @@ describe('Finished run', () => {
       fixture.detectChanges();
       expect(web.querySelector('.studio-pr')).toBeTruthy();
       expect(document.activeElement).toBe(web.querySelector('[data-pr="more"]'));
+      choose(host, 'draft');
+      create(host).click();
+      expect(steps.at(-1)).toEqual({ kind: 'pull', folder: 'api', mode: 'draft' });
     });
 
     const items = (host: HTMLElement) =>
@@ -332,6 +335,44 @@ describe('Finished run', () => {
       expect(document.activeElement).toBe(host.querySelector('[data-pr="more"]'));
     });
 
+    it('keeps the state of one run away from another run in the same folder', async () => {
+      reviews.rows.set([repo('api')]);
+      let refuse = (_reason: Error) => {};
+      reviews.publish.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      const { fixture, host } = show();
+      const open = (id: string) => {
+        fixture.componentRef.setInput('run', { ...run, id });
+        fixture.detectChanges();
+      };
+      const label = () => create(host).textContent?.trim();
+      choose(host, 'draft');
+      create(host).click();
+      fixture.detectChanges();
+      expect(label()).toBe('Creating…');
+      open('r2');
+      expect(label()).toBe('Create PR');
+      const focused = document.body.appendChild(document.createElement('input'));
+      focused.focus();
+      refuse(new Error('Push the branch.'));
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(create(host).getAttribute('aria-disabled')).toBeNull();
+      });
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      reviews.open.set({ api: pull });
+      fixture.detectChanges();
+      pick(host, 'Dismiss');
+      fixture.detectChanges();
+      expect(named(host, 'Show PR')).toBeTruthy();
+      open('r1');
+      expect(named(host, 'Show PR')).toBeUndefined();
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('Push the branch.');
+      reviews.open.set({});
+      fixture.detectChanges();
+      expect(label()).toBe('Create draft PR');
+      focused.remove();
+    });
+
     it('shows the number before GitHub answers and asks again after a failure', () => {
       reviews.rows.set([repo('api')]);
       reviews.numbers.set({ api: 7 });
@@ -356,6 +397,8 @@ describe('Finished run', () => {
       const changed = vi.fn();
       const quote = vi.fn();
       const guide = vi.fn();
+      const failed = vi.fn();
+      fixture.componentInstance.failed.subscribe(failed);
       fixture.componentInstance.changed.subscribe(changed);
       fixture.componentInstance.quote.subscribe(quote);
       fixture.componentInstance.guide.subscribe(guide);
@@ -374,7 +417,7 @@ describe('Finished run', () => {
         await vi.waitFor(() => expect(changed).toHaveBeenCalled());
         fixture.detectChanges();
       };
-      return { fixture, dialog, confirm, send, changed, quote, guide };
+      return { fixture, dialog, confirm, send, changed, quote, guide, failed };
     }
     const type = (field: Element, value: string) => {
       (field as HTMLInputElement).value = value;
@@ -493,6 +536,61 @@ describe('Finished run', () => {
         body: 'The last answer',
         draft: false,
       });
+    });
+
+    it.each([
+      ['draft', 'Create draft PR', true],
+      ['manual', 'Create PR', false],
+    ] as const)('still creates a %s pull request after the commit', async (mode, label, draft) => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      const { fixture, dialog, confirm, send } = await show({ kind: 'pull', folder: 'api', mode });
+      expect(confirm().textContent?.trim()).toBe('Commit changes');
+      reviews.commit.mockImplementationOnce(async () => {
+        reviews.rows.set([repo('api')]);
+        return undefined;
+      });
+      await send();
+      expect(dialog.open).toBe(true);
+      expect(confirm().textContent?.trim()).toBe(label);
+      if (mode === 'manual') {
+        expect(dialog.querySelector('h2')?.textContent).toBe('Manually create PR');
+        type(dialog.querySelector('input')!, 'Refund reason');
+        fixture.detectChanges();
+      }
+      await send();
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
+      expect(reviews.publish).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0], {
+        title: mode === 'manual' ? 'Refund reason' : 'Show the refund reason',
+        body: 'The last answer',
+        draft,
+      });
+    });
+
+    it('goes on with one run while the person works on another', async () => {
+      reviews.rows.set([repo('api')]);
+      let refuse = (_reason: Error) => {};
+      reviews.merge.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      const { fixture, dialog, confirm, changed, failed } = await show({ kind: 'merge' });
+      confirm().click();
+      fixture.detectChanges();
+      expect(confirm().textContent?.trim()).toBe('Working…');
+      named(dialog, 'Cancel').click();
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
+      fixture.componentRef.setInput('run', { ...run, id: 'r2', title: 'Another run' });
+      fixture.componentInstance.open({ kind: 'merge' });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(dialog.open).toBe(true);
+      });
+      expect(confirm().textContent?.trim()).toBe('Merge to main');
+      expect(confirm().disabled).toBe(false);
+      refuse(new Error('main moved.'));
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      fixture.detectChanges();
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      expect(failed).toHaveBeenCalledExactlyOnceWith(
+        'PAY-318 · Show the refund reason: main moved.',
+      );
     });
 
     it('shows a pull request as GitHub has it', async () => {

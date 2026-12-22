@@ -100,6 +100,14 @@ describe('Questions', () => {
       'ask-1': 'Until it works',
       'ask-2': 'The payments team',
     });
+    // The same questions keep their answers when they are read again.
+    fixture.componentRef.setInput('questions', [
+      { ...retry },
+      { id: 'ask-2', title: 'Who should get the alert?', options: [] },
+    ]);
+    fixture.detectChanges();
+    expect(own.value).toBe('Until it works');
+    expect(button('Send answers').disabled).toBe(false);
     // New questions start empty.
     fixture.componentRef.setInput('questions', [
       { ...retry, id: 'ask-3' },
