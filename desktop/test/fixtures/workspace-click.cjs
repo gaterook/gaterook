@@ -62,6 +62,7 @@ async function exercise() {
       <select id="signin-profile"><option value="example">Example</option></select>
       <div id="signin-sites"><button data-exclude-site="mail.example">Exclude</button></div>
     </dialog>
+    <button data-web="import">Import cookies</button>
     <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
     <script nonce="fixture">
       const button=document.querySelector('button');
@@ -76,6 +77,12 @@ async function exercise() {
       const selection={profile:'example',domain:'mail.example'};
       exclude.onclick=()=>{
         const submit=()=>window.workspaceBrowser('excludeSite',selection).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
+      const importing=document.querySelector('[data-web=import]');
+      importing.onclick=()=>{
+        const submit=()=>window.workspaceBrowser('profiles',{}).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -163,8 +170,22 @@ async function exercise() {
     await waitFor('replies.length===' + expected.length);
     assert.deepEqual(await evaluate('replies.sort()'), expected);
   }
+  // Browser profiles are looked up only after a real click on Import cookies.
+  await evaluate("exclude.closest('dialog').close(); importing.focus(); replies=[]; importing.click()");
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
+  for (const [setup, expected] of [
+    ["mode='delayed'", ['DENIED']],
+    ["mode='direct'; importing.dataset.web='connect'", ['DENIED', 'DENIED']],
+    ["importing.dataset.web='import'", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected);
+  }
   // Only a real click on the button that names this site and this run allows it, and only once.
-  await evaluate("exclude.closest('dialog').close(); allow.closest('dialog').showModal(); allow.focus()");
+  await evaluate("allow.closest('dialog').showModal(); allow.focus()");
   await evaluate('replies=[]; allow.click()');
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
@@ -185,6 +206,7 @@ async function exercise() {
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'outside of its question');
   assert.deepEqual(browserCalls, [
     ['excludeSite', { profile: 'example', domain: 'mail.example' }],
+    ['profiles', {}],
     ['siteAllow', { origin: 'https://shop.example', runId: 'run' }],
   ]);
   win.close();
