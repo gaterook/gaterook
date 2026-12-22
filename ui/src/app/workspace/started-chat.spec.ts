@@ -296,6 +296,11 @@ describe('A started chat', () => {
       expect(connect).not.toHaveBeenCalled();
       expect(said('.gw-dialog__title')).toBe('Connect and switch agent?');
       expect(text('#confirm-agent')).toBe('Connect and switch');
+      // The window connects an app only for a press on a button that names both.
+      expect({ ...get('#confirm-agent').dataset }).toEqual({
+        agentId: 'claude-desktop',
+        agentAction: 'connect',
+      });
       click('#confirm-agent');
       await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
       expect(connect).toHaveBeenCalledExactlyOnceWith({ id: 'claude-desktop' });
