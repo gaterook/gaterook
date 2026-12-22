@@ -7,13 +7,20 @@ export interface Project {
   memory: string;
   revision: number;
 }
-export interface Draft {
-  text: string;
-  project: string;
-  ticket: string;
+/** The app that answers and how. An empty model or effort is the app's default. */
+export interface Choice {
   agent: string;
   model: string;
   effort: string;
+  /** Answers faster. */
+  fast?: boolean;
+  /** The mode above the effort levels. */
+  ultra?: boolean;
+}
+export interface Draft extends Choice {
+  text: string;
+  project: string;
+  ticket: string;
   mode: string;
   revision: number;
 }
@@ -39,9 +46,14 @@ export interface Selection {
   /** Added for this run. The project does not have it. */
   extra?: boolean;
 }
-export interface Run {
+export interface Run extends Choice {
   appAccessRequested?: boolean;
+  /** The app is connected with another account than the run goes on with. */
   accountMismatch?: boolean;
+  /** Another app or account gets the next message. The current one finishes its turn first. */
+  next?: Choice;
+  /** Tokens of the apps that worked on the run before the current one. */
+  earlier?: Record<string, number>;
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
   /** The split of `tokens`. Input includes cache reads and writes. */
@@ -53,9 +65,6 @@ export interface Run {
   ticket: string;
   linked: string;
   project: string;
-  agent: string;
-  model: string;
-  effort: string;
   mode: string;
   status: string;
   revision: number;
@@ -102,14 +111,21 @@ export interface Snapshot {
   runs: Run[];
   migration: Migration;
 }
-export interface Agent {
-  id: string;
-  name: string;
+/** The models that an account offers. */
+export interface ModelCatalog {
   models?: string[];
   modelsCheckedAt?: number;
   modelLabels?: Record<string, string>;
   efforts?: string[];
   modelEfforts?: Record<string, string[]>;
+  /** What an empty choice stands for, when the app names it. */
+  defaultModel?: string;
+  fastModels?: string[];
+  ultraModels?: string[];
+}
+export interface Agent extends ModelCatalog {
+  id: string;
+  name: string;
   runner?: string;
   runnerIssue?: 'missing' | 'unverified' | 'protocol';
   account?: string;
@@ -138,6 +154,8 @@ export interface Question {
   options: string[];
   /** What the agent says about each option, in the same order. */
   details?: string[];
+  /** The title of the subagent that asks. Missing when the agent itself does. */
+  by?: string;
 }
 export interface PlanStep {
   text: string;
@@ -161,11 +179,27 @@ export interface Message {
   /** What the agent did before it wrote the text. */
   steps?: Step[];
 }
+/** A helper that an agent sent off, as its app reported it last. */
+export interface Subagent {
+  id: string;
+  title: string;
+  state: 'working' | 'finished' | 'failed' | 'stopped';
+  /** The latest of its steps. */
+  steps?: Step[];
+  /** How many steps it took in all. */
+  count?: number;
+  answer?: string;
+  started: string;
+  ended?: string;
+}
 export interface Thread {
   run: Run;
   messages: Message[];
   questions: Question[] | null;
   plan?: PlanStep[] | null;
+  subagents?: Subagent[];
+  /** The app can stop one of them now and go on without it. */
+  stoppable?: boolean;
 }
 export interface Branches {
   branch: string;

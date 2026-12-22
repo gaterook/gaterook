@@ -13,16 +13,20 @@
 .picker.gw-menu--up { align-items: end; }
 .picker-main, .effort-panel { position: static; min-width: 0; max-height: 100%; pointer-events: auto; animation: none; }
 .picker-main > *, .effort-panel > * { flex: none; }
-.picker-main > .model-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.picker-main > .model-list {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  scroll-padding-top: calc(var(--gw-size-control-sm) + 2 * var(--gw-space-1));
+}
 
 .heading { font-weight: var(--gw-font-weight-semibold); }
 /* The two headings stand over the names and the levels, past the check and before the chevron. */
 .picker-main .heading { display: flex; justify-content: space-between; padding-inline: calc(2 * var(--gw-space-2) + var(--gw-size-icon-sm)); }
-.gw-search__input { border: 0; background: transparent; }
-.gw-search__input:focus-visible { outline: none; background: var(--gw-color-bg-hover); }
-.gw-search:focus-within .gw-search__icon { color: var(--gw-color-border-focus); }
-.gw-search:not(:focus-within) ~ .model-list .gw-menu__item--active { background: none; box-shadow: none; }
-.recent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-1); padding-block-start: var(--gw-space-1); }
+/* The search stays in sight while the models under it scroll. */
+.search { position: sticky; top: 0; z-index: var(--gw-z-raised); padding: var(--gw-space-1); background: var(--gw-color-bg-overlay); }
+/* The active row stands for the focus, which stays with the list or the search field. The outline is for forced colors. */
+[role=listbox] { outline: none; }
+.picker-main .gw-menu__item--active { outline: var(--gw-focus-width) solid transparent; outline-offset: calc(-1 * var(--gw-focus-width)); }
+.model-list:not(:has([role=listbox]:focus, .gw-search__input:focus)) .gw-menu__item--active { background: none; box-shadow: none; outline: none; }
 
 [aria-selected=true] { font-weight: var(--gw-font-weight-medium); }
 /* A long name wraps beside its level instead of cutting it. */

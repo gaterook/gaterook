@@ -10,10 +10,11 @@ import {
 } from '@angular/core';
 import { GwIcon } from '../kit/icons';
 import { Formatted } from './formatted';
-import type { PlanStep, Run } from './model';
+import type { PlanStep, Run, Subagent } from './model';
 import { Loading, SourceMark } from './parts';
 import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
+import { RunSubagents } from './run-subagents';
 import { briefOf, runPath } from './run-view';
 import { TicketsStore } from './tickets/tickets-store';
 
@@ -25,10 +26,10 @@ export interface RunRepository {
   readonly direct: boolean;
 }
 
-/** What a run works on, what it plans, what it changed and where. */
+/** What a run works on, what it plans, who helps it, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [Formatted, GwIcon, Loading, RunChanges, SourceMark],
+  imports: [Formatted, GwIcon, Loading, RunChanges, RunSubagents, SourceMark],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -43,6 +44,8 @@ export class RunDetails {
   readonly reading = input(false);
   readonly unread = input(false);
   readonly plan = input<readonly PlanStep[] | null>();
+  readonly subagents = input<readonly Subagent[]>([]);
+  readonly stoppable = input(false);
   /** Chats linked to this task. */
   readonly chats = input<readonly Run[]>([]);
   readonly project = input('');

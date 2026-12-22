@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,8 +68,8 @@ func TestCodexDiscoverySession(t *testing.T) {
 func TestCodexModelCatalog(t *testing.T) {
 	frames := strings.Join([]string{
 		`{"id":1,"result":{"account":{"type":"chatgpt","email":"dev@example.com"},"userId":"member"}}`,
-		`{"id":2,"result":{"data":[{"id":"catalog-id","model":"one","displayName":"Model One","description":"private detail","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":"unknown"},{"reasoningEffort":"ultra"}]},{"model":"hidden","hidden":true},{"model":"invalid id"}],"nextCursor":"second"}}`,
-		`{"id":3,"result":{"data":[{"model":"one","displayName":"Duplicate","supportedReasoningEfforts":[]},{"model":"two","supportedReasoningEfforts":[]},{"model":"three"}]}}`,
+		`{"id":2,"result":{"data":[{"id":"catalog-id","model":"one","displayName":"Model One","description":"private detail","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":"unknown"},{"reasoningEffort":"ultra"}],"serviceTiers":[{"id":"priority","name":"Fast"}]},{"model":"hidden","hidden":true,"serviceTiers":[{"id":"priority"}]},{"model":"invalid id"}],"nextCursor":"second"}}`,
+		`{"id":3,"result":{"data":[{"model":"one","displayName":"Duplicate","supportedReasoningEfforts":[]},{"model":"two","supportedReasoningEfforts":[],"serviceTiers":[{"id":"flex"}]},{"model":"three","isDefault":true}]}}`,
 	}, "\n")
 	out := new(output)
 	p := &session{in: out, out: bufio.NewScanner(strings.NewReader(frames)), cancel: func() {}}
@@ -74,7 +77,10 @@ func TestCodexModelCatalog(t *testing.T) {
 	if !app.Ready || strings.Join(app.Models, ",") != "one,two,three" || app.ModelLabels["one"] != "Model One" {
 		t.Fatal("unexpected models", app)
 	}
-	if strings.Join(app.ModelEfforts["one"], ",") != "high,ultra" || app.ModelEfforts["two"] == nil || len(app.ModelEfforts["two"]) != 0 {
+	if app.DefaultModel != "three" || !slices.Equal(app.FastModels, []string{"one"}) || !slices.Equal(app.UltraModels, []string{"one"}) {
+		t.Fatal("incorrect default or modes", app)
+	}
+	if strings.Join(app.ModelEfforts["one"], ",") != "high" || app.ModelEfforts["two"] == nil || len(app.ModelEfforts["two"]) != 0 {
 		t.Fatal("incorrect advertised efforts", app.ModelEfforts)
 	}
 	if _, ok := app.ModelEfforts["three"]; ok || strings.Join(app.Efforts, ",") != "low,medium,high,xhigh" {
@@ -83,6 +89,62 @@ func TestCodexModelCatalog(t *testing.T) {
 	wire, err := json.Marshal(app)
 	if err != nil || strings.Contains(string(wire), "private detail") || !strings.Contains(out.String(), `"cursor":"second"`) {
 		t.Fatal("incorrect catalog projection or pagination")
+	}
+}
+
+// Codex continues a saved thread with the model and effort of its last turn
+// unless the request names a model, so a return to the default has to name it.
+func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
+	const (
+		thread  = "d09948e4-4709-4f83-8810-77aedb25fa18"
+		opened  = `"result":{"thread":{"id":"` + thread + `"}}`
+		started = `"result":{"turn":{"id":"turn"}}`
+		catalog = `"result":{"data":[{"model":"one","supportedReasoningEfforts":[]},{"model":"two","isDefault":true}]}`
+	)
+	for name, tc := range map[string]struct {
+		req     Request
+		answers []string
+		want    string
+	}{
+		"back to the default": {Request{Session: thread}, []string{catalog, opened, started}, "model/list thread/resume:two turn/start::default"},
+		"another model":       {Request{Session: thread, Model: "one", Effort: "high"}, []string{opened, started}, "thread/resume:one turn/start:high:default"},
+		"a new thread":        {Request{}, []string{opened, started}, "thread/start: turn/start::default"},
+		"fast":                {Request{Session: thread, Model: "one", Effort: "high", Fast: true}, []string{opened, started}, "thread/resume:one turn/start:high:priority"},
+		"ultra":               {Request{Model: "one", Effort: "high", Ultra: true}, []string{opened, started}, "thread/start:one turn/start:ultra:default"},
+		"no default":          {Request{Session: thread}, []string{`"result":{"data":[{"model":"one"}]}`, opened, started}, "model/list thread/resume: turn/start::default"},
+		"no catalog":          {Request{Session: thread}, []string{`"error":{"code":-32600}`}, "model/list"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var frames strings.Builder
+			for i, answer := range tc.answers {
+				fmt.Fprintf(&frames, "{\"id\":%d,%s}\n", i+1, answer)
+			}
+			fmt.Fprintf(&frames, `{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn","status":"completed"}}}`, thread)
+			out := new(output)
+			s := session{cmd: &exec.Cmd{Dir: "/empty"}, in: out, out: bufio.NewScanner(strings.NewReader(frames.String()))}
+			tc.req.Agent, tc.req.Prompt, tc.req.current = "codex", "Hi", func() bool { return true }
+			err := s.run(t.Context(), tc.req, nil, "key", func(Event) {})
+			var sent []string
+			for line := range strings.Lines(out.String()) {
+				var call struct {
+					Method string
+					Params struct{ Model, Effort, ServiceTier string }
+				}
+				if json.Unmarshal([]byte(line), &call) != nil {
+					t.Fatal(line)
+				}
+				if call.Method != "model/list" {
+					call.Method += ":" + call.Params.Model + call.Params.Effort
+				}
+				if call.Params.ServiceTier != "" {
+					call.Method += ":" + call.Params.ServiceTier
+				}
+				sent = append(sent, call.Method)
+			}
+			if got := strings.Join(sent, " "); got != tc.want || (err == nil) != (len(sent) > 1) {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }
 

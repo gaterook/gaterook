@@ -19,7 +19,7 @@ import (
 
 func acpTranscript(id string, frames ...string) (*acpSession, *output) {
 	out := new(output)
-	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, seen: map[string]bool{}}
+	s := &acpSession{spec: providers[id], out: bufio.NewScanner(strings.NewReader(strings.Join(frames, "\n"))), in: out, cancel: func() {}, seen: map[string]bool{}, apart: map[string]bool{}}
 	return s, out
 }
 

@@ -15,11 +15,9 @@
   </div>
   @if (!issueID()) {
     <p class="gw-text-small gw-fg-muted">No issue linked</p>
-    <div>
-      <button type="button" class="gw-btn gw-btn--sm" (click)="link.emit()">
-        <svg class="gw-icon gw-icon--sm" lucideIcon="link-2"></svg>Link issue
-      </button>
-    </div>
+    <button type="button" class="gw-btn gw-btn--sm" (click)="link.emit()">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="link-2"></svg>Link issue
+    </button>
   } @else {
     @if (!task() && issue(); as i) {
       <div class="gw-toolbar">
@@ -116,6 +114,15 @@
   </section>
 }
 @if (run(); as r) {
+  @if (subagents().length) {
+    <section
+      gwRunSubagents
+      [run]="r"
+      [subagents]="subagents()"
+      [stoppable]="stoppable()"
+      (changed)="changed.emit()"
+    ></section>
+  }
   @if (hasChanges()) {
     <section
       gwRunChanges

@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -12,10 +13,10 @@ import (
 // registered tool itself, even when the IDE has already granted permission.
 func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fields, error) {
 	var p struct {
-		SessionID, Title, Mode, Message string
-		ToolCall                        struct{ Kind, Title, ToolCallID string }
-		Options                         []struct{ Kind, OptionID string }
-		Questions                       []struct {
+		SessionID, ToolCallID, Title, Mode, Message string
+		ToolCall                                    struct{ Kind, Title, ToolCallID string }
+		Options                                     []struct{ Kind, OptionID string }
+		Questions                                   []struct {
 			ID, Prompt string
 			Options    []struct{ ID, Label string }
 		}
@@ -27,7 +28,12 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 			}
 		}
 	}
-	if json.Unmarshal(raw, &p) != nil || p.SessionID != s.id || s.id == "" {
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, protocolError
+	}
+	// Cursor's own requests name no session. Its process serves only this one.
+	nameless := p.SessionID == "" && strings.HasPrefix(method, "cursor/")
+	if !nameless && !s.knows(p.SessionID) {
 		return nil, protocolError
 	}
 	cancel := fields{"outcome": fields{"outcome": "cancelled"}}
@@ -40,7 +46,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 		known := false
 		for _, entry := range s.req.offered(len(s.req.Directories)) {
 			name := entry["name"].(string)
-			if slices.Contains([]string{"mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name}, p.ToolCall.Title) {
+			if slices.Contains([]string{"mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name, "Run mcp_gaterook_" + name}, p.ToolCall.Title) {
 				known = true
 				break
 			}
@@ -105,7 +111,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 	if !s.req.current() {
 		return nil, accountChanged
 	}
-	answers, err := s.req.Ask(ctx, questions)
+	answers, err := s.req.by(cmp.Or(p.ToolCallID, p.SessionID)).Ask(ctx, questions)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,585 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceIcons } from './icons';
+import type { Agent, Choice, Message, Run, Snapshot, Subagent } from './model';
+import { Workspace } from './workspace';
+
+type Reply = { value: unknown } | { error: string };
+
+const catalog = {
+  models: ['gpt-6-sol', 'gpt-6-luna'],
+  modelLabels: { 'gpt-6-sol': 'Sol 6', 'gpt-6-luna': 'Luna 6' },
+  efforts: ['low', 'high'],
+  defaultModel: 'gpt-6-sol',
+  fastModels: ['gpt-6-sol', 'gpt-6-luna'],
+  ultraModels: ['gpt-6-luna'],
+};
+const app = (id: string, name: string, over: Partial<Agent> = {}): Agent => ({
+  id,
+  name,
+  installed: true,
+  ready: true,
+  canSignIn: false,
+  connected: true,
+  desktop: true,
+  runner: name + ' CLI',
+  account: 'work@example.com',
+  ...over,
+});
+const claude = (over: Partial<Agent> = {}) =>
+  app('claude-desktop', 'Claude Desktop', {
+    models: ['opus', 'haiku'],
+    modelLabels: { opus: 'Opus 9', haiku: 'Haiku 9' },
+    modelEfforts: { opus: ['high', 'max'], haiku: [] },
+    efforts: ['high'],
+    defaultModel: 'opus',
+    ultraModels: ['opus'],
+    ...over,
+  });
+const started = (over: Partial<Run> = {}): Run => ({
+  id: 'r1',
+  title: 'Explain the parser',
+  ticket: '',
+  linked: '',
+  project: '',
+  agent: 'codex',
+  model: 'gpt-6-sol',
+  effort: 'low',
+  mode: 'manual',
+  status: 'In review',
+  revision: 7,
+  branch: '',
+  base: '',
+  repository: '',
+  tokens: 0,
+  updated: '2026-01-01T00:00:00Z',
+  ...over,
+});
+
+describe('A started chat', () => {
+  const previous = location.href;
+  const agentButton = '[aria-controls="studio-agent"]';
+  const modelButton = '#studio-model-picker';
+  const permissions = '[aria-controls="pick-mode"]';
+  let snapshot: Snapshot;
+  let apps: Agent[];
+  let messages: Message[];
+  let subagents: Subagent[] | undefined;
+  let configure: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+
+  /** Changes the run as the core does. A turn in progress keeps its app until it ends. */
+  const apply = (input: Partial<Run>) => {
+    const [run] = snapshot.runs;
+    const {
+      id: _id,
+      revision: _revision,
+      mode,
+      agent = run.next?.agent ?? run.agent,
+      ...how
+    } = input;
+    const next: Run = { ...run, revision: run.revision + 1, accountMismatch: undefined };
+    if (mode) next.mode = mode;
+    else if (agent !== run.agent && ['Running', 'Needs you'].includes(run.status))
+      next.next = { agent, ...how } as Choice;
+    else Object.assign(next, { agent, ...how, next: undefined });
+    snapshot = { ...snapshot, runs: [next] };
+    return next;
+  };
+
+  beforeEach(() => {
+    apps = [app('codex', 'Codex', catalog), claude()];
+    messages = [
+      { role: 'You', text: 'Explain the parser' },
+      { role: 'codex', text: 'It reads tokens.' },
+    ];
+    subagents = undefined;
+    configure = vi.fn(async (input) => ({ value: apply(input) }));
+    const nothing = { present: false, code: 'NONE', schema: 0, services: 0, disabled: 0 };
+    snapshot = {
+      started: true,
+      connected: { codex: true, 'claude-desktop': true },
+      folders: {},
+      runs: [started()],
+      projects: [],
+      assignments: {},
+      drafts: {},
+      migration: { ...nothing, trackers: 0, accounts: 0, runs: 0 },
+    };
+    const ok = (value: unknown) => async () => ({ value });
+    window.workspace = {
+      'workspace.snapshot': async () => ({ value: snapshot }),
+      'agent.list': async (input) => {
+        const id = 'id' in input ? input.id : '';
+        return {
+          value: apps
+            .filter((a) => !id || a.id === id)
+            .map((a) => ({ modelsCheckedAt: Date.now(), ...a })),
+        };
+      },
+      'preferences.get': ok(null),
+      'services.status': ok({ state: 'offline', count: 0, message: 'Offline' }),
+      'integration.status': ok([]),
+      'issue.list': ok({ issues: [], partial: false }),
+      'draft.save': ok(1),
+      'agent.effort': ok(true),
+      'run.configure': configure,
+      'run.items': async () => ({
+        value: { run: snapshot.runs[0], messages, questions: null, plan: null, subagents },
+      }),
+    };
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    TestBed.configureTestingModule({ imports: [Workspace], providers: [workspaceIcons()] });
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete window.workspace;
+    history.replaceState(null, '', previous);
+  });
+
+  async function open() {
+    history.replaceState(null, '', '#chat/r1');
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.append(host);
+    const settled = (check: () => void) =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        check();
+      });
+    const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) =>
+      host.querySelector<T>(selector)!;
+    const click = (selector: string) => {
+      get(selector).click();
+      fixture.detectChanges();
+    };
+    const text = (selector: string) => get(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+    const sheet = () => host.querySelector<HTMLDialogElement>('dialog.gw-dialog:not([gwDialog])')!;
+    const said = (selector: string) =>
+      sheet().querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+    /** Opens the menu of agents and picks one by its name and account. */
+    const pick = (label: string) => {
+      click(agentButton);
+      [...host.querySelectorAll<HTMLElement>('#studio-agent [role^="menuitem"]')]
+        .find((item) => item.textContent?.includes(label))!
+        .click();
+      fixture.detectChanges();
+    };
+    await settled(() => {
+      expect(root.apps).toHaveLength(apps.length);
+      expect(root.scanning).toBe(false);
+      expect(root.thread).toBeTruthy();
+    });
+    return { fixture, root, host, settled, get, click, text, pick, sheet, said };
+  }
+  const nextMessage = { agent: 'claude-desktop', model: '', effort: '', fast: false, ultra: false };
+
+  describe('takes another agent', () => {
+    it('once the person confirms that it gets the conversation', async () => {
+      snapshot.savedEfforts = { 'claude-desktop': { opus: 'high' } };
+      const { settled, get, click, text, pick, sheet, said, root } = await open();
+      expect(text(agentButton)).toBe('Codex');
+      expect(get(agentButton).title).toBe('Codex · work@example.com');
+      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Codex…');
+      pick('Claude Desktop');
+      expect(sheet().open).toBe(true);
+      expect(sheet().className).toContain('gw-dialog--warning');
+      expect(said('.gw-dialog__title')).toBe('Switch agent?');
+      expect(said('.studio-form')).toBe(
+        'Continue with Claude Desktop · work@example.com in the same chat. This agent will receive ' +
+          'the conversation and its file context with your next message.',
+      );
+      expect(document.activeElement?.textContent).toBe('Cancel');
+      expect(configure).not.toHaveBeenCalled();
+      expect(text(agentButton)).toBe('Codex');
+      click('#confirm-agent');
+      expect(sheet().open).toBe(false);
+      // Its default model comes with the level last chosen for it.
+      await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
+      expect(text(modelButton)).toBe('Model and effort: Opus 9 · High');
+      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Claude Desktop…');
+      await settled(() => expect(root.busy).toBe(false));
+      expect(configure).toHaveBeenCalledExactlyOnceWith({
+        id: 'r1',
+        revision: 7,
+        ...nextMessage,
+        effort: 'high',
+      });
+    });
+
+    it('or stays with the current one', async () => {
+      messages[0].files = ['notes.md'];
+      snapshot.runs = [
+        started({
+          checkouts: [
+            {
+              id: 'api',
+              name: 'API',
+              base: 'main',
+              branch: 'update/r1',
+              direct: false,
+              merged: false,
+            },
+          ],
+        }),
+      ];
+      const { host, pick, sheet, said } = await open();
+      const checked = () => host.querySelector('#studio-agent [aria-checked="true"]')?.textContent;
+      pick('Claude Desktop');
+      expect(said('.studio-form')).toContain('in the same workspace. This agent');
+      expect(said('.studio-form')).toContain(
+        'Attach your files again if this agent needs their contents.',
+      );
+      sheet().querySelector<HTMLElement>('footer .gw-btn')!.click();
+      expect(sheet().open).toBe(false);
+      expect(configure).not.toHaveBeenCalled();
+      expect(checked()).toContain('Codex');
+      // The agent in use needs no question.
+      pick('Codex');
+      expect(sheet().open).toBe(false);
+      expect(configure).not.toHaveBeenCalled();
+    });
+
+    it('during a turn, which its own agent finishes', async () => {
+      snapshot.runs = [started({ status: 'Running' })];
+      const { root, settled, get, click, text, pick } = await open();
+      pick('Claude Desktop');
+      click('#confirm-agent');
+      await settled(() => expect(root.run?.next?.agent).toBe('claude-desktop'));
+      expect(text(agentButton)).toBe('Claude Desktop');
+      expect(get(modelButton).title).toBe('Changes apply after this turn');
+      expect(root.run?.agent).toBe('codex');
+      // Another choice of model is for the agent that comes next.
+      click(modelButton);
+      click(`${modelButton}-options [data-value="haiku"]`);
+      await settled(() =>
+        expect(root.run?.next).toMatchObject({ agent: 'claude-desktop', model: 'haiku' }),
+      );
+      expect(text(modelButton)).toBe('Model: Haiku 9');
+      // An answer still goes to the agent that asks.
+      const [run] = snapshot.runs;
+      snapshot = { ...snapshot, runs: [{ ...run, status: 'Needs you', revision: 20 }] };
+      window.workspace!['run.items'] = async () => ({
+        value: {
+          run: snapshot.runs[0],
+          messages,
+          questions: [{ id: 'q', title: 'Which file?', options: [] }],
+          plan: null,
+        },
+      });
+      await root.poll();
+      await settled(() =>
+        expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Codex…'),
+      );
+    });
+
+    it('after connecting it', async () => {
+      delete snapshot.connected['claude-desktop'];
+      apps[1] = claude({ connected: false });
+      const connect = vi.fn(async (_input: object) => {
+        snapshot.connected['claude-desktop'] = true;
+        apps[1] = claude();
+        return { value: apps[1] };
+      });
+      window.workspace!['agent.connect'] = connect;
+      const { root, settled, click, text, pick, sheet, said, get } = await open();
+      pick('Claude Desktop');
+      expect(connect).not.toHaveBeenCalled();
+      expect(said('.gw-dialog__title')).toBe('Connect and switch agent?');
+      expect(text('#confirm-agent')).toBe('Connect and switch');
+      // The window connects an app only for a press on a button that names both.
+      expect({ ...get('#confirm-agent').dataset }).toEqual({
+        agentId: 'claude-desktop',
+        agentAction: 'connect',
+      });
+      click('#confirm-agent');
+      await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
+      expect(connect).toHaveBeenCalledExactlyOnceWith({ id: 'claude-desktop' });
+      expect(configure).toHaveBeenCalledExactlyOnceWith({ id: 'r1', revision: 7, ...nextMessage });
+      expect(sheet().open).toBe(false);
+      await vi.waitFor(() => expect(document.activeElement).toBe(get('#prompt')));
+      expect(root.pickerNotice).toBeUndefined();
+    });
+
+    it('that needs a sign-in, and asks about its account afterwards', async () => {
+      delete snapshot.connected['claude-desktop'];
+      apps[1] = claude({ connected: false, ready: false, canSignIn: true, account: '' });
+      let finish!: () => void;
+      window.workspace!['agent.connect'] = () =>
+        new Promise((resolve) => {
+          finish = () => {
+            snapshot.connected['claude-desktop'] = true;
+            apps[1] = claude();
+            resolve({ value: apps[1] });
+          };
+        });
+      const { settled, click, text, pick, sheet, said } = await open();
+      pick('Claude Desktop');
+      expect(sheet().open).toBe(false);
+      expect(text('#app-needed')).toContain('Signing in… Follow the steps in your browser.');
+      expect(text(agentButton)).toBe('Codex');
+      finish();
+      await settled(() => expect(sheet().open).toBe(true));
+      expect(said('.gw-dialog__title')).toBe('Switch agent?');
+      expect(configure).not.toHaveBeenCalled();
+      click('#confirm-agent');
+      await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
+    });
+
+    it('and goes back to the old one when the core refuses', async () => {
+      configure.mockResolvedValue({ error: 'DENIED' });
+      const { root, settled, click, text, pick } = await open();
+      pick('Claude Desktop');
+      click('#confirm-agent');
+      await settled(() => expect(root.error).toContain('Access denied'));
+      expect(text(agentButton)).toBe('Codex');
+      expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
+    });
+  });
+
+  it('goes on with the connected account instead of the one it began with', async () => {
+    snapshot.runs = [started({ accountMismatch: true })];
+    const { host, settled, get, click, text, pick, said, root } = await open();
+    expect(text('#app-needed')).toContain(
+      'Switch back to the original account, or choose an agent',
+    );
+    expect(text(agentButton)).toBe('Choose app');
+    expect([get('#send').disabled, get(permissions).disabled]).toEqual([true, true]);
+    expect(host.querySelector(modelButton)).toBeNull();
+    expect(host.querySelector('#studio-agent [aria-checked="true"]')).toBeNull();
+    pick('Codex · work@example.com');
+    expect(said('.studio-form')).toContain('Continue with Codex · work@example.com');
+    click('#confirm-agent');
+    await settled(() => expect(host.querySelector('#app-needed')).toBeNull());
+    expect(configure).toHaveBeenCalledExactlyOnceWith({
+      id: 'r1',
+      revision: 7,
+      ...nextMessage,
+      agent: 'codex',
+    });
+    expect(text(agentButton)).toBe('Codex');
+    expect(get('#send').disabled).toBe(false);
+    expect(root.run?.accountMismatch).toBeUndefined();
+  });
+
+  it('offers to connect its own agent again', async () => {
+    delete snapshot.connected['codex'];
+    apps[0] = app('codex', 'Codex', { ...catalog, connected: false });
+    window.workspace!['agent.connect'] = async () => {
+      snapshot.connected['codex'] = true;
+      apps[0] = app('codex', 'Codex', catalog);
+      return { value: apps[0] };
+    };
+    const { host, settled, click, text, sheet } = await open();
+    expect(text('#app-needed')).toBe('Codex · work@example.com is disconnected Connect');
+    click('#app-needed button');
+    await settled(() => expect(host.querySelector('#app-needed')).toBeNull());
+    expect(sheet().open).toBe(false);
+    expect(configure).not.toHaveBeenCalled();
+    expect(text(agentButton)).toBe('Codex');
+  });
+
+  describe('changes the settings of the next message', () => {
+    it.each(['Running', 'Needs you'])('at any time and shows them at once: %s', async (status) => {
+      snapshot.runs = [started({ status })];
+      let answer!: () => void;
+      configure.mockImplementation(async (input) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        return { value: apply(input) };
+      });
+      const { root, fixture, settled, get, click, text } = await open();
+      expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
+      expect(get(modelButton).title).toBe('Changes apply after this turn');
+      get(modelButton).focus();
+      click(modelButton);
+      // Reading the turn as it goes on leaves the menu open.
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], revision: 8 }] };
+      await root.poll();
+      fixture.detectChanges();
+      expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
+      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-effort [data-value="high"]`);
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+      expect(configure).toHaveBeenLastCalledWith({
+        id: 'r1',
+        revision: 8,
+        model: 'gpt-6-luna',
+        effort: 'high',
+        fast: false,
+        ultra: false,
+      });
+      // Saving it keeps the focus on the picker and the message box open for typing.
+      expect(document.activeElement).toBe(get(modelButton));
+      expect(get(modelButton).disabled).toBe(false);
+      expect(get<HTMLTextAreaElement>('#prompt').readOnly).toBe(false);
+      expect(get('#send').disabled).toBe(true);
+      // What the core still has does not come back in between.
+      await root.poll();
+      fixture.detectChanges();
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      answer();
+      await settled(() => expect(get('#send').disabled).toBe(false));
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
+      expect(root.run).toMatchObject({ model: 'gpt-6-luna', effort: 'high' });
+    });
+
+    it('with the modes of the model', async () => {
+      const { settled, root, get, click, text } = await open();
+      const toggle = (name: string) =>
+        [...document.querySelectorAll<HTMLInputElement>('.gw-switch__input')].find((input) =>
+          input.labels![0].textContent.includes(name),
+        )!;
+      click(modelButton);
+      expect(toggle('Ultra mode').disabled).toBe(true);
+      expect(toggle('Ultra mode').title).toBe('Unavailable for Sol 6');
+      toggle('Fast mode').click();
+      await settled(() => expect(root.run?.fast).toBe(true));
+      expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low · Fast');
+      expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
+      // The switch beside the levels of another model selects that model. Fast stays with the one it was for.
+      click(`${modelButton}-options [data-value="gpt-6-luna"]`);
+      expect(toggle('Fast mode').checked).toBe(false);
+      toggle('Ultra mode').click();
+      await settled(() => expect(root.run?.ultra).toBe(true));
+      expect(configure.mock.calls.map(([input]) => input)).toEqual([
+        { id: 'r1', revision: 7, model: 'gpt-6-sol', effort: 'low', fast: true, ultra: false },
+        { id: 'r1', revision: 8, model: 'gpt-6-luna', effort: '', fast: false, ultra: false },
+        { id: 'r1', revision: 9, model: 'gpt-6-luna', effort: '', fast: false, ultra: true },
+      ]);
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Default · Ultra mode');
+      await settled(() => expect(root.busy).toBe(false));
+    });
+
+    it('and shows the old ones again when the core refuses', async () => {
+      snapshot.runs = [started({ status: 'Running' })];
+      configure.mockResolvedValue({ error: 'DENIED' });
+      const { root, settled, text } = await open();
+      root.chooseModel(root.app!, 'gpt-6-luna', 'high');
+      await settled(() => expect(root.error).toContain('Access denied'));
+      expect(configure).toHaveBeenCalledOnce();
+      expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
+      expect(root.draft).toMatchObject({ model: 'gpt-6-sol', effort: 'low' });
+      expect(root.busy).toBe(false);
+    });
+
+    it('including the approvals during a turn, which wait for the answer', async () => {
+      snapshot.runs = [started({ status: 'Running' })];
+      let answer!: (reply: Reply) => void;
+      configure.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+      const { settled, host, get, click, text } = await open();
+      const checked = () => host.querySelector('#pick-mode [aria-checked="true"]')?.textContent;
+      const choose = () => {
+        click(permissions);
+        click('#pick-mode [data-value="auto"]');
+      };
+      choose();
+      await vi.waitFor(() =>
+        expect(configure).toHaveBeenLastCalledWith({ id: 'r1', revision: 7, mode: 'auto' }),
+      );
+      expect(text(permissions)).toBe('Manual');
+      // The person declined in the system window.
+      answer({ error: 'CANCELLED' });
+      await settled(() => expect(checked()).toBe('Manual'));
+      expect(host.querySelector('.gw-alert')).toBeNull();
+      choose();
+      await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+      answer({ value: apply({ mode: 'auto' }) });
+      await settled(() => expect(text(permissions)).toBe('Auto'));
+      expect(checked()).toBe('Auto');
+      expect(get(permissions).disabled).toBe(false);
+    });
+  });
+
+  it('counts tokens for the agent that used them', async () => {
+    snapshot.runs = [
+      started({ agent: 'claude-desktop', tokens: 30, earlier: { codex: 400 } }),
+      started({ id: 'r2', tokens: 5 }),
+    ];
+    const { root } = await open();
+    expect([root.total('codex'), root.total('claude-desktop'), root.total('cursor')]).toEqual([
+      405, 30, 0,
+    ]);
+  });
+
+  it('passes the modes on to a new chat and leaves out what its model lost', async () => {
+    const start = vi.fn(async (_input: object) => ({ error: 'DENIED' }));
+    window.workspace!['run.start'] = start;
+    snapshot.drafts['launch'] = {
+      ...{ text: 'Explain the lexer', project: '', ticket: '', mode: 'manual', revision: 0 },
+      ...{ agent: 'codex', model: 'gpt-6-luna', effort: 'low', fast: true, ultra: true },
+    };
+    const { root, settled, text } = await open();
+    root.go('new');
+    await settled(() =>
+      expect(text(modelButton)).toBe('Model and effort: Luna 6 · Low · Ultra mode · Fast'),
+    );
+    await root.send();
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ fast: true, ultra: true }));
+    apps[0] = app('codex', 'Codex', { ...catalog, fastModels: [], ultraModels: undefined });
+    await root.scan();
+    await settled(() => expect(text(modelButton)).toBe('Model and effort: Luna 6 · Low'));
+    await root.send();
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ fast: false, ultra: false }));
+  });
+
+  describe('with subagents', () => {
+    const helper = (id: string, state: Subagent['state'] = 'working'): Subagent => ({
+      id,
+      title: 'Find the callers',
+      state,
+      started: '2026-01-01T00:00:00Z',
+    });
+    const wide = (matches: boolean) =>
+      vi.stubGlobal('matchMedia', () => ({
+        matches,
+        addEventListener() {},
+        removeEventListener() {},
+      }));
+
+    it('shows them beside the conversation until the person closes that place', async () => {
+      wide(true);
+      snapshot.runs = [started({ status: 'Running' })];
+      const { root, host, settled, click, text } = await open();
+      expect(host.querySelector('#details')).toBeNull();
+      const focused = document.activeElement;
+      subagents = [helper('a'), helper('b'), helper('c', 'finished')];
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], revision: 8 }] };
+      await root.poll();
+      await settled(() => expect(host.querySelector('#details #studio-subagents')).toBeTruthy());
+      expect(document.activeElement).toBe(focused);
+      expect(host.querySelector('#subagents-working')).toBeNull();
+      click('#details [aria-label="Close details"]');
+      expect(text('#subagents-working')).toBe('2 subagents working');
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], revision: 9 }] };
+      await root.poll();
+      await settled(() => expect(root.thread?.run.revision).toBe(9));
+      expect(host.querySelector('#details')).toBeNull();
+      click('#subagents-working');
+      expect(host.querySelector('#details #studio-subagents')).toBeTruthy();
+      expect(host.querySelector('#subagents-working')).toBeNull();
+    });
+
+    it('names those at work in the conversation of a narrow window', async () => {
+      wide(false);
+      subagents = [helper('a')];
+      snapshot.runs = [started({ status: 'Running' })];
+      const { root, host, settled, text } = await open();
+      await settled(() => expect(text('#subagents-working')).toBe('1 subagent working'));
+      expect(host.querySelector('#details')).toBeNull();
+      // Nothing is at work once the run has ended.
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], status: 'Stopped', revision: 9 }] };
+      await root.poll();
+      await settled(() => expect(host.querySelector('#subagents-working')).toBeNull());
+    });
+  });
+});

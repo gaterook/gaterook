@@ -4,11 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,8 +51,9 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models, _ := info.options("")
-	if info.Account.Email != "" || len(models) == 0 {
+	listed := App{ID: claudeID}
+	info.populateModels(&listed)
+	if info.Account.Email != "" || len(listed.Models) == 0 || listed.DefaultModel == "" || len(listed.UltraModels) == 0 {
 		t.Fatal("expected an isolated unsigned model catalog")
 	}
 	if err = p.bridge(ctx, endpoint); err != nil {
@@ -68,7 +75,184 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	if err = claudeProfile(profile); err != nil {
 		t.Fatal("CLI-generated profile is not reusable")
 	}
-	t.Logf("Signed Claude Code %s, %d model choices, managed MCP tools verified without signing in", info.Version, len(models))
+	t.Logf("Signed Claude Code %s, %d model choices, managed MCP tools verified without signing in", info.Version, len(listed.Models))
+}
+
+// claudeModelStub answers for the model. The first message of a conversation
+// says who asks, and a tool result in it that the work is done.
+func claudeModelStub(w http.ResponseWriter, r *http.Request, start fields) {
+	var ask struct {
+		Model    string
+		Messages []struct{ Content json.RawMessage }
+	}
+	if json.NewDecoder(r.Body).Decode(&ask) != nil || len(ask.Messages) == 0 {
+		w.WriteHeader(400)
+		return
+	}
+	first, _ := json.Marshal(ask.Messages[0])
+	all, _ := json.Marshal(ask.Messages)
+	reader := regexp.MustCompile(`READ-(\w+)`).FindStringSubmatch(string(first))
+	say := fields{"type": "text", "text": "All read."}
+	switch acted := strings.Contains(string(all), `"tool_use"`); {
+	case strings.Contains(string(first), "MAIN") && !acted:
+		say = start
+	case strings.Contains(string(first), "MAIN"):
+	case reader != nil && !acted:
+		say = fields{"type": "tool_use", "name": "mcp__gaterook__call_tool", "input": fields{"tool": reader[1]}}
+	case reader != nil:
+		say["text"] = "Answer of " + reader[1] + "."
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	send := func(kind string, v fields) {
+		v["type"] = kind
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, b)
+	}
+	send("message_start", fields{"message": fields{"id": "msg_" + rand.Text(), "type": "message", "role": "assistant", "model": ask.Model, "content": []any{}, "usage": fields{"input_tokens": 100, "output_tokens": 1}}})
+	reason, parts := "end_turn", []fields{say}
+	if many, ok := say["parts"].([]fields); ok {
+		parts = many
+	}
+	for i, part := range parts {
+		block, delta := fields{"type": "text", "text": ""}, fields{"type": "text_delta", "text": part["text"]}
+		if part["type"] == "tool_use" {
+			input, _ := json.Marshal(part["input"])
+			reason = "tool_use"
+			block = fields{"type": "tool_use", "id": "toolu_" + rand.Text(), "name": part["name"], "input": fields{}}
+			delta = fields{"type": "input_json_delta", "partial_json": string(input)}
+		}
+		send("content_block_start", fields{"index": i, "content_block": block})
+		send("content_block_delta", fields{"index": i, "delta": delta})
+		send("content_block_stop", fields{"index": i})
+	}
+	send("message_delta", fields{"delta": fields{"stop_reason": reason}, "usage": fields{"output_tokens": 20}})
+	send("message_stop", fields{})
+}
+
+// The signed CLI starts subagents under GateRook's own policy. A stub stands in
+// for the model, so this needs no account and nothing leaves the computer.
+func TestClaudeSubagentsUnderThePolicy(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	exe, err := claudeBinary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := func(name string) fields {
+		return fields{"type": "tool_use", "name": "Agent", "input": fields{"description": "Read " + name, "prompt": "READ-" + name, "subagent_type": "general-purpose"}}
+	}
+	run := func(t *testing.T, ultra bool, start fields, meanwhile func(stop func(string) error, log *report, asked, dropped chan string)) string {
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+		defer cancel()
+		var log report
+		asked, dropped := make(chan string, 10), make(chan string, 10)
+		req := log.request(func(ctx context.Context, _ string, raw json.RawMessage) (string, error) {
+			var call struct{ Tool string }
+			json.Unmarshal(raw, &call)
+			asked <- call.Tool
+			if call.Tool == "forever" {
+				<-ctx.Done()
+				dropped <- call.Tool
+				return "", ctx.Err()
+			}
+			return "rows", nil
+		})
+		req.Session, req.Prompt, req.Model, req.Ultra = "d09948e4-4709-4f83-8810-77aedb25fa18", "MAIN", "sonnet", ultra
+		b, _, err := openBridge(ctx, req, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/messages" {
+				claudeModelStub(w, r, start)
+				return
+			}
+			r.Host = b.address
+			b.ServeHTTP(w, r)
+		}))
+		defer front.Close()
+		port := front.Listener.Addr().(*net.TCPAddr).Port
+		cmd, err := claudeCommand(ctx, exe, temp(t), temp(t), front.URL+b.path, port, req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Env = append(cmd.Env, "ANTHROPIC_BASE_URL="+front.URL, "ANTHROPIC_API_KEY=for-the-stub")
+		p, err := startClaude(cmd, cancel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.close()
+		if _, err = p.initialize(); err != nil {
+			t.Fatal(err)
+		}
+		if err = p.bridge(ctx, front.URL+b.path); err != nil {
+			t.Fatal(err)
+		}
+		turn := make(chan error, 1)
+		go func() { turn <- p.turn(ctx, req, 0, log.emit) }()
+		meanwhile(req.stopper(p.stop), &log, asked, dropped)
+		if err = ends(t, turn); err != nil {
+			t.Fatal(err, log.summary(), log.main)
+		}
+		if len(log.main) == 0 || log.main[len(log.main)-1] != "All read." || log.usage.TotalTokens == 0 {
+			t.Fatal(log.main, log.usage)
+		}
+		return log.summary()
+	}
+	t.Run("stop one of two", func(t *testing.T) {
+		t.Parallel()
+		got := run(t, false, fields{"parts": []fields{agent("one"), agent("forever")}}, func(stop func(string) error, log *report, asked, dropped chan string) {
+			for range 2 {
+				<-asked
+			}
+			if err := stop(log.row(t, "Read forever", "working").ID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-dropped:
+			case <-time.After(5 * time.Second):
+				t.Error("the call of a stopped subagent goes on")
+			}
+		})
+		if got != `Read one: finished, 1 [used one] "Answer of one."`+"\n"+`Read forever: stopped, 0 [] ""` {
+			t.Fatal(got)
+		}
+	})
+	t.Run("workflow", func(t *testing.T) {
+		t.Parallel()
+		script := "export const meta = { name: 'two', description: 'Two readers', phases: [{ title: 'Read' }] }\nreturn await parallel(['one', 'two'].map((n) => () => agent('READ-' + n, { label: n, phase: 'Read' })))"
+		got := run(t, true, fields{"type": "tool_use", "name": "Workflow", "input": fields{"script": script}}, func(_ func(string) error, _ *report, asked, _ chan string) {
+			for range 2 {
+				<-asked
+			}
+		})
+		if !strings.Contains(got, ": finished, 2 [used ") || strings.Contains(got, "\n") {
+			t.Fatal(got)
+		}
+	})
+}
+
+// Claude Code continues a saved session with the model of its last turn unless
+// one is named. The effort returns to the model's own without a name.
+func TestClaudeNamesTheModelOfASavedSession(t *testing.T) {
+	for _, tc := range []struct {
+		req    Request
+		resume bool
+		want   string
+	}{
+		{Request{}, false, ""},
+		{Request{}, true, "--model default"},
+		{Request{Effort: "high"}, true, "--model default --effort high"},
+		{Request{Model: "sonnet"}, true, "--model sonnet"},
+		{Request{Model: "sonnet", Effort: "low"}, false, "--model sonnet --effort low"},
+		{Request{Fast: true}, true, `--model default --settings {"fastMode":true}`},
+		{Request{Model: "opus", Effort: "xhigh", Fast: true, Ultra: true}, false, `--model opus --effort xhigh --settings {"fastMode":true,"ultracode":true}`},
+	} {
+		if got := strings.Join(tc.req.claudeModel(tc.resume), " "); got != tc.want {
+			t.Errorf("%+v: %q", tc, got)
+		}
+	}
 }
 
 func TestClaudeIdentityAndProfile(t *testing.T) {
@@ -166,8 +350,22 @@ func TestClaudeOnlyManagedTools(t *testing.T) {
 	for _, test := range []struct {
 		name           string
 		current, allow bool
+		req            Request
 	}{
-		{"Bash", true, false}, {"mcp__another__list_connections", true, false}, {"mcp__gaterook__workspace_write", true, false}, {"mcp__gaterook__list_connections", false, false}, {"mcp__gaterook__list_connections", true, true},
+		{"Bash", true, false, Request{}},
+		{"mcp__another__list_connections", true, false, Request{}},
+		{"mcp__gaterook__workspace_write", true, false, Request{}},
+		{"mcp__gaterook__list_connections", false, false, Request{}},
+		{"mcp__gaterook__list_connections", true, true, Request{}},
+		{"mcp__gaterook__Agent", true, false, Request{Ultra: true}},
+		{"Agent", true, true, Request{}},
+		{"Task", true, true, Request{}},
+		{"Agent", false, false, Request{}},
+		{"Workflow", true, false, Request{}},
+		{"Workflow", true, true, Request{Ultra: true}},
+		{"Workflow", false, false, Request{Ultra: true}},
+		{"Agent", true, false, Request{Once: true, Ultra: true}},
+		{"Workflow", true, false, Request{Once: true, Ultra: true}},
 	} {
 		var input bytes.Buffer
 		p := &claudeStream{input: claudeWrite{&input}}
@@ -175,11 +373,12 @@ func TestClaudeOnlyManagedTools(t *testing.T) {
 		f.Request.Subtype = "can_use_tool"
 		f.Request.ToolName = test.name
 		f.Request.Input = json.RawMessage("{}")
-		if e := p.permission(Request{current: func() bool { return test.current }}, 0, f); e != nil {
+		test.req.current = func() bool { return test.current }
+		if e := p.permission(test.req, 0, f); e != nil {
 			t.Fatal(e)
 		}
 		if strings.Contains(input.String(), `"behavior":"allow"`) != test.allow {
-			t.Fatal("untrusted tool permission")
+			t.Fatal("untrusted tool permission", test.name, test.current, test.req.Ultra, test.req.Once)
 		}
 	}
 }
@@ -200,13 +399,13 @@ func TestClaudeRunnerIdentity(t *testing.T) {
 	if i.matches(claudeIdentity{Email: "user@example.org"}) {
 		t.Fatal("signed-out runner accepted")
 	}
-	models, levels := i.options("opus")
-	if len(models) != 1 || models[0] != "opus" || strings.Join(levels, ",") != "high,max" {
-		t.Fatal("invalid runner settings")
+	app := App{ID: claudeID}
+	i.populateModels(&app)
+	if !slices.Equal(app.Models, []string{"opus"}) || !app.Offers("opus", "high", false, false) || !app.Offers("opus", "max", false, false) || app.Offers("opus", "low", false, false) || app.Offers("opus", "other", false, false) {
+		t.Fatal("invalid runner settings", app)
 	}
-	_, defaults := i.options("")
-	if strings.Join(defaults, ",") != "low" {
-		t.Fatal("default effort mismatch")
+	if !app.Offers("", "low", false, false) || app.Offers("", "high", false, false) || app.Offers("sonnet", "", false, false) {
+		t.Fatal("default effort mismatch", app)
 	}
 }
 
@@ -234,12 +433,52 @@ func TestClaudeModelCatalog(t *testing.T) {
 	if strings.Join(app.Efforts, ",") != "low" || strings.Join(app.ModelEfforts["opus[1m]"], ",") != "high,max" {
 		t.Fatal("incorrect default or model efforts", app)
 	}
-	_, levels := info.options("opus[1m]")
-	if strings.Join(levels, ",") != "high,max" {
-		t.Fatal("runner and discovery disagree")
-	}
 	wire, err := json.Marshal(app)
 	if err != nil || strings.Contains(string(wire), "private detail") || strings.Contains(string(wire), "claude-opus-5") {
 		t.Fatal("additional provider data exported")
+	}
+}
+
+func TestClaudeModesOfAnAccount(t *testing.T) {
+	const models = `{"models":[
+		{"value":"default","resolvedModel":"claude-%s","supportedEffortLevels":["high"]},
+		{"value":"opus","resolvedModel":"claude-opus-5-6","supportsFastMode":true,"supportedEffortLevels":["high","xhigh"]},
+		{"value":"fable","resolvedModel":"claude-fable-5-2","supportedEffortLevels":["high","xhigh"]},
+		{"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["high"]},
+		{"value":"sonnet","hidden":true,"resolvedModel":"claude-sonnet-5-6","supportsFastMode":true,"supportedEffortLevels":["xhigh"]}
+	],"fast_mode_state":%q,"fast_mode_disabled_reason":%q}`
+	for _, tc := range []struct {
+		used, state, reason string
+		applied             *claudeApplied
+		usual               string
+		fast, ultra         []string
+	}{
+		{"opus-5-6", "on", "", &claudeApplied{Model: "claude-opus-5-6", UltracodeAvailable: true}, "opus", []string{"opus"}, []string{"opus", "fable"}},
+		{"opus-5-6", "cooldown", "", nil, "opus", []string{"opus"}, nil},
+		// The reason is about this session or its model only.
+		{"haiku-5-5", "off", "sdk_opt_in_required", &claudeApplied{Model: "claude-haiku-5-5"}, "haiku", []string{"opus"}, []string{"opus", "fable"}},
+		{"haiku-5-5", "off", "model_not_allowed", nil, "haiku", []string{"opus"}, nil},
+		// The model could, so the account may not.
+		{"fable-5-2", "off", "org_disabled", &claudeApplied{Model: "claude-fable-5-2"}, "fable", nil, nil},
+		{"unlisted-1", "", "", nil, "", nil, nil},
+		{"opus-5-6", "unknown", "", nil, "opus", nil, nil},
+	} {
+		var info claudeInfo
+		if err := json.Unmarshal(fmt.Appendf(nil, models, tc.used, tc.state, tc.reason), &info); err != nil {
+			t.Fatal(err)
+		}
+		info.applied = tc.applied
+		app := App{ID: claudeID}
+		info.populateModels(&app)
+		if app.DefaultModel != tc.usual || !slices.Equal(app.FastModels, tc.fast) || !slices.Equal(app.UltraModels, tc.ultra) {
+			t.Errorf("%+v: %q %q %q", tc, app.DefaultModel, app.FastModels, app.UltraModels)
+		}
+		// The default stands for the model behind it.
+		if app.Offers("", "", true, false) != slices.Contains(tc.fast, tc.usual) || app.Offers("", "", false, true) != slices.Contains(tc.ultra, tc.usual) {
+			t.Errorf("%+v: modes of the default", tc)
+		}
+		if app.Offers("haiku", "", true, false) || app.Offers("haiku", "", false, true) || app.Offers("sonnet", "", false, false) {
+			t.Errorf("%+v: offered what the account lacks", tc)
+		}
 	}
 }

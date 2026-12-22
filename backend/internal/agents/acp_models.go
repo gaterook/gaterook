@@ -91,7 +91,9 @@ func (s acpSettings) effort() (acpOption, []string) {
 
 func (s acpSettings) catalog(agent string) modelCatalog {
 	app := App{ID: agent}
+	current := s.Models.CurrentModelID
 	if opt := s.model(); opt.ID != "" {
+		current = opt.CurrentValue
 		for _, m := range opt.choices() {
 			app.addModel(m.Value, m.Name)
 		}
@@ -99,6 +101,9 @@ func (s acpSettings) catalog(agent string) modelCatalog {
 		for _, m := range s.Models.AvailableModels {
 			app.addModel(m.ModelID, m.Name)
 		}
+	}
+	if slices.Contains(app.Models, current) {
+		app.DefaultModel = current
 	}
 	_, app.Efforts = s.effort()
 	return app.modelCatalog
