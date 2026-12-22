@@ -3,7 +3,6 @@ package trackers
 import (
 	"encoding/json"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,187 +69,6 @@ type jiraFields struct {
 		StatusCategory struct{ Key string }
 	}
 	Priority, IssueType Option
-}
-
-type adf struct {
-	Type    string          `json:"type"`
-	Text    string          `json:"text,omitempty"`
-	Attrs   map[string]any  `json:"attrs,omitempty"`
-	Marks   json.RawMessage `json:"marks,omitempty"`
-	Content []adf           `json:"content,omitempty"`
-}
-
-// plain keeps the lists of a document, so its steps and acceptance criteria stay apart.
-func (a adf) plain() string {
-	var lines []string
-	for _, block := range a.Content {
-		lines = append(lines, block.rows()...)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// rows returns the lines that a block of a document shows. A picture or a rule has none.
-func (a adf) rows() []string {
-	text := a.lines(0)
-	if text == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-}
-
-func (a adf) lines(depth int) string {
-	if depth > 64 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(a.Text)
-	order := 1
-	if n, ok := a.Attrs["order"].(float64); ok && a.Type == "orderedList" {
-		order = int(n)
-	}
-	for i, child := range a.Content {
-		text := child.lines(depth + 1)
-		switch a.Type {
-		case "bulletList":
-			text = item("- ", text)
-		case "orderedList":
-			text = item(strconv.Itoa(order+i)+". ", text)
-		case "taskList":
-			if child.Type == "taskItem" {
-				box := "- [ ] "
-				if child.Attrs["state"] == "DONE" {
-					box = "- [x] "
-				}
-				text = item(box, text)
-			}
-		}
-		b.WriteString(text)
-	}
-	attr := func(key string) string { v, _ := a.Attrs[key].(string); return v }
-	switch a.Type {
-	case "mention", "emoji", "status":
-		b.WriteString(attr("text"))
-	case "inlineCard":
-		b.WriteString(attr("url"))
-	case "blockCard", "embedCard":
-		b.WriteString(attr("url") + "\n")
-	case "hardBreak", "heading", "paragraph", "codeBlock", "caption", "taskItem", "decisionItem":
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
-// item puts the marker of a list before the text and moves the lines below it to the right.
-func item(marker, text string) string {
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	return marker + strings.Join(lines, "\n"+strings.Repeat(" ", len(marker))) + "\n"
-}
-
-var listed = regexp.MustCompile(`^(- |([1-9][0-9]{0,8})\. )\S`)
-
-// document writes plain text for Jira. The lines of a list become a real one, which plain reads back.
-func document(text string) any { return adf{}.revise(text) }
-
-// revise writes new text over a document. Every block that the text still has stays as it is,
-// with the formatting, mentions and pictures that plain text cannot carry.
-func (a adf) revise(text string) any {
-	lines := strings.Split(text, "\n")
-	rows := make([][]string, len(a.Content))
-	for i, block := range a.Content {
-		rows[i] = block.rows()
-	}
-	doc := func(content []adf) any { return map[string]any{"type": "doc", "version": 1, "content": content} }
-	if len(rows)*len(lines) > 1<<22 {
-		return doc(blocks(lines, 0))
-	}
-	// best[i][j] is the most lines from j on that the blocks from i on can keep.
-	best := make([][]int32, len(rows)+1)
-	for i := range best {
-		best[i] = make([]int32, len(lines)+1)
-	}
-	keeps := func(i, j int) int32 {
-		if end := j + len(rows[i]); end <= len(lines) && slices.Equal(rows[i], lines[j:end]) {
-			return int32(len(rows[i])) + best[i+1][end]
-		}
-		return -1
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		for j := len(lines); j >= 0; j-- {
-			best[i][j] = max(best[i+1][j], keeps(i, j))
-			if j < len(lines) {
-				best[i][j] = max(best[i][j], best[i][j+1])
-			}
-		}
-	}
-	var out []adf
-	start, j := 0, 0 // lines[start:j] are new
-	keep := func(i int) {
-		if start < j {
-			out = append(out, blocks(lines[start:j], 0)...)
-		}
-		out = append(out, a.Content[i])
-		j += len(rows[i])
-		start = j
-	}
-	for i := 0; i < len(rows); {
-		switch {
-		case len(rows[i]) > 0 && keeps(i, j) == best[i][j]:
-			keep(i)
-			i++
-		case j < len(lines) && best[i][j+1] == best[i][j]:
-			j++
-		default:
-			// Text cannot show that a block without any is there, so its removal is never meant.
-			if len(rows[i]) == 0 {
-				keep(i)
-			}
-			i++
-		}
-	}
-	return doc(append(out, blocks(lines[start:], 0)...))
-}
-
-func paragraph(line string) adf {
-	p := adf{Type: "paragraph"}
-	if line != "" {
-		p.Content = []adf{{Type: "text", Text: line}}
-	}
-	return p
-}
-
-func blocks(lines []string, depth int) []adf {
-	var out []adf
-	next := 0 // the number that continues the ordered list above
-	for len(lines) > 0 {
-		line := lines[0]
-		lines = lines[1:]
-		match := listed.FindStringSubmatch(line)
-		if match == nil || depth > 8 {
-			out = append(out, paragraph(line))
-			continue
-		}
-		marker, list, order := match[1], adf{Type: "bulletList"}, 0
-		if match[2] != "" {
-			order, _ = strconv.Atoi(match[2])
-			list = adf{Type: "orderedList", Attrs: map[string]any{"order": order}}
-		}
-		indent := strings.Repeat(" ", len(marker))
-		var below []string
-		for len(lines) > 0 && strings.HasPrefix(lines[0], indent) {
-			below = append(below, lines[0][len(indent):])
-			lines = lines[1:]
-		}
-		if len(out) == 0 || out[len(out)-1].Type != list.Type || order != next {
-			out = append(out, list)
-		}
-		last := &out[len(out)-1]
-		content := append([]adf{paragraph(line[len(marker):])}, blocks(below, depth+1)...)
-		last.Content = append(last.Content, adf{Type: "listItem", Content: content})
-		if next = 0; order > 0 {
-			next = order + 1
-		}
-	}
-	return out
 }
 
 func (c *client) github(g githubIssue, summary bool) (Issue, error) {
@@ -485,33 +303,36 @@ func (c *client) path() string {
 	return "/repos/" + c.scope + "/issues/" + c.issueNumber
 }
 
-func (c *client) read(full bool) (Issue, error) {
-	var issue Issue
-	var err error
+// issue reads the ticket alone. Only the schema tells which field of a Jira site holds the sprint or the points.
+func (c *client) issue(schema bool) (Issue, error) {
 	if c.Provider == "github" {
 		var g githubIssue
-		if err = c.call("GET", c.path(), nil, &g); err != nil {
+		if err := c.call("GET", c.path(), nil, &g); err != nil {
 			return Issue{}, err
 		}
 		if g.ID.String() != c.issueID || g.Number.String() != c.issueNumber {
 			return Issue{}, denied
 		}
-		issue, err = c.github(g, false)
-	} else {
-		var j jiraIssue
-		path := c.path()
-		if full {
-			path += "?expand=names,schema"
-		}
-		if err = c.call("GET", path, nil, &j); err != nil {
-			return Issue{}, err
-		}
-		if j.ID != c.issueID || c.issueID != c.issueNumber {
-			return Issue{}, denied
-		}
-		issue, err = c.jira(j, false, "")
+		return c.github(g, false)
 	}
-	if err != nil || !full {
+	var j jiraIssue
+	path := c.path()
+	if schema {
+		path += "?expand=names,schema"
+	}
+	if err := c.call("GET", path, nil, &j); err != nil {
+		return Issue{}, err
+	}
+	if j.ID != c.issueID || c.issueID != c.issueNumber {
+		return Issue{}, denied
+	}
+	return c.jira(j, false, "")
+}
+
+// read also brings the comments and the statuses that the ticket can get.
+func (c *client) read() (Issue, error) {
+	issue, err := c.issue(true)
+	if err != nil {
 		return issue, err
 	}
 	if c.Provider == "jira" {
@@ -664,6 +485,15 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 	return invalid
 }
 
+// saved is how the tracker shows a text that was written over another one. An
+// empty cell of a table, for instance, stays in Jira.
+func (i Issue) saved(old adf, text string) string {
+	if i.Source == "jira" {
+		return old.revise(text).plain()
+	}
+	return text
+}
+
 // A provider can accept a request but ignore an unsupported field. A read-back
 // mismatch is uncertain; never retry an action merely because it timed out.
 func confirmed(method string, input change, before, after Issue) bool {
@@ -673,14 +503,20 @@ func confirmed(method string, input change, before, after Issue) bool {
 	switch method {
 	case "issue.edit":
 		return input.Title != nil && after.Title == strings.TrimSpace(*input.Title) &&
-			(input.Description == nil || after.Description == *input.Description) && input.holds(after.now.picked())
+			(input.Description == nil || after.Description == before.saved(before.text, *input.Description)) && input.holds(after.now.picked())
 	case "issue.transition":
 		return slices.ContainsFunc(before.Transitions, func(t Option) bool { return t.ID == input.Status && t.Name == after.Status })
 	case "comment.edit":
-		return slices.ContainsFunc(after.Comments, func(c Comment) bool { return c.ID == input.Comment && c.Own && c.Body == input.Body })
+		idx := slices.IndexFunc(before.Comments, func(c Comment) bool { return c.ID == input.Comment })
+		if idx < 0 {
+			return false
+		}
+		want := before.saved(before.Comments[idx].text, input.Body)
+		return slices.ContainsFunc(after.Comments, func(c Comment) bool { return c.ID == input.Comment && c.Own && c.Body == want })
 	case "comment.create":
+		want := before.saved(adf{}, input.Body)
 		return slices.ContainsFunc(after.Comments, func(c Comment) bool {
-			return c.Own && c.Body == input.Body && !slices.ContainsFunc(before.Comments, func(previous Comment) bool { return c.ID == previous.ID })
+			return c.Own && c.Body == want && !slices.ContainsFunc(before.Comments, func(previous Comment) bool { return c.ID == previous.ID })
 		})
 	}
 	return false

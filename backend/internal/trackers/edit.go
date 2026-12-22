@@ -224,7 +224,7 @@ func (c *client) current(id string, bindings []Binding) (Fields, error) {
 	if err := c.resolve(id, bindings); err != nil {
 		return Fields{}, err
 	}
-	issue, err := c.read(false)
+	issue, err := c.issue(true)
 	if err != nil {
 		return Fields{}, err
 	}

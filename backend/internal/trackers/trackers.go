@@ -185,7 +185,7 @@ func Read(ctx context.Context, bindings []Binding, id string) (Issue, error) {
 	if err := c.resolve(id, bindings); err != nil {
 		return Issue{}, err
 	}
-	return c.read(false)
+	return c.issue(false)
 }
 
 func decode(raw json.RawMessage, out any) error {
@@ -404,7 +404,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if err = c.resolve(ch.ID, bindings); err != nil {
 			return Result{}, err
 		}
-		issue, e := c.read(true)
+		issue, e := c.read()
 		if e != nil {
 			return Result{}, e
 		}
@@ -426,7 +426,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if err = c.change(method, ch, issue, fields.sprint); err != nil {
 			return Result{}, err
 		}
-		view, e := c.read(true)
+		view, e := c.read()
 		if e != nil || !confirmed(method, ch, issue, view) {
 			return Result{}, unknown
 		}

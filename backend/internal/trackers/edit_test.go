@@ -91,12 +91,13 @@ func TestEditKeepsUntouchedFormatting(t *testing.T) {
 	}
 	own := blocks(doc)
 	plain := func(text string) string { return blocks(saved(adf{}, text))[0] }
+	longer := strings.TrimSuffix(own[3], "]}") + "," + strings.TrimPrefix(plain("- Stays short"), `{"type":"bulletList","content":[`)
 	for _, tc := range []struct {
 		text string
 		want []string
 	}{
 		{"Read the report\nAcceptance criteria\n- Shows it", own},
-		{"Read the report\nAcceptance criteria\n- Shows it\n- Stays short", []string{own[0], own[1], own[2], own[3], plain("- Stays short")}},
+		{"Read the report\nAcceptance criteria\n- Shows it\n- Stays short", []string{own[0], own[1], own[2], longer}},
 		{"Read the report\nAcceptance criteria\n- Shows more", []string{own[0], own[1], own[2], plain("- Shows more")}},
 		{"Read it\nAcceptance criteria\n- Shows it", []string{plain("Read it"), own[1], own[2], own[3]}},
 		{"Acceptance criteria\n- Shows it\nRead the report", []string{own[1], own[2], own[3], plain("Read the report")}},
@@ -158,8 +159,12 @@ func (f *jiraSiteFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "GET /rest/api/3/project/APP", "GET /rest/api/3/project/12":
 		return ok(`{"id":"12","key":"APP","name":"Application","issueTypes":[{"id":"5","name":"Task"}],"components":[{"id":"21","name":"Web"}],"versions":[]}`)
 	case "GET /rest/api/3/issue/67":
-		return reply(map[string]any{"id": "67", "key": "APP-5", "fields": f.fields, "names": map[string]any{},
-			"schema": map[string]any{"customfield_42": map[string]string{"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}})
+		issue := map[string]any{"id": "67", "key": "APP-5", "fields": f.fields}
+		if r.URL.Query().Get("expand") == "names,schema" {
+			issue["names"] = map[string]any{}
+			issue["schema"] = map[string]any{"customfield_42": map[string]string{"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}
+		}
+		return reply(issue)
 	case "GET /rest/api/3/issue/67/transitions":
 		return ok("{}")
 	case "GET /rest/api/3/issue/67/comment":
@@ -314,6 +319,20 @@ func TestJiraEditKeepsLinks(t *testing.T) {
 	}
 	if data, _ := json.Marshal(site.comments[0]["body"]); string(data) != want {
 		t.Errorf("the comment became %s", data)
+	}
+	// A cell without its line stays in Jira, so the text that comes back has an empty line there.
+	var table any
+	if err := json.Unmarshal([]byte(`{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[
+		{"type":"tableCell","content":[`+link+`]},{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"done"}]}]}]}]}]}`), &table); err != nil {
+		t.Fatal(err)
+	}
+	site.fields["description"] = table
+	res, err := execute(t, site.RoundTrip, bindings, "issue.edit", args{"id": "j.12.67.67", "revision": "later 1", "title": "Refund once", "description": "Report"})
+	if err != nil {
+		t.Fatal("a saved text counts as lost", err)
+	}
+	if text := res.View.(Issue).Description; text != "Report\n" {
+		t.Errorf("the table became %q", text)
 	}
 }
 
