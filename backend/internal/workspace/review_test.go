@@ -85,6 +85,64 @@ func TestOneAnswerHasEveryRepositoryThatFits(t *testing.T) {
 	}
 }
 
+// A merge ends the work so far. The same conversation goes on from there.
+func TestAMergedRunGoesOn(t *testing.T) {
+	s := runWorkspace(t)
+	r, root, head := changedRun(t, s)
+	shown := func() git.Diff {
+		t.Helper()
+		v, err := s.review(t.Context(), "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)["diff"].(git.Diff)
+	}
+	act := func(method, target string) {
+		t.Helper()
+		if _, err := s.review(t.Context(), method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": shown().Digest, "target": target, "title": "Work"})); err != nil {
+			t.Fatal(method, target, err)
+		}
+	}
+	next := func() (checkout, grant) {
+		t.Helper()
+		change(t, s, func(st *state) {
+			r := st.find(r.ID)
+			if r.Status != "Merged" {
+				t.Fatal(r.Status)
+			}
+			if err := s.resume(t.Context(), st, r); err != nil {
+				t.Fatal(err)
+			}
+			r.Status = "In review"
+		})
+		r := stored(t, s, r.ID)
+		return r.Checkouts[0], r.Grants[0]
+	}
+	act("review.commit", "")
+	act("review.execute", "develop")
+	// The base branch still waits for all of it.
+	if c, g := next(); c.Merged || c.Into != "" || g.BaseSHA != head || !strings.Contains(shown().Patch, "done") {
+		t.Fatal(c, g)
+	}
+	act("review.execute", "main")
+	if c, g := next(); c.Merged || c.Into != "" || g.BaseSHA == head || g.Merged != "" || shown().Patch != "" {
+		t.Fatal(c, g)
+	}
+	if err := os.WriteFile(filepath.Join(r.directories()[0], "more"), []byte("later"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if patch := shown().Patch; !strings.Contains(patch, "later") || strings.Contains(patch, "done") {
+		t.Fatal(patch)
+	}
+	act("review.commit", "")
+	act("review.execute", "main")
+	for _, name := range []string{"work", "more"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestNothingWaitsForTheChangesOfARun(t *testing.T) {
 	s := runWorkspace(t)
 	r, _, _ := changedRun(t, s)

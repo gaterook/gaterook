@@ -32,7 +32,11 @@ type checkout struct {
 	// The number of the pull request that this run opened. GitHub holds its state.
 	Pull int `json:"pull,omitempty"`
 }
-type grant struct{ Folder, Directory, Root, BaseSHA, Identity string }
+type grant struct {
+	Folder, Directory, Root, BaseSHA, Identity string
+	// The commit that the last merge brought to another branch.
+	Merged string
+}
 type selection struct {
 	ID, Base, Head string
 	Direct         bool
@@ -290,7 +294,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			st.Assignments[r.Ticket] = r.Project
 		}
 	} else {
-		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] || r.Status == "Merged" {
+		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] {
 			return nil, stale
 		}
 		r.Binding = binding
@@ -364,7 +368,7 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 	}
 	current := func(st *state) (*run, error) {
 		r := st.find(p.ID)
-		if r == nil || r.Revision != p.Revision || r.Status == "Merged" {
+		if r == nil || r.Revision != p.Revision {
 			return nil, stale
 		}
 		if s.turns[r.ID] != nil || s.publishing[r.ID] {
@@ -602,7 +606,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 // baseline revisions live in the encrypted record, never in the run summary.
 func (r *run) normalize() {
 	if len(r.Grants) == 0 && len(r.Checkouts) == 0 && r.Directory != "" {
-		r.Grants = []grant{{r.Folder, r.Directory, r.Root, r.BaseSHA, ""}}
+		r.Grants = []grant{{Folder: r.Folder, Directory: r.Directory, Root: r.Root, BaseSHA: r.BaseSHA}}
 		r.Checkouts = []checkout{{ID: r.Folder, Name: r.Repository, Branch: r.Branch, Base: r.Base}}
 	}
 }
@@ -721,7 +725,7 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 			}
 		}
 		r.Checkouts = append(r.Checkouts, checkout{ID: c.ID, Name: f.Name, Base: c.Base, Branch: branch, Direct: c.Direct})
-		r.Grants = append(r.Grants, grant{c.ID, dir, f.Path, c.Head, key})
+		r.Grants = append(r.Grants, grant{Folder: c.ID, Directory: dir, Root: f.Path, BaseSHA: c.Head, Identity: key})
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
@@ -752,14 +756,22 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 		return denied
 	}
 	for i, c := range r.Checkouts {
-		g := r.Grants[i]
-		if c.Merged || g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
+		g := &r.Grants[i]
+		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
 		repo, e := git.Inspect(ctx, g.Directory)
 		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return stale
 		}
+		if !c.Merged {
+			continue
+		}
+		// The base branch has the work so far, so the next review shows what follows.
+		if c.Into == c.Base && g.Merged != "" {
+			g.BaseSHA = g.Merged
+		}
+		r.Checkouts[i].Merged, r.Checkouts[i].Into, g.Merged = false, "", ""
 	}
 	return nil
 }

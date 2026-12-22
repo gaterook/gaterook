@@ -234,6 +234,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 			if e == nil {
 				r.Checkouts[set.selected].Merged = true
 				r.Checkouts[set.selected].Into = p.Target
+				r.Grants[set.selected].Merged = row.Head
 				set.rows[set.selected].Merged = true
 				if !slices.ContainsFunc(set.rows, func(v reviewed) bool { return v.Changed && !v.Merged }) {
 					r.Status = "Merged"

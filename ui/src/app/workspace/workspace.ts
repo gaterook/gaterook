@@ -808,7 +808,7 @@ export class Workspace {
   }
   /** A run takes new settings between its turns. */
   get configurable() {
-    return !!this.run && !this.active(this.run) && this.run.status !== 'Merged' && !!this.app;
+    return !!this.run && !this.active(this.run) && !!this.app;
   }
   private configureRun(settings: { mode: string } | { model: string; effort: string }) {
     const run = this.run;

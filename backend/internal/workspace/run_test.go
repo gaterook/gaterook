@@ -780,7 +780,6 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		`{"id":"run","revision":3,"agent":"cursor","mode":"auto"}`,
 		`{"id":"run","revision":2,"mode":"auto"}`,
 		`{"id":"missing","revision":3,"mode":"auto"}`,
-		`{"id":"merged","revision":1,"mode":"auto"}`,
 		`{"id":"foreign","revision":1,"mode":"auto"}`,
 		`{"id":"offline","revision":1,"mode":"auto"}`,
 		`{"id":"run","revision":3,"model":"three","effort":""}`,
@@ -789,6 +788,9 @@ func TestRunSettingsNeedAnIdleRunAndItsAccount(t *testing.T) {
 		if _, err := set(input); err == nil {
 			t.Fatal("accepted", input)
 		}
+	}
+	if _, err := set(`{"id":"merged","revision":1,"mode":"auto"}`); err != nil {
+		t.Fatal("the next message of a merged run cannot change", err)
 	}
 	s.turns["run"] = &turn{}
 	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, busy) {
