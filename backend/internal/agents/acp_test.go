@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,11 +84,11 @@ func TestIsolatedACP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			work, err := p.scratch(dir)
+			work, remove, err := p.scratch(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer os.RemoveAll(work)
+			defer remove()
 			s, err := p.start(ctx, exe, dir, work, port)
 			if err != nil {
 				t.Fatal(err)
@@ -95,6 +96,11 @@ func TestIsolatedACP(t *testing.T) {
 			defer s.close()
 			if _, err := s.open(ctx, work, bridge.endpoint(), ""); !errors.Is(err, acpLogin) {
 				t.Fatal("session must require a verified account", err)
+			}
+			if id == "cursor" {
+				if marks, _ := filepath.Glob(filepath.Join(dir, ".cursor/projects/*/.workspace-trusted")); len(marks) != 1 || !strings.Contains(marks[0], filepath.Base(work)) {
+					t.Fatal("the folder it starts in is not trusted", marks)
+				}
 			}
 			t.Logf("%s %s: verified application and executable, ACP v1 with HTTP MCP, signed-out profile correctly refused session/new", p.runner, p.version)
 
