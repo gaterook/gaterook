@@ -156,6 +156,6 @@
     @if(review()){<div class="studio-ticket-extra"><button type="button" class="gw-btn gw-btn--ghost" id="signin-back" [disabled]="busy()" (click)="setReview(false)"><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>Back</button></div>}
     @else if(error() && profile()){<button type="button" class="gw-btn gw-btn--ghost" [disabled]="busy()" (click)="act('sites')">Retry</button>}
     <button type="button" class="gw-btn" id="signin-cancel" [disabled]="busy()" (click)="dialog().close()">Cancel</button>
-    <button type="button" class="gw-btn gw-btn--primary" [disabled]="busy() || !eligible().length" (click)="review()?act('import'):setReview(true)">{{review()?'Import':'Review'}} {{count()}}</button>
+    <button type="button" class="gw-btn gw-btn--primary" [attr.data-import-profile]="review()?profile():null" [disabled]="busy() || !eligible().length" (click)="proceed($event)">{{review()?'Import':'Review'}} {{count()}}</button>
   </footer>
 </dialog>

@@ -217,8 +217,8 @@ export interface PlanStep {
 }
 /** Something an agent did with a tool that GateRook runs for it. */
 export interface Step {
-  kind: 'read' | 'changed' | 'listed' | 'used';
-  /** A path in the project, or the name of a tool. */
+  kind: 'read' | 'changed' | 'listed' | 'used' | 'ran';
+  /** A path in the project, the name of a tool, or a command. */
   name: string;
 }
 export interface Message {

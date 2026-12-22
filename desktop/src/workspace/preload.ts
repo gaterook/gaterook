@@ -80,7 +80,7 @@ const browserActions = new Set([
   'siteAllow',
   'siteRevoke',
 ]);
-const clicked = new Set(['excludeSite', 'siteAllow']);
+const clicked = new Set(['profiles', 'import', 'excludeSite', 'siteAllow']);
 contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: unknown) =>
   browserActions.has(action) && (!clicked.has(action) || clicks.take('browser.' + action, payload))
     ? ipcRenderer.invoke('workspace:browser', action, payload)

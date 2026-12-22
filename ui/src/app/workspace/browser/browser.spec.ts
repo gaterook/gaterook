@@ -510,7 +510,7 @@ describe('Workspace browser', () => {
         import: { sites: 2, cookies: 2, storage: 4, storageError: null, unreadable: 0 },
         shareState: null,
       };
-      // The person closes the question that the desktop asks before this step.
+      // The person closes the question that the desktop asks before it excludes a domain.
       let refused = '';
       const desktop = vi.fn(async (name: string) =>
         name === refused
@@ -536,14 +536,19 @@ describe('Workspace browser', () => {
       const notice = () => f.nativeElement.querySelector('.studio-web-notice');
       const dialog = () => shell.querySelector(':scope > dialog[open]');
       await pane.action('show', { x: 1, y: 60, width: 300, height: 300 });
-      refused = 'profiles';
-      f.nativeElement.querySelector('.studio-web-bottom [data-web="import"]').click();
-      await idle();
-      expect(desktop).toHaveBeenLastCalledWith('profiles', {});
-      expect([notice(), dialog()]).toEqual([null, null]);
-      refused = '';
+      // The desktop accepts the request only while the click on a marked button lasts.
+      const start = (button: HTMLButtonElement) => {
+        expect(button.dataset['web']).toBe('import');
+        desktop.mockClear();
+        button.click();
+        expect(desktop).toHaveBeenCalledWith('profiles', {});
+      };
+      start(f.nativeElement.querySelector('.studio-web-bottom [data-web="import"]'));
+      await settled(() => expect(dialog()?.textContent).toContain('Browser profile'));
+      pane.importer().dialog().close();
+      await settled(() => expect(dialog()).toBeNull());
       pane.showOptions();
-      dialog().querySelector('.gw-toolbar button').click();
+      start(dialog().querySelector('.gw-toolbar .gw-btn:has([lucideIcon="cookie"])'));
       await settled(() => expect(dialog()?.textContent).toContain('Browser profile'));
       expect(pane.options().element.open).toBe(false);
       const select = dialog().querySelector('select');
@@ -551,19 +556,24 @@ describe('Workspace browser', () => {
       select.dispatchEvent(new Event('change'));
       await settled(() => expect(dialog().querySelectorAll('#signin-sites li')).toHaveLength(3));
       expect(dialog().querySelector('#signin-sites li').textContent).toMatch(/second\.example\s*Current site/);
-      const press = async () => {
-        dialog().querySelector('.gw-btn--primary').click();
-        await idle();
-      };
-      await press();
-      refused = 'import';
-      await press();
+      refused = 'exclude';
+      await pane.importer().act('exclude', { domain: 'bank.example' });
+      f.detectChanges();
       expect(dialog().querySelector('[role="alert"]')).toBeNull();
       refused = '';
-      await pane.importer().act('sites');
+      const primary = () => dialog().querySelector('.gw-btn--primary') as HTMLButtonElement;
+      expect(primary().dataset['importProfile']).toBeUndefined();
+      desktop.mockClear();
+      primary().click();
       f.detectChanges();
-      await press();
-      await press();
+      expect(primary().dataset['importProfile']).toBe('example');
+      // The second click of a double click on Review lands on Import.
+      primary().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      expect(desktop).not.toHaveBeenCalled();
+      // The desktop accepts the import only while the click lasts.
+      primary().click();
+      expect(desktop).toHaveBeenLastCalledWith('import', { profile: 'example' });
+      await idle();
       expect(dialog()).toBeNull();
       const toasts = () =>
         TestBed.inject(Toasts)

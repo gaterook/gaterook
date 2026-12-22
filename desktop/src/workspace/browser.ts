@@ -789,10 +789,8 @@ export function installBrowser(
       );
       await computer.settings('review');
     } else if (action === 'profiles') {
-      await confirm(
-        'Find browser profiles?',
-        'Show the names of local Chrome, Edge, Brave, Chromium and Firefox profiles. Review sites separately before importing.',
-      );
+      // Preload binds this to a trusted click on Import cookies. That click opens the profiles for a few minutes.
+      required(win.isFocused());
       authorizedUntil = Date.now() + 300000;
       reviewed = undefined;
     } else if (action === 'files') {
@@ -808,7 +806,8 @@ export function installBrowser(
       const label = selected.browser + ' · ' + selected.profile;
       const read = async () => (await vault.action('sites', profile)) as ProfileSite[];
       if (action === 'sites') {
-        await confirm('Review sites in ' + label + '?', 'Read only the site list and counts for this profile.');
+        // Only site names and counts. Nothing is copied before the person chooses Import under that list.
+        required(win.isFocused());
         const rows = await read();
         reviewed = { profile: selected.id, label, rows };
         return rows;
@@ -816,19 +815,9 @@ export function installBrowser(
       if (!plan || !activeReview(plan, profile, status, authorizedUntil)) throw new Error('STALE');
       const selectedSites = plan.rows.filter((r) => !r.excluded);
       required(selectedSites.length > 0 && selectedSites.length <= 5000);
-      await confirm(
-        'Import sign-ins from ' + label + '?',
-        'Replace or add ' +
-          selectedSites.length +
-          ' reviewed sites in all task browsers. Matching pages may reload. Only GateRook copies change.\n\n' +
-          selectedSites.map((s) => s.site).join(', '),
-      );
-      const fresh = await vault.state();
-      if (
-        !activeReview(plan, profile, fresh, authorizedUntil) ||
-        JSON.stringify(plan.rows) !== JSON.stringify(await read()) ||
-        authorizedUntil <= Date.now()
-      )
+      // Preload binds this to a trusted click on Import for this profile, under the list that the person reviewed.
+      required(win.isFocused());
+      if (JSON.stringify(plan.rows) !== JSON.stringify(await read()) || authorizedUntil <= Date.now())
         throw new Error('STALE');
       return vault.action('import', { profile, sites: selectedSites.map((r) => r.site) });
     } else if (action === 'remove' || action === 'exclude' || action === 'excludeSite' || action === 'include') {

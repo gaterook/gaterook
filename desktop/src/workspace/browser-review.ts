@@ -24,7 +24,7 @@ export function canExcludeDomain(domain: string) {
   return domain === 'localhost' || /[.[]/.test(domain);
 }
 
-// Keep the reviewed counts. Import still compares them with a fresh read after confirmation.
+// Keep the reviewed counts. Import still compares them with a fresh read before it copies.
 export function applySiteRules(rows: ProfileSite[], state: BrowserSignIns): ProfileSite[] {
   const imported = new Set(state.sites.map((s) => s.site));
   return rows.map((row) => ({

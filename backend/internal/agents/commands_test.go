@@ -1,0 +1,184 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func commandArgs(root int, command string) json.RawMessage {
+	b, _ := json.Marshal(fields{"root": root, "command": command})
+	return b
+}
+
+func TestCommandsNeedBypassAtTheMomentOfTheCall(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	dir, on, current := temp(t), false, true
+	var steps []Step
+	req := Request{Directories: []string{dir}, Private: []string{temp(t)}, Commands: func() bool { return on },
+		current: func() bool { return current }, did: func(s Step) { steps = append(steps, s) }}
+	call := func(args json.RawMessage) (string, error) {
+		result, err := invokeTool(t.Context(), req, nil, CommandTool, args)
+		return result.Text, err
+	}
+	refuse := func(name string, args json.RawMessage) {
+		t.Helper()
+		if text, err := call(args); err == nil {
+			t.Fatal(name, text)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "made")); !os.IsNotExist(err) {
+			t.Fatal(name, "ran")
+		}
+	}
+	refuse("without Bypass", commandArgs(0, "touch made"))
+	on, current = true, false
+	refuse("for another account", commandArgs(0, "touch made"))
+	current = true
+	refuse("in another root", commandArgs(1, "touch made"))
+	refuse("without a root", json.RawMessage(`{"command":"touch made"}`))
+	refuse("empty", commandArgs(0, " "))
+	refuse("too long", commandArgs(0, "touch made #"+strings.Repeat("x", maxCommand)))
+	refuse("with an unknown field", json.RawMessage(`{"root":0,"command":"touch made","cwd":"/"}`))
+	private := req.Private
+	req.Private = nil
+	refuse("without the list of private folders", commandArgs(0, "touch made"))
+	req.Private = private
+	allowed := req.Commands
+	req.Commands = nil
+	refuse("where nobody decides", commandArgs(0, "touch made"))
+	req.Commands = allowed
+	if len(steps) != 0 {
+		t.Fatal(steps)
+	}
+	text, err := call(commandArgs(0, "touch made\npwd; echo problem >&2; exit 3"))
+	if err != nil || !strings.HasPrefix(text, "Exit code 3.") || !strings.Contains(text, dir+"\nproblem\n") {
+		t.Fatal(text, err)
+	}
+	if want := []Step{{"ran", "touch made pwd; echo problem >&2; exit 3", 0}}; !slices.Equal(steps, want) {
+		t.Fatal(steps)
+	}
+}
+
+func TestCommandsAreOfferedOnlyWithAFolder(t *testing.T) {
+	has := func(req Request, folders int) bool {
+		return slices.ContainsFunc(req.offered(folders), func(f fields) bool { return f["name"] == CommandTool })
+	}
+	req := Request{Commands: func() bool { return false }}
+	if !has(req, 1) || has(req, 0) || has(Request{}, 1) || has(Request{Commands: req.Commands, Once: true}, 1) {
+		t.Fatal("wrong offer")
+	}
+}
+
+func TestCommandsStayOutOfPrivateData(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	private := temp(t)
+	mine, other := filepath.Join(private, "checkouts", "mine"), filepath.Join(private, "checkouts", "other")
+	for _, dir := range []string{mine, other} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "key"), []byte("content of "+filepath.Base(dir)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The path of a socket is short on macOS.
+	short, err := os.MkdirTemp("/private/tmp", "gr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(short)
+	control, err := net.Listen("unix", filepath.Join(short, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	scratch, err := os.MkdirTemp("/private/tmp", "gaterook-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(scratch)
+	if err := os.WriteFile(filepath.Join(scratch, "token"), []byte("content of scratch"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(temp(t), "later")
+	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Commands: func() bool { return true }}
+	run := func(command string) string {
+		t.Helper()
+		text, err := runCommand(t.Context(), req, commandArgs(0, command))
+		if err != nil {
+			t.Fatal(command, err)
+		}
+		return text
+	}
+	if text := run("cat key && echo more >> key && cat key"); !strings.HasPrefix(text, "Exit code 0.") || !strings.Contains(text, "content of minemore") {
+		t.Fatal(text)
+	}
+	for _, command := range []string{
+		"cat ../other/key", "ls ../..", "cat " + scratch + "/token", "echo x > ../other/new", "ln ../other/key link && cat link",
+		"ln -s ../other/key soft; cat soft", "mv " + private + " " + private + "-moved", "mkdir " + missing,
+		"nc -w 1 -U " + short + "/s </dev/null",
+	} {
+		if text := run(command); strings.HasPrefix(text, "Exit code 0.") || strings.Contains(text, "content of") {
+			t.Fatal(command, text)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(other, "new")); !os.IsNotExist(err) {
+		t.Fatal("wrote into another run")
+	}
+}
+
+func TestCommandsEndWithWhatTheyStarted(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	dir := temp(t)
+	req := Request{Directories: []string{dir}, Private: []string{temp(t)}, Commands: func() bool { return true }}
+	late := func(name string) string { return fmt.Sprintf("(sleep 2; touch %s) &", name) }
+	if text, err := runCommand(t.Context(), req, commandArgs(0, late("left")+" echo done")); err != nil || !strings.Contains(text, "Exit code 0.") || !strings.Contains(text, "done") {
+		t.Fatal(text, err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	time.AfterFunc(300*time.Millisecond, stop)
+	if text, err := runCommand(ctx, req, commandArgs(0, late("stopped")+" sleep 30")); err != nil || !strings.HasPrefix(text, "The command was stopped. ") {
+		t.Fatal(text, err)
+	}
+	limit := commandTime
+	commandTime = 300 * time.Millisecond
+	defer func() { commandTime = limit }()
+	if text, err := runCommand(t.Context(), req, commandArgs(0, late("limited")+" sleep 30")); err != nil || !strings.Contains(text, "time limit") {
+		t.Fatal(text, err)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if names, _ := os.ReadDir(dir); len(names) != 0 {
+		t.Fatal("work went on", names)
+	}
+}
+
+func TestCommandOutputAndNameAreLimited(t *testing.T) {
+	var out tail
+	for range 10 {
+		out.Write([]byte(strings.Repeat("a", maxOutput/2)))
+	}
+	out.Write([]byte("the end"))
+	if text := out.text(); len(text) != maxOutput || !out.cut || !strings.HasSuffix(text, "the end") {
+		t.Fatal(len(text), out.cut)
+	}
+	if name := commandName("npm\ttest \u202e\x1b\n --  all "); name != "npm test -- all" {
+		t.Fatalf("%q", name)
+	}
+	if name := []rune(commandName(strings.Repeat("я", 300))); len(name) != 200 {
+		t.Fatal(len(name))
+	}
+}

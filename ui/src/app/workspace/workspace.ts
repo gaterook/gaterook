@@ -144,6 +144,7 @@ const SEARCH = 'Search workspace';
 const permissions = [
   ['manual', 'Manual'],
   ['auto', 'Auto'],
+  ['bypass', 'Bypass'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
 const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));

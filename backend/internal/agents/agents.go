@@ -129,11 +129,12 @@ func (ev Event) Sensible() bool {
 }
 
 // Step names one thing that an agent did with a tool GateRook runs for it. It
-// never carries what the tool was given or what it returned.
+// never carries what the tool returned. Of what the tool was given it carries
+// only the start of a command, so that the developer sees what ran.
 type Step struct {
-	// Kind is read, changed, listed or used.
+	// Kind is read, changed, listed, used or ran.
 	Kind string `json:"kind"`
-	// Name is a path inside the granted folder, or the name of a service tool.
+	// Name is a path inside the granted folder, the name of a service tool, or a command.
 	Name string `json:"name"`
 	// Root is the position of that folder among the granted ones.
 	Root int `json:"-"`
@@ -192,7 +193,11 @@ type Request struct {
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
 	// Confirm admits every text edit before it is made. Without it none is.
-	Confirm  func(context.Context, Edit) bool
+	Confirm func(context.Context, Edit) bool
+	// Commands tells whether the developer lets the agent run commands at this
+	// moment. Private lists the folders that no command may touch.
+	Commands func() bool
+	Private  []string
 	Services Services
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool
@@ -206,7 +211,7 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil)
+	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil)
 }
 
 var (
