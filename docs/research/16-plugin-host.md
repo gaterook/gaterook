@@ -1,6 +1,6 @@
 # 16 · Plugin host: Java plugins outside the native core
 
-Research date: **2026-10-23**. This design supersedes the in-core PF4J proposal in [report 11](11-extensibility.md) and complements the [native-core decision](15-graalvm-native.md). It records selected contracts and historical prototype evidence; current source and the [architecture](../ARCHITECTURE.md) determine actual behavior.
+Research date: **2026-10-23**. This design supersedes the in-core PF4J proposal in [report 11](11-extensibility.md) and complements the [native-core decision](15-graalvm-native.md). It records selected contracts and historical prototype evidence; current source and the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) determine actual behavior.
 
 ## 1. Decision
 

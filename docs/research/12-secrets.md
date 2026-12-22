@@ -1,6 +1,6 @@
 # 12 · Secrets: envelope encryption, external stores, and masking
 
-Research date: **2026-10-23**. Scope: a single-user desktop gateway with a local SQLite database. The experiments described here are historical evidence, not a new migration verification run. See the [architecture](../ARCHITECTURE.md), [cloud credentials](09-cloud.md), [SQL connections](04-sql.md), and [SSH](06-ssh.md).
+Research date: **2026-10-23**. Scope: a single-user desktop gateway with a local SQLite database. The experiments described here are historical evidence, not a new migration verification run. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [cloud credentials](09-cloud.md), [SQL connections](04-sql.md), and [SSH](06-ssh.md).
 
 ## 1. Security boundary and selected design
 
@@ -68,7 +68,7 @@ Vault mount preflight uses `sys/internal/ui/mounts/<path>` to identify nested mo
 
 GCP credentials come from the shared cloud service, preferably ADC impersonation with short-lived tokens. Global and regional `versions:access` endpoints differ. Verify `dataCrc32c` when supplied. AWS uses AssumeRole, ExternalId, and a session policy permitting GetSecretValue only for the configured reference ARNs, plus KMS decrypt when a customer-managed key requires it. Cross-account references require complete ARNs.
 
-Azure Key Vault stores sign in as a service principal (a client secret or a certificate assertion) through the shared cloud credentials and request the Key Vault audience of the store's cloud. A reference names its vault, never a host: the token goes only to `<vault>.vault.azure.net` or the sovereign cloud's suffix, and one store reads one vault, so a reference to another vault waits for a store of its own. Get on secrets (**Key Vault Secrets User**) is all a read needs; a denied list of names is fine. Disabled secrets, firewall refusals and missing RBAC assignments come back as distinct errors. The [Azure guide](../azure.md#key-vault-as-an-external-secret-store) describes the setup.
+Azure Key Vault stores sign in as a service principal (a client secret or a certificate assertion) through the shared cloud credentials and request the Key Vault audience of the store's cloud. A reference names its vault, never a host: the token goes only to `<vault>.vault.azure.net` or the sovereign cloud's suffix, and one store reads one vault, so a reference to another vault waits for a store of its own. Get on secrets (**Key Vault Secrets User**) is all a read needs; a denied list of names is fine. Disabled secrets, firewall refusals and missing RBAC assignments come back as distinct errors. The [Azure guide](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/azure.md#key-vault-as-an-external-secret-store) describes the setup.
 
 Cache external values briefly with zeroing on eviction: up to 60 seconds by default in the proposal, no more than 15 seconds in production. Warn on mutable `latest`/`AWSCURRENT` references in production. Local secrets remain permitted; a reference does not automatically make a configuration safer.
 

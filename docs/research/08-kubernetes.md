@@ -1,6 +1,6 @@
 # 08 · Kubernetes connector
 
-> Research snapshot: 2026-10-23. Recorded tests used Java 25, Maven 3.9.11, Spring Boot 4.1.2, Fabric8 8.0.0 with the JDK HTTP client, kube-apiserver 1.37.0 plus etcd, kubectl 1.37.0, and Fabric8's mock server. The API-server fixture had no controllers or kubelet. **UNVERIFIED** distinguishes behavior not demonstrated by those tests. See the [architecture](../ARCHITECTURE.md), [SSH trust-boundary research](06-ssh.md), and [MCP approval contract](01-mcp-protocol.md).
+> Research snapshot: 2026-10-23. Recorded tests used Java 25, Maven 3.9.11, Spring Boot 4.1.2, Fabric8 8.0.0 with the JDK HTTP client, kube-apiserver 1.37.0 plus etcd, kubectl 1.37.0, and Fabric8's mock server. The API-server fixture had no controllers or kubelet. **UNVERIFIED** distinguishes behavior not demonstrated by those tests. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md), [SSH trust-boundary research](06-ssh.md), and [MCP approval contract](01-mcp-protocol.md).
 
 ## 1. Decision and alternatives
 

@@ -1,9 +1,9 @@
 # 01 · MCP protocol, runtime, and approvals
 
-> Research snapshot: 2026-10-23. Scope: one desktop user, a local core on `127.0.0.1:7465`, and SQLite. The findings below preserve the original specification, package, and source review; migration into this repository is not a new compatibility test. **UNVERIFIED** marks behavior that the research did not establish. See the [architecture](../ARCHITECTURE.md) for the application contract.
+> Research snapshot: 2026-10-23. Scope: one desktop user, a local core on `127.0.0.1:7465`, and SQLite. The findings below preserve the original specification, package, and source review; migration into this repository is not a new compatibility test. **UNVERIFIED** marks behavior that the research did not establish. See the [architecture](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md) for the application contract.
 
 The current application contract extends this snapshot's POST-only transport with authenticated GET SSE streams
-and `notifications/tools/list_changed` for legacy clients. See [call flow](../ARCHITECTURE.md#5-call-flow) for
+and `notifications/tools/list_changed` for legacy clients. See [call flow](https://github.com/gaterook/gaterook/blob/v2.1.1/docs/ARCHITECTURE.md#5-call-flow) for
 catalog invalidation, stream lifetime, and reconnect behavior; the original transport alternatives below remain
 historical research.
 
