@@ -497,6 +497,14 @@ describe('A started chat', () => {
       await settled(() => expect(text(permissions)).toBe('Auto'));
       expect(checked()).toBe('Auto');
       expect(get(permissions).disabled).toBe(false);
+      click(permissions);
+      click('#pick-mode [data-value="bypass"]');
+      await vi.waitFor(() =>
+        expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1', mode: 'bypass' })),
+      );
+      answer({ value: apply({ mode: 'bypass' }) });
+      await settled(() => expect(text(permissions)).toBe('Bypass'));
+      expect(checked()).toBe('Bypass');
     });
   });
 

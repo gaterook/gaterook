@@ -55,8 +55,18 @@ async function ask(confirm: Confirm, message: string, detail: string[], action: 
 
 const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
 
+/** What an agent may do without a review: nothing, edit text, or also run commands. */
+export const modes: readonly unknown[] = ['manual', 'auto', 'bypass'];
+
+/** What Bypass opens, for the native question. */
+export const bypassDetail = [
+  'The agent can edit text and run shell commands without asking again.',
+  'Commands run with your user rights, also outside the working folder and on the network. They can change or delete your files and read keys and sign-ins of other tools.',
+  'The private data of GateRook and GRAI stays closed to them. Services still follow their approvals in GRAI.',
+];
+
 /**
- * Checks a change of a run's settings. Automatic edits need the same consent as at the start
+ * Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start
  * of a run. The core reads JSON keys in any case, so only the exact names get through.
  */
 export async function confirmSettings(
@@ -69,21 +79,22 @@ export async function confirmSettings(
   if (
     !run ||
     !Object.keys(input).every((key) => settings.includes(key)) ||
-    (mode !== undefined && mode !== 'auto' && mode !== 'manual')
+    (mode !== undefined && !modes.includes(mode))
   )
     throw new Error('INVALID_INPUT');
-  if (mode !== 'auto') return;
+  if (mode === undefined || mode === 'manual') return;
+  const bypass = mode === 'bypass';
   await ask(
     confirm,
-    'Allow automatic text edits for this run?',
+    bypass ? 'Allow commands without approval for this run?' : 'Allow automatic text edits for this run?',
     [
       run.title,
       ...(run.checkouts ?? [])
         .filter((c) => c.direct)
         .map((c) => 'Original folder: ' + JSON.stringify(c.name) + ' · ' + JSON.stringify(c.base)),
-      'From now on the agent can edit text in this run without asking again.',
+      ...(bypass ? bypassDetail : ['From now on the agent can edit text in this run without asking again.']),
     ],
-    'Allow edits',
+    bypass ? 'Allow commands' : 'Allow edits',
   );
 }
 

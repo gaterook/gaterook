@@ -326,8 +326,20 @@ func TestApprovalModeCountsFromTheNextEdit(t *testing.T) {
 		if req.Confirm(ended, small) {
 			t.Error("admitted the edit of an ended call")
 		}
+		if req.Commands() || len(req.Private) < 3 {
+			t.Error("ran commands during automatic edits", req.Private)
+		}
+		if err := set("bypass", storedRun(t, s).Revision); err != nil {
+			t.Error(err)
+		}
+		if !req.Commands() || !req.Confirm(ctx, large) || len(storedRun(t, s).Questions) != 0 {
+			t.Error("asked in Bypass")
+		}
 		if err := set("manual", storedRun(t, s).Revision); err != nil {
 			t.Error(err)
+		}
+		if req.Commands() {
+			t.Error("ran commands after Bypass was taken back")
 		}
 		if err := set("auto", 5); !errors.Is(err, stale) {
 			t.Error("repeated an old consent", err)
