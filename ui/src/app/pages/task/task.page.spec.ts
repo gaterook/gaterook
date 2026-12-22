@@ -953,7 +953,7 @@ describe('Task: the agent at work', () => {
     const { button, click, emit, settle } = await open();
     const draft = TestBed.inject(RunMessageDrafts).for(current);
     let save!: (run: Run) => void;
-    draft.saveSetting('model', 'new-model', () => new Promise(resolve => { save = resolve; }));
+    draft.saveSettings({ model: 'new-model' }, () => new Promise(resolve => { save = resolve; }));
     await click(button('Project'));
     expect(api['sendMessage']).not.toHaveBeenCalled();
     const next = item(2, 'text', { text: 'Which checks?', questions: [{ title: 'Which checks?', options: ['Lint'] }] });
@@ -1087,7 +1087,7 @@ describe('Task: the agent at work', () => {
     await click(button('Project'));
     await click(button('Lint'));
     let save!: (run: Run) => void;
-    TestBed.inject(RunMessageDrafts).for(current).saveSetting('model', 'new-model', () => new Promise(resolve => { save = resolve; }));
+    TestBed.inject(RunMessageDrafts).for(current).saveSettings({ model: 'new-model' }, () => new Promise(resolve => { save = resolve; }));
     await click(button('Send All'));
     expect(api['sendMessage']).not.toHaveBeenCalled();
     const next = { ...prompt, seq: 2, payload: { ...prompt.payload, questions: [questions[0], { title: 'Deploy?', options: ['Later'] }] } };
@@ -4918,8 +4918,8 @@ describe('Task: not started', () => {
     const trigger = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!
       .querySelector<HTMLButtonElement>('[aria-haspopup]')!;
     const box = el.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
-    const model = () => el.querySelector('#tk-model')!.getAttribute('aria-label');
-    expect(model()).toBe('Model: Old model, Effort: Low');
+    const model = () => squash(el.querySelector('#tk-model')!.textContent);
+    expect(model()).toBe('Model and effort: Old model · Low');
     expect(squash(trigger.textContent)).toContain('Claude Code · Work');
     expect(box.placeholder).toBe('Add instructions for Claude Code (optional)');
 
@@ -4940,7 +4940,7 @@ describe('Task: not started', () => {
       model: 'astra', effort: 'max',
     }));
     await settle();
-    expect(model()).toBe('Model: Astra, Effort: Max');
+    expect(model()).toBe('Model and effort: Astra · Max');
     expect(squash(trigger.textContent)).toContain('Codex · Work');
     expect(box.placeholder).toBe('Add instructions for Codex (optional)');
   });

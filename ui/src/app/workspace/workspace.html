@@ -1708,22 +1708,22 @@
               @let models = modelOptions(selectedApp);
               <gw-model-picker
                 controlId="studio-model-picker"
-                [compact]="true"
-                defaultLabel="Default model"
                 [agent]="selectedApp.id === 'claude-desktop' ? 'claude-code' : selectedApp.id"
                 [accountId]="pickerAccount(selectedApp)"
                 [contextId]="draftID"
                 [options]="models"
                 [strictCatalog]="true"
                 [value]="draft.model"
-                [effort]="draft.effort"
-                [effortLevels]="efforts"
+                [effort]="effort"
+                [effortLevels]="commonEfforts(selectedApp)"
+                [modelEfforts]="selectedApp.modelEfforts"
+                [savedEfforts]="state?.savedEfforts?.[selectedApp.id]"
                 [disabled]="busy"
                 [loading]="!models.length && modelsLoading(selectedApp)"
                 [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
                 (opened)="openModels(selectedApp)"
-                (picked)="chooseModel(selectedApp, $event, draft.effort)"
-                (effortPicked)="chooseModel(selectedApp, draft.model, $event)"
+                (picked)="chooseModel(selectedApp, $event.model, $event.effort)"
+                (effortSaved)="saveEffort(selectedApp, $event)"
               />
             }
           }

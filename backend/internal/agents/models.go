@@ -39,6 +39,12 @@ func validEffort(level string) bool {
 	return false
 }
 
+// ValidPreference checks the shape of a saved choice, not whether the provider
+// still offers it. An empty model is the app's default, an empty level none.
+func ValidPreference(agent, model, effort string) bool {
+	return Supported(agent) && (model == "" || validModel(agent, model)) && (effort == "" || validEffort(effort))
+}
+
 func (a *App) addModel(id, label string) bool {
 	if len(a.Models) >= 512 || !validModel(a.ID, id) || slices.Contains(a.Models, id) {
 		return false
