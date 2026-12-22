@@ -45,8 +45,8 @@ func (p providerSpec) supports(h acpHello) bool {
 	default:
 		return false
 	}
-	// Cursor omits agentInfo. Its signed interpreter and complete package
-	// fingerprint and --version have already been checked.
+	// Cursor omits agentInfo. Its signed interpreter and the fingerprint of the
+	// complete package, which stands for the version, have already been checked.
 	if name != "" && (h.AgentInfo.Name != name || h.AgentInfo.Version != p.version) || name == "" && (h.AgentInfo.Name != "" || h.AgentInfo.Version != "") {
 		return false
 	}
@@ -127,7 +127,7 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 	params := fields{"protocolVersion": 1, "clientInfo": fields{"name": "gaterook", "title": "GateRook", "version": appversion.Version}, "clientCapabilities": p.capabilities()}
 	if err := s.call(ctx, "initialize", params, &s.hello); err != nil || !p.supports(s.hello) {
 		s.close()
-		return nil, protocolError
+		return nil, unavailable
 	}
 	return s, nil
 }
@@ -377,9 +377,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if safeACPProfile(req.Profile) != nil {
 		return unavailable
 	}
-	if err := p.validate(ctx, exe, req.Profile); err != nil {
-		return err
-	}
+	login := p.loginState(req.Profile, time.Now())
 	account, err := p.account(ctx, exe, req.Profile)
 	if err != nil {
 		return err
@@ -404,9 +402,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var active atomic.Bool
-	// Each check starts the app's program. Subagents that ask at the same time
-	// share one.
-	same := shared(func() bool {
+	same := p.current(ctx, req.Profile, login, func() bool {
 		current, err := p.account(ctx, exe, req.Profile)
 		return err == nil && current == account
 	})

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -238,6 +239,22 @@ func TestTurnBridgeRechecksRecipientAndDeniesReplay(t *testing.T) {
 	cancel()
 	if code, _ := call(initialize, false); code != 404 {
 		t.Fatal("bridge stayed active")
+	}
+}
+
+func TestRunnerIsAskedEachTimeWithoutALogin(t *testing.T) {
+	for _, p := range providers {
+		dir, asked, answer := temp(t), 0, true
+		same := p.current(t.Context(), dir, p.loginState(dir, time.Now()), func() bool {
+			asked++
+			return answer
+		})
+		if !same() || !same() || asked != 2 {
+			t.Fatal("took an account for granted", p.id, asked)
+		}
+		if answer = false; same() || asked != 3 {
+			t.Fatal("kept an old answer", p.id, asked)
+		}
 	}
 }
 

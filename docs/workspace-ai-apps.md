@@ -24,7 +24,7 @@ Use **Locate** to select an installed application or compatible runner. A matchi
 
 GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
 
-Before and after each tool call GateRook makes sure that the runner still has the same account. Claude Code answers this from the login files in its profile, so GateRook asks it again only when those files change or the login ends.
+Before and after each tool call GateRook makes sure that the runner still has the same account. It asks the runner at the start of each message, and again when the login on this Mac changes or ends. A message to Codex stops instead. The answer of Cursor, Antigravity and GitHub Copilot comes from their service and counts for five minutes at most. GateRook can miss a change made only at the service, such as a revoked login, for that long.
 
 If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
