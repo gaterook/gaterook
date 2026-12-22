@@ -11,17 +11,10 @@ import (
 	"unicode/utf8"
 )
 
-func author(ctx context.Context, root, key string) (string, error) {
-	v, err := command(ctx, root, "config", "--local", "--no-includes", "--get", key)
-	if err != nil {
-		home, e := os.UserHomeDir()
-		if e != nil {
-			return "", invalid
-		}
-		// Only the two author fields are read. Do not load includes, hooks,
-		// aliases, credentials or any other global settings into the child.
-		v, err = command(ctx, root, "config", "--file", filepath.Join(home, ".gitconfig"), "--no-includes", "--get", key)
-	}
+// author reads who writes commits here: the author that the repository names,
+// or else the one of the person.
+func (r Repository) author(ctx context.Context, key string) (string, error) {
+	v, err := r.command(ctx, "config", "--get", key)
 	v = strings.TrimSpace(v)
 	if err != nil || v == "" || len(v) > 256 || strings.IndexFunc(v, unicode.IsControl) >= 0 || strings.ContainsAny(v, "<>") {
 		return "", unsigned
@@ -74,7 +67,7 @@ func Commit(ctx context.Context, sourceRoot, baseSHA, expectedDigest, title stri
 			os.Remove(lock)
 		}
 	}()
-	if _, err := command(ctx, sourceRoot, "diff", "--quiet", "--no-ext-diff", "--cached", r.Head, "--"); err != nil {
+	if _, err := r.command(ctx, "diff", "--quiet", "--no-ext-diff", "--cached", r.Head, "--"); err != nil {
 		return "", errors.New("This checkout has staged changes. Preserve or commit them separately.")
 	}
 	review := func() bool {
@@ -84,11 +77,11 @@ func Commit(ctx context.Context, sourceRoot, baseSHA, expectedDigest, title stri
 	if !review() {
 		return "", stale
 	}
-	name, err := author(ctx, sourceRoot, "user.name")
+	name, err := r.author(ctx, "user.name")
 	if err != nil {
 		return "", err
 	}
-	email, err := author(ctx, sourceRoot, "user.email")
+	email, err := r.author(ctx, "user.email")
 	if err != nil {
 		return "", err
 	}
@@ -98,13 +91,13 @@ func Commit(ctx context.Context, sourceRoot, baseSHA, expectedDigest, title stri
 	}
 	defer os.RemoveAll(scratch)
 	prepare := func(index string) string {
-		if _, err := indexed(ctx, sourceRoot, index, "read-tree", r.Head); err != nil {
+		if _, err := r.indexed(ctx, index, "read-tree", r.Head); err != nil {
 			return ""
 		}
-		if _, err := indexed(ctx, sourceRoot, index, "add", "--all", "--", "."); err != nil {
+		if _, err := r.indexed(ctx, index, "add", "--all", "--", "."); err != nil {
 			return ""
 		}
-		tree, err := indexed(ctx, sourceRoot, index, "write-tree")
+		tree, err := r.indexed(ctx, index, "write-tree")
 		if err != nil {
 			return ""
 		}

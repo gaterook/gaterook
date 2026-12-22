@@ -11,15 +11,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
 type Repository struct {
@@ -30,6 +30,8 @@ type Repository struct {
 	Heads    map[string]string `json:"heads"`
 	Dirty    bool              `json:"dirty"`
 	common   string
+	// What the person set for reading and storing files, for later calls.
+	settings []string
 }
 
 type Diff struct {
@@ -39,10 +41,12 @@ type Diff struct {
 }
 
 var (
-	writers      sync.Mutex
-	object       = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
-	unsafeConfig = regexp.MustCompile(`^(?:include(?:if)?\.|filter\.|diff\..*\.(?:command|textconv)$|merge\..*\.driver$|extensions\.(?:worktreeconfig|partialclone)$|core\.(?:worktree|gitproxy|sshcommand|alternaterefscommand)$|remote\..*\.promisor$)`)
-	invalid      = errors.New("Select an existing Git checkout with a local branch and safe Git settings.")
+	writers sync.Mutex
+	object  = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+	invalid = errors.New("Select an existing Git checkout with a local branch and safe Git settings.")
+	// Why Git cannot be used in a folder that a person chose.
+	risky = errors.New("The settings of this repository run other programs.")
+	empty = errors.New("This repository has no commit on a local branch.")
 	// These reach the person as codes. The page explains each of them.
 	stale    = errors.New("STALE")
 	unsigned = errors.New("AUTHOR_REQUIRED")
@@ -53,43 +57,6 @@ var (
 	open     = errors.New("TARGET_OPEN")
 )
 
-type limitBuffer struct {
-	buf bytes.Buffer
-	max int
-}
-
-func (b *limitBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.max-b.buf.Len() {
-		return 0, errors.New("git output exceeds the review limit")
-	}
-	return b.buf.Write(p)
-}
-
-func command(ctx context.Context, dir string, args ...string) (string, error) {
-	return indexed(ctx, dir, "", args...)
-}
-func indexed(ctx context.Context, dir, index string, args ...string) (string, error) {
-	executable := "/usr/bin/git"
-	if runtime.GOOS == "windows" {
-		executable = `C:\Program Files\Git\cmd\git.exe`
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	flags := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "submodule.recurse=false", "-c", "commit.gpgSign=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false", "-c", "diff.external="}
-	cmd := exec.CommandContext(ctx, executable, append(flags, args...)...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1"}
-	if index != "" {
-		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
-	}
-	out := &limitBuffer{max: 32 << 20}
-	cmd.Stdout = out
-	if err := cmd.Run(); err != nil {
-		return "", errors.New("Local Git operation failed. Check the repository, branch and working tree.")
-	}
-	return out.buf.String(), nil
-}
-
 func rootPath(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") {
 		return false
@@ -98,19 +65,32 @@ func rootPath(path string) bool {
 	return err == nil && actual == path
 }
 
+// same tells whether Git means this path. It can spell one in another way: with
+// other slashes on Windows, with another case or composed letters on a Mac.
+func same(said, path string) bool {
+	one, err := os.Stat(filepath.FromSlash(said))
+	two, e := os.Stat(path)
+	return said != "" && err == nil && e == nil && os.SameFile(one, two)
+}
+
+// Inspect reads a checkout. A detached one has no branch.
 func Inspect(ctx context.Context, path string) (Repository, error) {
 	return inspect(ctx, path, true)
 }
 
-// Index probes must never ask Git to inspect the contents of working files.
+// Index probes must never ask Git to inspect the contents of working files. A
+// repository that cannot be used still says which one it is.
 func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, error) {
-	var r Repository
+	r := Repository{Root: path}
 	if !rootPath(path) {
 		return r, invalid
 	}
 	marker, err := os.Lstat(filepath.Join(path, ".git"))
 	if err != nil || (!marker.IsDir() && !marker.Mode().IsRegular()) {
 		return r, invalid
+	}
+	if _, err := programs.First(ctx, "git"); err != nil {
+		return r, err
 	}
 	get := func(args ...string) string {
 		out, err := command(ctx, path, args...)
@@ -119,61 +99,70 @@ func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, e
 		}
 		return strings.TrimSuffix(out, "\n")
 	}
-	if get("rev-parse", "--show-toplevel") != path {
+	if !same(get("rev-parse", "--show-toplevel"), path) {
 		return r, invalid
 	}
-	common := get("rev-parse", "--path-format=absolute", "--git-common-dir")
-	if !rootPath(common) || filepath.Base(common) != ".git" {
+	common := filepath.FromSlash(get("rev-parse", "--path-format=absolute", "--git-common-dir"))
+	gitDir := filepath.FromSlash(get("rev-parse", "--absolute-git-dir"))
+	if !rootPath(common) || !rootPath(gitDir) {
 		return r, invalid
 	}
-	gitDir := get("rev-parse", "--absolute-git-dir")
 	if marker.IsDir() {
-		if common != filepath.Join(path, ".git") || gitDir != common {
+		if !same(common, filepath.Join(path, ".git")) || gitDir != common {
 			return r, invalid
 		}
 	} else {
-		if !rootPath(gitDir) || filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
+		if filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
 			return r, invalid
 		}
 		b, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-		if err != nil || strings.TrimSuffix(string(b), "\n") != filepath.Join(path, ".git") {
+		back := filepath.FromSlash(strings.TrimSuffix(string(b), "\n"))
+		if !filepath.IsAbs(back) {
+			back = filepath.Join(gitDir, back)
+		}
+		if err != nil || !same(back, filepath.Join(path, ".git")) {
 			return r, invalid
 		}
 	}
-	config, err := command(ctx, path, "config", "--local", "--no-includes", "--null", "--name-only", "--list")
-	if err != nil {
-		return r, invalid
-	}
-	for _, key := range strings.Split(config, "\x00") {
-		if unsafeConfig.MatchString(strings.ToLower(key)) {
-			return r, invalid
-		}
+	r.common = common
+	if r.settings, err = configured(ctx, path); err != nil {
+		return r, err
 	}
 	branch := get("symbolic-ref", "--short", "HEAD")
 	head := get("rev-parse", "--verify", "HEAD^{commit}")
-	if branch == "" || !object.MatchString(head) || !utf8.ValidString(branch) {
+	if !object.MatchString(head) {
+		return r, empty
+	}
+	if !utf8.ValidString(branch) {
 		return r, invalid
 	}
 	status := ""
 	if statusNeeded {
-		status, err = command(ctx, path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty")
+		status, err = r.command(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty")
 		if err != nil {
 			return r, invalid
 		}
 	}
-	r = Repository{Root: path, Branch: branch, Head: head, Dirty: status != "", common: common, Heads: make(map[string]string)}
-	refs := get("for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/")
-	for line := range strings.SplitSeq(refs, "\n") {
+	heads := make(map[string]string)
+	branches := []string{}
+	for line := range strings.SplitSeq(get("for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/"), "\n") {
+		if line == "" {
+			continue
+		}
 		sha, name, ok := strings.Cut(line, " ")
 		if !ok || !object.MatchString(sha) || !utf8.ValidString(name) {
-			return Repository{}, invalid
+			return r, invalid
 		}
-		r.Branches = append(r.Branches, name)
-		r.Heads[name] = sha
+		branches = append(branches, name)
+		heads[name] = sha
 	}
-	if r.Heads[branch] != head {
-		return Repository{}, stale
+	if len(heads) == 0 {
+		return r, empty
 	}
+	if branch != "" && heads[branch] != head {
+		return r, stale
+	}
+	r.Branch, r.Head, r.Branches, r.Heads, r.Dirty = branch, head, branches, heads, status != ""
 	return r, nil
 }
 
@@ -199,7 +188,7 @@ func Prepare(ctx context.Context, root, base, expectedHead, branch, destination 
 		return Repository{}, invalid
 	}
 	// One worker for each processor writes the files of a large repository.
-	if _, err := command(ctx, root, "-c", "checkout.workers=0", "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
+	if _, err := r.command(ctx, "-c", "checkout.workers=0", "worktree", "add", "--no-track", "-b", branch, "--", destination, expectedHead); err != nil {
 		return Repository{}, err
 	}
 	result, err := inspect(ctx, destination, false)
@@ -217,8 +206,12 @@ func Settle(ctx context.Context, worktree string) {
 		return
 	case <-time.After(time.Until(time.Now().Truncate(time.Second).Add(time.Second))):
 	}
+	settings, err := configured(ctx, worktree)
+	if err != nil {
+		return
+	}
 	// A command that is stopped halfway would leave the index locked.
-	command(context.WithoutCancel(ctx), worktree, "update-index", "-q", "--refresh")
+	Repository{Root: worktree, settings: settings}.command(context.WithoutCancel(ctx), "update-index", "-q", "--refresh")
 }
 
 // added writes a file Git does not track yet as its own patch. Every content line
@@ -339,7 +332,7 @@ func (r Repository) Changes(ctx context.Context, baseSHA string) (Diff, error) {
 		return Diff{}, err
 	}
 	record(index)
-	patch, err := command(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--ignore-submodules=dirty", baseSHA, "--")
+	patch, err := r.command(ctx, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--ignore-submodules=dirty", baseSHA, "--")
 	if err != nil {
 		return Diff{}, err
 	}
@@ -354,7 +347,7 @@ func (r Repository) Changes(ctx context.Context, baseSHA string) (Diff, error) {
 		}
 	}
 	appendText(patch)
-	names, err := command(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	names, err := r.command(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return Diff{}, err
 	}
@@ -430,7 +423,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	}
 	// A checkout of the branch has to move with it. Only the registered one may.
 	here := target.Branch == branch
-	if here && edited(ctx, targetRoot) {
+	if here && target.edited(ctx) {
 		return "", dirty
 	}
 	if !here && checkedOut(ctx, target, branch) {
@@ -438,7 +431,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	}
 	result := source.Head
 	if !Holds(ctx, targetRoot, source.Head, previous) {
-		if result, err = combine(ctx, targetRoot, previous, source, branch); err != nil {
+		if result, err = target.combine(ctx, previous, source, branch); err != nil {
 			return "", err
 		}
 	}
@@ -447,7 +440,7 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 		return "", stale
 	}
 	if here {
-		_, err = command(ctx, targetRoot, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result)
+		_, err = target.command(ctx, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result)
 	} else {
 		_, err = command(ctx, targetRoot, "update-ref", "-m", "GateRook reviewed merge", "refs/heads/"+branch, result, previous)
 	}
@@ -455,12 +448,12 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 	switch {
 	case e != nil || final.Branch != target.Branch:
 		return "", errors.New("OUTCOME_UNKNOWN")
-	case err != nil && final.Heads[branch] == previous && here && !edited(ctx, targetRoot):
+	case err != nil && final.Heads[branch] == previous && here && !target.edited(ctx):
 		// Git keeps a file that it does not track instead of replacing it.
 		return "", dirty
 	case err != nil && final.Heads[branch] == previous && !here:
 		return "", stale
-	case err != nil || final.Heads[branch] != result || here && edited(ctx, targetRoot):
+	case err != nil || final.Heads[branch] != result || here && target.edited(ctx):
 		return "", errors.New("OUTCOME_UNKNOWN")
 	}
 	return result, nil
@@ -468,36 +461,29 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 
 // edited tells whether a checkout has work that a merge must not touch. Files
 // that Git does not track can stay: the merge stops instead of replacing them.
-func edited(ctx context.Context, root string) bool {
-	status, err := command(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
-	dir, e := command(ctx, root, "rev-parse", "--absolute-git-dir")
+func (r Repository) edited(ctx context.Context) bool {
+	status, err := r.command(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
+	dir, e := command(ctx, r.Root, "rev-parse", "--absolute-git-dir")
 	return err != nil || e != nil || status != "" || unfinished(strings.TrimSuffix(dir, "\n"))
 }
 
 // combine records the merge of a candidate into a branch that moved on.
-func combine(ctx context.Context, root, previous string, source Repository, branch string) (string, error) {
-	name, err := author(ctx, root, "user.name")
+func (r Repository) combine(ctx context.Context, previous string, source Repository, branch string) (string, error) {
+	name, err := r.author(ctx, "user.name")
 	if err != nil {
 		return "", err
 	}
-	email, err := author(ctx, root, "user.email")
+	email, err := r.author(ctx, "user.email")
 	if err != nil {
 		return "", err
 	}
-	merge := func(theirs string) (string, error) {
-		tree, err := command(ctx, root, "merge-tree", "--write-tree", "--no-messages", previous, theirs)
-		return strings.TrimSpace(tree), err
-	}
-	tree, err := merge(source.Head)
+	tree, err := r.command(ctx, "merge-tree", "--write-tree", "--no-messages", previous, source.Head)
+	tree = strings.TrimSpace(tree)
 	if err != nil {
-		// Git before 2.38 cannot build a merge this way. It then fails for equal sides too.
-		if _, err := merge(previous); err != nil {
-			return "", errors.New("INCOMPATIBLE")
-		}
 		return "", conflict
 	}
 	title := fmt.Sprintf("Merge branch '%s' into %s", source.Branch, branch)
-	commit, err := command(ctx, root, "-c", "user.name="+name, "-c", "user.email="+email, "commit-tree", tree, "-p", previous, "-p", source.Head, "-m", title)
+	commit, err := command(ctx, r.Root, "-c", "user.name="+name, "-c", "user.email="+email, "commit-tree", tree, "-p", previous, "-p", source.Head, "-m", title)
 	commit = strings.TrimSpace(commit)
 	if err != nil || !object.MatchString(tree) || !object.MatchString(commit) {
 		return "", stale
