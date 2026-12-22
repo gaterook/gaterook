@@ -56,6 +56,8 @@ type Tab = AgentTab & {
   escape?: boolean;
   /** Drawn in the window behind the scenes. */
   parked?: boolean;
+  /** Has the keyboard within its window. */
+  keyboard?: boolean;
 };
 type Run = {
   id: string;
@@ -269,11 +271,29 @@ export function installBrowser(
   win.on('hide', revoke);
   win.on('minimize', revoke);
   const excluded = (host: string) => exclusions.some((d) => underDomain(host.replace(/\.$/, ''), d));
+  // A person who types in a page goes on there after a dialog, after another application and in the new tab of a
+  // link. On its own the keyboard belongs to nobody when a page leaves, and to the workspace when the window returns.
+  let typing = false;
+  const resume = () => {
+    if (!typing || win.isDestroyed() || !win.isFocused()) return;
+    (visible?.view.webContents ?? workspace).focus();
+    if (visible) typing = false;
+  };
+  win.on('focus', resume);
+  // The person went on in the workspace.
+  workspace.on('before-input-event', () => (typing = false));
+  workspace.on('before-mouse-event', (_event, mouse) => {
+    if (mouse.type === 'mouseDown') typing = false;
+  });
   const hide = () => {
     cancelSelection(visible);
     const tab = visible;
     visible = undefined;
-    if (tab && !win.isDestroyed()) win.contentView.removeChildView(tab.view);
+    if (tab && !win.isDestroyed()) {
+      typing ||= !!tab.keyboard;
+      win.contentView.removeChildView(tab.view);
+      resume();
+    }
     if (tab?.site) park(tab);
   };
 
@@ -408,9 +428,18 @@ export function installBrowser(
     });
     wc.setAudioMuted(true);
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-    wc.setWindowOpenHandler(({ url }) => {
+    // As in any browser, a page gets a new window only for a click or a key of the person, and one at most.
+    // It opens as a tab of this run, without a way back to the page that asked for it.
+    let used = 0;
+    wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
       if (tab.interrupt)
         tab.site?.notes.push(`The page tried to open a new window: ${shown(url)}. Use open if you need this address.`);
+      else if (Date.now() - used < 5000 && !postBody && siteOf(url)) {
+        used = 0;
+        const next = run.tabs.size < 8 ? add(run, true) : tab;
+        if (disposition !== 'background-tab' && tab === visible) run.current = next.id;
+        void next.load.open(url).catch(() => undefined);
+      }
       return { action: 'deny' };
     });
     wc.on('will-prevent-unload', () => {
@@ -441,13 +470,24 @@ export function installBrowser(
       tab.failed = true;
       if (tab === visible) hide();
     });
+    wc.on('focus', () => (tab.keyboard = true));
+    wc.on('blur', () => {
+      tab.keyboard = false;
+      // The whole window lost it.
+      if (!win.isDestroyed() && !win.isFocused()) typing = true;
+    });
     // The person always comes first. What the agent sends does not count, and it never sends more than it began.
     const person = () => tab.interrupt?.('The developer used the page just now. Take a new snapshot, then go on.');
     wc.on('before-mouse-event', (_event, mouse) => {
-      if (!tab.site?.injecting && ['mouseDown', 'mouseWheel'].includes(mouse.type)) person();
+      if (tab.site?.injecting) return;
+      if (['mouseDown', 'mouseWheel'].includes(mouse.type)) person();
+      if (mouse.type === 'mouseUp') used = Date.now();
     });
     wc.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown') person();
+      if (input.type === 'keyDown') {
+        person();
+        used = Date.now();
+      }
       if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) {
         event.preventDefault();
         if (tab.selection) cancelSelection(tab);
@@ -610,6 +650,7 @@ export function installBrowser(
       unpark(tab);
       win.contentView.addChildView(tab.view);
       visible = tab;
+      resume();
     }
     tab.view.setBounds(r);
   }

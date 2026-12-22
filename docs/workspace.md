@@ -38,7 +38,7 @@ A task opens at once with what the task list already knows. The description, com
 - **Add context** adds up to 10 text files to a message. Browse for them or drop them in the window. A file can have up to 64 KB, and the files of one message up to 96 KB together. GateRook accepts UTF-8 text and follows no links. The files stay on this computer until you send the message to the selected agent. If a file changes or its access expires after 30 minutes, remove it from the message and add it again.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. Between turns you can change the model, effort and approval mode.
 - The bell lists each task that waits for you once and opens the run that asks. A chat that waits is marked on **Home** and in **Chats**.
-- **Browser** opens a separate browser for the selected run beside its conversation. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
+- **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
 
 ## Organize projects
 
