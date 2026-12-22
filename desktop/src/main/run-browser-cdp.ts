@@ -1202,10 +1202,11 @@ export class CdpTab {
     return object.objectId;
   }
 
-  protected async callOn<T>(node: number, fn: string, args: unknown[] = []): Promise<T> {
+  /** With `userGesture` the page takes the call for something that a user did, as it does with a click or a key. */
+  protected async callOn<T>(node: number, fn: string, args: unknown[] = [], userGesture = false): Promise<T> {
     const objectId = await this.resolve(node);
     const answer = await this.send<{ result: { value?: T }; exceptionDetails?: { text?: string } }>('Runtime.callFunctionOn',
-      { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true });
+      { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true, userGesture });
     if (answer.exceptionDetails) throw new ToolError('not_found', clean(answer.exceptionDetails.text ?? 'The page refused.', 300));
     return answer.result.value as T;
   }

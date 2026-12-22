@@ -530,7 +530,7 @@ function fakePage(first = A + '/orders') {
       attach: () => undefined,
       detach: () => target.emit('detach'),
       async sendCommand(method: string, params: Input) {
-        page.sent.push(method + (params['type'] ? ' ' + String(params['type']) : ''));
+        page.sent.push(method + (params['type'] ? ' ' + String(params['type']) : '') + (params['userGesture'] ? ' as a user' : ''));
         if (page.before?.method === method) page.before.run();
         if (page.hold?.method === method) await page.hold.until;
         return answer(method, params);
@@ -751,6 +751,27 @@ test('the agent hears what became of its text and its choice', async () => {
   assert.equal((await act('text')).text, 'Half of a smile \ufffd', 'the core refuses half a character');
   page.words = '\u4e2d'.repeat(40_000);
   assert.match((await act('text')).text!, /^\u4e2d+\n… Cut here\.$/);
+});
+
+test('a page can keep what the agent typed or chose', async () => {
+  const { act, ref, pages } = browser();
+  const page = pages['one']!;
+  const save = await ref('Save');
+  // Without an action of a user, Chromium leaves a page and its unsaved changes at once.
+  const asUser = () => page.sent.splice(0).filter((sent) => sent.endsWith(' as a user')).length;
+  page.kind = 'text';
+  page.set = '';
+  await act('type', { ref: save, text: '2026-12-22' });
+  assert.equal(asUser(), 1);
+  page.set = null;
+  await act('type', { ref: save, text: 'Draft' });
+  assert(asUser() > 0);
+  page.kind = 'select';
+  await act('select', { ref: save, option: 'Paid' });
+  assert.equal(asUser(), 1);
+  await act('text');
+  await act('snapshot');
+  assert.equal(asUser(), 0);
 });
 
 test('a frame that goes to another site while it is read is read again', async () => {

@@ -506,10 +506,11 @@ export class SiteTab extends CdpTab {
     if (kind === 'checkbox' || kind === 'radio') throw new ToolError('not_found', `Use click for ${label}.`);
     if (kind === 'file') throw new ToolError('not_found', 'Ask the developer to choose the file.');
     await this.guard(node);
-    const set = await this.callOn<string | null>(node, SET, [value]);
+    // Chromium lets a page keep unsaved changes only after something that a user did there.
+    const set = await this.callOn<string | null>(node, SET, [value], true);
     if (set === '') return `Set ${label}.`;
     if (set && set !== 'locked') throw new ToolError('not_found', `This text does not fit a ${set} field. Nothing changed.`);
-    const answer = set ?? (await this.callOn<string | number | null>(node, WRITE, [value, await this.mayFill(node)]));
+    const answer = set ?? (await this.callOn<string | number | null>(node, WRITE, [value, await this.mayFill(node)], true));
     if (answer === 'secret') throw new ToolError('secure_field', '');
     if (answer === 'locked') throw new ToolError('not_found', `${label} cannot be edited now.`);
     if (answer === 'fixed') throw new ToolError('not_found', `${label} takes no text. Nothing changed.`);
@@ -525,7 +526,7 @@ export class SiteTab extends CdpTab {
     if ((await this.callOn<string>(node, KIND)) !== 'select')
       throw new ToolError('not_found', `${label} is not a native list. Click it, then click an option.`);
     await this.guard(node);
-    const answer = await this.callOn<string>(node, SELECT, [option]);
+    const answer = await this.callOn<string>(node, SELECT, [option], true);
     if (answer === 'locked') throw new ToolError('not_found', `${label} cannot be changed now.`);
     if (answer === 'off') throw new ToolError('not_found', `The option ${quoted(option)} of ${label} is disabled.`);
     if (answer) throw new ToolError('not_found', `${label} has no option ${quoted(option)}.`);
