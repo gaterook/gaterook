@@ -298,6 +298,8 @@ describe('Workspace browser', () => {
     const f = TestBed.createComponent(WebPeek);
     const show = vi.fn();
     f.componentInstance.show.subscribe(show);
+    const ready = vi.fn();
+    f.componentInstance.ready.subscribe(ready);
     f.componentRef.setInput('runId', 'r1');
     const settled = (check: () => void) =>
       vi.waitFor(() => {
@@ -313,6 +315,8 @@ describe('Workspace browser', () => {
     pages['r1'] = { ...pages['r1'], failed: true };
     f.componentRef.setInput('revision', 2);
     await settled(() => expect(card()?.textContent).toContain('Page unavailable'));
+    // The card was there all the time.
+    expect(ready).toHaveBeenCalledOnce();
     f.componentRef.setInput('runId', 'r2');
     await settled(() => expect(card()).toBeNull());
     expect(call.mock.calls.every(([name]) => name === 'status')).toBe(true);

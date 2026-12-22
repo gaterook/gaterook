@@ -264,6 +264,8 @@ export class Workspace {
   private loads = 0;
   private loaded = 0;
   private checkingHub = false;
+  /** Where the conversation stood when it last showed its end. */
+  private end = 0;
   constructor() {
     // Keep an open picker on screen as more providers arrive.
     const menus = inject(MenuService);
@@ -1119,10 +1121,21 @@ export class Workspace {
     afterNextRender(
       () => {
         const thread = document.getElementById('thread');
-        if (thread && this.run) thread.scrollTop = thread.scrollHeight;
+        if (!thread || !this.run) return;
+        thread.scrollTop = thread.scrollHeight;
+        this.end = thread.scrollTop;
       },
       { injector: this.injector },
     );
+  }
+  /** Whether the person reads the latest messages, also when more has appeared below them since. */
+  private get atEnd() {
+    const thread = document.getElementById('thread');
+    return !thread || thread.scrollTop > Math.min(this.end, thread.scrollHeight - thread.clientHeight) - 80;
+  }
+  /** Something is about to appear after the messages. It has to be in sight, unless the person reads older ones. */
+  follow() {
+    if (this.atEnd) this.toEnd();
   }
   /** A new run starts with the settings of the run on this task that was open last. */
   private prepared(ticket: string): Draft {
@@ -1235,8 +1248,7 @@ export class Workspace {
           const t = await request<Thread>('run.items', { id });
           this.keepThread(t);
           if (id === this.run?.id) {
-            const page = document.getElementById('thread');
-            const end = !this.thread || !page || page.scrollHeight - page.scrollTop - page.clientHeight < 80;
+            const end = !this.thread || this.atEnd;
             this.thread = t;
             this.threadFailed = '';
             if (end) this.toEnd();
@@ -1244,7 +1256,9 @@ export class Workspace {
         }
         // Each part of an answer raises the revision, so both wait for the end of the turn.
         if (run.status !== 'Running' && run.checkouts?.length) {
-          void this.reviews.load(run);
+          void this.reviews.load(run).then((fresh) => {
+            if (fresh && id === this.run?.id) this.follow();
+          });
           void this.reviews.readPulls(run);
         }
       }
@@ -1895,6 +1909,7 @@ export class Workspace {
       await request('run.answer', { id: run.id, revision: run.revision, answers });
       sent = true;
       await this.poll();
+      this.toEnd();
     });
     this.busy = false;
     this.change.markForCheck();
@@ -1907,6 +1922,10 @@ export class Workspace {
   get question() {
     const [question, ...more] = this.questions;
     return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
+  }
+  /** The page has a message box. An error shows above it instead of moving the page. */
+  get composing() {
+    return ['home', 'new'].includes(this.page) || (this.page === 'chat' && !!this.run) || (this.page === 'task' && this.tab !== 'issue');
   }
   /** The first message of a run on a ticket. */
   get starting() {

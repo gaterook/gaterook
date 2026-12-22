@@ -286,6 +286,8 @@ export class WebPeek {
   readonly runId = input.required<string>();
   /** An agent can open pages too, so every change of the run may bring another one. */
   readonly revision = input(0);
+  /** There is a page to show, where there was none before. */
+  readonly ready = output<void>();
   readonly show = output<void>();
   readonly page = signal<{ host: string; title: string } | undefined>(undefined);
   private seq = 0;
@@ -308,7 +310,9 @@ export class WebPeek {
     } catch {
       // No browser for this run: there is nothing to go back to.
     }
-    if (seq === this.seq) this.page.set(page);
+    if (seq !== this.seq) return;
+    if (page && !this.page()) this.ready.emit();
+    this.page.set(page);
   }
 }
 

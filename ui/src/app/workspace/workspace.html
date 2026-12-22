@@ -232,11 +232,8 @@
     ></div>
   </div>
   <main class="gw-shell__main" #main id="main" tabindex="-1">
-    @if (error && !dialog) {
-      <div class="gw-toolbar" role="alert"
-        ><span class="gw-field__error">{{ error }}</span
-        ><button class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
-      >
+    @if (error && !dialog && !composing) {
+      <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'banner' }" />
     }
     <!-- The form of an open ticket uses the same ids. The dialog comes first, so its labels find its own fields. -->
     @defer (when attaching; prefetch on idle) {
@@ -1252,7 +1249,7 @@
         <p class="gw-text-small gw-fg-danger" role="alert">The conversation did not load. Restart GateRook.</p>
       }
       @if (!browser) {
-        <gw-web-peek [runId]="r.id" [revision]="r.revision" (show)="showBrowser(true)" />
+        <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
@@ -1468,6 +1465,15 @@
     }
   </div>
 </ng-template>
+<ng-template #failure let-form>
+  <div [class]="'gw-alert gw-alert--danger gw-alert--' + form" role="alert"
+    ><svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg
+    ><div class="gw-alert__content"><p class="gw-alert__title">{{ error }}</p></div
+    ><div class="gw-alert__actions"
+      ><button type="button" class="gw-btn gw-btn--sm" (click)="error = ''">Dismiss</button></div
+    ></div
+  >
+</ng-template>
 <ng-template #composer>
   @let provider = pickerApp;
   @if (run; as conversation) {
@@ -1490,7 +1496,9 @@
     }
   }
   <div class="gw-composer" id="composer" role="group" [attr.aria-label]="sendLabel"
-    ><div class="gw-card gw-composer__box">
+    >@if (error && !dialog) {
+      <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'compact' }" />
+    }<div class="gw-card gw-composer__box">
       @if (!run && pickerNotice; as pendingApp) {
         @let pending = appActions.get(pendingApp.id);
         @let working = connectingApp(pendingApp.id);

@@ -35,6 +35,22 @@ const full: Issue = {
   ],
   transitions: [{ id: '11', name: 'In progress' }],
 };
+const checkouts = [
+  { id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false, merged: false },
+];
+const changes = {
+  checkouts: [{ ...checkouts[0], head: 'aaa', changed: true, dirty: true }],
+  diff: {
+    digest: 'd',
+    patch: 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n',
+    truncated: false,
+  },
+  head: 'aaa',
+  branch: 'update/r1',
+  dirty: true,
+  saved: {},
+  outdated: false,
+};
 const started = (id: string, over: Partial<Run> = {}): Run => ({
   id,
   title: 'PAY-318 · Show the refund reason',
@@ -452,6 +468,21 @@ describe('Task page', () => {
     expect(snapshot.drafts['launch'].text).toBe('Something else');
   });
 
+  it('shows an error above the message box, or above a page that has none', async () => {
+    const refused = async () => ({ error: 'BUSY' });
+    Object.assign(window.workspace!, { 'run.start': refused, 'issue.workProject.set': refused });
+    const { root, get, go, settled } = await open('#task/b.10001/new');
+    await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
+    get('#send').click();
+    await settled(() => expect(get('#composer > [role="alert"]').textContent).toContain('is busy'));
+    expect(get('#main > [role="alert"]')).toBeNull();
+    get('#composer > [role="alert"] button').click();
+    await settled(() => expect(get('#composer > [role="alert"]')).toBeNull());
+    await go('task/b.10001/issue');
+    await root.assign(row.id, '');
+    await settled(() => expect(get('#main > [role="alert"]').textContent).toContain('is busy'));
+  });
+
   it('names the branch before the start and keeps the repositories of an unsent run', async () => {
     snapshot.projects = [
       snapshot.projects[0],
@@ -613,23 +644,65 @@ describe('Task page', () => {
     expect(get('#web-pane')).toBeNull();
   });
 
-  it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
-    const checkouts = [
-      { id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false, merged: false },
-    ];
-    snapshot.runs = [started('r1', { status: 'Running', checkouts })];
-    const patch = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n';
-    const review = vi.fn(async () => ({
-      value: {
-        checkouts: [{ ...checkouts[0], head: 'aaa', changed: true, dirty: true }],
-        diff: { digest: 'd', patch, truncated: false },
-        head: 'aaa',
-        branch: 'update/r1',
-        dirty: true,
-        saved: {},
-        outdated: false,
+  it('shows the end of the conversation after an answer, wherever the person was', async () => {
+    let run = started('r1', { status: 'Needs you' });
+    const question = { id: 'a', title: 'Which one?', options: ['First', 'Second'] };
+    snapshot.runs = [run];
+    Object.assign(window.workspace!, {
+      'run.items': async () => ({
+        value: {
+          run,
+          messages: [{ role: 'codex', text: 'Reading.' }],
+          questions: run.status === 'Needs you' ? [question] : null,
+          plan: null,
+        },
+      }),
+      'run.answer': async () => {
+        snapshot.runs = [(run = started('r1', { status: 'Running', revision: 2 }))];
+        return { value: null };
       },
-    }));
+    });
+    const { get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('#questions li button').textContent).toContain('First'));
+    const thread = get('#thread');
+    Object.defineProperties(thread, {
+      scrollHeight: { value: 900 },
+      clientHeight: { value: 300 },
+    });
+    thread.scrollTop = 0;
+    get('#questions li button').click();
+    await settled(() => expect(thread.scrollTop).toBe(900));
+  });
+
+  it('keeps the buttons for the changes in sight, unless the person reads older messages', async () => {
+    let answer: ((reply: { value: object }) => void) | undefined;
+    window.workspace!['review.diff'] = () => new Promise((resolve) => (answer = resolve));
+    snapshot.runs = [started('r1', { checkouts })];
+    const { fixture, root, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(answer).toBeTruthy());
+    const thread = get('#thread');
+    Object.defineProperties(thread, {
+      scrollHeight: { get: () => (get('#review-actions') ? 1000 : 900) },
+      clientHeight: { value: 300 },
+    });
+    thread.scrollTop = 600;
+    answer!({ value: changes });
+    await settled(() => expect(get('#review-actions')).toBeTruthy());
+    await settled(() => expect(thread.scrollTop).toBe(1000));
+
+    thread.scrollTop = 100;
+    answer = undefined;
+    snapshot.runs = [started('r1', { checkouts, revision: 2 })];
+    await root.poll();
+    answer!({ value: { ...changes, checkouts: [{ ...changes.checkouts[0], head: 'bbb' }] } });
+    await vi.waitFor(() => expect(root.reviews.repos(root.run)[0].head).toBe('bbb'));
+    await fixture.whenStable();
+    expect(thread.scrollTop).toBe(100);
+  });
+
+  it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
+    snapshot.runs = [started('r1', { status: 'Running', checkouts })];
+    const review = vi.fn(async () => ({ value: changes }));
     window.workspace!['review.diff'] = review;
     const { root, host, get, settled } = await open('#task/b.10001/r1');
     await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
