@@ -304,7 +304,7 @@ describe('workBranch', () => {
       'update/web-412-dont-lose-the-cafes-order',
     );
     expect(name('acme/web#7', '--force ../x; $(id)')).toBe('update/web-7-force-x-id');
-    expect(name('PBASE-2937', 'Исправить оплату')).toBe('update/pbase-2937');
+    expect(name('PAY-2937', 'Исправить оплату')).toBe('update/pay-2937');
     // Without one usable word the core names the branch.
     expect(name('ОПЛ-', '')).toBe('');
   });
