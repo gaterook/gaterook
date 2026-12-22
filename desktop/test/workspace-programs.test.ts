@@ -66,6 +66,10 @@ test('a download needs an answer that names its version, size and source', async
   const elsewhere = setup({ 'private.program.offer': [code('INCOMPATIBLE')] });
   await assert.rejects(installProgram(elsewhere.ask, { id: 'git' }, elsewhere.core, yes), /INCOMPATIBLE/);
   assert.equal(elsewhere.dialogs.length, 0);
+  // The person installed it in the meantime.
+  const there = setup({ 'private.program.offer': [{ ready: true }] });
+  assert.equal(await installProgram(there.ask, { id: 'gh' }, there.core, yes), true);
+  assert.deepEqual([there.calls.length, there.dialogs.length], [1, 0]);
 });
 
 test('a page that left gets no program', async () => {

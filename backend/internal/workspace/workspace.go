@@ -139,7 +139,7 @@ func (s *Service) Recover() error {
 	}
 	return nil
 }
-func (s *Service) Wait() { s.jobs.Wait() }
+func (s *Service) Wait() { s.tools.end(); s.jobs.Wait() }
 func (st *state) project(id string) *Project {
 	for i := range st.Projects {
 		if st.Projects[i].ID == id {

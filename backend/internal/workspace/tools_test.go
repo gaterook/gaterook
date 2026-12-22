@@ -112,6 +112,10 @@ func TestProgramsNeedTheDesktop(t *testing.T) {
 	if _, err := s.Handle(t.Context(), "private.program.offer", []byte(`{"id":"git"}`)); err == nil || err.Error() != "INCOMPATIBLE" {
 		t.Fatal(err)
 	}
+	// Nobody has to download what is there.
+	if v, err := s.Handle(t.Context(), "private.program.offer", []byte(`{"id":"gh"}`)); err != nil || !v.(map[string]bool)["ready"] {
+		t.Fatal(v, err)
+	}
 }
 
 func TestADownloadOutlivesARequest(t *testing.T) {
@@ -144,13 +148,23 @@ func TestADownloadOutlivesARequest(t *testing.T) {
 	if done, err := install(t.Context()); !done || err != nil || started.Load() != 1 {
 		t.Fatal(done, err, started.Load())
 	}
+	// The application closes during a download.
+	patience = 10 * time.Millisecond
+	if done, err := install(t.Context()); done || err != nil || started.Load() != 2 {
+		t.Fatal(done, err, started.Load())
+	}
+	s.Wait()
+	patience = 10 * time.Second
+	if done, err := install(t.Context()); done || !errors.Is(err, context.Canceled) {
+		t.Fatal(done, err)
+	}
 	// A failure is said once. The next request starts again.
 	go func() { arrived <- errors.New("INTEGRITY") }()
 	if done, err := install(t.Context()); done || err == nil || err.Error() != "INTEGRITY" {
 		t.Fatal(done, err)
 	}
 	go func() { arrived <- nil }()
-	if done, err := install(t.Context()); !done || err != nil || started.Load() != 3 {
+	if done, err := install(t.Context()); !done || err != nil || started.Load() != 4 {
 		t.Fatal(done, err, started.Load())
 	}
 }

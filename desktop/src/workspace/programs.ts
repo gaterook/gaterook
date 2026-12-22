@@ -10,13 +10,15 @@ type Program = keyof typeof names;
 /** What GitHub asks a person to open. Nothing else is ever opened for a sign-in. */
 const page = 'https://github.com/login/device';
 
-/** What the core would download. Its hash ships with the application. */
+/** What the core would download. Its hash ships with the application. Nothing when the program is there. */
 async function offered(id: Program, core: CoreClient) {
-  const { version, source, size } = (await core.call('private.program.offer', { id })) as {
+  const { ready, version, source, size } = (await core.call('private.program.offer', { id })) as {
+    ready?: boolean;
     version: string;
     source: string;
     size: number;
   };
+  if (ready) return undefined;
   const title = id === 'git' ? 'Git' : 'GitHub CLI';
   return [
     `${title} ${version}, ${Math.round(size / 1e6)} MB, from ${source}.`,
@@ -42,6 +44,7 @@ export async function installProgram(
   const id = input['id'];
   if (Object.keys(input).length !== 1 || (id !== 'git' && id !== 'gh')) throw new Error('INVALID_INPUT');
   const detail = await offered(id, core);
+  if (!detail) return true;
   const answer = await ask({
     message: `Download ${names[id]} for GateRook?`,
     detail: detail.join('\n'),

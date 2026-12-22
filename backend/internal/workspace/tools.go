@@ -33,6 +33,10 @@ func (s *Service) program(ctx context.Context, method string, raw []byte) (any, 
 	}
 	switch method {
 	case "private.program.offer":
+		// The person can have installed it meanwhile.
+		if _, err := programs.First(ctx, p.ID); err == nil {
+			return map[string]bool{"ready": true}, nil
+		}
 		return programs.Offer(p.ID)
 	case "private.program.install":
 		return s.tools.install(ctx, s.Ctx, p.ID, programs.Install)
@@ -48,6 +52,18 @@ func (s *Service) program(ctx context.Context, method string, raw []byte) (any, 
 		s.tools.signIn = nil
 	}
 	return true, nil
+}
+
+// end stops what still runs when the application closes.
+func (t *tools) end() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, job := range t.downloads {
+		job.Stop()
+	}
+	if t.signIn != nil {
+		t.signIn.Stop()
+	}
 }
 
 // install starts a download or joins the one that runs. It goes on without the
