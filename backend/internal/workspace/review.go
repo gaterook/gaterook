@@ -89,8 +89,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		folder = r.Checkouts[0].ID
 	}
 	for i, c := range r.Checkouts {
-		g := r.Grants[i]
-		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity {
+		if !st.gives(c, r.Grants[i]) {
 			return set, denied
 		}
 	}
@@ -106,6 +105,12 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	for i, g := range r.Grants {
 		jobs.Go(func() {
 			v := &found[i]
+			if r.Checkouts[i].plain() {
+				if !g.here(ctx) {
+					v.err = stale
+				}
+				return
+			}
 			if v.repo, v.err = git.Inspect(ctx, g.Directory); v.err != nil {
 				return
 			}
@@ -121,6 +126,18 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	set.selected = -1
 	for i, c := range r.Checkouts {
 		g, repo, d := r.Grants[i], found[i].repo, found[i].diff
+		if c.plain() {
+			if found[i].err != nil {
+				return set, stale
+			}
+			// Nothing tells what changed there. A check counts until the next turn.
+			fmt.Fprintf(hash, "plain/%q/%s/%d\n", c.ID, g.Identity, r.rounds())
+			set.rows = append(set.rows, reviewed{checkout: c})
+			if c.ID == folder {
+				set.selected = i
+			}
+			continue
+		}
 		if found[i].err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			return set, stale
 		}
@@ -157,6 +174,16 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		}
 	}
 	return set, nil
+}
+
+// rounds counts the turns of a run. Each of them starts with words of the developer.
+func (r *run) rounds() (n int) {
+	for _, m := range r.Messages {
+		if m.Role == "You" {
+			n++
+		}
+	}
+	return n
 }
 
 // held tells whether the branch that the run started from has the work.

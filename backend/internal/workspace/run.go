@@ -630,7 +630,8 @@ func branchTaken(heads map[string]string, branch string) bool {
 	return false
 }
 
-// Resolve all grants and refs before creating the first worktree. Native
+// Resolve all grants and refs before creating the first worktree. A folder
+// without branches has none, and only the developer can let an agent into it. Native
 // consent is a separate trusted desktop field, never supplied by an agent.
 // The run always works in the first folder of its project. The others are
 // folders that the developer gave to the application, for this run alone or
@@ -667,22 +668,29 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 	parent := filepath.Join(s.Root, "checkouts")
 	for i, c := range choices {
 		f, ok := st.granted(c.ID)
-		if !ok || c.Base == "" || c.Head == "" || c.Direct && !p.DirectConfirmed {
+		if !ok || c.Direct && !p.DirectConfirmed {
 			return denied
 		}
-		repo, err := git.Inspect(ctx, f.Path)
-		if err != nil || repo.Heads[c.Base] != c.Head {
+		found, err := f.open(ctx)
+		if err != nil {
+			return explained(err)
+		}
+		// The developer chose what this folder was a moment ago.
+		repo := found.Repository
+		if plain := repo == nil; plain != (c.Base == "") || plain != (c.Head == "") || !plain && repo.Heads[c.Base] != c.Head {
 			return stale
 		}
-		key := repo.Identity()
-		if key == "" || key != f.Identity || seen[key] {
+		key := found.Identity
+		if key == "" || seen[key] {
 			return denied
 		}
 		seen[key] = true
+		st.Roots[c.ID] = f.known(found)
 		branch := newBranch
 		dir := filepath.Join(parent, fmt.Sprintf("%s-%d", r.ID, i))
-		if c.Direct {
-			if repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head || overlaps(f.Path, s.Root) {
+		if c.Direct || repo == nil {
+			// Without branches there is nowhere else to work.
+			if !c.Direct || s.closed(found) || repo != nil && (repo.Dirty || repo.Branch != c.Base || repo.Head != c.Head || overlaps(f.Path, s.Root)) {
 				return denied
 			}
 			if s.reserved(st, r.ID, f.Path) {
@@ -705,6 +713,12 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
+		if c.plain() {
+			if !g.here(ctx) {
+				return stale
+			}
+			continue
+		}
 		if c.Direct {
 			repo, e := git.Inspect(ctx, g.Root)
 			if e != nil || repo.Dirty || repo.Head != g.BaseSHA || repo.Branch != c.Base || repo.Identity() != g.Identity {
@@ -733,8 +747,14 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 	}
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
-		if g.Folder != c.ID || st.Roots[c.ID].Path != g.Root || g.Identity != "" && st.Roots[c.ID].Identity != g.Identity || s.reserved(st, r.ID, g.Directory) {
+		if !st.gives(c, g) || s.reserved(st, r.ID, g.Directory) {
 			return denied
+		}
+		if c.plain() {
+			if !g.here(ctx) {
+				return stale
+			}
+			continue
 		}
 		repo, e := git.Inspect(ctx, g.Directory)
 		if e != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
