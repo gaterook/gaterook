@@ -90,8 +90,9 @@ export class RichText {
       tokens ??= markdown(cut(text.split(/\r?\n/), String)!.join('\n'));
     }
     tokens ??= markdown(text);
-    const same = part === 'criteria' ? listed : line;
-    return tokens.every((t) => t.type === 'space' || same(t)) ? undefined : tokens;
+    // Criteria can have marks that Markdown does not know. A definition alone, like "[WIP]: text", shows nothing.
+    const same = (t: Token) => line(t) || (part === 'criteria' && listed(t));
+    return tokens.every((t) => ['space', 'def'].includes(t.type) || same(t)) ? undefined : tokens;
   });
 }
 

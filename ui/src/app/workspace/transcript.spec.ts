@@ -222,6 +222,21 @@ describe('Formatted', () => {
     expect(await show({ source: 'jira', text })).toBeNull();
   });
 
+  it('gives each task of a list its box instead of a bullet, also with space between them', async () => {
+    for (const text of ['- [ ] One\n- [x] Two', '- [ ] One\n\n- [x] Two']) {
+      const items = (await show({ text, part: 'all' }))!.querySelectorAll('li');
+      expect(Array.from(items, (li) => li.style.listStyleType)).toEqual(['none', 'none']);
+      expect(Array.from(items, (li) => li.textContent)).toEqual(['To do: One', 'Done: Two']);
+    }
+  });
+
+  it('keeps the words that Markdown would hide and the criteria with other marks', async () => {
+    expect(await show({ text: '[WIP]: retries' })).toBeNull();
+    const text = 'Read it\n\nAcceptance criteria\n• Shows it\n• Stays short';
+    expect(await show({ text, part: 'criteria' })).toBeNull();
+    expect(await show({ text: text + ' and `fast`', part: 'criteria' })).not.toBeNull();
+  });
+
   it('leaves a text without formatting to the page', async () => {
     expect(await show({ text: 'One line\nand another\n\nThe end' })).toBeNull();
     expect(await show({ text: 'See https://example.org' })).not.toBeNull();
