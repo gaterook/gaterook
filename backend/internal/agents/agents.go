@@ -45,6 +45,8 @@ type App struct {
 	Local       bool   `json:"local,omitempty"`
 	Extra       bool   `json:"extra,omitempty"`
 	Alternate   *App   `json:"alternate,omitempty"`
+	// Identity is the same for every profile that is signed in to the account.
+	Identity string `json:"-"`
 }
 
 type Question struct {
@@ -59,14 +61,35 @@ type Event struct {
 	Current             func() bool `json:"-"`
 	Recipient           string
 	Kind, Text, Session string
+	// Turn is true when a usage report covers the present turn up to now. Any
+	// other report covers the whole conversation.
+	Turn bool
 	// Input includes everything read from and written to the cache.
 	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
 	// Nil when the agent does not report what it wrote to the cache.
 	CacheWrites *int64
+	// Nil when the agent gives no price.
+	Cost *Cost
 	// The size of the model's context and the part of it that the last request filled.
 	ContextUsed, ContextWindow int64
-	Plan                       []PlanStep
-	Step                       *Step
+	// What the account may still use. It belongs to no conversation.
+	Limits Limits
+	Plan   []PlanStep
+	Step   *Step
+}
+
+// Sensible refuses a usage report that no agent can mean.
+func (ev Event) Sensible() bool {
+	writes := int64(0)
+	if ev.CacheWrites != nil {
+		writes = *ev.CacheWrites
+	}
+	for _, n := range []int64{ev.InputTokens, ev.OutputTokens, ev.TotalTokens, ev.CachedTokens, ev.ContextUsed, ev.ContextWindow, writes} {
+		if n < 0 || n > maxTokens {
+			return false
+		}
+	}
+	return ev.Cost == nil || ev.Cost.Micros >= 0 && ev.Cost.Micros <= maxDollars*1e6
 }
 
 // Step names one thing that an agent did with a tool GateRook runs for it. It
@@ -337,7 +360,7 @@ func inspectCodexSession(app App, profile string, p *session, cache CachedModels
 		app.Reason = err.Error()
 		return app
 	}
-	app.Binding = sessionKey(Request{Agent: "codex", Profile: profile}, account)
+	app.Binding, app.Identity = sessionKey(Request{Agent: "codex", Profile: profile}, account), identity("codex", account)
 	if !cache.attach(&app) {
 		if err = p.models(&app); err != nil {
 			app.Binding = ""

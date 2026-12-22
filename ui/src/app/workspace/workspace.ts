@@ -39,7 +39,6 @@ import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, repositoriesOf } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
-import { RunUsage } from './run-usage';
 import {
   briefOf,
   finished,
@@ -53,6 +52,9 @@ import {
 } from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
+import { RunUsage } from './usage/run-usage';
+import { UsageDialog } from './usage/usage-dialog';
+import { UsagePage } from './usage/usage-page';
 import { Chats } from './work/chats';
 import { ProjectForm } from './work/project-form';
 import { ProjectPage } from './work/project-page';
@@ -88,6 +90,8 @@ const NO_EFFORTS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
+/** What a plan has left is asked for again after this time, when the person comes back to it. */
+const USAGE_TTL_MS = 10 * 60_000;
 
 function modelAge(app: Agent) {
   const now = Date.now();
@@ -157,6 +161,8 @@ const permissions = [
     WebPeek,
     WorkspaceBrowser,
     WorkspaceUpgrade,
+    UsageDialog,
+    UsagePage,
     BrowserSettings,
     Chats,
     RecentWork,
@@ -244,6 +250,10 @@ export class Workspace {
   dialog = '';
   query = '';
   index = 0;
+  /** The run whose usage is on screen. */
+  usageOf = '';
+  /** When the usage page, or the account of a run, last asked what is left. */
+  private readonly usageAsked = new Map<string, number>();
   /** The window for a project, while it is open. A new project comes without one. */
   editing?: { readonly project?: Project };
   selections: Selection[] = [];
@@ -540,6 +550,7 @@ export class Workspace {
     void this.probe('resume');
     // A pull request can be merged or closed on GitHub in the meantime.
     if (this.run) void this.reviews.readPulls(this.run, 30_000);
+    this.renewUsage();
   }
   async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
     if (this.checkingHub) return;
@@ -787,10 +798,6 @@ export class Workspace {
     if (a.canSignIn) return 'Sign in';
     return a.reconnect ? 'Reconnect' : a.local ? 'Use account' : 'Connect';
   }
-  appLabel(id: string) {
-    const a = this.apps.find((app) => app.id === id);
-    return a?.runner && a.id !== 'codex' ? a.name + ' · ' + a.runner : a?.name || id;
-  }
   chooseApp(id: string, previousApp = this.app?.id) {
     if (this.run || !this.available.some((a) => a.id === id)) return;
     this.selection++;
@@ -821,10 +828,10 @@ export class Workspace {
     if (app.id !== 'cursor' || !model || app.models?.includes(model)) return model;
     return cursorModelOption(model, this.modelOptions(app))?.id ?? model;
   }
-  runModelLabel(run: Run) {
-    if (!run.model) return 'Default model';
+  runModelLabel(run: Run, model = run.model) {
+    if (!model) return 'Default model';
     const app = this.apps.find(a => a.id === run.agent);
-    const id = app ? this.offeredModel(app, run.model) : run.model;
+    const id = app ? this.offeredModel(app, model) : model;
     const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
     return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
   }
@@ -916,8 +923,35 @@ export class Workspace {
       }
     });
   }
-  total(agent: string) {
-    return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
+  /** The account that a run belongs to, while its app is known. */
+  accountOf(run: Run) {
+    return this.state?.accounts?.find((a) => a.id === run.account);
+  }
+  /** The run whose usage is on screen, with the numbers that have come since. */
+  get measured() {
+    return this.usageOf ? this.state?.runs.find((r) => r.id === this.usageOf) : undefined;
+  }
+  showUsage(run: Run) {
+    this.usageOf = run.id;
+    void this.refreshUsage(run.agent);
+  }
+  /** Asks the connected accounts, or the one of an app, what is left of their plans. */
+  private async refreshUsage(id = '') {
+    try {
+      if (await request<boolean>('usage.refresh', id ? { id } : {})) await this.reload();
+    } catch {
+      // The numbers on screen say how old they are.
+    }
+  }
+  /** Every reading starts the app of the account, so what the person comes back to can be some minutes old. */
+  private renewUsage(opened = false) {
+    const { page, run } = this;
+    const account = run && this.accountOf(run);
+    const key = page === 'usage' ? page : account?.connected ? account.id : '';
+    const age = Date.now() - (this.usageAsked.get(key) ?? 0);
+    if (!key || (age < USAGE_TTL_MS && !(opened && key === page))) return;
+    this.usageAsked.set(key, Date.now());
+    void this.refreshUsage(run?.agent);
   }
   get found() {
     return this.apps.filter((a) => a.installed).length;
@@ -1079,6 +1113,7 @@ export class Workspace {
     this.close();
     this.attaching = false;
     this.creating = undefined;
+    this.usageOf = '';
     this.panel = false;
     this.browserAsked = false;
     this.choosing = false;
@@ -1131,6 +1166,7 @@ export class Workspace {
       this.toEnd();
       void this.poll();
     }
+    this.renewUsage(this.page !== last.page);
     document.title = this.title() + ' · GateRook';
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
     else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
@@ -1287,11 +1323,14 @@ export class Workspace {
     return this.queued;
   }
   private async read() {
-    const id = this.run?.id;
+    const { id, status: before } = this.run ?? {};
     try {
       await this.reload();
       const run = this.run;
       if (id && run?.id === id) {
+        // Some providers price a conversation only after the turn.
+        if (before === 'Running' && run.status !== before && run.tokens && (!run.cost || run.cost.partial))
+          void this.refreshUsage(run.agent);
         if (this.thread?.run.revision !== run.revision) {
           const t = await request<Thread>('run.items', { id });
           this.keepThread(t);

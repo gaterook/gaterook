@@ -62,7 +62,7 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	if _, err = once.initialize(); err != nil {
 		t.Fatal(err)
 	}
-	if err = once.control("mcp_status", &status); err != nil || len(status.MCPServers) != 0 {
+	if err = once.control(fields{"subtype": "mcp_status"}, &status); err != nil || len(status.MCPServers) != 0 {
 		t.Fatal("a single answer has tools", status, err)
 	}
 	if err = claudeProfile(profile); err != nil {
@@ -120,8 +120,10 @@ func TestClaudeSessionIsolation(t *testing.T) {
 		var events []Event
 		req := Request{Session: id, Prompt: "test", current: func() bool { return test.active }}
 		err := p.turn(t.Context(), req, 0, func(e Event) { events = append(events, e) })
-		if (err == nil) != test.ok || !test.ok && len(events) > 0 || !test.active && input.Len() != 0 {
-			t.Fatal("invalid session result")
+		// A turn that failed says what it used, never what it answered.
+		used := test.active && strings.Contains(test.response, id)
+		if (err == nil) != test.ok || !test.ok && (len(events) > 0 != used || used && (len(events) != 1 || events[0].Kind != "usage")) || !test.active && input.Len() != 0 {
+			t.Fatal("invalid session result", events)
 		}
 		if test.ok && (len(events) != 2 || events[0].TotalTokens != 12 || events[1].Text != "Done") {
 			t.Fatal("invalid usage or message")

@@ -362,6 +362,12 @@ export class TicketsStore {
   binding(ticket: string) {
     return this.bindings().find((b) => ticket.startsWith(b.id + '.'));
   }
+  /** Whether this computer may still name a ticket. Nothing is hidden before the connections are known. */
+  allows(ticket: string) {
+    if (!ticket || !this.ready()) return true;
+    const binding = this.binding(ticket);
+    return !!binding && !this.denied().includes(binding.id);
+  }
   scopeName(issue: Issue) {
     return issue.project || this.source(issue)?.scopeNames?.[issue.scope] || issue.scope;
   }

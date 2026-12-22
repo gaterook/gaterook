@@ -82,6 +82,7 @@
   "run.stop": "write",
   "services.refresh": "read",
   "services.status": "read",
+  "usage.refresh": "read",
   "workspace.snapshot": "read",
   "workspace.welcome": "write"
 }

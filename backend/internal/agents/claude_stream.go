@@ -197,10 +197,13 @@ func openClaude(ctx context.Context, exe, dir, work, endpoint string, port int, 
 	return &claudeStream{cmd: cmd, input: in, lines: lines, cancel: cancel}, nil
 }
 
+// close ends the process before its input. Claude Code that sees the end of its
+// input saves what the conversation cost, and the next turn would report that
+// sum again. Every report must cover a single turn.
 func (p *claudeStream) close() {
 	p.cancel()
-	p.input.Close()
 	p.cmd.Wait()
+	p.input.Close()
 }
 func (p *claudeStream) write(v fields) error {
 	if json.NewEncoder(p.input).Encode(v) != nil {
@@ -225,9 +228,12 @@ type claudeFrame struct {
 		Response  json.RawMessage
 	}
 	Usage claudeUsage
-	// Other frame types reuse these names with other shapes.
+	// Other frame types reuse these names with other shapes. A price or a limit
+	// that cannot be read must not end the turn.
 	Message json.RawMessage
 	Models  json.RawMessage `json:"modelUsage"`
+	Cost    json.RawMessage `json:"total_cost_usd"`
+	Rate    json.RawMessage `json:"rate_limit_info"`
 	// A nested agent's reply names the tool call that started it.
 	Parent json.RawMessage `json:"parent_tool_use_id"`
 }
@@ -243,9 +249,78 @@ func (u claudeUsage) total() int64 {
 	return u.Input + u.Output + u.CacheRead + u.CacheCreated
 }
 
-func (p *claudeStream) control(subtype string, result any) error {
+// event reports what the present turn used so far.
+func (u claudeUsage) event() Event {
+	return Event{Kind: "usage", Turn: true, InputTokens: u.total() - u.Output, OutputTokens: u.Output, CachedTokens: u.CacheRead, CacheWrites: &u.CacheCreated, TotalTokens: u.total()}
+}
+
+// claudeTotals adds up every request that a process knows of, by model and in
+// all. The cost is nil when a model has no price.
+type claudeTotals struct {
+	models map[string]struct {
+		InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens int64
+		ContextWindow                                                             int64
+		CostBasis                                                                 string
+	}
+	claudeUsage
+	cost *float64
+}
+
+func readTotals(cost, models json.RawMessage) (t claudeTotals) {
+	if json.Unmarshal(cost, &t.cost) != nil {
+		t.cost = nil
+	}
+	if json.Unmarshal(models, &t.models) != nil {
+		t.models = nil
+	}
+	for _, m := range t.models {
+		t.Input += m.InputTokens
+		t.Output += m.OutputTokens
+		t.CacheRead += m.CacheReadInputTokens
+		t.CacheCreated += m.CacheCreationInputTokens
+		if m.CostBasis == "unknown" {
+			t.cost = nil
+		}
+	}
+	return t
+}
+
+// restored reads the totals that a process brought along. A process that ended
+// by itself, after GateRook had stopped working, saved them for the next one.
+func restored(answer json.RawMessage) claudeTotals {
+	var p struct {
+		Session struct {
+			Cost   json.RawMessage `json:"total_cost_usd"`
+			Models json.RawMessage `json:"model_usage"`
+		}
+	}
+	if json.Unmarshal(answer, &p) != nil {
+		return claudeTotals{}
+	}
+	return readTotals(p.Session.Cost, p.Session.Models)
+}
+
+// spent reports what the turn used. The totals include the requests that the
+// runner made for itself, the plain usage only those of the conversation.
+func (f claudeFrame) spent(now, before claudeTotals) Event {
+	used := claudeUsage{now.Input - before.Input, now.Output - before.Output, now.CacheRead - before.CacheRead, now.CacheCreated - before.CacheCreated}
+	if used.total() < f.Usage.total() {
+		used = f.Usage
+	}
+	usage := used.event()
+	if now.cost != nil {
+		amount := *now.cost
+		if before.cost != nil {
+			amount -= *before.cost
+		}
+		usage.Cost = dollars(&amount, true)
+	}
+	return usage
+}
+
+func (p *claudeStream) control(request fields, result any) error {
 	id := rand.Text()
-	if p.write(fields{"type": "control_request", "request_id": id, "request": fields{"subtype": subtype}}) != nil {
+	if p.write(fields{"type": "control_request", "request_id": id, "request": request}) != nil {
 		return protocolError
 	}
 	for n := 0; n < 100 && p.lines.Scan(); n++ {
@@ -265,7 +340,7 @@ func (p *claudeStream) control(subtype string, result any) error {
 }
 func (p *claudeStream) initialize() (claudeInfo, error) {
 	var i claudeInfo
-	if p.control("initialize", &i) != nil || !claudeVersion.MatchString(i.Version) {
+	if p.control(fields{"subtype": "initialize"}, &i) != nil || !claudeVersion.MatchString(i.Version) {
 		return i, protocolError
 	}
 	return i, nil
@@ -279,7 +354,7 @@ func (p *claudeStream) bridge(ctx context.Context, endpoint string) error {
 				Tools        []struct{ Name string }
 			}
 		}
-		if p.control("mcp_status", &check) != nil || len(check.MCPServers) != 1 {
+		if p.control(fields{"subtype": "mcp_status"}, &check) != nil || len(check.MCPServers) != 1 {
 			return protocolError
 		}
 		server := check.MCPServers[0]
@@ -329,11 +404,26 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 	if p.write(fields{"type": "user", "session_id": req.Session, "parent_tool_use_id": nil, "message": fields{"role": "user", "content": req.Prompt}}) != nil {
 		return protocolError
 	}
-	seen := map[string]bool{}
-	var reply struct {
-		Model string
-		Usage claudeUsage
+	// The answer comes while the turn goes on, or not at all.
+	plan := rand.Text()
+	if !req.Once {
+		request := planRequest()
+		request["detached"] = true
+		p.write(fields{"type": "control_request", "request_id": plan, "request": request})
 	}
+	limits := func(l Limits) {
+		if l.reported() {
+			emit(Event{Kind: "limits", Limits: l})
+		}
+	}
+	seen := map[string]bool{}
+	type message struct {
+		ID, Model string
+		Usage     claudeUsage
+	}
+	var reply message
+	var before claudeTotals
+	replies := map[string]claudeUsage{}
 	for p.lines.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -353,28 +443,56 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			}
 		case "auth_status":
 			return accountChanged
+		case "control_response":
+			if f.Response.RequestID == plan && f.Response.Subtype == "success" {
+				limits(claudeLimits(f.Response.Response))
+				if len(replies) == 0 {
+					before = restored(f.Response.Response)
+				}
+			}
+		case "rate_limit_event":
+			limits(claudeRate(f.Rate))
 		case "assistant":
+			var next message
+			if json.Unmarshal(f.Message, &next) != nil || next.Usage.total() <= 0 {
+				continue
+			}
 			// The result adds up every request of the turn. Only the last main
 			// reply tells how much of the context is in use.
 			if len(f.Parent) == 0 || string(f.Parent) == "null" {
-				last := reply
-				if json.Unmarshal(f.Message, &last) == nil && last.Usage.total() > 0 {
-					reply = last
+				reply = next
+			}
+			// A turn that the developer stops has no result. Until then its
+			// replies count, each once, whatever the number of its frames.
+			if next.ID != "" && replies[next.ID] != next.Usage {
+				replies[next.ID] = next.Usage
+				var sum claudeUsage
+				for _, u := range replies {
+					sum = claudeUsage{sum.Input + u.Input, sum.Output + u.Output, sum.CacheRead + u.CacheRead, sum.CacheCreated + u.CacheCreated}
 				}
+				usage := sum.event()
+				usage.ContextUsed = reply.Usage.total()
+				emit(usage)
 			}
 		case "result":
-			if f.Failed || f.Subtype != "success" || f.Session != req.Session || len(f.Result) > 800000 || strings.TrimSpace(f.Result) == "" {
+			if f.Session != req.Session {
 				return protocolError
 			}
 			if !req.current() {
 				return accountChanged
 			}
-			usage := Event{Kind: "usage", InputTokens: f.Usage.total() - f.Usage.Output, OutputTokens: f.Usage.Output, CachedTokens: f.Usage.CacheRead, CacheWrites: &f.Usage.CacheCreated, TotalTokens: f.Usage.total()}
-			var models map[string]struct{ ContextWindow int64 }
-			if used := reply.Usage.total(); json.Unmarshal(f.Models, &models) == nil && used > 0 && used <= models[reply.Model].ContextWindow {
-				usage.ContextUsed, usage.ContextWindow = used, models[reply.Model].ContextWindow
+			// A turn that failed was charged for too.
+			now := readTotals(f.Cost, f.Models)
+			usage := f.spent(now, before)
+			if used, window := reply.Usage.total(), now.models[reply.Model].ContextWindow; used <= window {
+				usage.ContextUsed, usage.ContextWindow = used, window
 			}
-			emit(usage)
+			if usage.TotalTokens > 0 {
+				emit(usage)
+			}
+			if f.Failed || f.Subtype != "success" || len(f.Result) > 800000 || strings.TrimSpace(f.Result) == "" {
+				return protocolError
+			}
 			emit(Event{Kind: "message", Text: f.Result})
 			return nil
 		}

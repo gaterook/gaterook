@@ -1,3 +1,6 @@
+// Every weekday on which a plan of the kit's samples starts again is still ahead.
+const TUESDAY = new Date("2026-12-22T10:00:00");
+
 // Visual tests only. Read the kit's public synthetic records on the reference
 // origin and pass plain values to the app's simulated desktop API. Neither page
 // reads the other page's output, layout, screenshots or styles.
@@ -139,23 +142,73 @@ const views = {
     press: "New project",
     opens: "dialog[open] #repo-choose",
   },
+  "usage-populated": {
+    route: "usage",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+  },
+  "usage-runs-populated": {
+    route: "usage/runs",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+  },
+  // The same window opens from the list and from the conversation.
+  "usage-window-populated": {
+    route: "usage/runs",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+    press: /^Show the refund reason/,
+    opens: "dialog[open] .studio-usage-windows",
+  },
+  "run-usage-populated": {
+    task: "PAY-318",
+    query: "",
+    ready: ".studio-answer",
+    now: TUESDAY,
+    press: /^Run usage/,
+    opens: "dialog[open] .studio-usage-windows",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
 export const populatedRoutes = Object.keys(views);
 
 // Provider reports for the kit's fictional workspace. All values are independent
-// of the machine's account state. Amounts are in USD cents.
+// of the machine's account state. Input, output, cache reads and writes, the cost
+// in USD cents, the context left, its size, and whether the cost is an estimate.
 const usage = {
-  "PAY-311": [175000, 58000, 200000, 274],
-  "PAY-318": [52840, 152000, 200000, 38],
-  "SUP-1182": [25480, 176000, 200000, 12, true],
-  "ORD-482": [383000, 118000, 200000, 147, true],
-  "WEB-97": [99580, 20480, 256000, 104],
-  "ORD-470": [237040, 72000, 200000, 174],
-  "WEB-99": [52400, 146000, 200000, 58],
-  "PAY-305": [430500, 129000, 200000, 168, true],
-  "web#412": [83800],
+  "PAY-311": [162500, 12500, 97500, 16000, 274, 58000, 200000],
+  "PAY-318": [48720, 4120, 34120, 3200, 38, 152000, 200000],
+  "SUP-1182": [23700, 1780, 18500, null, 12, 176000, 200000, true],
+  "ORD-482": [368400, 14600, 279400, null, 147, 118000, 200000, true],
+  "ORD-482/2": [61400, 3900, 52000, 3200, 45, 139000, 200000],
+  "WEB-97": [92230, 7350, null, null, 104, 20480, 256000],
+  "ORD-470": [218840, 18200, 138710, 18000, 174, 72000, 200000],
+  "WEB-99": [45300, 7100, 12300, 4000, 58, 146000, 200000],
+  "PAY-305": [418100, 12400, 353500, null, 168, 129000, 200000, true],
+  "web#412": [74900, 8900],
+  trace: [46900, 4320, 25000, null, 27, 158000, 200000, true],
+  tests: [48500, 3980, 16200, 4000, 42, 161000, 200000],
+  webhook: [27300, 2010, 12800, null, 16, 173000, 200000, true],
+};
+// What each plan has left in five hours and in a week, and when it starts again.
+const limits = {
+  "Claude Desktop · Work": [
+    [64, "in 2h 12m"],
+    [42, "Fri, 09:00"],
+  ],
+  "Claude Desktop · Personal": [
+    [12, "in 38m"],
+    [71, "Mon, 14:00"],
+  ],
+  "Codex · Work": [
+    [81, "in 3h 10m"],
+    [56, "Sun, 18:00"],
+  ],
+  "Cursor · Work": [null, [24, "Thu, 12:00"]],
 };
 
 // What the agent says about its suggested answers. The kit keeps this apart from its records.
@@ -180,7 +233,7 @@ const recent = [
   "WEB-97",
 ];
 
-function snapshot({ usage: reports, answers, ask, recent }) {
+function snapshot({ usage: reports, limits, answers, ask, recent }) {
   const {
     issues,
     systems,
@@ -204,6 +257,47 @@ function snapshot({ usage: reports, answers, ask, recent }) {
     if (Number.isInteger(h) && Number.isInteger(m)) date.setHours(h, m, 0, 0);
     return date.toISOString();
   }
+  function reset(text) {
+    const date = new Date(now);
+    if (text.startsWith("in ")) {
+      const [minutes, hours = 0] = text.match(/\d+/g).map(Number).reverse();
+      date.setMinutes(date.getMinutes() + hours * 60 + minutes);
+      return date.toISOString();
+    }
+    const [day, time] = text.split(", ");
+    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const ahead = (days.indexOf(day) - date.getDay() + 7) % 7 || 7;
+    date.setDate(date.getDate() + ahead);
+    date.setHours(...time.split(":").map(Number), 0, 0);
+    return date.toISOString();
+  }
+  const agentIDs = {
+    "Claude Desktop": "claude-desktop",
+    Codex: "codex",
+    Antigravity: "antigravity",
+    Cursor: "cursor",
+    "GitHub Copilot": "copilot",
+  };
+  const picker = window.gwStudioPicker;
+  const accounts = picker.apps.flatMap((app) =>
+    app.accounts.map((key) => {
+      const name = key.split(" · ")[1];
+      const connected = picker.enabled(app.name, name);
+      const [fiveHour, weekly] = ((connected && limits[key]) || []).map(
+        (limit) =>
+          limit
+            ? { left: limit[0], reset: reset(limit[1]), checked: revision("now") }
+            : undefined,
+      );
+      return {
+        id: agentIDs[app.name] + "-" + name,
+        agent: agentIDs[app.name],
+        name,
+        connected,
+        limits: { fiveHour, weekly },
+      };
+    }),
+  );
   const owner = member("alex-acme");
   const bindings = systems.map(({ name, scopes }) => {
     const jira = name === "Jira";
@@ -302,13 +396,6 @@ function snapshot({ usage: reports, answers, ask, recent }) {
       })),
     };
   });
-  const agentIDs = {
-    "Claude Desktop": "claude-desktop",
-    Codex: "codex",
-    Antigravity: "antigravity",
-    Cursor: "cursor",
-    "GitHub Copilot": "copilot",
-  };
   // A patch with the kit's line counts. Its samples hold only the changed lines.
   function patch({ path, before, after, added, removed }) {
     const lines = (text, size, mark) =>
@@ -338,8 +425,9 @@ function snapshot({ usage: reports, answers, ask, recent }) {
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
-    const [tokens = 0, contextLeft, contextSize, cents, estimated] =
-      (!more && reports[i.key]) || [];
+    const report = reports[i.key + (more ? "/2" : "")] ?? [];
+    const [input, output, cacheReads, cacheWrites, cents] = report;
+    const [contextLeft, contextSize, estimated] = report.slice(5);
     const id = (ticket ? "run-" : "chat-") + n + (more ? "-more" : "");
     const agent = agentIDs[i.agent];
     const repos = i.repos?.length ? i.repos : [];
@@ -376,6 +464,7 @@ function snapshot({ usage: reports, answers, ask, recent }) {
         ? assignments[ticket] || ""
         : (projects.find((p) => p.id === i.repo)?.id ?? ""),
       agent,
+      account: agent + "-" + i.account,
       messages: i.messages.length,
       checkouts: repos.map((name) => ({
         id: folder(name),
@@ -385,7 +474,7 @@ function snapshot({ usage: reports, answers, ask, recent }) {
         direct: false,
         merged: false,
       })),
-      model: i.model || "",
+      model: i.model || picker.defaults(i.agent, i.account).model,
       status: i.stateLabel,
       mode: "manual",
       effort: i.effort?.toLowerCase() || "",
@@ -393,10 +482,12 @@ function snapshot({ usage: reports, answers, ask, recent }) {
       branch: i.branch || "",
       base: "main",
       repository: i.repo || "",
-      tokens,
-      ...(contextSize
-        ? { usage: { contextLeft, contextSize, cents, estimated } }
+      tokens: input ? input + output : 0,
+      ...(input
+        ? { counts: { input, output, cacheReads, cacheWrites } }
         : {}),
+      ...(contextSize ? { usage: { contextLeft, contextSize } } : {}),
+      ...(cents ? { cost: { micros: cents * 10000, estimated } } : {}),
       updated: revision(i.ago),
       asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
     };
@@ -465,6 +556,7 @@ function snapshot({ usage: reports, answers, ask, recent }) {
         workspace: "Acme",
       },
       runs,
+      accounts,
       projects,
       assignments,
       folders,
@@ -630,6 +722,7 @@ function install({
     "pull.merge": alter({ state: "merged" }),
     "pull.draft": alter({ draft: true }),
     "workspace.snapshot": ok(state),
+    "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
       value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
     }),
@@ -857,6 +950,11 @@ export async function openPopulated(
   const path = (key) =>
     view.route ??
     "task/" + encodeURIComponent(key) + (view.tab ? "/" + view.tab : "");
+  if (view.now) {
+    await Promise.all(
+      [reference, app].map((page) => page.clock.setFixedTime(view.now)),
+    );
+  }
   await reference.goto(
     referenceURL +
       "/pages/workspace.html?" +
@@ -866,11 +964,12 @@ export async function openPopulated(
   );
   const data = await reference.evaluate(snapshot, {
     usage,
+    limits,
     answers,
     ask: view.ask,
     recent,
   });
-  if (view.route && !view.ask) {
+  if (view.route && !view.ask && !view.now) {
     // Until a person opens another run, the kit lists the first run of a task and the app the latest.
     const { runs } = data.state;
     const first = (run) =>

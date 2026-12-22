@@ -61,12 +61,13 @@ describe('Workspace task filters', () => {
     const run = { id: 'one', ticket: issue.id, agent: 'agent', status: 'Running', tokens: 83500 };
     expect(taskUsage(run)).toMatchObject({ text: '83.5K tokens', percent: null });
     expect(
-      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50, cents: -1 } }),
+      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50 }, cost: { micros: -1 } }),
     ).toMatchObject({ text: '83.5K tokens', percent: null });
     expect(
       taskUsage({
         ...run,
-        usage: { contextLeft: 20000, contextSize: 200000, cents: 79, estimated: true },
+        usage: { contextLeft: 20000, contextSize: 200000 },
+        cost: { micros: 790_000, estimated: true },
       }),
     ).toMatchObject({ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' });
     expect(taskUsage({ ...run, tokens: 0 })).toBeNull();

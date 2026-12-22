@@ -105,7 +105,10 @@ func TestStream(t *testing.T) {
 		`{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"1","delta":"hi"}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
 		`{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"1","text":"hi!"}}}`,
-		`{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"b","tokenUsage":{"total":{"totalTokens":32},"last":{"totalTokens":20},"modelContextWindow":100}}}`,
+		`{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":19,"windowDurationMins":300},"secondary":null}}}`,
+		`{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex_other","primary":{"usedPercent":90,"windowDurationMins":300}}}}`,
+		`{"method":"account/rateLimits/updated","params":{"rateLimits":"later"}}`,
+		`{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"b","tokenUsage":{"total":{"totalTokens":32,"inputTokens":30,"outputTokens":2,"cachedInputTokens":12,"cacheWriteInputTokens":0},"last":{"totalTokens":20},"modelContextWindow":100}}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"other","turnId":"b","plan":[{"step":"omit","status":"pending"}]}}`,
 		`{"method":"turn/plan/updated","params":{"threadId":"a","turnId":"b","explanation":null,"plan":[{"step":"Read","status":"completed"},{"step":"Change","status":"inProgress"},{"step":" ","status":"pending"},{"step":"Test","status":"unknown"}]}}`,
 		`{"method":"item/tool/requestUserInput","id":1,"params":{"threadId":"a","turnId":"b","questions":[{"id":"foo","question":"Choose","options":[{"label":"Yes","description":"Use the new parser."},{"label":"No"}]}]}}`,
@@ -116,6 +119,7 @@ func TestStream(t *testing.T) {
 	msg := ""
 	var tokens, used, window int64
 	var plan []PlanStep
+	var limits []int
 	err := s.stream(t.Context(), Request{Ask: func(_ context.Context, qs []Question) (map[string]string, error) {
 		if len(qs) != 1 || qs[0].Title != "Choose" || !slices.Equal(qs[0].Options, []string{"Yes", "No"}) || !slices.Equal(qs[0].Details, []string{"Use the new parser.", ""}) {
 			t.Fatalf("question %v", qs)
@@ -123,6 +127,12 @@ func TestStream(t *testing.T) {
 		return map[string]string{"foo": "Yes"}, nil
 	}}, nil, "a", "b", func(ev Event) {
 		msg += ev.Text
+		if ev.Kind == "limits" {
+			limits = append(limits, left(ev.Limits.FiveHour), left(ev.Limits.Weekly))
+		}
+		if ev.Kind == "usage" && (ev.Turn || ev.Cost != nil || ev.CachedTokens != 12 || ev.CacheWrites == nil || *ev.CacheWrites != 0) {
+			t.Fatal("a report covers the conversation, and a measured zero is a report", ev)
+		}
 		tokens += ev.TotalTokens
 		used += ev.ContextUsed
 		window += ev.ContextWindow
@@ -133,6 +143,9 @@ func TestStream(t *testing.T) {
 	}
 	if !slices.Equal(plan, []PlanStep{{"Read", "done"}, {"Change", "current"}, {"Test", "pending"}}) {
 		t.Fatal(plan)
+	}
+	if !slices.Equal(limits, []int{81, -1}) {
+		t.Fatal(limits)
 	}
 }
 func TestDeniedCapabilities(t *testing.T) {

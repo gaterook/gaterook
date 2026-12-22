@@ -1,6 +1,8 @@
 import { Injectable, computed, linkedSignal, signal } from '@angular/core';
 import { Binding, Issue, Provider, Sprint, failure, providers } from './tickets-store';
 import { request } from '../client';
+import type { Cost } from '../model';
+import { priceOf, toneOf } from '../usage/usage';
 
 export interface TaskRun {
   id: string;
@@ -8,7 +10,8 @@ export interface TaskRun {
   ticket: string;
   linked?: string;
   tokens?: number;
-  usage?: { contextLeft?: number; contextSize?: number; cents?: number; estimated?: boolean };
+  usage?: { contextLeft?: number; contextSize?: number };
+  cost?: Cost;
   agent: string;
   status: string;
   updated?: string;
@@ -22,14 +25,12 @@ function reported(value: unknown): value is number {
 
 /** Only use reported values. A token total alone does not establish remaining context or cost. */
 export function taskUsage(run?: TaskRun) {
-  const { contextLeft: left, contextSize: size, cents, estimated } = run?.usage ?? {};
+  const { contextLeft: left, contextSize: size } = run?.usage ?? {};
   const tokens = run?.tokens;
   const context = reported(left) && reported(size) && size > 0 && left <= size;
   if (!context && (!reported(tokens) || tokens === 0)) return null;
   const percent = context ? Math.round((left * 100) / size) : null;
-  const price = reported(cents)
-    ? ' · ' + (estimated ? '≈' : '') + '$' + (cents / 100).toFixed(2)
-    : '';
+  const price = reported(run?.cost?.micros) ? ' · ' + priceOf(run.cost) : '';
   const label =
     (context ? count.format(left) + ' of ' + count.format(size) + ' tokens left · ' : '') +
     (reported(tokens) ? count.format(tokens) : '—') +
@@ -37,12 +38,7 @@ export function taskUsage(run?: TaskRun) {
     price;
   return {
     percent,
-    tone:
-      percent != null && percent <= 10
-        ? 'danger'
-        : percent != null && percent <= 20
-          ? 'warning'
-          : 'brand',
+    tone: toneOf(percent ?? 100),
     label,
     text: (context ? compact.format(left) + ' left' : compact.format(tokens!) + ' tokens') + price,
   };

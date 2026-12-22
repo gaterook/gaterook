@@ -40,6 +40,22 @@ GateRook saves the list of models and their settings in the encrypted workspace 
 
 The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
 
+## Check usage and limits
+
+The line under the message field of a run shows how much of the context is free, what is left of the account's 5-hour and weekly limits, and the tokens and the cost so far. Select it for the full report. **Usage & limits** in the sidebar adds up today, the last 3 or the last 7 days for each account and lists the runs behind the totals.
+
+| App | Reported values |
+| --- | --- |
+| Codex | Tokens, context, plan limits and the price of a conversation. The provider names the price after a turn |
+| Claude Desktop | Tokens, context, plan limits and a cost that Claude Code estimates |
+| GitHub Copilot, Cursor and Antigravity | Context, and a cost if the runner reports one |
+
+- **—** and **Not reported** mean that the app gave no value. A reported zero appears as zero. **≈** marks an estimate, and **Partial** marks a cost that leaves out some of the tokens.
+- Numbers belong to the account that the run started with. After you switch accounts, earlier runs keep theirs. Limits appear only for connected accounts.
+- After a change of model, the context stays empty until the new model reports it. The totals of the run stay.
+- GateRook asks a connected Codex or Claude account for its limits when you open the usage page, a run or its report, and at the end of a turn without a price. It asks at most once a minute unless a turn has ended since. This starts the runner briefly in the background without a conversation or a prompt. If the provider does not answer, the last values stay and show their age.
+- The core checks the account before and after each reading and keeps the values in the encrypted workspace database. The window receives a display name and the numbers. Counters from GateRook 2 stay in their original database and are not part of the totals.
+
 ## Draft a ticket
 
 In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.

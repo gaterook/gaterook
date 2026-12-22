@@ -1,0 +1,109 @@
+@let r = run();
+<dialog
+  class="gw-dialog gw-dialog--md"
+  gwDialog
+  gwDialogInShell
+  aria-label="Run usage"
+  (closed)="dismiss.emit()"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="chart-no-axes-column"></svg
+    ></span>
+    <h2 class="gw-dialog__title">Run usage</h2>
+    <p class="gw-dialog__description">{{ subtitle() }}</p>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="studio-usage-detail gw-stack">
+        <div class="gw-card">
+          <div class="gw-card__body gw-stack gw-stack--sm">
+            <div class="gw-toolbar">
+              <span class="studio-meta gw-text-ui"
+                ><gw-agent-mark [agent]="r.agent" />{{ account() }}</span
+              ><span class="gw-toolbar__end gw-text-small gw-fg-muted">{{ model() }}</span>
+            </div>
+            <div class="gw-toolbar gw-text-h2 gw-tabular">
+              <span>{{ r.tokens ? count(r.tokens) + ' tokens' : 'Tokens not reported' }}</span
+              ><span class="gw-toolbar__end">
+                @if (r.cost; as cost) {
+                  <span class="gw-text-caption gw-fg-muted"
+                    >{{ cost.estimated ? 'Estimated' : 'Reported' }} · USD{{
+                      cost.partial ? ' · Partial' : ''
+                    }}</span
+                  >{{ money(cost.micros) }}
+                } @else {
+                  <span class="gw-text-small gw-fg-muted">No price reported</span>
+                }
+              </span>
+            </div>
+            <div class="studio-usage-counts">
+              @for (part of parts(); track part.label) {
+                <span class="gw-text-caption gw-fg-muted"
+                  >{{ part.label }}
+                  <span class="gw-text-ui gw-tabular gw-fg-primary">{{ part.text }}</span></span
+                >
+              }
+            </div>
+            <p class="gw-text-caption gw-fg-muted">
+              Cache reads and writes are included in input. A dash means no report.
+            </p>
+          </div>
+        </div>
+        @if (r.previous) {
+          <p class="gw-text-small gw-fg-muted">
+            The totals above belong to the previous selection. Waiting for context data from the
+            selected model.
+          </p>
+        } @else {
+          <span gwQuota="Context window" [left]="left()" [note]="context()"></span>
+        }
+        <div class="gw-divider"></div>
+        <div class="gw-stack gw-stack--sm">
+          <div class="gw-toolbar">
+            <h3 class="gw-text-h3">Plan limits</h3>
+            <span class="gw-toolbar__end studio-meta gw-text-small"
+              ><gw-agent-mark [agent]="r.agent" />{{ account() }}</span
+            >
+          </div>
+          @if (reported()) {
+            <div class="studio-usage-windows">
+              @for (window of windows(); track window.label) {
+                <span
+                  [gwQuota]="window.label"
+                  [left]="window.left"
+                  [note]="window.reset ? 'Resets ' + window.reset : 'Reset time not reported'"
+                ></span>
+              }
+            </div>
+            @if (reading()) {
+              <p class="gw-text-caption gw-fg-muted">Last read {{ reading() }}</p>
+            }
+          } @else {
+            <p class="gw-text-small gw-fg-muted">No current quota reported by this account.</p>
+          }
+        </div>
+      </div>
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (!away()) {
+      <a class="gw-btn gw-btn--sm" href="#usage" (click)="close()"
+        >Usage &amp; limits<svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
+      ></a>
+    } @else if (accessible()) {
+      <a class="gw-btn gw-btn--sm" [href]="'#' + path(r)" (click)="close()"
+        >Open run<svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
+      ></a>
+    }
+    <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
+  </footer>
+</dialog>

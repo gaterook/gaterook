@@ -43,6 +43,29 @@ export interface Selection {
   /** Added for this run. The project does not have it. */
   extra?: boolean;
 }
+/** What a run was charged for, in millionths of a US dollar. */
+export interface Cost {
+  micros: number;
+  /** Worked out from a price list. It is no bill. */
+  estimated?: boolean;
+  /** Some of the reported tokens have no price. */
+  partial?: boolean;
+}
+/** What a plan had left in one of its windows when the account reported it, in percent. */
+export interface PlanLimit {
+  left: number;
+  /** The provider does not always say when the window ends. */
+  reset?: string;
+  checked: string;
+}
+/** An AI account that a run used or that is connected now. Only a connected one has limits. */
+export interface Account {
+  id: string;
+  agent: string;
+  name?: string;
+  connected?: boolean;
+  limits: { fiveHour?: PlanLimit; weekly?: PlanLimit };
+}
 export interface Run {
   appAccessRequested?: boolean;
   accountMismatch?: boolean;
@@ -50,8 +73,13 @@ export interface Run {
   queued?: { id: string; text: string }[];
   /** The split of `tokens`. Input includes cache reads and writes. */
   counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
-  /** The last context reading that the agent reported. */
+  cost?: Cost;
+  /** The last context reading that the agent reported for this model. */
   usage?: { contextLeft: number; contextSize: number };
+  /** The model of the last report, after the person has chosen another one. */
+  previous?: { model: string };
+  /** The id of the account that runs it. */
+  account?: string;
   id: string;
   title: string;
   ticket: string;
@@ -108,6 +136,7 @@ export interface Snapshot {
   /** The effort last chosen on each connected account, by app and model. */
   savedEfforts?: Record<string, Record<string, string>>;
   runs: Run[];
+  accounts?: Account[];
   migration: Migration;
 }
 export interface Agent {

@@ -63,24 +63,12 @@ type summary struct {
 	Revision   int64      `json:"revision"`
 	Tokens     int64      `json:"tokens"`
 	Counts     *counts    `json:"counts,omitempty"`
+	Cost       *cost      `json:"cost,omitempty"`
 	Usage      *usage     `json:"usage,omitempty"`
+	Previous   *reading   `json:"previous,omitempty"`
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
-}
-
-// counts splits the reported tokens. Input includes cache reads and writes.
-type counts struct {
-	Input       int64  `json:"input"`
-	Output      int64  `json:"output"`
-	CacheReads  int64  `json:"cacheReads"`
-	CacheWrites *int64 `json:"cacheWrites,omitempty"`
-}
-
-// usage is the last context reading that the agent reported for this model.
-type usage struct {
-	ContextLeft int64 `json:"contextLeft"`
-	ContextSize int64 `json:"contextSize"`
 }
 
 // Context holds the task text sent with the developer's own words. Files holds
@@ -107,6 +95,8 @@ type run struct {
 	Plan                                      []agents.PlanStep
 	Questions                                 []agents.Question
 	Checks                                    map[string]checklist
+	// When the provider was last asked what the run costs.
+	Priced time.Time
 }
 type turn struct {
 	personal  personalTurn
@@ -409,10 +399,8 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 		return nil, err
 	}
 	if p.Model != nil {
-		if r.Model != *p.Model {
-			r.Usage = nil
-		}
-		r.Model, r.Effort = *p.Model, *p.Effort
+		r.choose(*p.Model)
+		r.Effort = *p.Effort
 	} else {
 		r.Mode = p.Mode
 	}
@@ -446,17 +434,9 @@ func (r *run) asked() time.Time {
 	return time.Time{}
 }
 
-// record applies one agent event to the stored run.
+// record applies one event of the conversation to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
-	case "usage":
-		r.Tokens, r.Counts = ev.TotalTokens, nil
-		if ev.InputTokens > 0 || ev.OutputTokens > 0 {
-			r.Counts = &counts{ev.InputTokens, ev.OutputTokens, ev.CachedTokens, ev.CacheWrites}
-		}
-		if ev.ContextUsed > 0 && ev.ContextUsed <= ev.ContextWindow {
-			r.Usage = &usage{ev.ContextWindow - ev.ContextUsed, ev.ContextWindow}
-		}
 	case "plan":
 		r.Plan = ev.Plan
 	case "message", "status", "delta":
@@ -578,6 +558,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 	}
 	for {
 		var err error
+		var before *spent
 		if req.Session == "" && r.Agent != "codex" {
 			err = agents.LaunchDesktop(ctx, r.Agent)
 		}
@@ -586,13 +567,24 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string) {
 				if ctx.Err() != nil {
 					return
 				}
+				if ev.Kind == "limits" {
+					s.reported(r.Agent, r.Binding, ev.Limits)
+					return
+				}
 				edit(func(entry *run) {
-					if ev.Kind == "session" {
+					switch ev.Kind {
+					case "session":
 						t.personal.bind(ctx, ev.Recipient, ev.Current)
 						entry.Session = ev.Session
-						return
+					case "usage":
+						if before == nil {
+							total := entry.spent()
+							before = &total
+						}
+						entry.use(ev, *before)
+					default:
+						entry.record(ev, time.Now().UTC())
 					}
-					entry.record(ev, time.Now().UTC())
 				})
 			})
 		}

@@ -266,7 +266,6 @@ describe('Workspace', () => {
     root.chooseApp(claude.id);
     expect(root.draft.model).toBe('');
     expect(root.draft.effort).toBe('');
-    expect(root.appLabel(claude.id)).toBe('Claude Desktop · Claude Code');
     expect(root.efforts).toEqual(['medium']);
     root.draft.model = 'model-one';
     expect(root.efforts).toEqual(['high']);

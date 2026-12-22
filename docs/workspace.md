@@ -37,6 +37,14 @@ A task opens at once with what the task list already knows. The description, com
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. Between turns you can change the model, effort and approval mode.
 - **Browser** opens a separate browser for the selected run beside its conversation. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
 
+## Organize projects
+
+A project groups folders with the tasks and chats about them. Its page shows the repositories, the task sources and all work of the project.
+
+- **Task sources** selects Jira projects and the GitHub repositories whose origin matches a folder of the project. Jira tasks can be limited by assignee, status and keyword. Matching tasks appear as suggestions. A task joins the project when you add it or start a run there. The ticket itself does not change.
+- **Add task** finds any ticket that has no project yet, also outside the sources. To move a ticket or take it out, choose the project on its issue tab.
+- **Edit project** changes the name and the folders, up to 16. The first folder leads. If the project changed in the meantime, the window keeps your input and asks you to save again.
+
 ## Manage GRAI
 
 Choose **GRAI** in the left sidebar to manage connections, AI app access and approvals inside GateRook. Open **Settings → GRAI** for status and repository indexing. Use **Tab** to enter the console and **Shift+Escape** to return to the sidebar. Leaving the page, locking the screen or suspending the computer closes the isolated session.

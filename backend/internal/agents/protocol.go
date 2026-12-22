@@ -245,11 +245,14 @@ type notification struct {
 		Options      []struct{ Label, Description string }
 	}
 	TokenUsage struct {
-		Total              struct{ InputTokens, OutputTokens, TotalTokens, CachedInputTokens int64 }
+		Total struct {
+			InputTokens, OutputTokens, TotalTokens, CachedInputTokens int64
+			CacheWriteInputTokens                                     *int64
+		}
 		Last               struct{ TotalTokens int64 }
 		ModelContextWindow int64
 	}
-	Plan json.RawMessage
+	Plan, RateLimits json.RawMessage
 }
 
 func (s *session) stream(ctx context.Context, req Request, files roots, id, turn string, emit func(Event)) error {
@@ -298,6 +301,12 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 			if err := s.answer(ctx, req, files, f, n); err != nil {
 				return err
+			}
+			continue
+		}
+		if f.Method == "account/rateLimits/updated" {
+			if limits := codexLimits(n.RateLimits); limits.reported() {
+				emit(Event{Kind: "limits", Limits: limits})
 			}
 			continue
 		}
@@ -350,7 +359,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 		case "thread/tokenUsage/updated":
 			u := n.TokenUsage.Total
 			if u.TotalTokens > 0 {
-				emit(Event{Kind: "usage", InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens, CachedTokens: u.CachedInputTokens, ContextUsed: n.TokenUsage.Last.TotalTokens, ContextWindow: n.TokenUsage.ModelContextWindow})
+				emit(Event{Kind: "usage", InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens, CachedTokens: u.CachedInputTokens, CacheWrites: u.CacheWriteInputTokens, ContextUsed: n.TokenUsage.Last.TotalTokens, ContextWindow: n.TokenUsage.ModelContextWindow})
 			}
 		case "turn/plan/updated":
 			var reported []struct{ Step, Status string }

@@ -38,6 +38,7 @@ type Service struct {
 	indexing     map[string]*indexJob
 	modelProbes  sync.Map
 	models       modelCache
+	usageRead    map[string]time.Time
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
@@ -147,7 +148,7 @@ func (st *state) granted(id string) (folder, bool) {
 	}
 	return f, true
 }
-func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any {
+func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[string]string) map[string]any {
 	folders := map[string]string{}
 	for _, p := range st.Projects {
 		for _, id := range p.Folders {
@@ -158,6 +159,7 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 	// on the authenticated desktop channel and never enters the run record.
 	type liveSummary struct {
 		summary
+		Account            string    `json:"account,omitempty"`
 		Messages           int       `json:"messages"`
 		Asked              time.Time `json:"asked,omitzero"`
 		AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
@@ -168,7 +170,7 @@ func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any 
 		t := turns[r.ID]
 		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
 		mismatch := st.Connected[r.Agent] && r.Binding != "" && r.Binding != st.Bindings[r.Agent]
-		list = append(list, liveSummary{summary: r.summary, Messages: r.said(), Asked: r.asked(), AppAccessRequested: requested, AccountMismatch: mismatch})
+		list = append(list, liveSummary{summary: r.summary, Account: accounts[r.Binding], Messages: r.said(), Asked: r.asked(), AppAccessRequested: requested, AccountMismatch: mismatch})
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -279,6 +281,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return s.agentModels(ctx, req.ID, agents.RefreshModels)
+	case "usage.refresh":
+		return s.refreshUsage(ctx, b, agents.ReadUsage)
 	case "private.agent.inspect":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
@@ -522,7 +526,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if ipc.Decode(b, &req) != nil {
 			return nil, invalid
 		}
-		snap := st.snapshot(s.Legacy, s.turns)
+		accounts, ids := s.accountViews(st)
+		snap := st.snapshot(s.Legacy, s.turns, ids)
+		snap["accounts"] = accounts
 		snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
 		result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
 		if err != nil {
@@ -556,6 +562,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			st.Bindings[app] = binding
 			target.Connected = true
 			result = target
+			s.noteAccount(st, target)
 		}
 		if !st.Connected[app] || old != binding {
 			s.drafts.cancel(app)

@@ -277,6 +277,18 @@
         />
       }
     }
+    @defer (when usageOf; prefetch on idle) {
+      @if (measured; as r) {
+        <gw-usage-dialog
+          [run]="r"
+          [runs]="state!.runs"
+          [accounts]="state!.accounts ?? []"
+          [model]="runModelLabel(r, r.previous?.model)"
+          [away]="page === 'usage'"
+          (dismiss)="usageOf = ''"
+        />
+      }
+    }
     <div id="screen">
       @if (state; as s) {
         @if (page === 'welcome') {
@@ -761,54 +773,17 @@
             </div>
           </div>
         } @else if (page === 'usage') {
-          <div class="gw-page gw-page--narrow studio-catalog" id="studio-usage">
-            <header class="gw-page-header"
-              ><div class="gw-toolbar"
-                ><h1 class="gw-page-header__title">Usage &amp; limits</h1
-                ><div class="gw-toolbar__end"><a class="gw-btn gw-btn--sm" href="#settings/apps">AI apps</a></div></div
-              ></header
-            >
-            @if (!list.length) {
-              <div id="usage-results" class="gw-stack"
-                ><section class="gw-empty"
-                  ><h2 class="gw-empty__title">No usage yet</h2
-                  ><p class="gw-empty__text">Start a run to see token counts, costs and plan limits here.</p
-                  ><a class="gw-btn gw-btn--sm" href="#new">New chat</a></section
-                ></div
-              >
-            } @else {
-              <div class="gw-tabs__list"
-                ><a class="gw-tabs__tab" [attr.aria-selected]="!id" href="#usage">Accounts</a
-                ><a class="gw-tabs__tab" [attr.aria-selected]="id === 'runs'" href="#usage/runs">Runs</a></div
-              >
-              <p class="gw-fg-muted">Token counts come from the coding app. Cost and plan limits are unavailable.</p>
-              @if (id === 'runs') {
-                @for (r of list; track r.id) {
-                  <a class="gw-card" [href]="'#chat/' + r.id"
-                    ><div class="gw-card__body gw-toolbar"
-                      ><span class="gw-truncate">{{ r.title }}</span
-                      ><span class="gw-toolbar__end">{{ r.tokens || '—' }} tokens</span></div
-                    ></a
-                  >
-                }
-              } @else {
-                @for (a of available; track a.id) {
-                  <section class="gw-card"
-                    ><div class="gw-card__body">{{ a.name }} · {{ total(a.id) || '—' }} tokens</div></section
-                  >
-                } @empty {
-                  <a href="#settings/apps" class="gw-link">Connect an AI app</a>
-                }
-              }
-            }
-            <details class="studio-disclosure"
-              ><summary>How usage is counted</summary
-              ><p class="gw-text-small gw-fg-secondary"
-                >Counts use the latest cumulative token report from each conversation. Unreported costs, quotas and
-                usage are unavailable.</p
-              ></details
-            >
-          </div>
+          @defer (on immediate) {
+            <div
+              gwUsagePage
+              [runs]="s.runs"
+              [accounts]="s.accounts ?? []"
+              [byRun]="id === 'runs'"
+              (open)="showUsage($event)"
+            ></div>
+          } @error {
+            <p class="gw-text-small gw-fg-danger" role="alert">The page did not load. Restart GateRook.</p>
+          }
         } @else if (run; as r) {
           <div class="studio-session">
             <div class="studio-chat">
@@ -1628,12 +1603,7 @@
           }
         </div>
         <span class="gw-sr-only" id="send-hint">Enter sends · Shift+Enter for a new line</span>
-        <gw-run-usage
-          [run]="r"
-          [number]="ticketRuns.indexOf(r) + 1"
-          [account]="appLabel(r.agent)"
-          [model]="runModelLabel(r)"
-        />
+        <gw-run-usage [run]="r" [limits]="accountOf(r)?.limits ?? {}" (open)="showUsage(r)" />
       } @else {
         <div class="gw-toolbar__start">
           @if (!state?.projects?.length && !draft.ticket) {

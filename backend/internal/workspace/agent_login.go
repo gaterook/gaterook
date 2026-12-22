@@ -78,6 +78,7 @@ func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup
 			}
 		} else if app.Ready && app.Binding == st.Bindings[app.ID] {
 			s.rememberModels(app)
+			s.noteAccount(st, app)
 		}
 	}
 	return apps, nil
