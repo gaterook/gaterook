@@ -84,6 +84,11 @@ export function accountModels(accountId: () => string | undefined, provider: () 
       const current = catalogValue();
       return current?.recentModelIds?.filter(id => id === '' || current.models.some(m => m.id === id)) ?? [];
     }),
+    savedEfforts: computed(() => store.savedEfforts(accountId() ?? '')),
+    saveEffort(model: string, effort: string): void {
+      const id = accountId();
+      if (id) store.saveEffort(id, model, effort);
+    },
     /** A missing capability or default means the provider could not report this setting. */
     nativeModes(agent: string, model: string, effort: string, ultra: boolean | null, fast: boolean | null) {
       if (agent !== 'codex' && agent !== 'claude-code') return { ultra: null, fast: null };

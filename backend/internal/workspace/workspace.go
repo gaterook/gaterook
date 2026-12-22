@@ -497,6 +497,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		snap["migration"] = result
 		snap["indexed"] = s.indexStatus(st)
+		snap["savedEfforts"] = s.savedEfforts(st)
 		if req.IncludeModels {
 			s.addModelPreviews(snap, st)
 		}
@@ -506,6 +507,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		st.Started = true
+	case "agent.effort":
+		return s.saveEffort(st, b)
 	case "agent.connect", "agent.disconnect":
 		// A cancelled browser attempt must never replace the current binding.
 		if ctx.Err() != nil {

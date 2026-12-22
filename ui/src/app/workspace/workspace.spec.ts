@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from './icons';
-import { type Agent, blank, createIntent, nextMatch, relevant, type Snapshot } from './model';
+import { type Agent, blank, createIntent, nextMatch, relevant, type Run, type Snapshot } from './model';
 import { Workspace } from './workspace';
 
 describe('Workspace', () => {
@@ -416,8 +416,7 @@ describe('Workspace', () => {
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
     click('[data-value="composer-2[]"]');
-    click('#studio-model-picker');
-    click('.effort-entry');
+    expect(root.draft.model).toBe('');
     click('#studio-model-picker-effort [data-value="high"]');
     expect(root.draft).toMatchObject({ agent: 'cursor', model: 'composer-2[]', effort: 'high' });
     await root.send();
@@ -522,6 +521,8 @@ describe('Workspace', () => {
     const fast = 'grok-4.7[fast=true,reasoning_effort=medium,context=256k]';
     const save = vi.fn(async (_input: object) => ({ value: 1 }));
     window.workspace!['draft.save'] = save;
+    const remember = vi.fn(async (_input: object) => ({ value: null }));
+    window.workspace!['agent.effort'] = remember;
     const { root, host, fixture } = await composerWith([{
       ...pickerCursor,
       models: ['default[]', 'grok-4.6[]', fast, slow, 'composer-3[]'],
@@ -539,9 +540,10 @@ describe('Workspace', () => {
     root.append('Review the parser');
     click(trigger);
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]']);
-    expect(rows()[1].textContent).toContain('Super Grok (256k, Medium)');
+    expect(rows()[1].querySelector('.gw-menu__label')?.textContent).toBe('Super Grok (256k)');
+    expect(rows()[1].querySelector('.gw-menu__hint')?.textContent).toContain('Medium');
     click('.other-models');
-    expect(rows().map(row => row.dataset['value'])).toContain(fast);
+    expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', 'default[]', 'grok-4.6[]']);
     expect(rows().find(row => row.dataset['value'] === 'default[]')?.textContent).toContain('Auto');
     const search = host.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
     search.value = 'super fast';
@@ -550,15 +552,14 @@ describe('Workspace', () => {
     expect(rows().map(row => row.dataset['value'])).toEqual([fast]);
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     fixture.detectChanges();
-    expect(root.draft).toMatchObject({ agent: 'cursor', model: fast, text: 'Review the parser' });
-    expect(host.querySelector(trigger)?.textContent).toContain('Super Grok');
-    expect(host.querySelector(trigger)?.textContent).not.toContain('reasoning_effort');
-    expect(send).not.toHaveBeenCalled();
-    click(trigger);
-    click('.effort-entry');
     const levels = [...host.querySelectorAll<HTMLElement>('#studio-model-picker-effort [role="option"]')];
     expect(levels.map(row => row.dataset['value'])).toEqual(['', 'medium', 'high']);
     click('#studio-model-picker-effort [data-value="high"]');
+    expect(root.draft).toMatchObject({ agent: 'cursor', model: fast, effort: 'high', text: 'Review the parser' });
+    expect(host.querySelector(trigger)?.textContent).toContain('Super Grok · High · Fast');
+    expect(host.querySelector(trigger)?.textContent).not.toContain('reasoning_effort');
+    expect(remember).toHaveBeenCalledExactlyOnceWith({ id: 'cursor', model: 'grok-4.7[context=256k]', effort: 'high' });
+    expect(send).not.toHaveBeenCalled();
     click(trigger);
     click('.picker-main [role="switch"]');
     expect(root.draft).toMatchObject({ model: slow, effort: 'high' });
@@ -569,6 +570,75 @@ describe('Workspace', () => {
       id: 'launch', draft: expect.objectContaining({ agent: 'cursor', model: fast, effort: 'high' }),
     });
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: fast, effort: 'high' });
+  });
+  describe('with an effort saved for each model', () => {
+    const app: Agent = { ...claude, models: ['opus', 'haiku'], modelLabels: { opus: 'Opus 9', haiku: 'Haiku 9' },
+      efforts: ['low', 'high', 'max'], modelEfforts: { haiku: [] } };
+    const trigger = '#studio-model-picker';
+    const summary = (host: HTMLElement) => host.querySelector(trigger)?.textContent?.replace(/\s+/g, ' ').trim();
+    beforeEach(() => {
+      snapshot.connected = { [app.id]: true };
+      snapshot.savedEfforts = { [app.id]: { opus: 'high', haiku: 'high', '': 'retired' }, codex: { opus: 'low' } };
+      // The core keeps the choice and answers every later snapshot with it.
+      window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
+    });
+    it.each([
+      ['opus', 'high', 'Model and effort: Opus 9 · High'],
+      ['haiku', '', 'Model: Haiku 9'],
+      ['', '', 'Model and effort: Default model · Default effort'],
+    ])('starts a new chat with "%s" at its last chosen level while the provider offers it', async (model, effort, label) => {
+      snapshot.drafts['launch'] = { ...blank(), agent: app.id, model, text: 'Review the parser' };
+      const { root, host } = await composerWith([app]);
+      expect(summary(host)).toBe(label);
+      await root.send();
+      expect(send.mock.calls[0][0]).toMatchObject({ agent: app.id, model, effort });
+    });
+    it('saves only an explicit level, for one app and model, and shows it before the core answers', async () => {
+      let answer!: () => void;
+      const saved = new Promise<void>(resolve => { answer = resolve; });
+      const save = vi.fn(async (input: object) => {
+        await saved;
+        const { id, model, effort } = input as { id: string; model: string; effort: string };
+        snapshot.savedEfforts![id] = { ...snapshot.savedEfforts![id], [model]: effort };
+        return { value: true };
+      });
+      window.workspace!['agent.effort'] = save;
+      const { root, host, fixture } = await composerWith([app]);
+      const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
+      const hint = () => host.querySelector(`${trigger}-options [data-value="opus"] .gw-menu__hint`)?.textContent;
+      click(trigger);
+      click(`${trigger}-options [data-value="haiku"]`);
+      expect(root.draft).toMatchObject({ agent: app.id, model: 'haiku', effort: '' });
+      click(trigger);
+      expect(hint()).toContain('High');
+      click(`${trigger}-options [data-value="opus"]`);
+      expect(host.querySelector(`${trigger}-effort [aria-selected="true"]`)?.textContent).toContain('High');
+      expect(save).not.toHaveBeenCalled();
+      click(`${trigger}-effort [data-value="max"]`);
+      expect(root.draft).toMatchObject({ model: 'opus', effort: 'max' });
+      expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, model: 'opus', effort: 'max' });
+      root.draft = { ...blank(), agent: app.id, model: 'opus' };
+      expect(root.effort).toBe('max');
+      answer();
+      await vi.waitFor(() => expect(root.state?.savedEfforts).toEqual(snapshot.savedEfforts));
+      expect(root.effort).toBe('max');
+      expect(root.state?.savedEfforts?.['codex']).toEqual({ opus: 'low' });
+    });
+    it('puts back a level the core refused to keep', async () => {
+      window.workspace!['agent.effort'] = async () => ({ error: 'DENIED' });
+      const { root } = await composerWith([app]);
+      root.saveEffort(app, { key: 'opus', effort: 'max' });
+      root.draft = { ...blank(), agent: app.id, model: 'opus' };
+      expect(root.effort).toBe('max');
+      await vi.waitFor(() => expect(root.error).toContain('Access denied'));
+      expect(root.effort).toBe('high');
+    });
+    it('shows the effort of a run instead of the saved one', async () => {
+      const { root } = await composerWith([app]);
+      vi.spyOn(root, 'run', 'get').mockReturnValue({ id: 'run_1', agent: app.id, model: 'opus', effort: '' } as Run);
+      root.draft = { ...blank(), agent: app.id, model: 'opus' };
+      expect(root.effort).toBe('');
+    });
   });
   it('loads a missing catalog once without scanning the other apps', async () => {
     snapshot.connected = { cursor: true };
@@ -596,7 +666,7 @@ describe('Workspace', () => {
     host.querySelector<HTMLButtonElement>('[data-value="composer-3[]"]')!.click();
     fixture.detectChanges();
     expect(trigger.textContent).toContain('Composer 3');
-    expect(host.querySelector('.effort-entry')).toBeNull();
+    expect(host.querySelector('#studio-model-picker-effort')).toBeNull();
     expect(scan).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
   });

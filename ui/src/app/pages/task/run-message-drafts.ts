@@ -1,5 +1,5 @@
 import { Injectable, signal } from '@angular/core';
-import type { PullMode, Run } from '../../core/api/development.api';
+import type { PullMode, Run, RunMode } from '../../core/api/development.api';
 import type { DraftAttachment } from './draft-attachments';
 import type { ChatQuestions } from './task.data';
 
@@ -16,8 +16,16 @@ class MessageDraftTexts<Key> {
   }
 }
 
-export type NativeMode = 'ultraMode' | 'fastMode';
-export type ComposerSetting = 'model' | 'effort' | 'mode' | NativeMode;
+type NativeMode = 'ultraMode' | 'fastMode';
+/** Settings a person changes together. The core takes all of them or none. */
+export interface SettingsChange {
+  readonly model?: string;
+  readonly effort?: string;
+  readonly mode?: RunMode;
+  readonly ultraMode?: boolean;
+  readonly fastMode?: boolean;
+}
+export type ComposerSetting = keyof SettingsChange;
 
 /** Answers stay with their question positions, even when two questions have the same title. */
 export interface ChatAnswerStep {
@@ -56,11 +64,13 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
   }
 
   /** Keep picks in order, even if the person leaves this conversation and comes back before a request settles. */
-  saveSetting(field: ComposerSetting, value: string | boolean, save: () => Promise<Run | null>): void {
+  saveSettings(change: SettingsChange, save: () => Promise<Run | null>): void {
+    const values = Object.entries(change) as [ComposerSetting, string | boolean][];
     const saved = Promise.all(this.pendingSettings()).then(save).then(run => {
       if (run) this.accepted.update(settings => {
-        const next = { ...settings, [field]: { value, version: run.version } };
-        if (field === 'model') {
+        const next = { ...settings };
+        for (const [field, value] of values) next[field] = { value, version: run.version };
+        if (change.model !== undefined) {
           for (const mode of ['ultraMode', 'fastMode'] as const) {
             if (typeof run[mode] === 'boolean') next[mode] = { value: run[mode], version: run.version };
           }
@@ -69,14 +79,10 @@ export class RunMessageDraft extends MessageDraftTexts<string | null> {
       });
       return !!run;
     }).finally(() => {
-      this.picks.update(picks => {
-        if (picks[field]?.saved !== saved) return picks;
-        const next = { ...picks };
-        delete next[field];
-        return next;
-      });
+      // A later pick of the same setting is still on its way.
+      this.picks.update(picks => Object.fromEntries(Object.entries(picks).filter(([, pick]) => pick.saved !== saved)));
     });
-    this.picks.update(picks => ({ ...picks, [field]: { value, saved } }));
+    this.picks.update(picks => ({ ...picks, ...Object.fromEntries(values.map(([field, value]) => [field, { value, saved }])) }));
   }
 
   restoreQueued(text: string): void {

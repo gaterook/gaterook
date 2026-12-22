@@ -38,13 +38,16 @@ export const EFFORTS: readonly { readonly id: string; readonly label: string }[]
   { id: 'max', label: 'Max' },
 ];
 
+/** The levels a task offers for every model. */
+export const TASK_LEVELS: readonly string[] = EFFORTS.map(effort => effort.id);
+
 export function modeLabel(mode: string): string {
   return MODES.find((m) => m.id === mode)?.label ?? mode;
 }
 
 export function effortLabel(effort: string | null): string {
   if (!effort) return 'Default';
-  return EFFORTS.find((e) => e.id === effort)?.label ?? effort;
+  return EFFORTS.find((e) => e.id === effort)?.label ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
 /** "Opus · Max effort", "Default model". */

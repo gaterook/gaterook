@@ -21,7 +21,7 @@ import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
-import { ComposerSetting, NativeMode, RunMessageDrafts } from './run-message-drafts';
+import { ComposerSetting, RunMessageDrafts, SettingsChange } from './run-message-drafts';
 import { GwRunUsage, RunUsage, reportsUsageMeters, unreportedUsage } from './run-usage';
 import { MODES, active, modeLabel, resumable } from './task.data';
 
@@ -344,36 +344,35 @@ export class GwRunComposer {
     this.focus();
   }
 
-  /** Show a setting immediately and restore it if the provider refuses the change. */
-  protected change(field: NativeMode, value: boolean): void;
-  protected change(field: Exclude<ComposerSetting, NativeMode>, value: string): void;
-  protected change(field: ComposerSetting, value: string | boolean): void {
+  /** Show the settings immediately and restore them if the provider refuses the change. */
+  protected change(picked: SettingsChange): void {
     const run = this.run();
     const draft = this.draft();
-    if (this.sending() || value === draft.setting(run, field)) return;
+    const settings: SettingsChange = Object.fromEntries(Object.entries(picked)
+      .filter(([field, value]) => value !== draft.setting(run, field as ComposerSetting)));
+    if (this.sending() || !Object.keys(settings).length) return;
+    const { model, mode } = settings;
     const modes = this.nativeModes();
     const ultra = modes.ultra || draft.setting(run, 'ultraMode') === true;
     const fast = modes.fast || draft.setting(run, 'fastMode') === true;
-    const modelOption = field === 'model' && typeof value === 'string' && (ultra || fast)
-      ? this.catalog.optionAfterPick(run.agent, value).catch(() => undefined) : null;
+    const modelOption = model !== undefined && (ultra || fast)
+      ? this.catalog.optionAfterPick(run.agent, model).catch(() => undefined) : null;
     const stillHere = () => !this.owner.destroyed && this.draft() === draft;
-    draft.saveSetting(field, value, async () => {
+    draft.saveSettings(settings, async () => {
       try {
-        if (field === 'mode' && value === 'bypass' &&
+        if (mode === 'bypass' &&
             (!stillHere() || !(await this.confirmBypass()()) || !stillHere())) return null;
         const option = await modelOption;
         const change = {
-          [field]: value,
+          ...settings,
           ...(ultra && option?.supportsUltra === false ? { ultraMode: false } : {}),
           ...(fast && option?.supportsFast === false ? { fastMode: false } : {}),
         };
         const changed = await this.api.configureRun(run.id, change, run.agentGeneration ?? 0);
-        if (field === 'model' && typeof value === 'string' && stillHere()) {
-          this.modelChanges.update(ids => [value, ...ids.filter(id => id !== value)].slice(0, 3));
+        if (model !== undefined && stillHere()) {
+          this.modelChanges.update(ids => [model, ...ids.filter(id => id !== model)].slice(0, 3));
         }
-        if (field === 'model' && typeof value === 'string' && run.accountId) {
-          this.modelStore.rememberModel(run.accountId, value);
-        }
+        if (model !== undefined && run.accountId) this.modelStore.rememberModel(run.accountId, model);
         return changed;
       } catch (e) {
         const p = problem(e, 'The change wasn’t made');

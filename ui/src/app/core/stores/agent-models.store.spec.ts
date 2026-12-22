@@ -69,6 +69,7 @@ describe('AgentModelsStore', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    localStorage.removeItem('gw-model-efforts');
   });
 
   it('caches loaded models for 12 hours using server loadedAt and refreshes once expired', async () => {
@@ -264,5 +265,29 @@ describe('AgentModelsStore', () => {
     store.clear();
     expect(store.entry('ac_1')).toBeUndefined();
     expect(MODEL_CACHE_TTL_MS).toBe(12 * 60 * 60 * 1000);
+  });
+
+  it('keeps the effort chosen for each model apart by account and survives a restart', () => {
+    store.saveEffort('ac_1', 'opus', 'high');
+    store.saveEffort('ac_1', '', 'low');
+    store.saveEffort('ac_2', 'opus', 'max');
+    store.saveEffort('ac_1', 'opus', 'xhigh');
+    store.clear();
+    expect(store.savedEfforts('ac_1')).toEqual({ opus: 'xhigh', '': 'low' });
+    expect(store.savedEfforts('ac_3')).toEqual({});
+    const restart = () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [{ provide: DevelopmentApi, useValue: api }] });
+      return TestBed.inject(AgentModelsStore);
+    };
+    const next = restart();
+    expect(next.savedEfforts('ac_1')).toEqual({ opus: 'xhigh', '': 'low' });
+    next.saveEffort('ac_1', 'opus', '');
+    expect(next.savedEfforts('ac_1')).toEqual({ '': 'low' });
+    expect(next.savedEfforts('ac_2')).toEqual({ opus: 'max' });
+    localStorage.setItem('gw-model-efforts', '[["ac_1","opus"],["ac_1","fable",3],["ac_1","sonnet","low"],null]');
+    expect(restart().savedEfforts('ac_1')).toEqual({ sonnet: 'low' });
+    localStorage.setItem('gw-model-efforts', '{damaged');
+    expect(restart().savedEfforts('ac_1')).toEqual({});
   });
 });

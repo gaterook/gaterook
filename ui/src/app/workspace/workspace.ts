@@ -19,8 +19,8 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
-import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
-import { GwModelPicker } from '../pages/task/model-picker';
+import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
+import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { request } from './client';
@@ -741,7 +741,8 @@ export class Workspace {
     const id = this.offeredModel(app, model);
     if (id && !app.models?.includes(id)) return;
     if (this.run) {
-      this.configureRun({ model: id, effort: this.effortsOf(app, id).includes(effort) ? effort : '' });
+      const level = this.effortsOf(app, id).includes(effort) ? effort : '';
+      if (id !== this.draft.model || level !== this.draft.effort) this.configureRun({ model: id, effort: level });
       return;
     }
     // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
@@ -786,6 +787,10 @@ export class Workspace {
       this.change.markForCheck();
     });
   }
+  /** The levels of every model without a list of its own. */
+  commonEfforts(app: Agent) {
+    return modelAge(app) < MODEL_TTL_MS ? app.efforts ?? NO_EFFORTS : NO_EFFORTS;
+  }
   get efforts() {
     const a = this.pickerApp;
     return a ? this.effortsOf(a, this.draft.model) : NO_EFFORTS;
@@ -796,7 +801,28 @@ export class Workspace {
     if (a.modelEfforts && Object.hasOwn(a.modelEfforts, id)) {
       return a.modelEfforts[id] ?? NO_EFFORTS;
     }
-    return a.efforts ?? NO_EFFORTS;
+    return this.commonEfforts(a);
+  }
+  /** A new chat starts at the level last chosen for its model. A run keeps its own. */
+  get effort() {
+    const a = this.pickerApp;
+    if (this.draft.effort || !a || this.run) return this.draft.effort;
+    return savedEffort(this.state?.savedEfforts?.[a.id], a.id, this.draft.model, this.efforts);
+  }
+  saveEffort(app: Agent, { key, effort }: EffortChoice) {
+    void this.attempt(async () => {
+      const state = this.state;
+      if (!state) return;
+      // Show the choice at once. The core's copy follows, or puts back what it kept.
+      const { [key]: _previous, ...others } = state.savedEfforts?.[app.id] ?? {};
+      const levels = effort ? { ...others, [key]: effort } : others;
+      this.state = { ...state, savedEfforts: { ...state.savedEfforts, [app.id]: levels } };
+      try {
+        await request('agent.effort', { id: app.id, model: key, effort });
+      } finally {
+        await this.reload();
+      }
+    });
   }
   total(agent: string) {
     return this.list.filter((r) => r.agent === agent).reduce((sum, r) => sum + r.tokens, 0);
@@ -1667,7 +1693,7 @@ export class Workspace {
       agent: app,
       mode: d.mode,
       model,
-      effort: d.effort,
+      effort: r ? d.effort : this.effort,
       project: d.project,
       projectRevision: this.selected?.revision ?? 0,
       ticket: d.ticket,
