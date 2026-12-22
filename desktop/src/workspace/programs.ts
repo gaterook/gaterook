@@ -110,14 +110,17 @@ export class GitHubSignIn {
     };
     let begun = false;
     try {
-      const { code } = (await core.call('private.github.begin', {})) as { code: string };
+      const { code, own } = (await core.call('private.github.begin', {})) as { code: string; own: boolean };
       begun = true;
       check();
       const answer = await desk.ask({
         message: 'Sign in to GitHub with the code ' + code,
         detail: [
           'GateRook copies the code and opens ' + page.slice('https://'.length) + ' in your browser.',
-          'Enter the code there and approve the GitHub CLI. It keeps the sign-in, so it counts in your terminal too.',
+          'Enter the code there and approve the GitHub CLI. ' +
+            (own
+              ? 'The copy that belongs to GateRook keeps the sign-in. Your terminal does not use it.'
+              : 'It keeps the sign-in, so it counts in your terminal too.'),
         ].join('\n'),
         buttons: ['Cancel', 'Copy code and open GitHub'],
         defaultId: 1,

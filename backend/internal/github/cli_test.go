@@ -174,7 +174,7 @@ func TestSignIn(t *testing.T) {
 	dir := stand(t, login+`until [ -e approved ]; do /bin/sleep 0.05; done
 `)
 	s, err := Begin(t.Context())
-	if err != nil || s.Code != "AB12-CD34" {
+	if err != nil || s.Code != "AB12-CD34" || s.Own {
 		t.Fatal(s, err)
 	}
 	call := strings.Fields(read(t, dir, "calls"))
@@ -191,6 +191,32 @@ func TestSignIn(t *testing.T) {
 	}
 	if done, err := s.Wait(t.Context()); !done || err != nil {
 		t.Fatal(done, err)
+	}
+}
+
+func TestSignInOfTheOwnCopyStaysWithGateRook(t *testing.T) {
+	dir := stand(t, login)
+	programs.Places, programs.Dir = func() []string { return nil }, filepath.Join(dir, "tools")
+	bin := filepath.Join(programs.Dir, "gh-2.108.0", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "gh"), filepath.Join(bin, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Begin(t.Context())
+	if err != nil || !s.Own {
+		t.Fatal(s, err)
+	}
+	if done, err := s.Wait(t.Context()); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	account := filepath.Join(programs.Dir, "gh-account")
+	if !slices.Contains(strings.Split(read(t, dir, "env"), "\n"), "GH_CONFIG_DIR="+account) {
+		t.Fatal(read(t, dir, "env"))
+	}
+	if st, err := os.Stat(account); err != nil || st.Mode().Perm() != 0700 {
+		t.Fatal(st, err)
 	}
 }
 

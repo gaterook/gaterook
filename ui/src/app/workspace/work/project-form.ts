@@ -25,6 +25,7 @@ import {
   type FolderNames,
 } from '../folders';
 import { plain, type Project } from '../model';
+import { BusyButton } from '../parts';
 import { TicketsStore, failure, hasError } from '../tickets/tickets-store';
 import { repositoriesFor, scopesOf, sourcesOf } from './sources';
 
@@ -34,7 +35,7 @@ const NAME = 80;
 /** The window for the name and the folders of a project. Without a project it creates one. */
 @Component({
   selector: 'gw-project-form',
-  imports: [GwDialog, GwIcon],
+  imports: [BusyButton, GwDialog, GwIcon],
   templateUrl: './project-form.html',
 })
 export class ProjectForm implements OnInit {

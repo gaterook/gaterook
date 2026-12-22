@@ -92,6 +92,12 @@ func (t *tools) install(ctx, life context.Context, name string, fetch func(conte
 	return map[string]bool{"done": done}, err
 }
 
+// begun is a sign-in that waits for the person at GitHub.
+type begun struct {
+	Code string `json:"code"`
+	Own  bool   `json:"own"`
+}
+
 // begin starts a sign-in in place of an earlier one that nobody finished.
 func (t *tools) begin(life context.Context) (any, error) {
 	t.mu.Lock()
@@ -105,7 +111,7 @@ func (t *tools) begin(life context.Context) (any, error) {
 		return nil, err
 	}
 	t.signIn = in
-	return map[string]string{"code": in.Code}, nil
+	return begun{in.Code, in.Own}, nil
 }
 
 func (t *tools) finish(ctx context.Context) (any, error) {

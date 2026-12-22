@@ -235,6 +235,7 @@
               autofocus
               aria-label="Choose folder"
               aria-describedby="repo-drop-hint repo-note repo-error"
+              [gwBusy]="adding()"
               [attr.aria-disabled]="adding() ? true : null"
               [attr.aria-invalid]="error() ? true : null"
               (click)="choose()"

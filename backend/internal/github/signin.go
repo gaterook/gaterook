@@ -18,6 +18,8 @@ type SignIn struct {
 	// Code is what GitHub asks for at github.com/login/device. It is of no use
 	// without the person's approval there.
 	Code string
+	// Own is true for GateRook's own copy, which keeps the sign-in to itself.
+	Own bool
 }
 
 // Begin starts a sign-in with the copy that GateRook uses first. GitHub ends it
@@ -61,7 +63,7 @@ func Begin(ctx context.Context) (*SignIn, error) {
 	select {
 	case text, ok := <-code:
 		if ok {
-			return &SignIn{job, text}, nil
+			return &SignIn{job, text, p.Own}, nil
 		}
 	case <-time.After(30 * time.Second):
 	}

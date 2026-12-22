@@ -234,6 +234,20 @@ describe('Project form', () => {
     expect(saved).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
   });
+  it('shows that a folder is on its way', async () => {
+    let answer!: (reply: Reply) => void;
+    pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await show();
+    get('#repo-choose').click();
+    fixture.detectChanges();
+    // The desktop can download Git before it answers.
+    expect(get('#repo-choose').getAttribute('aria-busy')).toBe('true');
+    expect(get('#repo-choose .gw-spinner')).not.toBeNull();
+    answer({ value: { id: 'f-api', name: 'api' } });
+    await settled();
+    expect(get('#repo-choose .gw-spinner')).toBeNull();
+    expect(rows()).toEqual(['api']);
+  });
   it('takes no folder that arrives after the window closed', async () => {
     let answer!: (reply: Reply) => void;
     pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));

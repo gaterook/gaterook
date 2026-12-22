@@ -22,6 +22,7 @@ import {
   type Folder,
 } from './folders';
 import type { Branches, Checkout, Project, Selection } from './model';
+import { BusyButton } from './parts';
 import { RemedyButton } from './remedy';
 import { plural } from './run-view';
 
@@ -66,7 +67,7 @@ export const placement = (r: Pick<Checkout, 'name' | 'base' | 'direct'>) =>
 /** The repositories of a run with their branches, and the dialog that sets them before it starts. */
 @Component({
   selector: 'gw-run-repos',
-  imports: [BranchMenu, GwDialog, GwIcon, RemedyButton],
+  imports: [BranchMenu, BusyButton, GwDialog, GwIcon, RemedyButton],
   templateUrl: './run-repos.html',
 })
 export class RunRepos {

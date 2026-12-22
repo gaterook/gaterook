@@ -101,6 +101,7 @@
           aria-label="Choose folder"
           aria-describedby="repo-drop-hint repo-note repo-error"
           [attr.autofocus]="project() ? '' : null"
+          [gwBusy]="adding()"
           [attr.aria-disabled]="adding() ? true : null"
           [attr.aria-invalid]="folderError() ? true : null"
           (click)="choose()"
@@ -141,7 +142,7 @@
         {{
           simulated()
             ? 'Only the folder name is used. No files are uploaded.'
-            : 'Any folder works. With Git, a run gets its own branch and a review. No files are uploaded.'
+            : 'Any folder works. Git adds branches and a review. No files are uploaded.'
         }}
       </p>
       <!-- Only projects from before have such a text. It still goes out with every message, so it stays in sight. -->

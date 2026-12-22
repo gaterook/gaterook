@@ -46,7 +46,7 @@ func TestSignInToGitHubOutlivesARequest(t *testing.T) {
 		request, end := context.WithCancel(t.Context())
 		v, err := call(request, "private.github.begin")
 		end()
-		if err != nil || v.(map[string]string)["code"] != "AB12-CD34" {
+		if err != nil || v != (begun{Code: "AB12-CD34"}) {
 			t.Fatal(v, err)
 		}
 	}

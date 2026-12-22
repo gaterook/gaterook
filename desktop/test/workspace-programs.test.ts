@@ -162,10 +162,24 @@ test('a sign-in shows its code, opens only the page of GitHub and ends its quest
   assert.equal(await signIn.run({}, d.tools, core, yes), true);
   assert.deepEqual(d.seen, ['copy AB12-CD34', 'open https://github.com/login/device']);
   assert.match(d.dialogs[0]!.message, /AB12-CD34/);
+  assert.match(d.dialogs[0]!.detail!, /it counts in your terminal too/);
   assert(d.dialogs[1]!.signal!.aborted, 'the waiting box stays open');
   assert.deepEqual(
     calls.map(([method]) => method),
     ['private.github.begin', 'private.github.finish', 'private.github.finish'],
+  );
+});
+
+test('a sign-in of the own copy says that the terminal does not use it', async () => {
+  const { core } = setup({
+    'private.github.begin': [{ code: 'AB12-CD34', own: true }],
+    'private.github.finish': [{ done: true }],
+  });
+  const d = desk(1);
+  assert.equal(await new GitHubSignIn().run({}, d.tools, core, yes), true);
+  assert.match(
+    d.dialogs[0]!.detail!,
+    /belongs to GateRook keeps the sign-in\. Your terminal does not use it/,
   );
 });
 
