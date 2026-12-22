@@ -21,6 +21,7 @@
   "integration.cancel": "write",
   "integration.disconnect": "write",
   "integration.result": "write",
+  "integration.scopes": "read",
   "integration.status": "read",
   "issue.create": "write",
   "issue.draft": "write",

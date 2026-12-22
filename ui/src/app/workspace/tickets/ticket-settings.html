@@ -270,13 +270,17 @@
       ><svg [lucideIcon]="selected.icon" class="gw-icon"></svg
     ></span>
     <h2 class="gw-dialog__title" id="tracker-title">
-      {{
-        mode === 'connect' || mode === 'choose'
-          ? 'Connect '
-          : mode === 'review'
-            ? 'Review '
-            : 'Disconnect '
-      }}{{ selected.label }}
+      @if (mode === 'review' && current && choosesProjects(current)) {
+        Jira projects
+      } @else {
+        {{
+          mode === 'connect' || mode === 'choose'
+            ? 'Connect '
+            : mode === 'review'
+              ? 'Review '
+              : 'Disconnect '
+        }}{{ selected.label }}
+      }
     </h2>
     @if (mode === 'connect') {
       <p class="gw-dialog__description">
@@ -397,18 +401,21 @@
             >Atlassian email<input class="gw-input" type="email" [(ngModel)]="email" required
           /></label>
         }
-        <label
-          >{{ selected.id === 'jira' ? 'Project keys' : 'Repositories'
-          }}<input
-            class="gw-input"
-            [(ngModel)]="scope"
-            [placeholder]="selected.id === 'jira' ? 'APP, OPS' : 'owner/api, owner/web'"
-            required
-        /></label>
+        @if (selected.id === 'github') {
+          <label
+            >Repositories<input
+              class="gw-input"
+              [(ngModel)]="scope"
+              placeholder="owner/api, owner/web"
+              required
+          /></label>
+        }
         <p class="gw-text-small gw-fg-muted">
-          Separate {{ selected.noun }} with commas. The next window asks for the token. GateRook
-          sends it only to {{ selected.id === 'jira' ? 'your site' : 'GitHub' }}, keeps it encrypted
-          on this computer and checks your access before you confirm.
+          {{
+            selected.id === 'jira'
+              ? 'The next window asks for the token. GateRook sends it only to your site and keeps it encrypted on this computer. Then you choose your projects.'
+              : 'Separate repositories with commas. The next window asks for the token. GateRook sends it only to GitHub, keeps it encrypted on this computer and checks your access before you confirm.'
+          }}
         </p>
       } @else if (current; as account) {
         @if (
@@ -432,7 +439,13 @@
           </label>
         }
         <p>{{ accountName(account) }} · {{ account.host }}</p>
-        @if (mode === 'review') {
+        @if (mode === 'review' && choosesProjects(account)) {
+          <gw-project-choice
+            [account]="account"
+            [disabled]="busy()"
+            [(selected)]="selectedScopes"
+          />
+        } @else if (mode === 'review') {
           @if (account.method === 'signin' && !simulated()) {
             <p>
               Choose up to 20 {{ selected.noun }} to show in GateRook. This selection does not limit
@@ -467,7 +480,9 @@
           }
           @if (account.method !== 'signin' || simulated()) {
             <p class="gw-field__hint">
-              To add other {{ selected.noun }}, replace the token and enter the full list.
+              To add other {{ selected.noun }}, replace the token{{
+                selected.id === 'github' ? ' and enter the full list' : ''
+              }}.
             </p>
           } @else if (!account.pending) {
             <p class="gw-field__hint">
@@ -509,8 +524,7 @@
         [disabled]="
           busy() ||
           (mode === 'review' && (!selectedScopes.length || selectedScopes.length > 20)) ||
-          (mode === 'connect' &&
-            (!scope.trim() || !host.trim() || (selected.id === 'jira' && !email.trim())))
+          (mode === 'connect' && (!host.trim() || !(selected.id === 'jira' ? email : scope).trim()))
         "
         (click)="confirm()"
       >
