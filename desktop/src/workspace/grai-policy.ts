@@ -17,7 +17,7 @@ export function graiPage(origin: string, address: string) {
     url.origin === origin &&
     !url.username &&
     !url.password &&
-    /^\/(?:console|connect|approvals|connections\/[a-zA-Z0-9_.:-]+)$/.test(url.pathname)
+    /^\/(?:console|connect|approvals|sharing|connections\/[a-zA-Z0-9_.:-]+)$/.test(url.pathname)
   );
 }
 
